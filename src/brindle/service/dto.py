@@ -1845,6 +1845,8 @@ class ChatPostDTO(_DTO):
     client_id: str | None = None
     mine: bool = False
     notices: list[dict[str, Any]] = []
+    # r2: a `suggestion` message's rule (``{suggestion, text, repo, branches, people}``).
+    rule: dict[str, Any] | None = None
 
 
 class ChatPendingDTO(_DTO):
@@ -2203,3 +2205,53 @@ class ChatTellDTO(_DTO):
     seq: int = Field(ge=1)
     root: int | None = Field(None, ge=1)
     as_: Literal["information", "instruction"] = Field("information", alias="as")
+
+
+# -- r2: the board order and rule suggestions ----------------------------------------------------------
+
+
+class ChatOrderColumnsDTO(_DTO):
+    drafting: list[str] = []
+    in_review: list[str] = []
+    approved: list[str] = []
+
+
+class ChatOrderDTO(_DTO):
+    """A channel's Library board order, saved whole by compare-and-set on ``version``."""
+    columns: ChatOrderColumnsDTO = ChatOrderColumnsDTO()
+    version: int = 0
+    changed_by: str | None = None
+    changed_at: float | None = None
+
+
+class ChatDecideDTO(_DTO):
+    """``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope) or Not now."""
+    action: Literal["add", "not_now"]
+    scope: Literal["repo", "channel", "org"] | None = None
+    text: Annotated[str, Field(max_length=2000)] | None = None
+    conv: str
+
+
+class ChatDecidedDTO(_DTO):
+    """What the decision did: ``rule`` for a team rule the server wrote; ``committed`` is the learned
+    rule's file for scope ``repo``, written in the repository for the person to commit."""
+    decided: str | None = None
+    rule: dict[str, Any] | None = None
+    committed: str | None = None
+
+
+class ChatTeamRuleDTO(_DTO):
+    """A team rule in the org library: ``scope`` is ``{"kind": "org"}`` or ``{"kind": "repos",
+    "repos": [address]}``. ``PUT /v1/chat/rules/{name}`` takes ``text`` and ``scope``."""
+    name: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63}){0,3}$")]
+    text: Annotated[str, Field(min_length=1, max_length=2000)]
+    scope: dict[str, Any]
+
+
+class ChatTeamRulesDTO(_DTO):
+    """The org's team rules, with who last changed the library and when (the server keeps no author
+    per rule)."""
+    rules: list[ChatTeamRuleDTO] = []
+    version: int = 0
+    updated_by: str | None = None
+    updated_at: float | None = None

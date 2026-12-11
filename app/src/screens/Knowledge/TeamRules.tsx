@@ -1,16 +1,158 @@
 /* The Library's Team rules view: the organization's rules and each repository's, with their scope
-   (Team chat card r2; docs/design/team-chat/spec.md, section 5.8). */
+   (Team chat card r2; docs/design/team-chat/spec.md, section 5.8, UC-55). A team rule is guidance every
+   supervisor of the team follows where it applies; it is never a mechanical check, so it cannot fail a branch.
+   Any member may add, edit or remove one: each change is saved to the org library at once, and Undo puts the
+   rule back as it was. The list sits beside Decisions and shares its card (DecisionCard), kept a list of its own. */
 
-import type { ReactElement } from "react";
-import type { DaemonClient } from "../../api/client";
-import { NotBuilt } from "../../chatStub";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactElement } from "react";
+import type { DaemonClient, TeamRuleDTO, TeamRulesDTO, TeamRuleScope } from "../../api/client";
+import { plain } from "../../api/wording";
+import { alert, button, card, field, h2, main, notice, quiet } from "../../components/ui";
+import { chatConvs } from "../../store/chat";
+import { StoreContext } from "../../store/useStore";
+import { DecisionCard } from "./KnowledgeScreen";
 
 export interface TeamRulesProps {
-  client: DaemonClient;
+  client: Pick<DaemonClient, "chatRules" | "chatPutRule" | "chatDeleteRule">;
+  /* The repository addresses a rule may be scoped to (the person's channels' linked repositories). */
   repos: string[];
   canEdit: boolean;
 }
 
-export function TeamRules(_props: TeamRulesProps): ReactElement {
-  throw new NotBuilt("r2", "TeamRules");
+const none = () => () => undefined;
+
+/* What Team rules needs from Team chat: the repository addresses linked to the person's channels, and whether
+   chat is on (any member may write a team rule). */
+export function useTeamRulesScope(): { repos: string[]; canEdit: boolean } {
+  const store = useContext(StoreContext);
+  const chat = useSyncExternalStore(store?.subscribe ?? none, () => store?.getState().chat ?? null);
+  return useMemo(() => {
+    if (!chat?.on) return { repos: [], canEdit: false };
+    const repos = new Set<string>();
+    for (const c of chatConvs(chat)) for (const l of c.links ?? []) if (l.address) repos.add(l.address);
+    return { repos: [...repos].sort(), canEdit: true };
+  }, [chat]);
+}
+
+type Load = { state: "loading" } | { state: "loaded"; got: TeamRulesDTO } | { state: "failed"; error: string };
+type Undo = { label: string; run(): Promise<TeamRulesDTO> };
+
+export const scopeWords = (scope: TeamRuleScope): string[] =>
+  scope.kind === "org" ? ["every repository the team works in"] : scope.repos;
+
+/* A rule's name from its text: lowercase words joined by dashes, as the org library names items. */
+export const ruleName = (text: string): string =>
+  text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "") || "rule";
+
+function RuleForm({ rule, repos, busy, onSave, onCancel }: { rule?: TeamRuleDTO; repos: string[]; busy: boolean; onSave(text: string, scope: TeamRuleScope): void; onCancel(): void }) {
+  const [text, setText] = useState(rule?.text ?? "");
+  const [kind, setKind] = useState<TeamRuleScope["kind"]>(rule?.scope.kind ?? "org");
+  const [picked, setPicked] = useState<string[]>(rule?.scope.kind === "repos" ? rule.scope.repos : []);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    onSave(text.trim(), kind === "org" ? { kind: "org" } : { kind: "repos", repos: picked });
+  };
+  const toggle = (r: string) => setPicked((now) => (now.includes(r) ? now.filter((x) => x !== r) : [...now, r]));
+  return (
+    <form aria-label={rule ? `Edit ${rule.name}` : "Add a team rule"} onSubmit={submit} className={`${card} flex flex-col gap-s1 border-pass/55 px-s2 py-s2`} data-testid="team-rule-form">
+      <label className="flex flex-col gap-0.5 text-sm font-medium">
+        The rule
+        <textarea className={`${field} min-h-16 resize-y font-normal`} aria-label="Rule" maxLength={2000} required value={text} onChange={(e) => setText(e.target.value)} />
+      </label>
+      <fieldset className="flex flex-col gap-1 text-sm" disabled={busy}>
+        <legend className="font-medium">Applies to</legend>
+        <label className="flex items-center gap-2"><input type="radio" name="team-rule-scope" checked={kind === "org"} onChange={() => setKind("org")} />Every repository the team works in</label>
+        <label className="flex items-center gap-2"><input type="radio" name="team-rule-scope" checked={kind === "repos"} disabled={repos.length === 0} onChange={() => setKind("repos")} />Some repositories</label>
+        {kind === "repos" && repos.map((r) => (
+          <label key={r} className="ml-6 flex items-center gap-2 font-mono text-xs"><input type="checkbox" checked={picked.includes(r)} onChange={() => toggle(r)} />{r}</label>
+        ))}
+      </fieldset>
+      <div className="flex justify-end gap-s1">
+        <button type="button" className={quiet} disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className={main} disabled={busy || !text.trim() || (kind === "repos" && picked.length === 0)}>{busy ? "Saving…" : "Save rule"}</button>
+      </div>
+    </form>
+  );
+}
+
+export function TeamRules({ client, repos, canEdit }: TeamRulesProps): ReactElement {
+  const [load, setLoad] = useState<Load>({ state: "loading" });
+  const [editing, setEditing] = useState<string | null>(null);   // a rule's name, or "" for a new one
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [undo, setUndo] = useState<Undo | null>(null);
+  const asked = useRef(0);
+  const read = useCallback(() => {
+    const n = ++asked.current;
+    client.chatRules().then((got) => n === asked.current && setLoad({ state: "loaded", got }),
+      (e: unknown) => n === asked.current && setLoad({ state: "failed", error: plain(String(e)) }));
+  }, [client]);
+  useEffect(read, [read]);
+
+  const rules = load.state === "loaded" ? load.got.rules : [];
+  const change = async (run: () => Promise<TeamRulesDTO>, then: Undo | null) => {
+    const n = ++asked.current;
+    setBusy(true);
+    setError(null);
+    try {
+      const got = await run();
+      if (n !== asked.current) return;
+      setLoad({ state: "loaded", got });
+      setEditing(null);
+      setUndo(then);
+    } catch (e) {
+      if (n === asked.current) setError(plain(e instanceof Error ? e.message : String(e)));
+    } finally {
+      if (n === asked.current) setBusy(false);
+    }
+  };
+  const restore = (before: TeamRuleDTO): Undo["run"] => () => client.chatPutRule(before.name, { text: before.text, scope: before.scope });
+  const save = (before: TeamRuleDTO | undefined, text: string, scope: TeamRuleScope) => {
+    let name = before?.name ?? ruleName(text);
+    while (!before && rules.some((r) => r.name === name)) name = `${name.slice(0, 44)}-${Math.floor(Math.random() * 900 + 100)}`;
+    void change(() => client.chatPutRule(name, { text, scope }),
+      before ? { label: `Edited ${name}`, run: restore(before) } : { label: `Added ${name}`, run: () => client.chatDeleteRule(name) });
+  };
+  const remove = (rule: TeamRuleDTO) => void change(() => client.chatDeleteRule(rule.name), { label: `Removed ${rule.name}`, run: restore(rule) });
+
+  return (
+    <section className="flex flex-col gap-s1" aria-label="Team rules" data-testid="team-rules" data-state={load.state}>
+      <header className="flex flex-wrap items-baseline gap-x-s2 gap-y-0.5">
+        <h2 className={h2}>Team rules</h2>
+        <span className="text-xs text-ink-3">{load.state === "loaded" ? (rules.length === 1 ? "1 rule" : `${rules.length} rules`) : load.state === "loading" ? "loading…" : ""}</span>
+        <span className="flex-1" />
+        {canEdit && editing === null && <button type="button" className={main} onClick={() => setEditing("")}>Add a rule</button>}
+      </header>
+      <p className="text-xs text-ink-3">Guidance every supervisor on the team follows where it applies. A rule never fails a branch; checks stay in each repository's rule packs.</p>
+      {/* The server keeps who changed the org library last, not who wrote each rule. */}
+      {load.state === "loaded" && load.got.updated_by && (
+        <p className="text-xs text-ink-3" data-testid="team-rules-changed">Last changed by {load.got.updated_by}.</p>
+      )}
+      {editing === "" && <RuleForm repos={repos} busy={busy} onSave={(text, scope) => save(undefined, text, scope)} onCancel={() => setEditing(null)} />}
+      {undo && (
+        <p role="status" className={`${notice} flex items-center gap-s1`} data-testid="team-rules-undo">
+          {undo.label}.
+          <button type="button" className={quiet} disabled={busy} onClick={() => void change(undo.run, null)}>Undo</button>
+        </p>
+      )}
+      {error && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={read}>Reload</button></div>}
+      {load.state === "failed" && <div role="alert" className={alert}>Team rules couldn't be loaded: {load.error} <button type="button" className={button} onClick={read}>Try again</button></div>}
+      {load.state === "loaded" && rules.length === 0 && editing === null && <p className="text-sm text-ink-2">No team rules yet. Add one here, or from a rule suggestion in a channel.</p>}
+      {rules.length > 0 && (
+        <ul className="grid gap-s2 lg:grid-cols-2">
+          {rules.map((rule) => editing === rule.name
+            ? <li key={rule.name}><RuleForm rule={rule} repos={repos} busy={busy} onSave={(text, scope) => save(rule, text, scope)} onCancel={() => setEditing(null)} /></li>
+            : <DecisionCard key={rule.name}
+                d={{ id: rule.name, topic: rule.name, body: rule.text, status: "accepted", scope: [], created_at: 0 } as never}
+                appliesTo={scopeWords(rule.scope)}
+                actions={canEdit && (
+                  <span className="flex gap-1">
+                    <button type="button" className={`${quiet} text-xs`} aria-label={`Edit ${rule.name}`} disabled={busy} onClick={() => setEditing(rule.name)}>Edit</button>
+                    <button type="button" className={`${quiet} text-xs`} aria-label={`Remove ${rule.name}`} disabled={busy} onClick={() => remove(rule)}>Remove</button>
+                  </span>
+                )} />)}
+        </ul>
+      )}
+    </section>
+  );
 }

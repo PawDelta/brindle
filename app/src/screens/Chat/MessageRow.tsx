@@ -18,6 +18,7 @@ import { ReportCard } from "../Session/Native/ReportCard";
 import { MessageAttachments } from "./MessageAttachments";   // l2
 import { SupervisorChip } from "./SupervisorChip";
 import { WorkRequestCard } from "./WorkRequest";
+import { RuleSuggestion } from "./RuleSuggestion";   // r2
 
 export interface MessageRowProps {
   message: ChatPostDTO;
@@ -134,6 +135,10 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
   } else if (kind === "work_request" && message.request) {
     // a3: a work request's card, its Accept and Reject in place.
     body = <WorkRequestCard client={client} request={message.request} title={message.text ?? ""} navigate={navigate} />;
+  } else if (kind === "suggestion" && message.rule?.suggestion && message.id) {
+    // r2: a suggested team rule (or an outside agent's proposed one), with its scope, Add and Not now. The
+    // message's id is `<conv>:<seq>` (server.md's Message), which names its conversation.
+    body = <RuleSuggestion message={message} conv={message.id.split(":")[0]} client={client} navigate={navigate} />;
   } else if (!SAID.has(kind)) {
     body = <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink" data-kind="unknown">{message.text ?? ""}</p>;
   } else {
@@ -173,7 +178,7 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
 
   return (
     <div className={`group flex gap-3 px-4 ${compact ? "py-1" : "py-2"} hover:bg-[color-mix(in_srgb,var(--surface-2)_45%,transparent)]`}
-      data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) ? kind : "unknown"} data-mine={mine || undefined}
+      data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) || kind === "suggestion" ? kind : "unknown"} data-mine={mine || undefined}
       id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
       <div className="pt-0.5"><PersonAvatar name={message.by?.name || message.by?.handle || name} sub={message.by?.sub} kind={avatarKind(message.by?.kind)} /></div>
       <div className="min-w-0 flex-1">

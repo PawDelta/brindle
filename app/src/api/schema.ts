@@ -31,6 +31,8 @@ export interface ApiSchema {
   ChatConvLinkDTO: ChatConvLinkDTO;
   ChatCreateAgentDTO: ChatCreateAgentDTO;
   ChatCreateConvDTO: ChatCreateConvDTO;
+  ChatDecideDTO: ChatDecideDTO;
+  ChatDecidedDTO: ChatDecidedDTO;
   ChatEditDTO: ChatEditDTO;
   ChatExchangeDTO: ChatExchangeDTO;
   ChatFileDTO: ChatFileDTO;
@@ -45,6 +47,8 @@ export interface ApiSchema {
   ChatMemberDTO: ChatMemberDTO;
   ChatMentionDTO: ChatMentionDTO;
   ChatMessageDTO: ChatMessageDTO;
+  ChatOrderColumnsDTO: ChatOrderColumnsDTO;
+  ChatOrderDTO: ChatOrderDTO;
   ChatPageDTO: ChatPageDTO;
   ChatPartyDTO: ChatPartyDTO;
   ChatPatchAgentDTO: ChatPatchAgentDTO;
@@ -69,6 +73,8 @@ export interface ApiSchema {
   ChatSlackUrlDTO: ChatSlackUrlDTO;
   ChatStateDTO: ChatStateDTO;
   ChatTagDTO: ChatTagDTO;
+  ChatTeamRuleDTO: ChatTeamRuleDTO;
+  ChatTeamRulesDTO: ChatTeamRulesDTO;
   ChatTellDTO: ChatTellDTO;
   ChatWhoDTO: ChatWhoDTO;
   ChatWorkDTO: ChatWorkDTO;
@@ -768,6 +774,32 @@ export interface ChatCreateConvDTO {
   visibility?: ("open" | "private") | null;
 }
 /**
+ * ``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope) or Not now.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatDecideDTO".
+ */
+export interface ChatDecideDTO {
+  action: "add" | "not_now";
+  conv: string;
+  scope?: ("repo" | "channel" | "org") | null;
+  text?: string | null;
+}
+/**
+ * What the decision did: ``rule`` for a team rule the server wrote; ``committed`` is the learned
+ * rule's file for scope ``repo``, written in the repository for the person to commit.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatDecidedDTO".
+ */
+export interface ChatDecidedDTO {
+  committed?: string | null;
+  decided?: string | null;
+  rule?: {
+    [k: string]: unknown;
+  } | null;
+}
+/**
  * ``PATCH …/messages/{seq}``: the new text; ``root`` for a reply in a thread.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -927,6 +959,32 @@ export interface ChatMessageDTO {
   text: string;
 }
 /**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatOrderColumnsDTO".
+ */
+export interface ChatOrderColumnsDTO {
+  approved?: string[];
+  drafting?: string[];
+  in_review?: string[];
+}
+/**
+ * A channel's Library board order, saved whole by compare-and-set on ``version``.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatOrderDTO".
+ */
+export interface ChatOrderDTO {
+  changed_at?: number | null;
+  changed_by?: string | null;
+  columns?: ChatOrderColumnsDTO1;
+  version?: number;
+}
+export interface ChatOrderColumnsDTO1 {
+  approved?: string[];
+  drafting?: string[];
+  in_review?: string[];
+}
+/**
  * A window of a conversation (or of a thread) from the cache. ``stale``: a thread the server
  * could not be asked about just now, so newer replies may be missing.
  *
@@ -969,6 +1027,9 @@ export interface ChatPostDTO {
   replies?: number;
   request?: string | null;
   root?: number | null;
+  rule?: {
+    [k: string]: unknown;
+  } | null;
   seq: number;
   session?: {
     [k: string]: unknown;
@@ -1197,6 +1258,33 @@ export interface ChatStateDTO {
  */
 export interface ChatTagDTO {
   tag: string;
+}
+/**
+ * A team rule in the org library: ``scope`` is ``{"kind": "org"}`` or ``{"kind": "repos",
+ * "repos": [address]}``. ``PUT /v1/chat/rules/{name}`` takes ``text`` and ``scope``.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatTeamRuleDTO".
+ */
+export interface ChatTeamRuleDTO {
+  name: string;
+  scope: {
+    [k: string]: unknown;
+  };
+  text: string;
+}
+/**
+ * The org's team rules, with who last changed the library and when (the server keeps no author
+ * per rule).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatTeamRulesDTO".
+ */
+export interface ChatTeamRulesDTO {
+  rules?: ChatTeamRuleDTO[];
+  updated_at?: number | null;
+  updated_by?: string | null;
+  version?: number;
 }
 /**
  * ``POST /v1/chat/sessions/{root}/tell``: a message of ``conv`` passed to the person's own supervisor,

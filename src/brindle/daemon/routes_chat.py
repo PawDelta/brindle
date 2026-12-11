@@ -20,7 +20,6 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from brindle import chat_cache, plan_outbox, private_file
-from brindle.chat_stub import NotBuilt
 from brindle.daemon.routes_actions import _endpoint
 from brindle.db import DB
 from brindle.service.dto import (
@@ -61,6 +60,7 @@ from brindle.service.dto import (  # s2
 )
 from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO  # l2
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
+from brindle.service.dto import ChatDecidedDTO, ChatDecideDTO, ChatOrderDTO, ChatTeamRuleDTO, ChatTeamRulesDTO  # r2
 from brindle.service.errors import ServiceError
 
 Body = dict[str, Any]
@@ -881,16 +881,138 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
 # -- r2: the board order and rule suggestions ----------------------------------------------------------
 
 
+# Each waits on one server call (spec.md 6.12). The order is saved whole by compare-and-set: a save
+# that lost to another member's is answered 409 `conflict` with the order as it is now, never retried.
+
+
 def chat_order(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("r2", "routes_chat.chat_order")
+    org, _sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    return ChatOrderDTO.model_validate(_server(link.api.order, conv)).to_json()
 
 
 def chat_put_order(db: DB, params: Params, body: Body) -> Any:
-    raise NotBuilt("r2", "routes_chat.chat_put_order")
+    from brindle.pro.chat_link import ChatError
+
+    org, _sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    want = ChatOrderDTO.model_validate(body)
+    try:
+        got = link.api.put_order(conv, {"columns": want.columns.model_dump(), "if_version": want.version})
+    except ChatError as e:
+        if e.code != "conflict":
+            raise _refusal(e) from None
+        now = ChatOrderDTO.model_validate(_server(link.api.order, conv)).to_json()
+        raise ServiceError("conflict", "another member moved a card first", 409, order=now) from None
+    _publish(db, org, "order", conv=conv)
+    return ChatOrderDTO.model_validate(got).to_json()
+
+
+def _suggestion_rule(db: DB, org: str, conv: str, suggestion: str) -> dict:
+    """The cached suggestion card's ``rule`` (``{suggestion, text, repo, branches, people}``), or {}."""
+    row = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND "
+                          "json_extract(message, '$.rule.suggestion')=? LIMIT 1",
+                          (org, conv, suggestion)).fetchone()
+    rule = (json.loads(row[0]) if row and row[0] else {}).get("rule")
+    return rule if isinstance(rule, dict) else {}
 
 
 def chat_decide(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("r2", "routes_chat.chat_decide")
+    """Add as a team rule (scope repo, channel or org) or Not now. Scope ``repo`` is answered with the
+    rule's text, which the daemon writes as a learned rule in the person's checkout of the repository
+    for them to commit (spec.md 5.17); it never commits or pushes."""
+    from brindle import learned_rules
+
+    org, _sub, link = _account(db)
+    want = ChatDecideDTO.model_validate(body)
+    conv = _conv(db, org, {"conv": want.conv})["conv"]
+    suggestion = params.get("suggestion", "")
+    if want.action == "add" and want.scope is None:
+        raise ServiceError("invalid", "adding a rule names its scope")
+    root = None
+    if want.action == "add" and want.scope == "repo":
+        address = _suggestion_rule(db, org, conv, suggestion).get("repo")
+        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
+        if root is None:
+            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
+                                              "or choose the channel or org scope", 409)
+    got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
+    out = ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"))
+    apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
+    if apply and root is not None:
+        reviews = _suggestion_rule(db, org, conv, suggestion).get("branches")
+        path = learned_rules.write_team_rule(db, root, suggestion, str(apply.get("text") or want.text or ""),
+                                             reviews if isinstance(reviews, int) else 0)
+        out.committed = str(path)
+    if out.rule:
+        _refetch_library(org)
+    return out.to_json()
+
+
+def _refetch_library(org: str) -> None:
+    """A team rule just written: this machine's copy of the org library is fetched again, so the
+    person's own supervisors follow it now and the Team rules list shows it."""
+    from brindle.pro import org_profiles
+
+    try:
+        org_profiles.fetch_library(org)
+    except Exception:  # noqa: BLE001 -- the status poll fetches it within a minute
+        import logging
+
+        logging.getLogger(__name__).debug("brindle: couldn't refetch the org library", exc_info=True)
+
+
+# The Team rules list (UC-55): the org library's team rules, written by any member through the org
+# library's own route (server.md, "Cards, r1"), not a chat route.
+
+
+def _rules_reply(lib: Any) -> dict:
+    rules = sorted((lib.team_rules if lib is not None else {}).values(), key=lambda r: r.name)
+    body = (lib.body or {}) if lib is not None else {}
+    return ChatTeamRulesDTO(rules=[ChatTeamRuleDTO(name=r.name, text=r.text, scope=r.scope) for r in rules],
+                            version=lib.version if lib is not None else 0,
+                            updated_by=body.get("updated_by"), updated_at=body.get("updated_at")).to_json()
+
+
+def chat_rules(db: DB, params: Params, body: Body) -> dict:
+    from brindle.pro import org_profiles
+
+    org, _sub, _link = _account(db)
+    try:
+        return _rules_reply(org_profiles.fetch_library(org))
+    except org_profiles.LibraryUnavailable:
+        return _rules_reply(org_profiles.load_cached(org))
+
+
+def _push_rules(org: str, publish: list[dict], delete: list[dict]) -> dict:
+    from brindle.pro import auth, credentials, org_profiles
+
+    store = credentials.default_store()
+    client = org_profiles.client_for((store.load() or {}).get("base_url"))
+    try:
+        org_profiles.push(client, store, org, publish=publish, delete=delete)
+        return _rules_reply(org_profiles.fetch_library(org, client, store))
+    except auth.AuthError as e:
+        raise ServiceError(e.code or "library_refused", str(e), 409 if e.code == "version_conflict" else 502) from None
+    except org_profiles.LibraryUnavailable as e:
+        raise ServiceError("library_unavailable", str(e), 502) from None
+
+
+def chat_put_rule(db: DB, params: Params, body: Body) -> dict:
+    from brindle.pro import auth, org_profiles
+
+    org, _sub, _link = _account(db)
+    want = ChatTeamRuleDTO.model_validate({**body, "name": params.get("name", "")})
+    try:
+        item = org_profiles.team_rule_item(want.name, want.text, want.scope)
+    except auth.AuthError as e:
+        raise ServiceError("invalid", str(e)) from None
+    return _push_rules(org, [item], [])
+
+
+def chat_delete_rule(db: DB, params: Params, body: Body) -> dict:
+    org, _sub, _link = _account(db)
+    return _push_rules(org, [], [{"kind": "team_rule", "name": params.get("name", "")}])
 
 
 # -- a3: work requests and outside agents --------------------------------------------------------------
@@ -1262,6 +1384,9 @@ CHAT_ROUTES = [
     _r(f"{CONV}/order", chat_order, "GET"),
     _r(f"{CONV}/order", chat_put_order, "PUT"),
     _r("/suggestions/{suggestion}/decide", chat_decide, "POST"),
+    _r("/rules", chat_rules, "GET"),
+    _r("/rules/{name:path}", chat_put_rule, "PUT"),
+    _r("/rules/{name:path}", chat_delete_rule, "DELETE"),
     # a3
     _r("/requests", chat_requests, "GET"),
     _r("/requests/{request}", chat_request, "GET"),

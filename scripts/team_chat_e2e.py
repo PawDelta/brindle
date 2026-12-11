@@ -882,7 +882,52 @@ def section_l2(run: Run) -> None:
 
 
 def section_r2(run: Run) -> None:
-    raise NotBuilt("r2", "team_chat_e2e.section_r2")
+    """J3, r2: a board order saved on the owner's machine is read back from the member's, with who changed it,
+    and a save from the order the member read before it is refused as a conflict carrying the current one
+    (UC-46); a team rule the owner writes reaches the member's machine through the org library (UC-55). Every
+    step goes through the daemons' own routes (routes_chat.py) and the server code."""
+    owner, member = run.daemons["owner"], run.daemons["member"]
+    seed = run.server.seed
+    conv = seed["chat"]["conv"]
+    ids = [f"r2-{uuid.uuid4().hex[:6]}" for _ in range(3)]
+
+    def order_shared() -> str:
+        for d in (owner, member):
+            wait_link_settled(d, "connect, subscribe and catch up")
+        before = member.api("GET", f"/chat/conversations/{conv}/order")
+        saved = owner.api("PUT", f"/chat/conversations/{conv}/order",
+                          {"columns": {"drafting": [], "in_review": [], "approved": ids}, "version": before.get("version") or 0})
+        got = member.api("GET", f"/chat/conversations/{conv}/order")
+        if (got.get("columns") or {}).get("approved") != ids or got.get("version") != saved.get("version"):
+            raise Failed(f"the member read another order: {got}, the owner saved {saved}")
+        status, refused = http("PUT", f"http://{LOCAL}:{member.port}/v1/chat/conversations/{conv}/order", member.token,
+                               {"columns": {"approved": list(reversed(ids))}, "version": before.get("version") or 0})
+        current = ((refused.get("error") or {}).get("order") or {}).get("columns") or {}
+        if status != 409 or current.get("approved") != ids:
+            raise Failed(f"a save from a stale version was not refused with the current order: HTTP {status} {refused}")
+        return f"order v{got.get('version')} read by the member, changed by {got.get('changed_by')}; a stale save got 409"
+
+    run.check("r2", "a board order saved on one machine is read on another, and a stale save is refused (UC-46)",
+              order_shared)
+
+    name = f"r2-rule-{uuid.uuid4().hex[:6]}"
+
+    def rule_reaches_member() -> str:
+        text = "Set a timeout on every outbound HTTP call."
+        status, got = http("PUT", f"http://{LOCAL}:{owner.port}/v1/chat/rules/{name}", owner.token,
+                           {"text": text, "scope": {"kind": "org"}})
+        if status != 200:
+            raise Failed(f"the owner's team rule was not saved: HTTP {status} {got}")
+        rule = look("the member's daemon to list the owner's team rule",
+                    lambda: next((r for r in member.api("GET", "/chat/rules").get("rules") or [] if r.get("name") == name), None),
+                    step=SERVER_STEP)
+        if rule.get("text") != text:
+            raise Failed(f"the member reads another rule: {rule}")
+        owner.api("DELETE", f"/chat/rules/{name}")
+        return f"team rule {name} listed on the member's machine"
+
+    run.check("r2", "a team rule written on one machine reaches another through the org library (UC-55)",
+              rule_reaches_member)
 
 
 def section_a3(run: Run) -> None:

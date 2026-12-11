@@ -10,8 +10,9 @@
 
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DesignVersion, DocScope, FolderGroup, LibraryFolder, TrackerLink, WorkItemLink } from "../../api/client";
 import type { DesignTaskDTO, InboxItemDTO, RepoDTO } from "../../api/schema";
-import type { LibraryStage } from "../../routes";
+import type { LibraryStage, Route } from "../../routes";
 import { speaksOwnership } from "../../api/engine";
+import type { ChatOrderDTO, ChatWorkDTO } from "../../store/chat";
 
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
@@ -354,6 +355,51 @@ export function repoName(root: string, repos?: Pick<RepoDTO, "name" | "repo_root
 
 const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
 export const newestFirst = (docs: AnalysisDoc[]) => [...docs].sort((a, b) => changed(b) - changed(a));
+
+/* Team chat r2 (spec.md 2 and 5.6): the order people gave the first three columns, kept by the server for the
+   channel and saved whole. Building and Shipped follow the plan's tasks, so they keep newest first. */
+export type OrderColumn = "drafting" | "in_review" | "approved";
+export const ORDER_COLUMNS: Partial<Record<DesignStage, OrderColumn>> = { drafting: "drafting", "in-review": "in_review", approved: "approved" };
+
+/* A column's cards in the stored order. A card the order doesn't name yet (new since the last move) comes first,
+   newest first, so nothing new hides at the bottom. */
+export function orderedColumn(docs: AnalysisDoc[], ids: string[]): AnalysisDoc[] {
+  const at = new Map(ids.map((id, i) => [id, i]));
+  const placed = docs.filter((d) => at.has(d.id)).sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+  return [...newestFirst(docs.filter((d) => !at.has(d.id))), ...placed];
+}
+
+/* The order after a card moves to ``index`` in its own column; null for a drop on another column, which the
+   board refuses (a card changes column only by its stage). ``shown`` is the column as drawn, so a card the order
+   didn't name yet keeps the place it was shown at. The version stays the one read: the save sends it as
+   if_version. */
+export function moveCard(order: ChatOrderDTO, id: string, from: string, to: string, index: number, shown?: string[]): ChatOrderDTO | null {
+  if (from !== to || !["drafting", "in_review", "approved"].includes(from)) return null;
+  const column = from as OrderColumn;
+  const base = shown ?? order.columns?.[column] ?? [];
+  const rest = base.filter((x) => x !== id);
+  const ids = [...rest.slice(0, Math.max(0, index)), id, ...rest.slice(Math.max(0, index))];
+  return { ...order, columns: { drafting: [], in_review: [], approved: [], ...order.columns, [column]: ids } };
+}
+
+/* Team chat r2, the board and Active work linked both ways (UC-17, UC-51). An Active work row that builds a plan
+   (its `plan`, the plan's Library id) opens that card on the channel's board; a card in Building names the session
+   building it, which opens Active work on that session's row. */
+export type Builder = { conv: string; session: string; tag: string };
+
+export const planCardRoute = (conv: string, plan: string): Route => ({ screen: "knowledge", view: "docs", stage: "building", conv, card: plan });
+
+export const builderRoute = (b: Builder): Route => ({ screen: "chat", conv: b.conv, work: b.session });
+
+/* Who builds each plan, from the channels' Active work: the first live session naming it. */
+export function buildersOf(works: { conv: string; work: ChatWorkDTO }[]): Map<string, Builder> {
+  const out = new Map<string, Builder>();
+  for (const { conv, work } of works)
+    for (const p of work.people ?? [])
+      for (const s of p.sessions ?? [])
+        if (s.plan && s.session && !out.has(s.plan)) out.set(s.plan, { conv, session: s.session, tag: s.tag ?? s.session });
+  return out;
+}
 
 /* Team chat l2 (UC-48): whether a board card offers Ask a teammate, a request to take the plan. Only a shared
    plan with no build yet: before approval there is nothing to take, and once building someone has it; a draft

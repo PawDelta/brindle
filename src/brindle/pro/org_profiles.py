@@ -70,11 +70,27 @@ class Item:
 
 
 @dataclass(frozen=True)
+class TeamRule:
+    """A team rule (Team chat, card r2): prose guidance any member may write, with where it applies
+    (``{"kind": "org"}`` or ``{"kind": "repos", "repos": [address, ...]}``). Never pinned, never a
+    mechanical check: it cannot fail a branch."""
+    name: str
+    text: str
+    scope: dict
+
+    def applies_to(self, address: str | None) -> bool:
+        if self.scope.get("kind") == "org":
+            return True
+        return address is not None and address in (self.scope.get("repos") or [])
+
+
+@dataclass(frozen=True)
 class Library:
     org_id: str
     version: int
     profiles: dict = field(default_factory=dict)   # name -> Item
     packs: dict = field(default_factory=dict)
+    team_rules: dict = field(default_factory=dict)  # name -> TeamRule
     iat: int = 0
     exp: int = 0
     fetched_at: float = 0.0
@@ -87,11 +103,33 @@ class Library:
 # -- verifying ----------------------------------------------------------------
 
 
-def canonical(org_id: str, version: int, profiles: list, packs: list) -> bytes:
+def canonical(org_id: str, version: int, profiles: list, packs: list, team_rules: list | None = None) -> bytes:
     """What the backend signs the digest of (orgs.library_bytes): sorted keys,
-    no spaces, UTF-8."""
-    return json.dumps({"org_id": org_id, "version": version, "profiles": profiles, "packs": packs},
-                      sort_keys=True, separators=(",", ":")).encode("utf-8")
+    no spaces, UTF-8. ``team_rules`` is part of it only when the org has any,
+    so a library without team rules signs as it always did."""
+    doc = {"org_id": org_id, "version": version, "profiles": profiles, "packs": packs}
+    if team_rules:
+        doc["team_rules"] = team_rules
+    return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _team_rules(raw) -> dict:
+    if raw is None:
+        return {}
+    if not isinstance(raw, list) or len(raw) > MAX_ITEMS:
+        raise LibraryUnavailable("malformed org library")
+    out = {}
+    for i in raw:
+        scope = i.get("scope") if isinstance(i, dict) else None
+        repos = scope.get("repos", []) if isinstance(scope, dict) else None
+        if not (isinstance(i, dict) and i.get("kind") == "team_rule" and isinstance(i.get("name"), str)
+                and NAME_RE.match(i["name"]) and isinstance(i.get("text"), str) and 0 < len(i["text"]) <= MAX_TEXT
+                and i.get("pinned", False) is False and isinstance(scope, dict)
+                and scope.get("kind") in ("org", "repos") and isinstance(repos, list)
+                and all(isinstance(r, str) for r in repos)) or i["name"] in out:
+            raise LibraryUnavailable("malformed org library")
+        out[i["name"]] = TeamRule(i["name"], i["text"], {"kind": scope["kind"], "repos": list(repos)})
+    return out
 
 
 def _items(raw, kind: str) -> dict:
@@ -126,6 +164,8 @@ def parse_library(org_id: str, body: dict, *, now: float | None = None,
         raise LibraryUnavailable("malformed org library version")
     profiles, packs = body.get("profiles"), body.get("packs")
     parsed_p, parsed_k = _items(profiles, "profile"), _items(packs, "pack")
+    team_rules = body.get("team_rules")
+    parsed_t = _team_rules(team_rules)
     if len(parsed_p) + len(parsed_k) > MAX_ITEMS:
         raise LibraryUnavailable("malformed org library")
     try:
@@ -140,14 +180,14 @@ def parse_library(org_id: str, body: dict, *, now: float | None = None,
         raise LibraryUnavailable("library is for another org")
     if claims.get("version") != version:
         raise LibraryUnavailable("org library version doesn't match its signature")
-    digest = hashlib.sha256(canonical(org_id, version, profiles, packs)).hexdigest()
+    digest = hashlib.sha256(canonical(org_id, version, profiles, packs, team_rules)).hexdigest()
     if claims.get("library_sha256") != digest or body.get("library_sha256") != digest:
         raise LibraryUnavailable("org library doesn't match its signature")
     if iat > now + license.LEEWAY:
         raise LibraryUnavailable("org library signature is not valid yet")
     if now > exp + license.LEEWAY and now > iat + min(max(0.0, grace), license.MAX_GRACE):
         raise LibraryUnavailable("org library signature has expired")
-    return Library(org_id=org_id, version=version, profiles=parsed_p, packs=parsed_k, iat=iat,
+    return Library(org_id=org_id, version=version, profiles=parsed_p, packs=parsed_k, team_rules=parsed_t, iat=iat,
                    exp=exp, fetched_at=float(fetched_at or now), body=body)
 
 
@@ -300,6 +340,45 @@ def items(kind: str) -> dict:
     without a usable library."""
     lib = library()
     return lib.of(kind) if lib is not None else {}
+
+
+def team_rules_for(address: str | None) -> list[TeamRule]:
+    """The org's team rules that apply in a repository at ``address`` (every org-wide rule, and those
+    naming it), by name; empty without a usable library."""
+    lib = library()
+    rules = lib.team_rules.values() if lib is not None else ()
+    return sorted((r for r in rules if r.applies_to(address)), key=lambda r: r.name)
+
+
+def refetch_if_newer(org_id: str, version: int | None) -> bool:
+    """The status reply's ``library_version``: fetch the library again when it is newer than the
+    cached one, so a teammate's team rule reaches this machine within a poll. True when fetched."""
+    from brindle import airgap
+
+    if not isinstance(version, int) or isinstance(version, bool) or airgap.enabled():
+        return False
+    cached = load_cached(org_id)
+    if cached is not None and cached.version >= version:
+        return False
+    fetch_library(org_id)
+    return True
+
+
+TEAM_RULE_TEXT = 2000
+
+
+def team_rule_item(name: str, text: str, scope: dict) -> dict:
+    """A team rule to publish, checked as the server checks it (any member may push one)."""
+    from brindle.pro import auth
+
+    kind, repos = scope.get("kind"), scope.get("repos") or []
+    if not NAME_RE.match(name or "") or not text.strip() or len(text) > TEAM_RULE_TEXT:
+        raise auth.AuthError(f"a team rule has a name and 1 to {TEAM_RULE_TEXT} characters of text",
+                             code="bad_request")
+    if kind not in ("org", "repos") or (kind == "repos") != bool(repos):
+        raise auth.AuthError("a team rule applies to the org or to named repositories", code="bad_request")
+    return {"kind": "team_rule", "name": name, "text": text, "pinned": False,
+            "scope": {"kind": kind, **({"repos": list(repos)} if kind == "repos" else {})}}
 
 
 # -- publishing (admins) ----------------------------------------------------------------

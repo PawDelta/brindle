@@ -10,8 +10,9 @@
    While a design is open in the reader, each folder offers "Move here". "+ New" opens the New
    folder form: its name, the repo it is for, where it lives and who sees and adds to it. */
 
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useContext, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { libraryPicked, useReaderDoc } from "../store/libraryReader";
+import { StoreContext } from "../store/useStore";
 import type { AnalysisDoc, FolderGroup, FolderVisibility } from "../api/client";
 import type { RepoDTO } from "../api/schema";
 import { LIBRARY_STAGES, libraryView, type KnowledgeView, type LibraryStage, type Route } from "../routes";
@@ -36,8 +37,12 @@ const SOURCES: { id: Exclude<KnowledgeView, "docs">; label: string; glyph: strin
   { id: "map", label: "Map", glyph: "⌗" },
   { id: "imported", label: "Imported docs", glyph: "⇩", count: "imported" },
   { id: "decisions", label: "Decisions", glyph: "✎", count: "decisions" },
+  // Team chat r2 (UC-45, UC-88): the org's team rules, beside Decisions.
+  { id: "rules", label: "Team rules", glyph: "§" },
   { id: "kept", label: "Kept docs", glyph: "▣", count: "kept" },
 ];
+
+const noStore = () => () => undefined;
 
 const HEADING = "px-2 pb-1 pt-2.5 text-[10px] font-semibold uppercase tracking-wider text-ink-3";
 const FIELD = "rounded border border-line bg-surface px-1.5 py-1 text-ink";
@@ -153,6 +158,10 @@ const NO_RECORDS = new Map<string, DesignRecord>();
 
 export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, records = NO_RECORDS, repos, navigate, onBack, onCreateFolder, onMoveDoc }: LibraryRailProps) {
   const view = libraryView(route);
+  // r2: Team rules is a Team chat entry, listed while chat is on (or while it is the view open).
+  const store = useContext(StoreContext);
+  const chatOn = useSyncExternalStore(store?.subscribe ?? noStore, () => !!store?.getState().chat?.on);
+  const sources = SOURCES.filter((s) => s.id !== "rules" || chatOn || view === "rules");
   const readerDoc = useReaderDoc();     // the design open in the Docs reader (not route.doc: opening a row never sets it)
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -217,7 +226,7 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
           </div>
         ))}
         <div className={HEADING}>Sources</div>
-        {SOURCES.map((source) => (
+        {sources.map((source) => (
           <Row key={source.id} glyph={source.glyph} label={source.label} count={source.count && counts[source.count]} on={view === source.id} onClick={() => navigate({ screen: "knowledge", view: source.id })} />
         ))}
       </nav>
