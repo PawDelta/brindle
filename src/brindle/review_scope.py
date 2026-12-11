@@ -91,10 +91,15 @@ def writer_model_last(names: list[str], worker: Agent | None, repo_root: str, *,
     return [name for name in names if name not in same] + [name for name in names if name in same], same
 
 
+def documentation(path: str) -> bool:
+    p = PurePosixPath(path)
+    return "docs" in p.parts or p.suffix.lower() in {".md", ".rst"}
+
+
 def docs_or_test(path: str) -> bool:
     p = PurePosixPath(path)
     return (check_scope.is_test_file(path) or "tests" in p.parts or "__tests__" in p.parts
-            or "docs" in p.parts or p.suffix.lower() in {".md", ".rst"}
+            or documentation(path)
             or bool(re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?$", path)))
 
 

@@ -345,8 +345,10 @@ def brindle_tools(db: DB, agent_id: str, ws: Workspace, mode: str) -> list[Tool]
         tests_only = args.get("tests_only") in (True, "true", "True", "yes", "1")
         paths = args.get("finding_paths")
         paths = [str(p) for p in paths] if isinstance(paths, list) else []
+        tests = args.get("tests_run")
+        tests = [command for command in tests if isinstance(command, str)] if isinstance(tests, list) else []
         return ToolResult(agents.submit_review(db, agent_id, approved, summary,
-                                               tests_only=tests_only, finding_paths=paths))
+                                               tests_only=tests_only, finding_paths=paths, tests_run=tests))
 
     def send(args: dict) -> ToolResult:
         to, message = str(args.get("to_agent_id") or ""), str(args.get("message") or "")
@@ -401,11 +403,13 @@ def brindle_tools(db: DB, agent_id: str, ws: Workspace, mode: str) -> list[Tool]
              {**obj, "properties": {"doc": {"type": "string"}}, "required": ["doc"]}, read_doc),
     ]
     if mode == "review":
-        tools.append(Tool("submit_review", "Reviewers: call this once with your verdict. approved=true "
+        tools.append(Tool("submit_review", "Reviewers: submit your verdict. approved=true "
                           "only if the branch can merge as is. summary: your findings, most severe first. "
-                          "tests_only: every finding concerns test code only; finding_paths: those test files.",
+                          "tests_only: every finding concerns test code only; finding_paths: those test files. "
+                          "When asked to run checks, list the commands you ran in tests_run and their outcomes in summary.",
                           {**obj, "properties": {"approved": {"type": "boolean"}, "summary": {"type": "string"},
                                                  "tests_only": {"type": "boolean"},
+                                                 "tests_run": {"type": "array", "items": {"type": "string"}},
                                                  "finding_paths": {"type": "array", "items": {"type": "string"}}},
                            "required": ["approved", "summary"]}, review))
     else:
@@ -435,20 +439,28 @@ def permission_decision(db: DB, agent_id: str, ws: Workspace, tool: str, args: d
     from brindle.profiles import profile_rules_for
 
     cfg = load_repo_config(ws.repo_root)
-    if cfg.permission_policy != "on":
-        return None
+    policy = cfg.permission_policy == "on"
     agent = db.get_agent(agent_id)
     if agent is None:
-        return "deny"
+        return "deny" if policy else None
+    if not policy and not (agent.mode == "review" and agent.review_sha):
+        return None
     name = f"mcp__brindle__{tool}" if tool in tool_names() else tool
     req = permissions.from_claude({"tool_name": name, "tool_input": args, "cwd": ws.path},
                                   ws.path, ws.repo_root, agent_id)
     if req is None:
-        return "deny"
+        return "deny" if policy else None
     req = dataclasses.replace(req, provider="native")
+    review_check = agents.reviewer_check_rule(agent, ws, req)
+    if not policy and review_check is None:
+        return None
     rules = [*permissions.all_rules(ws.repo_root), *profile_rules_for(agent.profile, ws.repo_root)]
+    if review_check:
+        rules.append(review_check)
     decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=agents._session_of(db, agent),
                                   spend=True)
+    if review_check:
+        return decision.decision
     rule = decision.rule
     if decision.decision == "deny" or rule is not None and (
             decision.decision == "ask" or rule.decision == "ask" or rule.source in ("user", "learned")):

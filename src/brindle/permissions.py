@@ -2720,6 +2720,8 @@ def _builtin_matches(rule: Rule, req: Request, checks: list[str]) -> bool:
     if not command:
         return False
     if rule.match_type == "check":
+        if rule.source == "reviewer":
+            return req.command == rule.match
         return simple_argv(command) is not None and command in [c.strip() for c in checks]
     if rule.match_type == "git-readonly":
         argv = simple_argv(command)

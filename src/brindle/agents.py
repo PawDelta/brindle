@@ -644,6 +644,37 @@ def decorate_worker_prompt(task: str, agent_id: str, ws: Workspace, done_when: s
 class ReviewLaunch:
     model: str
     config_home: str | None
+    allowed_tools: tuple[str, ...] = ()
+
+
+def _review_config(ws: Workspace) -> RepoConfig:
+    try:
+        return workspaces.workspace_config(ws)
+    except ValueError:
+        return RepoConfig()
+
+
+def _review_check_tools(cfg: RepoConfig) -> tuple[str, ...]:
+    from brindle.permissions import simple_argv
+
+    if not cfg.review_runs_checks:
+        return ()
+    # Shell syntax and tool pattern metacharacters go through the exact hook rule.
+    return tuple(f"Bash({command})" for command in cfg.checks
+                 if simple_argv(command) and not any(c in command for c in "*,()\n\r"))
+
+
+def reviewer_check_rule(agent: Agent, ws: Workspace, req):
+    """An exact configured check, run from the root of the reviewed worktree."""
+    from brindle import permissions
+
+    if (agent.mode != "review" or not agent.review_sha or req.kind != "bash"
+            or not req.command or not req.cwd or os.path.realpath(req.cwd) != os.path.realpath(ws.path)):
+        return None
+    cfg = _review_config(ws)
+    if cfg.review_runs_checks and req.command in cfg.checks:
+        return permissions.Rule("bash", req.command, "check", "allow", "reviewer")
+    return None
 
 
 def _count_usage(db: DB, agent: Agent, mode: str, repo_root: str) -> None:
@@ -1235,6 +1266,16 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{rules}".strip())
     with _launch_step("profile_repo_guidance_s"):
         cfg = load_repo_config(ws.repo_root)
+        if agent.mode == "review" and agent.review_sha:
+            review_cfg = _review_config(ws)
+            if review_cfg.review_runs_checks:
+                launch = getattr(agent, "_review_launch", None)
+                checks = launch.allowed_tools if launch else _review_check_tools(review_cfg)
+                allowed = list(dict.fromkeys([*(profile.allowed_tools or []), *checks]))
+                profile = replace(profile, allowed_tools=allowed, prompt=profile.prompt + "\n\n"
+                                  "Follow the check instructions in this review's task. The listed check "
+                                  "commands take precedence over the default guidance about suite size, "
+                                  "shell syntax, and test runners.")
         if brief_in_profile(ws, agent.provider, cfg.prompt_cache_prefix) and \
                 (agent.mode in _WORKER_MODES or agent.mode == "review"):
             # Role prompt, rule packs, then the repo brief: the same for every
@@ -1636,7 +1677,7 @@ def resolve_review_launch(profile, ws: Workspace, parent_id: str | None) -> Revi
         resolved = _with_default_model(resolved, ws, candidate)
     if not resolved.model:
         return None
-    return ReviewLaunch(resolved.model, config_home)
+    return ReviewLaunch(resolved.model, config_home, _review_check_tools(_review_config(ws)))
 
 
 def _check_launch_model(repo_root: str, provider: str, model: str | None) -> None:
@@ -5266,12 +5307,14 @@ def collect(db: DB, parent_id: str | None, worker_id: str) -> None:
 
 
 def submit_review(db: DB, caller_id: str, approved: bool, summary: str,
-                  tests_only: bool = False, finding_paths: list[str] | None = None) -> str:
+                  tests_only: bool = False, finding_paths: list[str] | None = None,
+                  tests_run: list[str] | None = None) -> str:
     """A reviewer's verdict: recorded for the merge gate, handed to the
     pipeline if the branch is piped, else sent to the supervisor. The
     reviewer is closed shortly after. ``tests_only`` and ``finding_paths``:
     the reviewer's claim that its findings concern only those test files,
-    which brindle checks (``pipeline.tests_only_waived``)."""
+    which brindle checks (``pipeline.tests_only_waived``). ``tests_run`` lists
+    commands the reviewer ran when review checks are enabled."""
     from brindle import autopilot, gates, pipeline
 
     caller = db.get_agent(caller_id)
@@ -5315,7 +5358,17 @@ def submit_review(db: DB, caller_id: str, approved: bool, summary: str,
     # For the commit it was started on: a branch that moved on since then
     # needs a review of its own, not this one carried over to its new head.
     sha = caller.review_sha or head
-    if not approved and tests_only and pipeline.tests_only_waived(db, ws, sha, summary, finding_paths or []):
+    waived = not approved and tests_only and pipeline.tests_only_waived(db, ws, sha, summary, finding_paths or [])
+    checks_run = [command.strip() for command in tests_run or [] if command.strip()]
+    if approved or waived or checks_run:
+        if _review_config(ws).review_runs_checks:
+            if checks_run:
+                summary += "\n\nTests run:\n" + "\n".join(f"- {command}" for command in checks_run)
+            elif sha == head and _review_changes_code(ws, sha) and db.claim_review_check_followup(ws.id, sha):
+                return ("Approval pending. Run the checks requested in your review brief, then submit a new "
+                        "verdict with the commands you ran in tests_run and their outcomes in summary. "
+                        "If you cannot run tests, explain the blocker in summary and submit your verdict again.")
+    if waived:
         pipeline.note_tests_only(db, ws, caller, summary)
         approved, summary = True, f"{pipeline.TESTS_ONLY_WAIVED}\n\n{summary}"
     db.add_review(ws.id, sha, caller.id, approved, summary)
@@ -5327,6 +5380,18 @@ def submit_review(db: DB, caller_id: str, approved: bool, summary: str,
     db.set_result(caller.id, _review_text(ws, sha, approved, summary))
     finish_review_later(caller.id, ws.id)
     return f"Review recorded ({verdict}); brindle takes it from here. You're done."
+
+
+def _review_changes_code(ws: Workspace, sha: str) -> bool:
+    from brindle.review_scope import documentation
+
+    if not ws.base_branch:
+        return False
+    try:
+        changed = git.paths(["diff", "--name-only", "--no-renames", f"{ws.base_branch}...{sha}"], ws.path)
+    except git.GitError:
+        return True   # an unreadable diff cannot establish a docs-only change
+    return any(not documentation(path) for path in changed)
 
 
 def _review_text(ws: Workspace, sha: str, approved: bool, summary: str) -> str:
@@ -6751,7 +6816,15 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
         from brindle import new_tests
         task += new_tests.review_section(ws.path, ws.base_branch)
 
-    if check_summary:
+    if cfg.review_runs_checks:
+        commands = "\n".join(f"- `{command}`" for command in cfg.checks)
+        task += ("\n\nRun the repo's configured check commands yourself in this worktree, exactly as listed."
+                 f"\n{commands}" if commands else "\n\nRun tests relevant to the changed code.")
+        task += ("\nIn submit_review, list the commands you actually ran in tests_run and report their "
+                 "outcomes in summary. If a command could not run, explain why in summary.")
+        if check_summary:
+            task += f"\n\nEarlier check results for this commit:\n\n{check_summary}"
+    elif check_summary:
         task += (f"\n\nThe repo's checks have already run on this commit:\n\n{check_summary}\n\n"
                  "Take these results into account; don't run the whole suite yourself.")
 
@@ -6805,11 +6878,11 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     if brief_in_profile(ws, provider_name):
         # How to classify and decide is in the reviewer's brief (review_brief),
         # ahead of this task: only this review's own text follows.
-        if check_summary:
+        if check_summary and not cfg.review_runs_checks:
             task += f"\n\n{REVIEW_CHECKS_NOTE}"
     else:
         task += f"\n\n{REVIEW_CLASSIFY}"
-        if check_summary:
+        if check_summary and not cfg.review_runs_checks:
             task += f" {REVIEW_CHECKS_NOTE}"
         task += f"\n\n{REVIEW_APPROVAL}"
     # Automatic reviews share the primary slot even if the learner changes
@@ -7144,16 +7217,22 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
         from brindle.config import load_repo_config
 
         cfg = load_repo_config(ws.repo_root)
-        if cfg.permission_policy != "on":
+        policy = cfg.permission_policy == "on"
+        if not policy and not (agent.mode == "review" and agent.review_sha):
             return None
         req = permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
         if req is None:
-            return _pre_tool_unchecked("the request names no tool") if unasked else None
+            return _pre_tool_unchecked("the request names no tool") if policy and unasked else None
+        review_check = reviewer_check_rule(agent, ws, req)
+        if not policy and review_check is None:
+            return None
         try:
             profile_rules = permissions.profile_rules(load())
         except KeyError:  # a deleted profile: no override (profiles.profile_rules_for)
             profile_rules = []
         rules = [*permissions.all_rules(ws.repo_root), *profile_rules]
+        if review_check:
+            rules.append(review_check)
         session = _session_of(db, agent)
         decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session)
         if unasked and decision.decision == "allow" and decision.saved is not None:
@@ -7171,7 +7250,7 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
                 "permissionDecisionReason": f"brindle: {decision.reason}",
             }}
         if (decision.decision == "allow" and decision.saved is None and req.kind in PRE_TOOL_ALLOW_KINDS
-                and payload.get("permission_mode") in PROMPTING_MODES):
+                and (review_check or payload.get("permission_mode") in PROMPTING_MODES)):
             _record_permission(db, agent, ws, req.summary(), f"allow: {decision.reason}")
             _note_decision(db, agent, ws, req.kind, req.summary(), decision)
             return {"hookSpecificOutput": {
@@ -7434,6 +7513,8 @@ def codex_policy_decision(agent: Agent, ws: Workspace, cfg, reqs: list, profile_
         profile = None  # deleted profile: no extra allowances
     if profile is not None:
         rules += permissions.profile_bash_allows(profile)
+    if len(reqs) == 1 and (rule := reviewer_check_rule(agent, ws, reqs[0])):
+        return permissions.decide_all(reqs, checks=cfg.checks, rules=[*rules, rule], session=session, spend=spend)
     decision = permissions.Decision("ask", "not in the profile's allowed_tools") if review_only \
         else permissions.decide_all(reqs, checks=cfg.checks, rules=rules, session=session, spend=spend)
     if decision.decision == "ask" and len(reqs) == 1:
