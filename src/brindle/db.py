@@ -1956,6 +1956,7 @@ CREATE TABLE IF NOT EXISTS chat_files (
     sha256 TEXT NOT NULL DEFAULT '',
     path TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (org, file)
+);
 -- A release or assign of a plan's build under way (plan_ownership._give_up), one per plan: the
 -- process running it (pid, and its birth as procs.birth_of reads it), the machine's boot it ran
 -- in (boot, as spawn.boot_id reads it; NULL in a record written before it was kept), the
