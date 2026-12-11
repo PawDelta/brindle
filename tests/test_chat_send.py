@@ -308,11 +308,17 @@ def test_queue_resumed_chat_with_mail_waits_for_the_turn_its_poke_starts(db, liv
     assert live.turns == ["Keep going"]
 
 
-def test_queue_queued_chat_never_enters_mail_turn_its_waiter_took_at_once(db, live, monkeypatch):
+@pytest.mark.parametrize("taken", [
+    "at-poke",
+    pytest.param("between-reads", marks=pytest.mark.variant(
+        "the waiter's claim lands between the follow-up's look for mail delivered and its look for mail "
+        "queued: one consistent read must still see it")),
+])
+def test_queue_queued_chat_never_enters_mail_turn_its_waiter_took_at_once(db, live, monkeypatch, taken):
     """The waiter the follow-up's poke starts takes the mail at once, before the
-    follow-up looks again: nothing is queued any more, yet the chat is still idle
-    until that waiter marks it busy. The mail's turn is starting all the same, so
-    the queued message waits for its end."""
+    follow-up looks again, or while it looks: nothing is queued any more, yet
+    the chat is still idle until that waiter marks it busy. The mail's turn is
+    starting all the same, so the queued message waits for its end."""
     from brindle.daemon import lifecycle
     from brindle.db import DB
 
@@ -320,18 +326,33 @@ def test_queue_queued_chat_never_enters_mail_turn_its_waiter_took_at_once(db, li
     routes_actions.chat_enqueue(db, {"id": "a"}, {"text": "queued chat"})
     db.enqueue("a", "a worker's report", None)
     wake.arm_poke("a")
-    real_poke = wake.poke
 
-    def poke_and_take(agent):
-        real_poke(agent)
+    def take():
         waiter = DB()       # the waiter's own process claims the mail (delivered_at), still idle
         try:
-            assert wake.take(waiter, agent) is not None
+            assert wake.take(waiter, waiter.get_agent("a")) is not None
         finally:
             waiter.conn.close()
-        return True
 
-    monkeypatch.setattr(wake, "poke", poke_and_take)
+    if taken == "at-poke":
+        real_poke = wake.poke
+
+        def poke_and_take(agent):
+            real_poke(agent)
+            take()
+            return True
+
+        monkeypatch.setattr(wake, "poke", poke_and_take)
+    else:
+        real_delivered_since = DB.delivered_since
+
+        def delivered_then_taken(self, agent_id, since):
+            seen = real_delivered_since(self, agent_id, since)
+            if db.pending_count("a"):       # the claim lands right after this read
+                take()
+            return seen
+
+        monkeypatch.setattr(DB, "delivered_since", delivered_then_taken)
     monkeypatch.setattr(tmux, "capture", lambda *a, **kw: "❯ \n? for shortcuts")
     lifecycle._after_prompt("a", lifecycle.Recovery()).join(5)
     assert db.pending_count("a") == 0 and db.get_agent("a").status == "idle"
