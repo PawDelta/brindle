@@ -156,3 +156,24 @@ def test_final_fails_while_a_stub_module_or_a_marker_is_left(tmp_path, monkeypat
                                     "z1, test marker left, tests/test_z1.py:3",
                                     "z1, file not deleted, src/brindle/chat_stub.py",
                                     "z1, test marked, tests/test_z1.py::test_z1"])
+
+
+def test_a_file_a_later_card_deletes_is_not_missing_from_the_scaffolds_list(tmp_path, monkeypatch, capsys):
+    """The scaffold (d2c) lists the stub modules z1 deletes: once deleted, phase 0 still passes."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_x.py").write_text("def test_x():\n    pass\n")
+    monkeypatch.setattr(check, "CARDS", {
+        "d2c": {"phase": "0", "files": ["src/brindle/chat_stub.py", "tests/test_x.py"], "test": "tests/test_x.py",
+                "also": []},
+        "z1": {"phase": "final", "files": [], "deleted": ["src/brindle/chat_stub.py"], "test": "tests/test_x.py",
+               "also": []}})
+    code = check.main(["--phase", "0"], root=tmp_path, runner=_fake_runner("PASSED tests/test_x.py::test_x"))
+    assert (code, capsys.readouterr().out.splitlines()[:-1]) == (0, [])
+
+
+@pytest.mark.variant("this repository's own tree: the checker's code is covered above, on a made-up tree")
+def test_z1_no_stub_and_no_marker_remain():
+    assert check.leftovers(ROOT) == []
+    assert [f for f in check.CARDS["z1"]["deleted"] if (ROOT / f).exists()] == []
+    assert "team_chat(" not in (ROOT / "pyproject.toml").read_text()          # the marker's registration
+    assert 'marker("team_chat")' not in (ROOT / "tests/conftest.py").read_text()  # and its deselection

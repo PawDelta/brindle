@@ -27,7 +27,6 @@ from collections.abc import Callable
 from typing import Any
 
 from brindle import chat_cache, plan_outbox
-from brindle.chat_stub import NotBuilt
 from brindle.db import DB
 from brindle.redact import mask_data
 

@@ -25,8 +25,11 @@ export function teamChatScene(): { chat: FakeChat; inbox: InboxItemDTO[] } {
     chat: {
       state: { on: true, link: "live", org: "o_acme", me: { sub: "u_david", handle: "david", notify: "all" },
         conversations: [channel("c_general", "general", { head: 4, read_seq: 3, mentions: 1, unread: true }),
-          channel("c_dev", "dev", { head: 2, read_seq: 2 })] },
-      messages: { c_general: general, c_dev: [post(1, MAYA, "Builds are green."), post(2, JON, "Thanks.")] },
+          channel("c_dev", "dev", { head: 2, read_seq: 2 }),
+          // b2: #eng is linked to Slack's #eng; Maya's second message was written in Slack.
+          channel("c_eng", "eng", { head: 2, read_seq: 2, slack: true, slack_channel: { id: "C0ENG", name: "eng" } })] },
+      messages: { c_general: general, c_dev: [post(1, MAYA, "Builds are green."), post(2, JON, "Thanks.")],
+        c_eng: [post(1, JON, "The deploy window is Thursday."), { ...post(2, MAYA, "Noted, I'll be on call."), via: "slack" }] },
       threads: {}, pending: [], members: {},
       people: [{ kind: "person", sub: "u_jon", handle: "jon", name: "Jon", member: true },
         { kind: "person", sub: "u_maya", handle: "maya", name: "Maya", member: true }],

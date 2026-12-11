@@ -544,7 +544,9 @@ def chat_me(db: DB, params: Params, body: Body) -> dict:
 
 
 def _session_root(db: DB, params: Params) -> str:
-    """The person's own local session the path names: a session's root agent on this machine."""
+    """The person's own local session the path names: a session's root agent on this machine. Team chat
+    off refuses first, as every chat route does (UC-92), before the path or the body is read."""
+    _account(db)
     root_id = params.get("root", "")
     agent = db.get_agent(root_id) if root_id else None
     if agent is None or agent.parent_id is not None or agent.mode != "interactive":

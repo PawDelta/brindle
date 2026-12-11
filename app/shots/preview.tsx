@@ -77,6 +77,7 @@ const SCENES: Record<string, Route> = {
   "new-runs-on-none": { screen: "new" },
   inbox: { screen: "inbox" },
   chat: { screen: "inbox" },
+  "chat-off": { screen: "inbox" },
   "inbox-news": { screen: "inbox" },
   "inbox-clear": { screen: "inbox" },
   "inbox-loading": { screen: "inbox" },
@@ -525,6 +526,8 @@ if (inboxScene) {
 }
 // Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
 if (scene === "chat") Object.assign(daemon.data, teamChatScene());
+// UC-92: the same organization with Team chat switched off; the daemon's cache was deleted with it.
+if (scene === "chat-off") daemon.data.chat = { ...teamChatScene().chat, state: { on: false, why_off: "chat_off", link: "offline", org: "o_acme" } };
 // Settings › Library (shots/libraryUx.ts): the person's Library switches, which the fake daemon doesn't serve.
 if (libraryUxScene(scene)) prepareLibraryUx(daemon, scene);
 const client = daemon.client();
