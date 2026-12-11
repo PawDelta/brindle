@@ -133,7 +133,10 @@ export function useDraftText(key: string): [string, (next: Next<string>) => void
 function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   if (!people?.people.length) return [];
   const named = new Set([...text.matchAll(/(^|[^\w@])@([\w.-]+)/g)].map((m) => m[2].toLowerCase()));
-  return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => ({ handle: p.name, sub: p.key }));
+  return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => p.session
+    // s3: a supervisor's row mentions its session: its owner's account, and the tag as it is now.
+    ? { handle: p.name, sub: p.session.sub, session: p.key, tag: p.session.tag }
+    : { handle: p.name, sub: p.key });
 }
 
 export function Composer({ value: text, onText, onSend, busy = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, testId = "composer", attach = true }: ComposerProps): ReactElement {

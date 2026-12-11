@@ -631,7 +631,130 @@ def section_c2(run: Run) -> None:
 
 
 def section_s3(run: Run) -> None:
-    raise NotBuilt("s3", "team_chat_e2e.section_s3")
+    """J2, s3: a supervisor session of the owner's shows in the channel's Active work on the member's daemon;
+    the member's Tell is a message that mentions it, which the server keeps as a `tell`; Check status reads
+    the session's log through the channel, read-only; the picker finds the session by its goal; a tag
+    rename leaves the earlier message's words alone. Every read the app makes goes through the member's
+    daemon (routes_chat.py) and the server code.
+
+    This driver runs no model, so the owner's session is this driver's device of the owner's, sending what
+    s2's uploader sends for a native session (status, then masked events) to the server's own routes. The
+    repository is linked through the owner's daemon, from a checkout made here with an origin remote; the
+    organization's `transcripts` setting is turned on by the owner, as an admin would."""
+    owner, member = run.daemons["owner"], run.daemons["member"]
+    seed = run.server.seed
+    org, conv = seed["chat"]["org"], seed["chat"]["conv"]
+    device = "team-chat-e2e-owner"
+    session = f"s3-{uuid.uuid4().hex[:10]}"
+    address = "github.com/acme/search"
+    found: dict = {}
+
+    def server(user: str, method: str, path: str, body: dict | None = None) -> dict:
+        """The server's own answer, as this driver's device of ``user`` (not the daemon's)."""
+        status, got = http(method, f"{seed['base']}/orgs/{org}/chat{path}", seed["users"][user]["access_token"], body,
+                           {"X-Brindle-Device-Id": f"team-chat-e2e-{user}"})
+        if status != 200:
+            raise Failed(f"the server's {method} {path} for {user}: HTTP {status} {got}")
+        return got
+
+    def status(event: str, **change) -> dict:
+        body = {"repo": address, "branch": "feat/cache", "tag": "cache", "goal": "Cache the search index",
+                "state": "working", "conv": conv, "event": event, **change}
+        return server("owner", "PUT", f"/sessions/{session}", body)
+
+    def work_rows() -> list[dict]:
+        got = member.api("GET", f"/chat/conversations/{conv}/work")
+        return [dict(s, owner=p.get("handle")) for p in got.get("people") or [] for s in p.get("sessions") or []]
+
+    def ours():
+        return next((s for s in work_rows() if s.get("session") == session), None)
+
+    def lists_session() -> str:
+        for d in (owner, member):
+            wait_link_settled(d, "connect, subscribe and catch up")
+        checkout = run.work / "search"
+        checkout.mkdir()
+        for args in (["init", "-q"], ["remote", "add", "origin", f"https://{address}.git"]):
+            subprocess.run(["git", *args], cwd=str(checkout), check=True, capture_output=True)
+        linked = owner.api("PUT", f"/chat/conversations/{conv}/links", {"repos": [str(checkout)]})
+        if address not in json.dumps(linked.get("links")):
+            raise Failed(f"the channel's links do not hold {address}: {linked.get('links')}")
+        settings = server("owner", "GET", "/settings")
+        if not (settings.get("settings") or {}).get("transcripts"):
+            server("owner", "PUT", "/settings", {"transcripts": True, "if_version": settings.get("version", 0)})
+        status("start")
+        row = look("the owner's session to show in the member's Active work", ours, step=SERVER_STEP)
+        found["row"] = row
+        if row.get("tag") != "cache" or row.get("state") != "working" or row.get("repo") != address or row.get("mine"):
+            raise Failed(f"the member's Active work row is not the owner's session as sent: {row}")
+        if row.get("sub") != "owner" or not row.get("device"):
+            raise Failed(f"the row does not say whose session it is and on which machine (the log read needs both): {row}")
+        return f"{row['owner']}.{row['tag']} working on {row['branch']} in {row['repo']}, not the member's own"
+
+    if not run.check("s3", "Active work lists a teammate's session by repository, with tag, goal and state (UC-16, UC-86)", lists_session):
+        return
+
+    def tell() -> str:
+        row = found["row"]
+        handle = f"{row['owner']}.{row['tag']}"
+        status_code, got = http("POST", f"http://{LOCAL}:{member.port}/v1/chat/conversations/{conv}/messages", member.token,
+                                {"text": f"@{handle} the index moved to v2", "client_id": uuid.uuid4().hex,
+                                 "mentions": [{"handle": handle, "sub": row["sub"], "session": session, "tag": row["tag"]}]})
+        if status_code not in (200, 202):
+            raise Failed(f"the member's Tell: HTTP {status_code} {got}")
+
+        def kept():
+            rows = server("owner", "GET", f"/conversations/{conv}/messages").get("messages") or []
+            return next((m for m in rows if "index moved to v2" in json.dumps(m)), None)
+
+        message = look("the Tell to reach the server", kept, step=SERVER_STEP)
+        found["told"] = message
+        if message.get("kind") != "tell" or (message.get("session") or {}).get("id") != session:
+            raise Failed(f"the server did not keep the message as a tell to the session: {message}")
+        return f"seq {message.get('seq')} kept as a tell to {handle}"
+
+    run.check("s3", "Tell from a row is a message the server keeps as a tell to that session (UC-19)", tell)
+
+    def check_status() -> str:
+        events = [
+            {"v": 1, "masked": 1, "seq": 1, "ts": time.time(), "type": "turn_start", "content": "Cache the search index"},
+            {"v": 1, "masked": 1, "seq": 2, "ts": time.time(), "type": "assistant", "content": "Warming the cache.", "stop_reason": "end_turn"},
+            {"v": 1, "masked": 1, "seq": 3, "ts": time.time(), "type": "turn_end", "reason": "done", "steps": 0},
+        ]
+        server("owner", "POST", f"/sessions/{session}/log", {"first": 1, "events": events, "idempotency_key": uuid.uuid4().hex})
+        status("milestone", milestone="cache warmed")
+        row = look("the milestone to show in the member's Active work", lambda: (lambda r: r if r and r.get("milestone") else None)(ours()),
+                   step=SERVER_STEP)
+        path = "/".join(urllib.parse.quote(p, safe="") for p in (row["sub"], row["device"], session))
+        log = member.api("GET", f"/chat/sessions/{path}/log?via={conv}")
+        said = [e.get("content") for e in log.get("events") or [] if e.get("type") == "assistant"]
+        if not log.get("read_only") or "Warming the cache." not in said:
+            raise Failed(f"the member's read of the log is not the session's turn, read-only: {log}")
+        return f"milestone {row['milestone']!r}; the log read through #{conv[:6]}… gives the last turn, read_only"
+
+    run.check("s3", "Check status answers from records: state, milestone and the last turn, read-only (UC-18, UC-25, UC-32)", check_status)
+
+    def picker() -> str:
+        got = member.api("GET", f"/chat/people?q=search&conv={conv}")
+        rows = [p for p in got.get("people") or [] if p.get("kind") == "session" and p.get("sub") == session]
+        if not rows or rows[0].get("tag") != "cache":
+            raise Failed(f"the picker does not find the session by its goal: {got}")
+        return f"the picker finds {rows[0].get('owner')}.{rows[0]['tag']} by 'search'"
+
+    run.check("s3", "the picker finds a teammate's session by its goal (UC-21)", picker)
+
+    def rename() -> str:
+        server("owner", "PATCH", f"/sessions/{session}/tag", {"tag": "index"})
+        look("the new tag to show in the member's Active work", lambda: (ours() or {}).get("tag") == "index", step=SERVER_STEP)
+        rows = server("member", "GET", f"/conversations/{conv}/messages").get("messages") or []
+        old = f"{found['row']['owner']}.cache"
+        earlier = next((m for m in rows if m.get("seq") == (found.get("told") or {}).get("seq")), None)
+        if not earlier or f"@{old}" not in (earlier.get("text") or "") or (earlier.get("mentions") or [{}])[0].get("handle") != old:
+            raise Failed(f"the earlier message changed with the rename: {earlier}")
+        status("finish", tag="index", state="finished")
+        return f"renamed to index; the earlier tell still reads @{old}"
+
+    run.check("s3", "a tag rename leaves earlier messages unchanged (UC-30)", rename)
 
 
 def section_l2(run: Run) -> None:

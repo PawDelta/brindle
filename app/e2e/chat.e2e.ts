@@ -5,7 +5,10 @@
 
 import { expect, test } from "@playwright/test";
 
-type Fake = { chatReads: { conv: string; seq: number }[] };
+type Fake = {
+  chatReads: { conv: string; seq: number }[];
+  chatSent: { conv: string; text: string; mentions: { handle: string; sub: string; session?: string }[] }[];
+};
 
 test("c2 a mention in a channel reaches the Inbox, opens the channel at the message and clears its mark", async ({ page }) => {
   await page.goto("/shots/preview.html?scene=chat&theme=light&renderer=dom");
@@ -31,4 +34,44 @@ test("c2 a mention in a channel reaches the Inbox, opens the channel at the mess
   await expect(general.getByTestId("conv-count")).toHaveCount(0);
   const reads = await page.evaluate(() => (window as unknown as { fake: Fake }).fake.chatReads);
   expect(reads).toEqual([{ conv: "c_general", seq: 4 }]);
+});
+
+test("s3 Active work: Tell a teammate's session, check its status, and read its transcript with no answer buttons", async ({ page }) => {
+  await page.goto("/shots/preview.html?scene=chat&theme=light&renderer=dom");
+  await page.waitForSelector("html[data-ready]");
+  await page.locator('button[data-conv="c_general"]').click();
+  const channel = page.getByRole("region", { name: "#general" });
+  await expect(channel).toBeVisible();
+
+  // Active work, from the header: Maya's session, by repository, waiting on her (UC-16, UC-24, UC-86).
+  await channel.getByTestId("active-work-toggle").click();
+  const row = page.getByTestId("work-row");
+  await expect(row).toHaveAttribute("data-session", "s_cache");
+  await expect(row).toHaveAttribute("data-state", "waiting_owner");
+  await expect(row.locator('[data-field="repo"]')).toHaveText("github.com/acme/search");
+
+  // Tell: a message in #general that mentions the session (UC-19).
+  await row.getByTestId("work-tell").click();
+  const tell = page.getByTestId("tell-sheet");
+  await tell.getByRole("textbox").fill("The index moved to v2.");
+  await tell.getByTestId("tell-send").click();
+  await expect(tell).toHaveCount(0);
+  const sent = await page.evaluate(() => (window as unknown as { fake: Fake }).fake.chatSent);
+  expect(sent).toEqual([expect.objectContaining({ conv: "c_general",
+    mentions: [expect.objectContaining({ handle: "maya.cache", sub: "u_maya", session: "s_cache" })] })]);
+
+  // Check status answers from records: the milestone and the last turn, and sends nothing (UC-18).
+  await row.getByTestId("work-status").click();
+  const status = page.getByTestId("status-sheet");
+  await expect(status.locator('[data-field="milestone"]')).toHaveText("cache warmed");
+  await expect(status.getByTestId("status-last")).toHaveAttribute("data-state", "loaded");
+  expect(await page.evaluate(() => (window as unknown as { fake: Fake }).fake.chatSent.length)).toBe(1);
+
+  // Its transcript is the drawn view, read-only: the owner's request shows with no answer buttons (UC-25, UC-32).
+  await status.getByRole("button", { name: "Open transcript" }).click();
+  const transcript = page.getByTestId("read-only-surface");
+  await expect(transcript).toHaveAttribute("data-state", "loaded");
+  const ask = transcript.getByTestId("permission");
+  await expect(ask).toHaveAttribute("data-state", "waiting-owner");
+  await expect(ask.getByRole("button")).toHaveCount(0);
 });

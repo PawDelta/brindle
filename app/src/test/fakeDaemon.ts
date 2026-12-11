@@ -44,7 +44,7 @@ import type {
   CloudOptionsDTO,
 } from "../api/schema";
 import { LOGIN_PROVIDERS } from "../api/client";
-import type { ChatConvDTO, ChatMeDTO, ChatMemberDTO, ChatPageDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatStateDTO } from "../store/chat";
+import type { ChatConvDTO, ChatMeDTO, ChatMemberDTO, ChatPageDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatSendDTO, ChatStateDTO, ChatWorkDTO } from "../store/chat";
 import { threadKey } from "../store/chat";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
 import type { DocFormat, DocFormatView } from "../api/client";
@@ -226,6 +226,9 @@ export interface FakeChat {
   pending: ChatPendingDTO[];                    // the outbox's rows not yet in the cache
   members: Record<string, ChatMemberDTO[]>;     // by conv
   people: ChatPrincipalDTO[];                   // the picker's rows
+  /* s3: each channel's Active work (GET …/work), and teammates' session logs by `${owner}/${device}/${session}`. */
+  work?: Record<string, ChatWorkDTO>;
+  logs?: Record<string, Record<string, unknown>[]>;
 }
 
 /* permissions.PRESETS, a few rules each (the engine's are longer): the
@@ -3412,6 +3415,8 @@ export class FakeDaemon {
   /* c2: each read marker the app sent (PUT .../read), and each thread followed or unfollowed. */
   chatReads: { conv: string; seq: number }[] = [];
   chatFollows: { conv: string; root: number; on: boolean }[] = [];
+  /* s3: the messages the app posted, with their mentions (a Tell is one that mentions a session). */
+  chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]> }[] = [];
 
   /* Team chat's routes (routes_chat.py, c1): reads from `data.chat`, writes into its outbox. */
   private teamChat(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
@@ -3480,7 +3485,18 @@ export class FakeDaemon {
       }
     }
 
-    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links|read|prefs)(?:\/([^/]+))?)?$/);
+    // s3: a teammate's session log, read through a channel (`via`) the person is in; read-only.
+    const log = path.match(/^\/chat\/sessions\/([^/]+)\/([^/]+)\/([^/]+)\/log$/);
+    if (log && method === "GET") {
+      const via = query.via ?? "";
+      if (!convs.some((c) => c.conv === via && !c.ended_at)) return error("not_found", "no such session log", 404);
+      const events = chat.logs?.[log.slice(1, 4).map(decodeURIComponent).join("/")];
+      if (!events) return error("not_found", "no such session log", 404);
+      const after = Number(query.after) || 0;
+      const rows = events.filter((e) => Number(e.seq) > after);
+      return json({ events: rows, head: Number(events[events.length - 1]?.seq ?? 0), more: false, read_only: true });
+    }
+    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links|read|prefs|work)(?:\/([^/]+))?)?$/);
     if (!m) return error("not_found", `no route ${path}`, 404);
     const [, conv, part, item] = m;
     const row = convs.find((c) => c.conv === conv && !c.ended_at);
@@ -3516,7 +3532,9 @@ export class FakeDaemon {
       const replies = chat.threads[threadKey(conv, Number(item))] ?? [];
       return json(page(replies, conv, Number(item), replies[replies.length - 1]?.seq ?? 0));
     }
+    if (part === "work" && method === "GET") return json(chat.work?.[conv] ?? { people: [], finished: [] });
     if (part === "messages" && !item && method === "POST") {
+      this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [] });
       return queued({ client_id: body.client_id as string, conv, root: (body.root as number) || null,
         text: body.text as string, state: "waiting", code: null });
     }
