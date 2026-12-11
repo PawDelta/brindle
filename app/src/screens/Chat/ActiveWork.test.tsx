@@ -1,8 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { ChatPostDTO, ChatWorkDTO } from "../../store/chat";
-import { teamChat } from "../../test/teamChat";
+import { Composer, type ComposerSend } from "../Session/Chat/Composer";
+import type { MentionScope } from "../Session/Visuals/Mentions";
 import { ActiveWork } from "./ActiveWork";
 import { MessageRow } from "./MessageRow";
 import { SupervisorChip } from "./SupervisorChip";
@@ -18,7 +20,7 @@ const WORK: ChatWorkDTO = {
 
 const client = () => ({ chatWork: vi.fn(async () => WORK) }) as unknown as DaemonClient;
 
-teamChat("s3")("Active work", () => {
+describe("Active work", () => {
   it("s3 Active work lists a teammate's session", async () => {
     render(<ActiveWork client={client()} conv="c_general" onTell={vi.fn()} onStatus={vi.fn()} onOpenLog={vi.fn()} navigate={vi.fn()} />);
     expect((await screen.findByTestId("work-row")).textContent).toContain("maya.cache");
@@ -39,6 +41,30 @@ teamChat("s3")("Active work", () => {
     const chip = screen.getByTestId("supervisor-chip");
     expect(chip.textContent).toContain("maya.cache");
     expect(chip.textContent).toContain("Cache the index");
+  });
+
+  it("s3 the picker finds a teammate's session by its goal, and picking it mentions the session", async () => {
+    const people: MentionScope = { repliesReach: false, here: true, people: [
+      { key: "usr_maya", name: "maya", group: "member" },
+      { key: "s_cache", name: "maya.cache", group: "supervisor", session: { sub: "usr_maya", owner: "maya", tag: "cache", goal: "Cache the index" } },
+      { key: "s_layout", name: "maya.layout", group: "supervisor", session: { sub: "usr_maya", owner: "maya", tag: "layout", goal: "Lay out the results page" } },
+    ] };
+    const onSend = vi.fn(async () => undefined);
+    function Box() {
+      const [text, setText] = useState("");
+      return <Composer value={text} onText={setText} onSend={onSend} placeholder="Message #general" draftKey="s3-picker" attach={false} people={people} />;
+    }
+    render(<Box />);
+    const box = screen.getByPlaceholderText("Message #general") as HTMLTextAreaElement;
+    // "@maya lay": Maya's supervisor whose goal has a word starting "lay", and nothing else.
+    fireEvent.change(box, { target: { value: "@maya lay", selectionStart: 9, selectionEnd: 9 } });
+    const options = within(screen.getByTestId("mention-list")).getAllByRole("option");
+    expect(options.map((o) => o.dataset.key)).toEqual(["s_layout"]);
+    fireEvent.click(options[0]);
+    fireEvent.change(box, { target: { value: `${box.value}is it done?` } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect((onSend.mock.calls[0] as unknown as [ComposerSend])[0].mentions).toEqual([{ handle: "maya.layout", sub: "usr_maya", session: "s_layout", tag: "layout" }]);
   });
 
   it("s3 a tag rename leaves earlier messages unchanged", () => {

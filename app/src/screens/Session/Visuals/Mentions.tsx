@@ -16,7 +16,10 @@ export interface MentionPerson {
   name: string;
   /* Team chat (c2): the picker's group. `member`: in the conversation; `outside`: in the organization but
      not in it, so a mention notifies nobody and the sender is offered to add them. */
-  group?: "member" | "outside";
+  group?: "member" | "outside" | "supervisor";
+  /* Team chat (s3, UC-20, UC-21): a supervisor session's row. `name` is "<owner>.<tag>", `key` the
+     session id, `sub` its owner's account; `goal` narrows the picker ("@maya lay" finds the layout work). */
+  session?: { sub: string; owner: string; tag: string; goal?: string };
 }
 
 /* What the boxes on screen offer: the people on the plan, a tooltip for where @brindle goes,
@@ -221,9 +224,19 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
    (a mention of one notifies nobody, and the sent message offers to add them). Typing narrows it by handle;
    Enter, Tab or a click picks; Esc leaves a plain "@". s3 adds the supervisors' rows. */
 
-type PickRow = { key: string; name: string; group: "here" | "member" | "outside" };
+type PickRow = { key: string; name: string; group: "here" | "member" | "outside" | "supervisor"; goal?: string };
 
-const GROUP_HEADING: Record<PickRow["group"], string> = { here: "", member: "In this conversation", outside: "Not in this conversation" };
+const GROUP_HEADING: Record<PickRow["group"], string> = { here: "", member: "In this conversation", outside: "Not in this conversation", supervisor: "Supervisors" };
+
+/* s3 (UC-21): whether a supervisor row matches what is typed after "@": its "owner.tag" by any of its
+   words, or the owner then a word of its goal ("maya lay"). */
+function supervisorMatches(p: MentionPerson, q: string, matches: (name: string) => boolean): boolean {
+  if (!p.session) return false;
+  const [who, word] = q.split(" ");
+  if (word === undefined) return matches(p.name) || (!!q && words(p.session.goal).some((w) => w.startsWith(q)));
+  return p.session.owner.toLowerCase().startsWith(who) && (!word || words(p.session.goal).some((w) => w.startsWith(word)));
+}
+const words = (text?: string) => (text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
 export interface ChatMentions {
   /* The list, to render beside the box (it opens upward), or null while closed. */
@@ -250,10 +263,15 @@ export function useChatMentions({ people, here, value, onText, box }: {
   const onCaret = (el: HTMLInputElement | HTMLTextAreaElement) => {
     if (!people) return;
     const end = el.selectionStart ?? el.value.length;
-    const typed = /(^|\s)@([^\s@]*)$/.exec(el.value.slice(0, end));
-    const start = typed ? end - typed[2].length - 1 : null;
+    const before = el.value.slice(0, end);
+    // s3 (UC-21): "@maya lay" keeps the picker open on Maya's supervisors while a word of a goal is typed.
+    const owned = /(^|\s)@([\w-]+) ([^\s@]*)$/.exec(before);
+    const goal = owned && people.some((p) => p.session?.owner.toLowerCase() === owned[2].toLowerCase()) ? `${owned[2]} ${owned[3]}`.toLowerCase() : null;
+    const typed = goal === null ? /(^|\s)@([^\s@]*)$/.exec(before) : null;
+    const query = goal ?? typed?.[2] ?? null;
+    const start = query === null ? null : end - query.length - 1;
     if (start === null || dismissed.current !== start) dismissed.current = null;
-    const next = start === null || dismissed.current === start ? null : { start, query: typed![2] };
+    const next = start === null || query === null || dismissed.current === start ? null : { start, query };
     if (!next || !token || token.start !== next.start) setActive(0);
     setToken(next);
   };
@@ -262,8 +280,9 @@ export function useChatMentions({ people, here, value, onText, box }: {
   const matches = (name: string) => !q || name.toLowerCase().startsWith(q) || name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q));
   const rows: PickRow[] = token && people ? [
     ...(here && "here".startsWith(q) ? [{ key: "@here", name: "here", group: "here" as const }] : []),
-    ...people.filter((p) => p.group !== "outside" && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "member" as const })),
-    ...people.filter((p) => p.group === "outside" && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "outside" as const })),
+    ...people.filter((p) => p.group !== "outside" && p.group !== "supervisor" && !q.includes(" ") && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "member" as const })),
+    ...people.filter((p) => p.group === "supervisor" && supervisorMatches(p, q, matches)).map((p) => ({ key: p.key, name: p.name, group: "supervisor" as const, goal: p.session?.goal })),
+    ...people.filter((p) => p.group === "outside" && !q.includes(" ") && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "outside" as const })),
   ] : [];
   const open = rows.length > 0;
   const chosen = Math.min(active, rows.length - 1);
@@ -308,6 +327,7 @@ export function useChatMentions({ people, here, value, onText, box }: {
             <span className="min-w-0 flex-1 truncate font-medium">@{row.name}</span>
             {row.group === "here" && <span className="shrink-0 text-[11px] text-ink-3">everyone here</span>}
             {row.group === "outside" && <span className="shrink-0 text-[11px] text-ink-3">won't be notified</span>}
+            {row.group === "supervisor" && row.goal && <span className="min-w-0 max-w-[45%] shrink truncate text-[11px] text-ink-3">{row.goal}</span>}
           </li>,
         ];
       })}
