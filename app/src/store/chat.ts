@@ -333,6 +333,24 @@ export function chatConvs(state: ChatState): ChatConvDTO[] {
   return state.order.map((c) => state.convs[c]).filter((r): r is ChatConvDTO => r !== undefined);
 }
 
+/* A conversation's unread mark in the sidebar (c2, UC-60 and UC-61): `mention` with a count for a mention
+   of the person or an unread direct message, `unread` (a bold name) for any other unread message, `none`
+   when it is read. A muted conversation shows only a mention. */
+export interface ConvMark {
+  state: "mention" | "unread" | "none";
+  count: number;
+}
+
+export function convMark(row: ChatConvDTO): ConvMark {
+  const unread = row.unread ?? (row.head ?? 0) > (row.read_seq ?? 0);
+  const mentions = row.mentions ?? 0;
+  if (mentions > 0) return { state: "mention", count: mentions };
+  if (!unread || row.muted) return { state: "none", count: 0 };
+  // An unread direct message counts as a mention: it is to the person.
+  if (row.type === "dm") return { state: "mention", count: 1 };
+  return { state: "unread", count: 0 };
+}
+
 /* Channels by name, then the rest (direct messages) in the daemon's order, newest first. */
 function sidebarOrder(rows: ChatConvDTO[]): string[] {
   const channels = rows.filter((r) => r.type === "channel")

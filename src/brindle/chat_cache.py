@@ -363,10 +363,14 @@ def set_person(db: DB, org: str, name: str, value: Any) -> None:
 
 
 def set_read(db: DB, org: str, conv: str, read_seq: int, mentions: int) -> bool:
-    """Another device's read marker (a ``read`` person event): it only moves forward. Whether it moved."""
+    """A read marker and the mentions past it (a ``read`` person event, or this device reading): the
+    marker only moves forward; at the same marker the count is the newer word (a mention since, c2).
+    Whether anything changed."""
     with db.tx() as c:
-        return c.execute("UPDATE chat_convs SET read_seq=?, mentions=? WHERE org=? AND conv=? AND read_seq<?",
-                         (int(read_seq), int(mentions), org, conv, int(read_seq))).rowcount > 0
+        return c.execute("UPDATE chat_convs SET read_seq=?, mentions=? WHERE org=? AND conv=? "
+                         "AND (read_seq<? OR (read_seq=? AND mentions!=?))",
+                         (int(read_seq), int(mentions), org, conv, int(read_seq), int(read_seq),
+                          int(mentions))).rowcount > 0
 
 
 def set_muted(db: DB, org: str, conv: str, muted: bool) -> bool:

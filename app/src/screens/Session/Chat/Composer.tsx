@@ -15,7 +15,7 @@ import type { ChatAttachmentDTO } from "../../../api/schema";
 import { CloseIcon, FileIcon, PaperclipIcon, TextLinesIcon } from "../../../components/icons";
 import { main } from "../../../components/ui";
 import type { ChatMention } from "../../../store/chat";
-import type { MentionScope } from "../Visuals/Mentions";
+import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
 export interface ComposerSend {
   text: string;
@@ -147,6 +147,8 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   const [preview, setPreview] = useState<number | null>(null);
 
   const editor = useRef<HTMLTextAreaElement>(null);
+  // A channel's mention picker (c2, Mentions.tsx): open only where `people` is given.
+  const mentions = useChatMentions({ people: people?.people, here: people?.here, value: text, onText, box: editor });
   const picker = useRef<HTMLInputElement>(null);
   const caret = useRef<number | null>(null);
   const shown = useRef({ draftKey, mounted: true });
@@ -225,6 +227,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
     }
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentions.onKeyDown(e)) return;
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     void submit();
@@ -315,6 +318,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
       }}
     >
       {opened && <PastePreview paste={opened} onClose={closePreview} />}
+      {mentions.list}
       <div
         data-testid="chat-composer"
         style={{ maxHeight: "40vh" }}
@@ -377,7 +381,10 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
           placeholder={dropping ? "Drop to attach…" : placeholder}
           aria-label={label ?? placeholder}
           spellCheck
-          onChange={(e) => onText(e.target.value)}
+          onChange={(e) => { onText(e.target.value); mentions.onCaret(e.target); }}
+          onKeyUp={(e) => mentions.onCaret(e.currentTarget)}
+          onClick={(e) => mentions.onCaret(e.currentTarget)}
+          onBlur={mentions.close}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}

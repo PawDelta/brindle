@@ -3,14 +3,15 @@
    Its messages come from the daemon's cache and update by event (useChat.ts): a message that arrives
    shows without a reload, once. A thread opens in the rail beside it (or under it, in a narrow window). */
 
-import { useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
-import type { ChatConvDTO, ChatHitDTO } from "../../store/chat";
+import type { ChatConvDTO, ChatHitDTO, ChatNotice } from "../../store/chat";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
+import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
-import { ChannelHeader, convTitle } from "./ChannelHeader";
+import { ChannelHeader, MuteToggle, convTitle } from "./ChannelHeader";
 import { ConflictNote, conflictOf } from "./conflict";
 import { Members } from "./Members";
 import { MessageList } from "./MessageList";
@@ -106,12 +107,25 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
     else setTarget(hit.seq);
   };
   const title = convTitle(row);
+  const markRead = useReadMarker(client, row);
+  const people = useMentionPeople(client, row);
+  const mute = async (muted: boolean) => {
+    const next = await client.chatPrefs(conv, { muted });
+    store.dispatch({ type: "chat_conv", conv, row: { ...row, ...next } });
+  };
+  // A notice's Add (UC-22): the person (or the session's owner) joins and is told of that message.
+  const addFromNotice = (seq: number) => (n: ChatNotice) => {
+    const sub = n.type === "owner_not_member" ? n.owner?.sub : n.sub;
+    if (!sub) return Promise.reject(new Error("Nobody to add."));
+    return client.chatAddMembers(conv, [{ kind: "person", id: sub }], seq);
+  };
 
   return (
     <>
       <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
           onRename={row.type === "channel" ? rename : undefined}
+          slots={<MuteToggle conv={row} onMute={mute} />}
           note={conflict && <div className="mt-1"><ConflictNote was={conflict.was} now={conflict.now} /></div>} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
         {hold.failed && <p role="alert" data-state="failed" className="px-5 py-1.5 text-[12.5px] text-sap">Couldn't read this conversation just now.</p>}
@@ -122,10 +136,10 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
           more={w?.more ?? false}
           onOlder={hold.older}
           readSeq={row.read_seq ?? 0}
-          onEnd={() => {}}
+          onEnd={markRead}
           at={target}
           renderRow={(m) => (
-            <MessageRow message={m} me={me} client={client} navigate={navigate}
+            <MessageRow message={m} me={me} client={client} navigate={navigate} onNotice={addFromNotice(m.seq)}
               onReply={() => openThread(m.seq)}
               onEdit={(t) => client.chatEdit(conv, m.seq, t)}
               onDelete={() => client.chatDelete(conv, m.seq)}
@@ -136,11 +150,94 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
         />
         <div className="shrink-0 px-4 pb-4">
           <Composer value={text} onText={setText} onSend={send} placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}`}
-            draftKey={`chat:${conv}`} attach={false} busy={row.state === "archived"} />
+            draftKey={`chat:${conv}`} attach={false} busy={row.state === "archived"} people={people} />
         </div>
       </section>
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} onClose={closeThread} folded={folded} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)} />}
     </>
   );
+}
+
+/* At most one read marker a second per conversation (spec.md 5.7). */
+export const READ_EVERY_MS = 1000;
+
+const inFront = () => typeof document === "undefined"
+  || (document.visibilityState !== "hidden" && (typeof document.hasFocus !== "function" || document.hasFocus()));
+
+/* The read marker (c2, UC-60): the conversation open, in front and scrolled to its end moves it to the
+   newest message shown, never back, at most once a second; the daemon updates its cache at once and its
+   outbox sends it on, so the mark clears on every machine. Shown while the app is behind another window,
+   it waits until the app is in front again. */
+export function useReadMarker(client: DaemonClient, row: ChatConvDTO): (seq: number) => void {
+  const store = useStore();
+  const conv = row.conv;
+  const state = useRef({ want: 0, sentAt: 0, sending: false, later: undefined as ReturnType<typeof setTimeout> | undefined });
+
+  const flush = () => {
+    const s = state.current;
+    s.later = undefined;
+    const current = store.getState().chat.convs[conv];
+    if (!current || s.sending || s.want <= (current.read_seq ?? 0) || !inFront()) return;
+    const since = Date.now() - s.sentAt;
+    if (since < READ_EVERY_MS) {
+      const wait = READ_EVERY_MS - since;
+      s.later = setTimeout(flush, wait);
+      return;
+    }
+    const seq = s.want;
+    s.sending = true;
+    s.sentAt = Date.now();
+    client.chatRead(conv, seq).then((next) => {
+      store.dispatch({ type: "chat_read", conv, read_seq: Math.max(next.read_seq ?? seq, seq), mentions: next.mentions ?? 0 });
+    }, () => {
+      // Not taken now: the next look at the end asks again.
+    }).finally(() => {
+      s.sending = false;
+      if (s.want > seq) flush();
+    });
+  };
+
+  useEffect(() => {
+    const s = state.current;
+    const back = () => flush();
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+      clearTimeout(s.later);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conv]);
+
+  return (seq: number) => {
+    const s = state.current;
+    if (seq <= s.want) return;
+    s.want = seq;
+    if (!s.later) flush();
+  };
+}
+
+/* The mention picker's rows for a conversation (c2, UC-20, UC-22): its members, and people in the
+   organization outside it (a channel only: a direct conversation's members are fixed). Read once a
+   conversation opens; until then the picker stays closed. */
+export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): MentionScope | undefined {
+  const [scope, setScope] = useState<{ conv: string; scope: MentionScope } | null>(null);
+  const conv = row.conv;
+  const channel = row.type === "channel";
+  useEffect(() => {
+    let live = true;
+    Promise.resolve().then(() => client.chatPeople("", conv)).then(({ people }) => {
+      if (!live) return;
+      const rows = (people ?? []).filter((p) => p.kind !== "team" && p.kind !== "session" && p.sub && p.handle);
+      setScope({ conv, scope: { repliesReach: false, here: channel,
+        people: rows.filter((p) => p.member !== false || channel)
+          .map((p) => ({ key: p.sub!, name: p.handle!, group: p.member === false ? "outside" as const : "member" as const })) } });
+    }, () => {
+      // The picker stays closed; a typed @handle still goes as text.
+    });
+    return () => { live = false; };
+  }, [client, conv, channel]);
+  return scope?.conv === conv ? scope.scope : undefined;
 }

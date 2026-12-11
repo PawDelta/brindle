@@ -787,6 +787,18 @@ class ChatLink:
             if not (page.get("more") and events) and not self._person_again:
                 return
 
+    def _read_inbox(self) -> None:
+        """inbox_team.poll, which publishes inbox.changed when the feed changed; when it read nothing
+        new (or couldn't read), inbox.changed all the same, so the app reads its Inbox again."""
+        from brindle import bus, inbox_team
+
+        db = self._db_factory()
+        try:
+            if not inbox_team.poll(db):
+                bus.publish(db, inbox_team.CHANGED)
+        finally:
+            db.conn.close()
+
     async def on_person_event(self, event: dict) -> None:
         """One event of the person log: a membership, another device's read marker, the Inbox, a work
         request or the profile."""
@@ -804,9 +816,9 @@ class ChatLink:
 
             await self._db(read)
         elif kind == "inbox":
-            from brindle import bus, inbox_team
-
-            await self._db(lambda db: bus.publish(db, inbox_team.CHANGED))
+            # A chat Inbox row (c2, spec.md 5.9): the feed is read now, not at the next poll, on a
+            # thread of its own so the cache's thread never waits on the server.
+            await asyncio.to_thread(self._read_inbox)
         elif kind in ("request", "profile"):
             await self._db(self._publish, "request" if kind == "request" else "state")
 

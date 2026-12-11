@@ -437,3 +437,33 @@ the version itself, which would make every change win over one the person never 
 and author. The local routes accept person and team; the server's other kinds are passed through
 where it sends them and shown generically, never breaking a list.
 
+
+## Card c2 (the Inbox, unread marks, notifications; 2026-12-10)
+
+**D-61. A mention in a muted conversation still notifies.** UC-60 says a muted channel shows nothing
+"but a direct mention or something waiting on the person"; c2 reads that the same way for the system
+notification (`queue.chatNotifies`): what a mute leaves in the Inbox notifies, unless the level is
+"nothing" or a pause holds it. Rejected: a mute silencing even a mention, which would let a muted
+channel hide the one thing addressed to the person.
+
+**D-62. Reading a conversation does not read its Inbox rows.** The server keeps the two apart:
+`mark_read` moves the conversation's marker and clears its `mentions`, and an Inbox row is read only
+through `POST /v1/inbox/read` (opening it from the Inbox, Done, Mark all read). c2 follows the server,
+so the sidebar's mark clears on reading while the Inbox row stays until the person deals with it.
+
+**D-63. The read marker waits for the app to be in front.** `useReadMarker` (`ChannelView.tsx`) sends
+only while the document is visible and has the focus, at most once a second, and never back; a channel
+opened at a message that is already its last is read too (`MessageList`). Rejected: visibility alone,
+which is "visible" for a window behind another app on macOS.
+
+**D-64. The mention picker lives in the shared composer.** `useChatMentions` (`Mentions.tsx`) adds the
+list above the box when a screen passes `people`; only a channel or direct conversation does, so the
+session chat is unchanged. It needed four lines in `Composer.tsx`, which is not in c2's list.
+
+**D-65. A mention reaches the device as person events.** On a mention the server appends an `inbox`
+person event and a `read` event carrying the new `mentions` at the same marker (server fix
+`team-chat/fix-mention-person-events`, the supervisor's decision after c2 found neither was sent).
+The daemon applies a `read` event whose count changed at the same marker (`chat_cache.set_read`) and,
+on `inbox`, reads the Inbox feed at once (`inbox_team.poll`) instead of waiting for the 30-second poll.
+Rejected: the daemon counting fetched messages that mention the person, which would be a second rule
+beside the server's.

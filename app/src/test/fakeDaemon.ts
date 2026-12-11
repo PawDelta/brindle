@@ -44,7 +44,7 @@ import type {
   CloudOptionsDTO,
 } from "../api/schema";
 import { LOGIN_PROVIDERS } from "../api/client";
-import type { ChatConvDTO, ChatMemberDTO, ChatPageDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatStateDTO } from "../store/chat";
+import type { ChatConvDTO, ChatMeDTO, ChatMemberDTO, ChatPageDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatStateDTO } from "../store/chat";
 import { threadKey } from "../store/chat";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
 import type { DocFormat, DocFormatView } from "../api/client";
@@ -3409,6 +3409,10 @@ export class FakeDaemon {
       ...(message.root ? { root: message.root } : {}) } });
   }
 
+  /* c2: each read marker the app sent (PUT .../read), and each thread followed or unfollowed. */
+  chatReads: { conv: string; seq: number }[] = [];
+  chatFollows: { conv: string; root: number; on: boolean }[] = [];
+
   /* Team chat's routes (routes_chat.py, c1): reads from `data.chat`, writes into its outbox. */
   private teamChat(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
     const chat = this.data.chat;
@@ -3441,6 +3445,14 @@ export class FakeDaemon {
       chat.messages[conv] = [];
       return asConv(row);
     }
+    // c2: the person's profile (waits on the server, so a taken handle is refused before it shows).
+    if (path === "/chat/me" && method === "PUT") {
+      if (typeof body.handle === "string" && chat.people.some((p) => p.handle === body.handle && p.sub !== chat.state.me?.sub)) {
+        return json({ error: { code: "handle_taken", message: `@${body.handle} is taken`, suggest: `${body.handle}-2` } }, 409);
+      }
+      chat.state.me = { ...(chat.state.me ?? {}), ...(body as ChatMeDTO) };
+      return json(chat.state.me);
+    }
     if (path === "/chat/people" && method === "GET") {
       const q = (query.q ?? "").toLowerCase();
       return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q)) });
@@ -3468,7 +3480,7 @@ export class FakeDaemon {
       }
     }
 
-    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links)(?:\/([^/]+))?)?$/);
+    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links|read|prefs)(?:\/([^/]+))?)?$/);
     if (!m) return error("not_found", `no route ${path}`, 404);
     const [, conv, part, item] = m;
     const row = convs.find((c) => c.conv === conv && !c.ended_at);
@@ -3480,6 +3492,23 @@ export class FakeDaemon {
       }
       for (const k of ["name", "topic", "state"] as const) if (body[k] !== undefined) Object.assign(row, { [k]: body[k] });
       row.version = (row.version ?? 1) + 1;
+      return asConv(row);
+    }
+    // c2: the read marker (never back, never past the head) clears the conversation's mentions; preferences
+    // (a mute, a followed thread) show at once. Each is a `read` or `conv` change on the bus.
+    if (part === "read" && method === "PUT") {
+      if (!body.root) {
+        const seq = Math.min(Number(body.seq) || 0, row.head ?? 0);
+        if (seq > (row.read_seq ?? 0)) Object.assign(row, { read_seq: seq, mentions: 0, unread: (row.head ?? 0) > seq });
+        this.chatReads.push({ conv, seq: Number(body.seq) || 0 });
+        this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "read", conv } });
+      }
+      return asConv(row);
+    }
+    if (part === "prefs" && method === "PUT") {
+      if (typeof body.muted === "boolean") row.muted = body.muted;
+      if (body.follow) this.chatFollows.push({ conv, ...(body.follow as { root: number; on: boolean }) });
+      this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "conv", conv } });
       return asConv(row);
     }
     if (part === "messages" && !item && method === "GET") return json(page(chat.messages[conv] ?? [], conv, null, row.head ?? 0));

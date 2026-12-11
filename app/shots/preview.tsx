@@ -25,6 +25,7 @@ import { installLibraryUx, libraryUxScene, playLibraryUx, prepareLibraryUx } fro
 import { wideCheckout, wideDiff } from "./wideDiff";
 import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
+import { teamChatScene } from "./teamChat";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
 import "../src/styles.css";
@@ -75,6 +76,7 @@ const SCENES: Record<string, Route> = {
   "new-runs-on-sub": { screen: "new" },
   "new-runs-on-none": { screen: "new" },
   inbox: { screen: "inbox" },
+  chat: { screen: "inbox" },
   "inbox-news": { screen: "inbox" },
   "inbox-clear": { screen: "inbox" },
   "inbox-loading": { screen: "inbox" },
@@ -521,6 +523,8 @@ if (inboxScene) {
   if (scene === "inbox" || scene === "inbox-clear" || scene === "inbox-thread") seedDoneToday();
   else localStorage.removeItem("brindle.inbox.triage");
 }
+// Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
+if (scene === "chat") Object.assign(daemon.data, teamChatScene());
 // Settings › Library (shots/libraryUx.ts): the person's Library switches, which the fake daemon doesn't serve.
 if (libraryUxScene(scene)) prepareLibraryUx(daemon, scene);
 const client = daemon.client();

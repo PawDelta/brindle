@@ -52,6 +52,7 @@ import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
+import { convMark } from "../store/chat";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
 import { Preflight } from "./Preflight";
@@ -712,7 +713,8 @@ function readDismissed(): string[] {
 
 /* Team chat's groups (card c1; spec.md UC-10, UC-11, UC-35, UC-70): Channels and Direct messages, each
    opening its conversation, with a create control, and a card suggesting a channel for a project of this
-   machine's that no channel links yet. Nothing shows while chat is off. (c2 adds their marks.) */
+   machine's that no channel links yet. Nothing shows while chat is off. Each row carries its unread mark
+   (c2, store/chat.ts convMark). */
 function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "navigate"> & { repos: { name: string; repo_root: string; demo?: boolean }[] | null }) {
   const client = useContext(DaemonContext);
   const store = useStore();
@@ -737,12 +739,16 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   };
   const row = (r: (typeof rows)[number]) => {
     const current = route.screen === "chat" && route.conv === r.conv;
+    // c2's marks (UC-60, UC-61): a bold name for unread messages, a small number for a mention or an unread
+    // direct message; a muted conversation shows only a mention.
+    const mark = convMark(r);
     return (
       <li key={r.conv}>
-        <button type="button" data-conv={r.conv} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
-          className={`mx-1 flex w-[calc(100%-8px)] items-center gap-1.5 rounded-md py-[5px] pl-2 pr-2 text-left text-[12.5px] ${current ? "bg-surface-2 text-ink" : "text-ink-2 hover:bg-surface-2"}`}>
+        <button type="button" data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
+          className={`mx-1 flex w-[calc(100%-8px)] items-center gap-1.5 rounded-md py-[5px] pl-2 pr-2 text-left text-[12.5px] ${current ? "bg-surface-2 text-ink" : mark.state !== "none" ? "font-semibold text-ink hover:bg-surface-2" : "text-ink-2 hover:bg-surface-2"}`}>
           {r.type === "channel" ? <span className="font-mono text-ink-3" aria-hidden="true">#</span> : <span className="size-1.5 rounded-full bg-ink-3" aria-hidden="true" />}
-          <span className="min-w-0 flex-1 truncate">{r.name || (r.type === "channel" ? r.conv : "Direct message")}</span>
+          <span className={`min-w-0 flex-1 truncate ${r.muted && mark.state === "none" ? "opacity-[var(--dim)]" : ""}`}>{r.name || (r.type === "channel" ? r.conv : "Direct message")}</span>
+          {mark.count > 0 && <span className="side-nb scale-[.85]" data-testid="conv-count" aria-label={`${mark.count} for you`}>{mark.count}</span>}
         </button>
       </li>
     );

@@ -551,7 +551,16 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
                   {unreadTeam.length > 0 && waitCount === 0
                     ? <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>
                     : <span className="aside">nothing here is waiting on you</span>}</h2>
-                {withLines(teamRows, "team")}
+                {withLines(teamRows.filter((r) => r.kind !== "chat_thread_reply"), "team")}
+                {/* Replies in threads the person posted in or was mentioned in (c2, UC-14), each with Unfollow. */}
+                {teamRows.some((r) => r.kind === "chat_thread_reply") && (
+                  <div role="group" aria-label="Threads you follow" data-testid="inbox-threads">
+                    <h3 className="iq-sec-h text-[12.5px]">Threads you follow</h3>
+                    {teamRows.filter((r) => r.kind === "chat_thread_reply").map((r) => (
+                      <ChatRows key={r.key} row={r} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(r)} />
+                    ))}
+                  </div>
+                )}
               </section>
             )}
           </>

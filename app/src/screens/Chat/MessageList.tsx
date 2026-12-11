@@ -59,6 +59,8 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
       if (row) {
         shownAt.current = at;
         row.scrollIntoView?.({ block: "center" });
+        // The message may be at the end, with nothing to scroll: that is read too (c2).
+        check();
         return;
       }
     }

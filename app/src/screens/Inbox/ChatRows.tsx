@@ -44,10 +44,12 @@ export function routeOf(item: InboxItemDTO): Route | null {
 
 const AVATAR = new Set(["person", "supervisor", "agent", "slack", "brindle"]);
 
-export function ChatRows({ row, navigate, onRead }: ChatRowsProps): ReactElement {
+export function ChatRows({ row, client, navigate, onRead }: ChatRowsProps): ReactElement {
   const item = row.items[0];
   const chat = item.chat!;
   const [open, setOpen] = useState(false);
+  // A followed thread's Unfollow (UC-14): no more of its replies come here; the row goes once read.
+  const [follow, setFollow] = useState<"on" | "leaving" | "off">("on");
   const isUnread = unread(row);
   const waiting = row.items.some((i) => i.chat?.waiting);
   const who = senderOf(item);
@@ -80,6 +82,15 @@ export function ChatRows({ row, navigate, onRead }: ChatRowsProps): ReactElement
             <button type="button" className="btn btn-quiet sm iq-x text-xs" aria-expanded={open} data-testid="chat-row-show"
               onClick={() => { setOpen((o) => !o); read(); }}>{open ? "Hide" : "Show"}</button>
           )}
+          {item.kind === "chat_thread_reply" && chat.root && follow !== "off" && (
+            <button type="button" className="btn btn-quiet sm text-xs" data-testid="row-unfollow" disabled={follow === "leaving"}
+              onClick={() => {
+                setFollow("leaving");
+                client.chatPrefs(chat.conv, { follow: { root: chat.root!, on: false } })
+                  .then(() => { setFollow("off"); read(); }, () => setFollow("on"));
+              }}>Unfollow</button>
+          )}
+          {follow === "off" && <span className="text-xs text-ink-3" data-state="unfollowed">Unfollowed</span>}
           {go && (
             <button type="button" className="btn btn-secondary iq-go text-xs" data-testid="row-go"
               onClick={() => { read(); navigate(go); }}>Open</button>

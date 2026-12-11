@@ -29,6 +29,27 @@ export function linksLine(conv: ChatConvDTO): string {
   return addresses.join(", ");
 }
 
+/* Mute, in the header's slots (c2, UC-61): a muted conversation keeps only a mention of the person in the
+   sidebar and the Inbox, and raises no notification for anything else. `onMute` resolves once the daemon
+   took it (its outbox sends it on); a failure says so in place. */
+export function MuteToggle({ conv, onMute }: { conv: ChatConvDTO; onMute(muted: boolean): Promise<unknown> }): ReactElement {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const muted = !!conv.muted;
+  return (
+    <span className="inline-flex items-center gap-1">
+      <button type="button" className={quiet} aria-pressed={muted} data-testid="mute-toggle" data-state={muted ? "muted" : "on"} disabled={busy}
+        title={muted ? "Muted: only a mention of you shows" : "Mute: only a mention of you will show"}
+        onClick={() => {
+          setBusy(true);
+          setError(null);
+          onMute(!muted).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+        }}>{muted ? "Unmute" : "Mute"}</button>
+      {error && <span role="alert" className="text-[12px] text-sap">{error}</span>}
+    </span>
+  );
+}
+
 export const convTitle = (conv: ChatConvDTO) => conv.name || (conv.type === "channel" ? conv.conv : "Direct message");
 
 export function ChannelHeader({ conv, onMembers, onSearch, slots, onRename, note }: ChannelHeaderProps): ReactElement {

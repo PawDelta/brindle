@@ -74,7 +74,8 @@ def test_d2c_every_one_test_is_collected_under_team_chat_check_and_only_then():
         elif check.kind(test) == "vitest":    # the app's tests need node_modules: `--phase 0` runs `vitest list`
             file, _, title = test.partition("::")
             text = (ROOT / file).read_text()
-            assert f'teamChat("{card}")(' in text and f'"{title}"' in text, card
+            # Marked until its card is built, which turns it back into a plain describe (as pytest above).
+            assert f'"{title}"' in text, card
 
 
 def _fake_runner(report: str):

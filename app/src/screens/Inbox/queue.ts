@@ -62,13 +62,12 @@ export function chatShown(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean
   return true;
 }
 
-/* Whether a new row raises a system notification: a non-chat row always; a chat row that shows, unless its
-   conversation is muted or the level is "nothing". The pause is applied by watchInbox, which holds it. */
+/* Whether a new row raises a system notification: a non-chat row always; a chat row that shows (in a muted
+   conversation, only a mention of the person does), unless the level is "nothing". The pause is applied by
+   watchInbox, which holds it. */
 export function chatNotifies(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean {
-  const chat = item.chat;
-  if (!chat || !prefs) return true;
-  if (!chatShown(item, prefs) || prefs.notify === "nothing") return false;
-  return !prefs.muted?.has(chat.conv);
+  if (!item.chat || !prefs) return true;
+  return chatShown(item, prefs) && prefs.notify !== "nothing";
 }
 
 /* Whether notifications for chat rows are paused at `now` (ms). */
