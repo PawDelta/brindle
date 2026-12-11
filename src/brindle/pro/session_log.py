@@ -158,14 +158,16 @@ def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
         raise ValueError("the session has no repository address")
     branch = ws.branch or address.rsplit("/", 1)[-1]
     tag = found.get("tag") or default_tag(branch, address, root_id)
-    body: dict[str, Any] = {"repo": address, "branch": branch[:256], "tag": tag,
-                            "goal": sessions.goal_line(db, root), "conv": found.get("conv") or "", "event": event}
+    # The server's bounds (StatusIn): branch 255, goal 500, milestone 200, blocked_on 500.
+    body: dict[str, Any] = {"repo": address, "branch": branch[:255], "tag": tag,
+                            "goal": (sessions.goal_line(db, root) or "")[:500], "conv": found.get("conv") or "",
+                            "event": event}
     if event == "finish":
         body["state"] = "finished"
         return body
     body["state"] = state_of(db, root_id)
     if milestone := _milestone(db, root_id):
-        body["milestone"] = milestone
+        body["milestone"] = milestone[:200]
     ap = db.get_autopilot(root_id)
     if ap is not None and ap.question:
         body["blocked_on"] = " ".join(ap.question.split())[:200]
@@ -413,6 +415,8 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict) -> dict:
                 _save(c, root_id, uploaded_seq=reply["head"])
         return reply
     if tail == "/status":
+        # The status route takes no key and refuses a field it does not know; a repeat of one is harmless.
+        body = {k: v for k, v in body.items() if k != "idempotency_key"}
         try:
             reply = api.session_status(root_id, body)
         except ChatError as e:
