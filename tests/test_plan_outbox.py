@@ -318,6 +318,8 @@ def _offline(*_):
     raise TransportError("offline", network="offline")
 
 
+@pytest.mark.variant("UC-03's journey case: a send survives a daemon restart and is resent once with its key, and a "
+                     "double click is one message; later cards' tests reach the same lines piecemeal")
 def test_f3_a_chat_send_goes_through_the_plan_outbox(db):
     doc, item = "org_a/c_general", ("k1", "/messages", {"text": "hello"})
     rows = plan_outbox.deliver_chat(db, "usr_me", doc, _offline, item=item)["rows"]
