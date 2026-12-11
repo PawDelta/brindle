@@ -191,6 +191,7 @@ def _queue_fast_fix(db, monkeypatch, depends_on=None) -> tasks.Task:
     return task
 
 
+@pytest.mark.variant("the SQL copy of the plan-work rule counted the fix that the Python check excludes")
 def test_a_queued_alongside_fix_is_neither_counted_nor_held_by_the_plan_cancel(db, session, monkeypatch):
     boss, _ = session
     pid = _open_plan(db, boss)
