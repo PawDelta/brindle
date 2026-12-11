@@ -5,6 +5,8 @@ and an earlier press's assignment that landed with its reply lost."""
 import json
 from pathlib import Path
 
+import pytest
+
 from brindle import plan_progress, plans
 from brindle import plan_ownership as po
 from brindle.pro import analysis_docs as ad
@@ -16,6 +18,8 @@ from test_plans import session  # noqa: F401 - a fixture
 FIXTURES = Path(__file__).parent / "fixtures" / "plan_ownership"
 
 
+@pytest.mark.variant("the Library keeps a stale running report and refuses every later body: the release "
+                     "must still be answered, not 409 task_running on every press; failed on base")
 def test_a_release_after_a_stale_running_report_is_answered_by_the_server(db, session, library, checkout,
                                                                          monkeypatch):
     boss, _ = session
