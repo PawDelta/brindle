@@ -15,7 +15,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from starlette.testclient import TestClient
 
-from brindle import bus, identity_lock, mcp_server, plan_docs, plans, tasks, visual_offers
+from brindle import bus, identity_lock, mcp_server, plan_docs, plan_ownership, plans, tasks, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.crdt import SharedDoc
 from brindle.daemon import holds
@@ -750,11 +750,15 @@ def test_a_teammate_with_no_local_plan_gets_the_review_requested_card_from_the_l
     assert seen_token == [f"Bearer {store.load()['access_token']}"] != [f"Bearer {alice['access_token']}"]
 
 
-def test_a_shared_plan_goes_to_the_library_and_what_teammates_write_comes_back(db, parts, backend):
+def test_a_shared_plan_goes_to_the_library_and_what_teammates_write_comes_back(db, parts, backend, monkeypatch):
     pid, lib, net = parts
     grant = {"u_c": {"can_edit": False, "can_suggest": False, "can_comment": True}}
+    repo_root = plans.get(db, pid)["visual"]["repo_root"]
+    key = "071ca2227754705837aa3ef9748ed59e9f8a015fd765c42f391a4cbc271c6d5e"    # HMAC-SHA256 hex, as orgkey makes it
+    monkeypatch.setattr(plan_ownership, "repo_key_of", lambda root, org, **kw: key if root == repo_root else None)
     sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a"}, {"sub": "u_b", "required": False}], permissions=grant, **net)
     [made] = sent(backend, "POST /analysis-docs")
+    assert made["repo_key"] == key             # sent unmasked: a teammate's Build finds their checkout by it (F2)
     assert made["scope"] == {"kind": "user", "id": "user_1"} and "folder" not in made       # the default Designs folder
     assert made["title"] == "Cloud workers"                    # the plan's name, not a heading the Library guesses at
     assert made["design"]["sections"][0]["markdown"] == SUMMARY
@@ -1573,6 +1577,9 @@ def test_lapsed_plan_becomes_a_personal_doc(db, parts, session, backend, monkeyp
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
     monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
     monkeypatch.setattr(ad, "on_merged", lambda *a: None)
+    # Its background passes ask the server again right after an outage: no wait after a failed
+    # entitlement fetch (test_entitlement_refetch_backs_off_until_a_success covers the wait).
+    monkeypatch.setattr(auth, "ENTITLEMENT_BACKOFF_FIRST", 0.0)
     share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a"}, {"sub": "u_b"}], **net)
     lib.sign_offs.append({"rev": 1, "sub": "u_a", "at": 9.0})
     lib.threads = [{"id": 1, "kind": "comment", "rev": 1, "author": "u_a", "text": "Which VM?", "status": "open",

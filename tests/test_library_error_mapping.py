@@ -54,3 +54,21 @@ def test_library_route_errors(app, lib, route, library_route, reply, expected, h
     error = response.json()["error"]
     assert (response.status_code, error["code"]) == expected
     assert hidden not in error["message"]
+
+
+@pytest.mark.variant("the route rows above run this path but never check what the daemon log says")
+def test_a_generic_library_failure_says_why_once_in_the_log(caplog):
+    from brindle.daemon import routes_actions as actions
+
+    transport = TransportError("backend response too large")
+    transport.__cause__ = ValueError(PRIVATE_URL)   # a message that may quote the document
+    try:
+        raise RuntimeError("could not read the design") from transport
+    except RuntimeError as wrapped:
+        with caplog.at_level("WARNING", logger=actions.log.name):
+            err = actions.upstream_error(wrapped)
+    assert (err.code, err.http_status) == ("upstream", 502)
+    record, = [r for r in caplog.records if r.name == actions.log.name]
+    said = record.getMessage()
+    assert "TransportError" in said and "ValueError" in said
+    assert PRIVATE_URL not in said

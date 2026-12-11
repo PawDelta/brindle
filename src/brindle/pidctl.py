@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno
 import os
 import signal
+import struct
 import sys
 from collections.abc import Callable, Collection
 
@@ -246,6 +247,64 @@ def windows_program(pid: int) -> tuple[int, str]:
         return began, path.value
     finally:
         k.CloseHandle(handle)
+
+
+TCP_LISTEN = 2                  # MIB_TCP_STATE_LISTEN
+_TCP_OWNER_PID_ALL = 5          # GetExtendedTcpTable: TCP_TABLE_OWNER_PID_ALL, listening rows too
+_INSUFFICIENT_BUFFER = 122      # winerror
+# MIB_TCPROW_OWNER_PID: state, local address, local port, remote address, remote port, owning pid;
+# MIB_TCP6ROW_OWNER_PID: local address and scope, local port, remote address and scope, remote port,
+# state, owning pid. A port is in network order in its DWORD's low bytes. Rows follow dwNumEntries.
+_PID_ROW4 = struct.Struct("<I4x2s2x4x2s2xI")
+_PID_ROW6 = struct.Struct("<16x4x2s2x16x4x2s2xII")
+_PID_ROWS_AT = 4
+
+
+def _tcp_rows(raw: bytes, version: int, pid: int) -> list[tuple[int, int, int]]:
+    """``pid``'s rows of a TCP_TABLE_OWNER_PID_ALL table as GetExtendedTcpTable fills
+    it for IP ``version`` 4 or 6: (local port, remote port, state) each."""
+    count = struct.unpack_from("<I", raw)[0]
+    row = _PID_ROW4 if version == 4 else _PID_ROW6
+    if _PID_ROWS_AT + count * row.size > len(raw):
+        raise OSError(errno.EIO, "the TCP table is shorter than it says")
+    found = []
+    for at in range(_PID_ROWS_AT, _PID_ROWS_AT + count * row.size, row.size):
+        if version == 4:
+            state, local, remote, owner = row.unpack_from(raw, at)
+        else:
+            local, remote, state, owner = row.unpack_from(raw, at)
+        if owner == pid:
+            found.append((int.from_bytes(local, "big"), int.from_bytes(remote, "big"), state))
+    return found
+
+
+def windows_tcp(pid: int) -> list[tuple[int, int, int]]:
+    """Each IPv4 and IPv6 TCP connection process ``pid`` owns, listening ones
+    too, as (local port, remote port, state: a MIB_TCP_STATE, ``TCP_LISTEN`` for
+    a listening one), from Windows' own TCP table (iphlpapi's
+    GetExtendedTcpTable). Windows only; OSError when a table can't be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    ip = ctypes.WinDLL("iphlpapi", use_last_error=True)  # type: ignore[attr-defined]
+    ip.GetExtendedTcpTable.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+                                       wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
+    ip.GetExtendedTcpTable.restype = wintypes.DWORD
+    found = []
+    for version, family in ((4, 2), (6, 23)):       # AF_INET, AF_INET6
+        size = wintypes.DWORD(0)
+        for _ in range(4):      # the table can grow between asking its size and filling it
+            buf = ctypes.create_string_buffer(size.value + 4096)
+            size.value = len(buf)
+            code = ip.GetExtendedTcpTable(buf, ctypes.byref(size), False, family, _TCP_OWNER_PID_ALL, 0)
+            if code == 0:
+                found += _tcp_rows(buf.raw, version, pid)
+                break
+            if code != _INSUFFICIENT_BUFFER:
+                raise ctypes.WinError(code)  # type: ignore[attr-defined]
+        else:
+            raise OSError(errno.EIO, "the TCP table kept growing")
+    return found
 
 
 def _windows_times(k, handle) -> int | None:

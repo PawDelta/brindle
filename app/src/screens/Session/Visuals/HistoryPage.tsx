@@ -71,7 +71,7 @@ export function HistoryPage({ title, revisions, onBack, events, latest, selected
                 return <li key={event.id} data-kind={event.kind} data-revision={rev}>
                   {rev == null ? (
                     <p className="my-0 py-2 pl-9 pr-2 text-xs text-ink-3">
-                      <span className="font-medium text-ink">{event.who}</span>{` ${event.what} · ${time}`}
+                      {event.lead}<span className="font-medium text-ink">{event.lead && event.who === "You" ? "you" : event.who}</span>{`${event.what ? ` ${event.what}` : ""} · ${[time, event.detail].filter(Boolean).join(" · ")}`}
                     </p>
                   ) : (
                     <button type="button" aria-pressed={rev === selectedRev} onClick={() => onSelect(rev)}

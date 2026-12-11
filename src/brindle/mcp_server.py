@@ -414,10 +414,14 @@ def propose_plan(markdown: str = "", decisions: list[PlanDecision] | None = None
         left = f" Not applied (a draft holds only text): {', '.join(w['not_applied'])}." if w["not_applied"] else ""
         return (f"Wrote into plan {p['id']}'s live draft: {w['applied']} change(s) went in, {w['suggested']} "
                 f"became your suggestion(s) where others changed the same words.{left} The person decides again.")
+    kept = p.get("kept_inherited")
+    kept_text = (f" Kept as they were, since the previous builder merged their work: worker(s) {', '.join(kept)}."
+                 " Add any new work beside them under a new id." if kept else "")
     return (f"Proposed plan {p['id']} r{p['rev']} (brindle://visual/{p['id']}). Assign calls queue behind it "
             "until the person approves; their decision arrives as a message. "
             f"For each split card, pass plan_worker=\"{p['id']}:<split-id>\" to assign or handoff; "
-            "use the exact proving check command as its test." + doc_templates.brief(db, p["id"], p["markdown"]))
+            "use the exact proving check command as its test." + kept_text
+            + doc_templates.brief(db, p["id"], p["markdown"]))
 
 
 @mcp.tool()
@@ -976,7 +980,7 @@ class _Request:
     def enqueue(self, db: DB, *args, start: bool = False, **kwargs) -> Task:
         """``tasks.enqueue``, unanswered; ``start``: started (detached) as
         soon as the request replies, having nothing to wait on."""
-        t = tasks.enqueue(db, *args, unanswered=True, **kwargs)
+        t = tasks.enqueue(db, *args, unanswered=True, alongside=self.alongside, **kwargs)
         if self.plan_worker:
             with db.tx() as c:
                 linked = c.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?) "
@@ -988,10 +992,6 @@ class _Request:
             if not linked:
                 tasks.drop_unanswered(db, [t.id])
                 return db.get_task(existing)
-        if self.alongside:
-            from brindle import plans
-
-            plans.record_alongside(db, self.alongside[0], t.id, self.alongside[1])
         with self._lock:
             self._queued.append(t.id)
             if start:

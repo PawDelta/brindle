@@ -3109,8 +3109,10 @@ def settle_panes(db: DB, agents: list[Agent], *, keep: bool = True) -> set[str]:
             status = a.status if a.status not in ("paused", "done") else "unknown"
         else:
             status = a.status if a.status in ("paused", "done", "failed") else "paused"
-        # Before its 'unknown' shows: its Stop may move it on at once (kept_unseen).
-        db.set_mark(a.id, KEPT_UNSEEN, kept[a.id] if status == "unknown" and a.id in kept else None)
+        # Before its 'unknown' shows: its Stop may move it on at once (kept_unseen). Every kept
+        # pane's: one whose pause was cut short before it recorded 'paused' keeps its busy
+        # status, and its CLI never stopped all the same.
+        db.set_mark(a.id, KEPT_UNSEEN, kept.get(a.id))
         if status != a.status:
             db.set_status(a.id, status)
             a.status = status
@@ -3341,6 +3343,10 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         _gate_check()
         if a.dismissed_at is not None:
             db.update_agent(a.id, dismissed_at=None)  # running again: show it again
+        if a.id == root_id:
+            from brindle import plans
+
+            plans.reopen_with_session(db, a.id)   # the session's draft, closed with it, is its draft again
         before = "paused" if a.status == "done" else a.status    # a launch records its status before its window opens
         steps: dict[str, float] = {}
         step_token = _launch_steps.set(steps if timing.enabled else None)
@@ -4193,16 +4199,16 @@ def kept_unread(agent: Agent) -> bool:
             and agent.dismissed_at is None and get_provider(agent.provider).uses_hooks)
 
 
-KEPT_UNSEEN = "kept-unseen"   # mark: the pane settle_panes kept running with its turn unseen ('unknown')
+KEPT_UNSEEN = "kept-unseen"   # mark: the pane settle_panes kept running, its CLI never stopped
 
 
 def kept_unseen(db: DB, agent: Agent) -> bool:
     """Whether ``agent`` runs in the pane the last reconcile kept running
-    while it was 'unknown' (settle_panes), whether or not its Stop or its
-    screen has given it a status since: its CLI never stopped, so the turn
-    it was in ends seen, by that Stop or that read, which release its chat's
-    queue under kept_turn. Unlike kept_unread, a Stop landing first doesn't
-    change the answer."""
+    (settle_panes), 'unknown' or with the status a pause cut short before
+    recording 'paused' left it, whether or not its Stop or its screen has
+    given it a status since: its CLI never stopped, so the turn it was in
+    ends seen, by that Stop or that read, which release its chat's queue.
+    Unlike kept_unread, a Stop landing first doesn't change the answer."""
     return bool(agent.tmux_window) and db.mark(agent.id, KEPT_UNSEEN) == agent.tmux_window
 
 
@@ -4235,8 +4241,36 @@ def _kept_turn_ended(db: DB, agent_id: str, turn: str) -> None:
     resume tells one (_carry_on_kept)."""
     from brindle import chat
 
-    chat.on_turn_end(db, agent_id, turn)
+    if not mail_turn_starting(db, agent_id):    # the read's flush may have poked its waiter: as at a Stop
+        chat.on_turn_end(db, agent_id, turn)
     _carry_on_kept(db, agent_id)
+
+
+def mail_turn_starting(db: DB, agent_id: str) -> bool:
+    """Whether brindle's mail starts the turn after chat ``agent_id``'s turn
+    end, so that its queued chat message (brindle.chat) waits for that turn's
+    end instead of going in as it starts. Asked by every reader of a turn end
+    that releases the queue's head (its Stop, a kept chat's screen read, the
+    resume's follow-up), after any flush of theirs.
+
+    A waiter (brindle.wake) takes the mail still queued, the live one or the
+    one a poke starts, and wakes the chat with it; the chat's prompt is up and
+    its status still idle meanwhile. Mail a waiter already took in this idle
+    spell counts too: nothing is queued any more, but the chat stays idle
+    until that waiter marks it busy (wake.main), and its turn is starting all
+    the same. The row and the mail are read at one moment (DB.snapshot): a
+    claim landing between a look at what was delivered and a look at what is
+    queued would otherwise show neither."""
+    from brindle import wake
+
+    with db.snapshot():
+        agent = db.get_agent(agent_id)
+        if agent is None:
+            return False
+        if agent.status == "idle" and db.delivered_since(agent_id, agent.status_since or agent.created_at):
+            return True
+        queued = bool(db.pending_count(agent_id))
+    return queued and (wake.live(agent) or wake.pokeable(agent))
 
 
 def _carry_on_kept(db: DB, agent_id: str) -> bool:
@@ -5168,8 +5202,12 @@ def warm_checks(ws: Workspace) -> None:
 
 
 def _detach(args: list[str]) -> None:
-    """Start a brindle helper that outlives this process."""
-    processes.detach(args)
+    """Start a brindle helper that outlives this process, from the home folder: never from
+    the worktree its caller may be in (a worker's MCP server, a review's helper), which it
+    would keep in use while it waits. A release that stopped a just-launched reviewer found
+    its launch-health helper there and was refused (the helper itself names every path)."""
+    home = os.path.expanduser("~")
+    processes.detach(args, cwd=home if os.path.isdir(home) else os.sep)
 
 
 def _detach_orphan(args: list[str]) -> None:
@@ -8089,7 +8127,8 @@ def _chat_turn_ended(db: DB, before: Agent, payload: dict) -> None:
         return   # no turn brindle saw running: a repeated Stop of one already ended
     try:
         agent = db.get_agent(before.id)
-        if agent is None or agent.status != "idle" or not chat.queue_snapshot(db, agent.id):
+        if (agent is None or agent.status != "idle" or not chat.queue_snapshot(db, agent.id)
+                or mail_turn_starting(db, agent.id)):   # still idle, but a waiter took mail since
             return
         from brindle.providers import brindle_invocation
 

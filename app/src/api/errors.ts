@@ -3,6 +3,7 @@
    loads without the daemon's client; api/client.ts re-exports it. */
 
 import type { PreflightDTO, SessionConflict } from "./client";
+import type { PlanOwnershipDTO } from "./schema";
 
 /* The daemon's reads were all taken for as long as this request could wait (a 503 "busy": its read
    lane, routes_read.LocalReadLane, or its heavy read lane). Nothing is wrong: the reader keeps what it
@@ -35,6 +36,15 @@ export class DaemonError extends Error {
   repo?: string;
   /* Set on a 503 "busy" from the read lane: the kind of read it waits to free (busyLane). */
   lane?: string;
+  /* Set on a plan ownership refusal (taken, claimed, awaiting_owner_sync): who has the plan. */
+  holder?: { id: string; name: string | null };
+  /* Set on a plan ownership 409 "unpushed": the split workers whose merge is only on this machine's session branch. */
+  workers?: string[];
+  /* Set on a plan ownership 409 "release_running" whose earlier release or assign can't be told to have
+     ended: its record's token, which a press sends back (`take_over`) to take that record over. */
+  takeOver?: string;
+  /* Set on a plan ownership 409 "conflict" whose request named an owner who no longer has the plan: its block now. */
+  ownership?: PlanOwnershipDTO;
 
   constructor(code: string, message: string, status: number, conflict?: SessionConflict, preflight?: PreflightDTO, reasons?: string[]) {
     super(message);

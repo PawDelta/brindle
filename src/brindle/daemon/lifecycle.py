@@ -1027,13 +1027,14 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     in flight and finds the item gone; a repeat of this start's id releases
     nothing more. An inbox message delivered first makes the chat busy: the
     item then waits for that turn's end. So does mail a person's chat is
-    woken with rather than typed into (_waiter_wakes): flush only pokes it,
-    and the item waits for the end of the turn the waiter starts.
+    woken with rather than typed into (agents.mail_turn_starting): flush only
+    pokes it, and the item waits for the end of the turn the waiter starts.
 
-    A chat the reconcile kept running (agents.kept_unseen) never stopped: its
-    turn's end is seen, by its Stop or its screen read (agents.read_kept,
-    which the wait for its prompt makes), and that releases its head under
-    the kept turn's id. The follow-up releases nothing of its own for it, so
+    A chat the reconcile kept running (agents.kept_unseen), whatever status
+    the cut-short pause did or didn't record, never stopped: its turn's end
+    is seen, by its Stop or its screen read (agents.read_kept, which the wait
+    for its prompt makes), and that releases its head. The follow-up
+    releases nothing of its own for it, so
     a Stop that moved the chat on before the follow-up first looked can't
     have a second item typed in as the first one's turn starts. Its workers
     and reviewers kept running are read too, within the same
@@ -1056,8 +1057,8 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
             if _await_resume_prompt(db, root_id, recovery, until) and not recovery.stopping.is_set():
                 if db.pending_count(root_id):
                     agents.flush(db, root_id)
-                woken = _waiter_wakes(db, root_id)     # a waiter may have taken it before the look above too
-                if not woken and not kept:
+                # A waiter may have taken the mail before the look above too: one read decides.
+                if not kept and not agents.mail_turn_starting(db, root_id):
                     chat.on_turn_end(db, root_id, resumed_turn)
         except Exception:  # noqa: BLE001 - as above
             log.warning("brindle: couldn't deliver session %s's queue once its prompt was up", root_id,
@@ -1072,25 +1073,6 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     thread = threading.Thread(target=follow, name=f"brindle-resume-prompt-{root_id[:8]}", daemon=True)
     thread.start()
     return thread
-
-
-def _waiter_wakes(db, root_id: str) -> bool:
-    """Whether mail the follow-up's flush left queued for chat ``root_id``
-    starts a turn of its own: a waiter (brindle.wake) takes it, the live one
-    or the one a poke starts, and wakes the chat with it. Its prompt is up
-    and its status still idle meanwhile, so a queued chat message typed now
-    would go in as that turn starts; it waits for that turn's Stop instead.
-    Mail a waiter has already taken in this idle spell counts too: nothing is
-    queued any more, but the chat stays idle until that waiter marks it busy
-    (wake.main), and its turn is starting all the same."""
-    from brindle import wake
-
-    root = db.get_agent(root_id)
-    if root is None:
-        return False
-    if root.status == "idle" and db.delivered_since(root_id, root.status_since or root.created_at):
-        return True
-    return bool(db.pending_count(root_id)) and (wake.live(root) or wake.pokeable(root))
 
 
 def _join(threads: list[threading.Thread], recovery: Recovery) -> None:
@@ -1539,12 +1521,15 @@ def _jobs_sweep(now: float) -> None:
 
 
 def _recover_jobs() -> None:
-    from brindle import jobs
+    from brindle import jobs, plan_ownership
     from brindle.db import DB
 
     try:
         db = DB()
         try:
+            # A plan release a crash cut short before it was sent; one that may have been sent waits for the
+            # background pass, which asks the Library. Never raises.
+            plan_ownership.recover_releases(db, network=False)
             jobs.recover_jobs_on_startup(db)
         finally:
             db.conn.close()

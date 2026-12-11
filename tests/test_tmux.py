@@ -81,11 +81,37 @@ def same_folder(a, b):
 
 
 def start_persons_server(here, monkeypatch):
-    """The person's tmux server, started from the folder ``here``."""
+    """The person's tmux server, started from the folder ``here``: a server takes the folder
+    of the client that starts it, and brindle's own starts it from the home folder."""
     tmux.kill_server()
-    monkeypatch.chdir(here)
-    tmux.ensure_session("persons", str(here), {})
-    monkeypatch.chdir(here.parent)
+    with monkeypatch.context() as m:
+        m.chdir(here)
+        m.setenv("HOME", str(here))
+        m.setenv("USERPROFILE", str(here))
+        tmux.ensure_session("persons", str(here), {})
+
+
+def server_folder():
+    """The working folder of the tmux server's own process."""
+    pid = tmux.server_pid()
+    if os.path.isdir(f"/proc/{pid}"):
+        return os.readlink(f"/proc/{pid}/cwd")
+    out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True).stdout
+    return next(line[1:] for line in out.splitlines() if line.startswith("n"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="psmux runs a server per session, with no pid to ask")
+@pytest.mark.variant("regression: the tmux server started in its first caller's worktree; failed on base")
+def test_brindles_server_never_starts_in_the_folder_it_was_called_from(tmp_path, monkeypatch):
+    """A server stays in the folder it started in: started from a worktree, it kept that
+    worktree in use, and every unforced removal of it (a Release, a Stop) was refused."""
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    tmux.ensure_session("brindle_earlier", str(tmp_path), {})   # the suite's own keeper session comes up first
+    tmux.kill_server()
+    monkeypatch.chdir(worktree)
+    tmux.ensure_session("brindle_first", str(worktree), {})     # brindle's call starts the server
+    assert not same_folder(server_folder(), worktree)
 
 
 @pytest.mark.variant("every platform, psmux too: the POSIX test below reaches the same lines")

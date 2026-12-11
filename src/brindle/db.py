@@ -1386,6 +1386,21 @@ CREATE TABLE IF NOT EXISTS plan_library_saves (
     claimed_at REAL,               -- a save under way; one older than CLAIM_FOR is presumed dead
     refused_at REAL                -- the Library refused the last save: the pass waits before the next
 );
+-- The progress this machine published for a plan it builds (brindle.plan_progress): for the build
+-- claim ``claim`` (the server's build.at), the body the Library last accepted and the last one tried.
+-- A publish that didn't land is owed and sent again at the next event; a stale-claim refusal stops
+-- publishing for that claim. A newer claim starts the row afresh.
+CREATE TABLE IF NOT EXISTS plan_progress (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    claim INTEGER NOT NULL,        -- build.at, whole seconds, as the server sent it
+    sent TEXT,                     -- JSON body the Library accepted last; NULL: none yet
+    tried TEXT,                    -- JSON body of the last attempt
+    owed TEXT,                     -- NULL, 'failed' (sent again at the next pass) or 'refused' (422: sent
+                                   -- again once the board changes)
+    error TEXT,                    -- why the last attempt didn't land
+    stopped INTEGER NOT NULL DEFAULT 0,   -- the Library refused this claim (403 forbidden): nothing more is sent
+    at REAL NOT NULL
+);
 -- Comment threads on a plan, anchored to a text range, a diagram, a decision
 -- or a whole section; a suggestion is a thread with a replacement; replies
 -- name their thread in parent_id.
@@ -1872,6 +1887,34 @@ CREATE TABLE IF NOT EXISTS background_command_runs (
     max_progress_gap_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
+-- What a plan worker left that outlives its workspace (plan_ownership: a build given up records
+-- it): its branch, once its worker launched, and the commit its merge landed on the session branch
+-- at (a squash merge's own commit), so a worker cleaned up after merging still counts done; and
+-- handed_on, the id of its task a release stopped to hand the build on (unfinished, not cancelled).
+CREATE TABLE IF NOT EXISTS plan_task_work (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    worker_id TEXT NOT NULL,
+    branch TEXT,
+    landed TEXT,
+    handed_on TEXT,
+    PRIMARY KEY (plan_id, worker_id)
+);
+-- A release or assign of a plan's build under way (plan_ownership._give_up), one per plan: the
+-- process running it (pid, and its birth as procs.birth_of reads it), the machine's boot it ran
+-- in (boot, as spawn.boot_id reads it; NULL in a record written before it was kept), the
+-- request's token, and the step it reached (stopping: nothing sent yet; sending: the request may
+-- reach the server, since at). Deleted when the request is answered; one left behind by a
+-- process that died is finished by plan_ownership.recover_releases.
+CREATE TABLE IF NOT EXISTS plan_releases (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    action TEXT NOT NULL,
+    pid INTEGER NOT NULL,
+    birth TEXT,
+    step TEXT NOT NULL,
+    at REAL NOT NULL,
+    boot TEXT
+);
 """
 
 
@@ -2917,6 +2960,8 @@ class DB:
         merge_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merges)")}
         if "owner" not in merge_cols:
             self.conn.execute("ALTER TABLE session_pr_merges ADD COLUMN owner TEXT")
+        if "boot" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_releases)")}:
+            self.conn.execute("ALTER TABLE plan_releases ADD COLUMN boot TEXT")
         input_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_input_state)")}
         if "observer" not in input_cols:
             self.conn.execute("ALTER TABLE visual_input_state ADD COLUMN observer INTEGER NOT NULL DEFAULT 0")
@@ -2939,6 +2984,8 @@ class DB:
                 self.conn.execute(f"ALTER TABLE plans ADD COLUMN {col} TEXT")
         if "title" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_revisions)")}:
             self.conn.execute("ALTER TABLE plan_revisions ADD COLUMN title TEXT")
+        if "handed_on" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_task_work)")}:
+            self.conn.execute("ALTER TABLE plan_task_work ADD COLUMN handed_on TEXT")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}
         for col, kind in (("org_id", "TEXT"), ("lapsed_at", "REAL"), ("unconfirmed", "TEXT"),
                           ("approve_wanted", "TEXT"), ("approve_refused", "TEXT"), ("access_refused", "TEXT"),
@@ -3127,6 +3174,10 @@ class DB:
             self.conn.execute("ALTER TABLE launch_health ADD COLUMN verifying INTEGER NOT NULL DEFAULT 0")
         if "delivery_lead" not in health_cols:
             self.conn.execute("ALTER TABLE launch_health ADD COLUMN delivery_lead TEXT")
+        if "origin" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plans)")}:
+            # JSON (plan_ownership.Origin): where a plan this machine built from the Library board came
+            # from; NULL for a plan written here.
+            self.conn.execute("ALTER TABLE plans ADD COLUMN origin TEXT")
         try:   # only brindle.kb needs FTS5: a SQLite built without it still opens
             if not self._has_schema_object("kb_fts"):
                 self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5("
