@@ -905,13 +905,14 @@ bodies are DTOs in `src/brindle/service/dto.py`, so the API schema check covers 
 | `POST /v1/chat/conversations/{conv}/messages` | c1 | `ChatSendDTO` | 202 `ChatPendingDTO` |
 | `PATCH /v1/chat/conversations/{conv}/messages/{seq}` | c1 | `{"text", "root"?}` (`root` for a reply in a thread) | 202 `ChatPendingDTO` |
 | `DELETE /v1/chat/conversations/{conv}/messages/{seq}?root=` | c1 | none (`root` for a reply in a thread) | 202 `ChatPendingDTO` |
-| `POST /v1/chat/conversations` | c1 | `{"type", "name"?, "visibility"?, "members": [Who]}` | **waits**: `ChatConvDTO` (there is no conversation to show until it exists) |
+| `POST /v1/chat/conversations` | c1 | `{"type", "name"?, "visibility"?, "members": [Who]}` | **waits**: `ChatConvDTO` (there is no conversation to show until it exists); the daemon caches it from the reply, so its creator can send to it at once (D-92) |
 | `PATCH /v1/chat/conversations/{conv}` | c1 | `{"name"?, "topic"?, "state"?, "if_version"?}` | **waits**: `ChatConvDTO`, or 409 `conflict` with `conversation` (below) |
 | `GET /v1/chat/conversations/{conv}/members` | c1 | | **waits**: `{"members": [ChatMemberDTO]}` |
 | `POST /v1/chat/conversations/{conv}/members` | c1 | `{"add": [Who], "notify_seq"?}` (`notify_seq`: the message whose mention offered the add, UC-22; server.md's field) | **waits**: `{"members": [ChatMemberDTO]}` |
 | `DELETE /v1/chat/conversations/{conv}/members/{sub}` | c1 | | **waits**: `{"members": [ChatMemberDTO]}` |
 | `PUT /v1/chat/conversations/{conv}/links` | c1 | `{"repos": [repo_root], "if_version"?}` | **waits**: `ChatConvDTO`, or 409 `conflict` with `conversation`; the daemon turns each root into its address (5.1) |
 | `GET /v1/chat/people?q=&conv=` | c1 | | **waits**: `{"people": [ChatPrincipalDTO]}` (not cached) |
+| `GET /v1/chat/repos` | c1 | | `{"repos": [ChatRepoDTO]}` (local, no server call): each checkout of this machine's with a chat address, and the address (UC-70's suggested channel, D-93) |
 | `GET /v1/chat/search?q=&conv=&sender=&limit=` | c1 | | `{"hits": [ChatHitDTO], "source": "device"}` |
 | `DELETE /v1/chat/outbox/{client_id}` and `POST /v1/chat/outbox/{client_id}/send` | c1 | | `{"removed": true}` or 202 `ChatPendingDTO`: discard a refused row, or send it again |
 | `PUT /v1/chat/conversations/{conv}/read` | c2 | `{"seq", "root"?}` (`root`: a thread's read marker) | `ChatConvDTO` |
@@ -967,6 +968,7 @@ chat setting names and which forwards them to the server's chat settings route.
 | `ChatPageDTO` | `messages: [ChatPostDTO]`, `pending: [ChatPendingDTO]`, `more`, `have`, `head`, `floor`, `stale` (a thread the server could not be asked about just now) |
 | `ChatSendDTO` | `text` (required), `client_id` (required), `root`, `mentions`, `here`, `files`, `library` (one Library doc id, as server.md's `Send.library`; not a list), `as_session` (a root id; s2), `kind` (`update`, `question`, `answer`; s2), `expects_answer` (s2) |
 | `ChatMemberDTO`, `ChatPrincipalDTO` | `kind` (`person`, `team`, `session`), `sub`, `handle`, `name`, `tag`, `goal`, `member` (whether in the conversation named by `conv`; for Members, false for a `former` member), `owner` (a session's owner handle) |
+| `ChatRepoDTO` | `repo_root`, `address` (its origin as `host/owner/name`, the server's `normalise_repo` rule) |
 | `ChatHitDTO` | `conv`, `seq`, `root`, `snippet`, `at`, `by` |
 | `ChatSessionDTO` | `root_id`, `tag`, `private`, `conv`, `state`, `request`, `preset` |
 | `ChatWorkDTO` | server.md's `{"people", "finished"}` with `Work` rows, each with brindle's `mine` and, for the person's own, `root_id` |
@@ -1070,10 +1072,10 @@ New components, with the props each takes. `client` is the `DaemonClient` of
 | `ReplyBox` | c1 | `count: number`, `last?: ChatPostDTO`, `onOpen()` |
 | `ThreadPanel` | c1 | `client`, `conv`, `root`, `onClose()`, `folded?: boolean` (from `useRailWidth`) |
 | `Composer` (`Session/Chat/Composer.tsx`) | c1 | `value`, `onText(text)`, `onSend(send: { text; files; mentions; here })`, `busy?`, `placeholder`, `people?: MentionScope`, `draftKey`, `addSlot?: ReactNode` (l2's add control), `dropping?`, `droppedFiles?`, `onFilesConsumed?()`. `ChatBox` keeps its own props (`ChatBoxProps`) and renders `Composer` |
-| `CreateChannel` | c1 | `client`, `onCreated(conv)`, `onClose()`, `canPrivate: boolean`, `suggested?: { name; repo }` |
-| `Members` | c1 | `client`, `conv: ChatConvDTO`, `onClose()` |
+| `CreateChannel` | c1 | `client`, `onCreated(conv)`, `onClose()`, `canPrivate: boolean`, `suggested?: { name; repo; address }` (`repo`: the local checkout the links route turns into `address`) |
+| `Members` | c1 | `client`, `conv: ChatConvDTO`, `onClose()`, `onGroup?(conv)`. A direct conversation's people are fixed (decisions.md D-91): adding people there creates the group conversation of all of them, passed to `onGroup` |
 | `SearchBar` | c1 | `client`, `conv?: string`, `onOpen(hit: ChatHitDTO)` |
-| `SuggestedChannel` | c1 | `repo: string`, `name: string`, `onCreate()`, `onDismiss()` |
+| `SuggestedChannel` | c1 | `address: string` (a root Git address, `host/owner/name`), `name: string`, `onCreate()`, `onDismiss()`. One card per address, whatever number of checkouts share it, from `GET /v1/chat/repos` (D-93) |
 | `PersonAvatar` (`components/PersonAvatar.tsx`) | c1 | `name: string`, `sub?: string`, `size?: "sm" or "md"`, `kind?: "person" or "supervisor" or "agent" or "slack" or "brindle"` |
 | `PrincipalPicker` (`components/PrincipalPicker.tsx`) | c1 | `value: Who[]`, `onChange(value)`, `load(q): Promise<ChatPrincipalDTO[]>`, `kinds: ("person" or "team" or "session")[]`, `label` |
 | `ReportCard` (`Session/Native/ReportCard.tsx`) | c1 | `title`, `tone?: "info" or "ask" or "done" or "warn"`, `from?: ReactNode`, `children`, `actions?: ReactNode`, `pinned?: boolean` |

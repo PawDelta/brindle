@@ -6001,6 +6001,25 @@
       "title": "ChatReadDTO",
       "type": "object"
     },
+    "ChatRepoDTO": {
+      "description": "A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the\nserver's own rule (UC-70's suggested channel is one per address, however many checkouts share it).",
+      "properties": {
+        "address": {
+          "title": "Address",
+          "type": "string"
+        },
+        "repo_root": {
+          "title": "Repo Root",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo_root",
+        "address"
+      ],
+      "title": "ChatRepoDTO",
+      "type": "object"
+    },
     "ChatRequestDTO": {
       "$defs": {
         "ChatExchangeDTO": {
@@ -27638,6 +27657,10 @@
     {
       "method": "GET",
       "path": "/v1/chat/people"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/repos"
     },
     {
       "method": "GET",

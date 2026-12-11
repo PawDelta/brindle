@@ -1223,8 +1223,8 @@ class C1:
         return next((c for c in d.api("GET", "/chat").get("conversations") or [] if c["conv"] == conv), {})
 
     def joined(self, d: Daemon, conv: dict) -> dict:
-        """``conv`` (a create's answer) once ``d`` has it: a daemon caches a conversation when the server's
-        member event for it arrives, its creator's included, and acts only on conversations it has."""
+        """``conv`` (a create's answer) once ``d``, a member who did not create it, has it: such a daemon caches
+        a conversation when the server's member event arrives (its creator's caches it from the create reply)."""
         return look(f"{d.name}'s device to have {conv.get('name') or conv['conv']}",
                     lambda: self.row(d, conv["conv"]), step=SERVER_STEP)
 
@@ -1281,8 +1281,7 @@ def c1_create_channel(c: C1) -> str:
     if made.get("type") != "channel" or made.get("visibility") != "private" or made.get("name") != name:
         raise Failed(f"the owner's daemon answered another conversation: {made}")
     c.found["private"] = made["conv"]
-    for d in (c.owner, c.member):
-        c.joined(d, made)
+    c.joined(c.member, made)
     members = sorted(m["sub"] for m in c.owner.api("GET", f"/chat/conversations/{made['conv']}/members")["members"])
     if members != ["member", "owner"]:
         raise Failed(f"the channel's members are {members}, not the creator and the member named")
@@ -1329,9 +1328,9 @@ def c1_direct(c: C1) -> str:
     dm = c.owner.api("POST", "/chat/conversations", {"type": "dm", "members": [{"kind": "person", "id": "member"}]})
     if dm.get("type") != "dm":
         raise Failed(f"the owner's daemon answered another conversation: {dm}")
-    c.joined(c.owner, dm)
     text = f"c1 just us {uuid.uuid4().hex[:6]}"
-    c.send(c.owner, dm["conv"], text)
+    c.send(c.owner, dm["conv"], text)              # at once: the owner's daemon cached the conversation it made
+    c.joined(c.member, dm)
     look("the direct message to reach the member's device", lambda: c.cached(c.member, dm["conv"], text))
     if c.reads("outsider", dm["conv"])[0] != 404:
         raise Failed("someone outside the direct conversation reads it")
@@ -1343,7 +1342,6 @@ def c1_direct(c: C1) -> str:
         {"kind": "person", "id": "member"}, {"kind": "person", "id": "outsider"}]})
     if group.get("conv") == dm["conv"] or group.get("type") != "dm":
         raise Failed(f"adding a third person did not make a group conversation of its own: {group}")
-    c.joined(c.owner, group)
     people = sorted(m["sub"] for m in c.owner.api("GET", f"/chat/conversations/{group['conv']}/members")["members"])
     if people != ["member", "outsider", "owner"] or c.reads("outsider", group["conv"])[0] != 200:
         raise Failed(f"the group conversation's people are {people}")
@@ -1369,7 +1367,6 @@ def c1_suggested(c: C1) -> str:
     if linking():
         raise Failed(f"a channel links {address} before anyone accepted: {linking()}")
     made = c.owner.api("POST", "/chat/conversations", {"type": "channel", "name": "search-infra", "visibility": "open", "members": []})
-    c.joined(c.owner, made)
     linked = c.owner.api("PUT", f"/chat/conversations/{made['conv']}/links", {"repos": [str(root)], "if_version": made.get("version")})
     if [link["address"] for link in linked.get("links") or []] != [address]:
         raise Failed(f"the accepted channel does not link the project: {linked.get('links')}")
@@ -1577,13 +1574,16 @@ NOTES.insert(-1,
     "**c1, found and built.** UC-35: a direct conversation's people are fixed on the server (adding to one answers "
     "422), so adding a third person from Members now starts the group conversation of all of them and opens it; the "
     "app used to call the members route the server refuses. UC-83: the Inbox filter was one setting for the device; "
-    "it is now kept per person on the device (D-13). **Server differences.** UC-12: the server adds a team to a "
-    "channel, but its people route lists people and sessions only and no route lists teams to a chat member "
-    "(`/orgs/{org}/teams` needs the budgets permission), so the app's Members picker cannot offer a team; the "
-    "journey adds one through the daemon's route. A daemon caches a conversation it creates only when the server's "
-    "member event arrives, so its creator's first send can be refused for a moment (`not_a_member`). **Screen "
-    "difference.** UC-70: the app suggests a channel per local project no channel links, where the use case and "
-    "the mock-up name a root Git address; spec section 5.8's `SuggestedChannel` props are per repository, as built.")
+    "it is now kept per person on the device (D-13, D-95). UC-70: the sidebar suggested a channel per local "
+    "checkout; it now suggests one per root Git address, from `GET /v1/chat/repos` (D-93). A daemon cached a "
+    "conversation it created only when the server's member event arrived, so its creator's first send was refused "
+    "for a moment (`not_a_member`); it now caches the create reply (D-92). With that, UC-35's step found that a "
+    "message posted between another member's bootstrap and their new subscription reached their device only with "
+    "the next message; the link now reads a newly joined conversation once its subscription is confirmed (D-94). "
+    "**Server difference.** UC-12: the "
+    "server adds a team to a channel, but its people route lists people and sessions only and no route lists "
+    "teams to a chat member (`/orgs/{org}/teams` needs the budgets permission), so the app's Members picker "
+    "cannot offer a team yet; the journey adds one through the daemon's route. A server fix is queued.")
 
 PERSONAS = {"david": "owner", "maya": "member", "jon": "teammate"}     # the mock-up's names, as the run's roles
 

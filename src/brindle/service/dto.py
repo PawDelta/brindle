@@ -1972,6 +1972,13 @@ class ChatMemberDTO(ChatPrincipalDTO):
     pass
 
 
+class ChatRepoDTO(_DTO):
+    """A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the
+    server's own rule (UC-70's suggested channel is one per address, however many checkouts share it)."""
+    repo_root: str
+    address: str
+
+
 class ChatHitDTO(_DTO):
     conv: str
     seq: int

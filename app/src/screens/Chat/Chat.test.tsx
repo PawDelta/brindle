@@ -70,14 +70,16 @@ const PEOPLE: ChatPrincipalDTO[] = [
   { kind: "person", sub: "u_maya", handle: "maya", name: "Maya" },
   { kind: "person", sub: "u_jon", handle: "jon", name: "Jon" },
 ];
-const channelRow = (conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
+const CLONE = "/home/u/work/proj-copy";          // a second checkout of REPO's address
+const channelRow =(conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
   ({ conv, type: "channel", name: conv.slice(2), visibility: "open", state: "active", head: 0, read_seq: 0, version: 1, links: [], ...fields });
 
 /** The sidebar and the conversation it opens, over the fake daemon (its chat routes as routes_chat.py answers). */
-function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorParameters<typeof FakeDaemon>[0]> = {}) {
+function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorParameters<typeof FakeDaemon>[0]> = {},
+  addresses?: Record<string, string | null>) {
   const state: ChatStateDTO = { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations };
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], ...extra,
-    chat: { state, messages: Object.fromEntries(conversations.map((c) => [c.conv, []])), threads: {}, pending: [], members: {}, people: PEOPLE } });
+    chat: { state, messages: Object.fromEntries(conversations.map((c) => [c.conv, []])), threads: {}, pending: [], members: {}, people: PEOPLE, addresses } });
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
   store.dispatch({ type: "chat_state", state });
@@ -165,8 +167,11 @@ describe("Chat screens", () => {
   });
 
   it("c1 the suggested channel is created only when accepted, and links the project", async () => {
-    const { created } = chatApp();
+    // Two checkouts of one address, and a project with no remote: one card, for the address.
+    const { created } = chatApp([], { repos: [{ repo_root: "/home/u/scratch", name: "scratch" }, { repo_root: REPO, name: "proj" },
+      { repo_root: CLONE, name: "proj-copy" }] }, { "/home/u/scratch": null, [CLONE]: "github.com/acme/proj" });
     const card = await screen.findByTestId("suggested-channel");
+    expect(card.dataset.address).toBe("github.com/acme/proj");
     expect(created()).toEqual([]);
     fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
     const form = await screen.findByTestId("create-channel");
@@ -175,15 +180,16 @@ describe("Chat screens", () => {
     const header = await screen.findByTestId("channel-header");
     expect(created()).toEqual([{ type: "channel", name: "proj", visibility: "open", members: [] }]);
     expect(header.textContent).toContain("github.com/acme · proj");
-    expect(screen.queryByTestId("suggested-channel")).toBeNull();     // its project has a channel now
+    expect(screen.queryByTestId("suggested-channel")).toBeNull();     // its address has a channel now, the copy's too
   });
 
   it("c1 Not now on the suggested channel creates nothing and is remembered on this machine", async () => {
-    const first = chatApp();
+    const clones = { repos: [{ repo_root: REPO, name: "proj" }, { repo_root: CLONE, name: "proj-copy" }] };
+    const first = chatApp([], clones, { [CLONE]: "github.com/acme/proj" });
     fireEvent.click(within(await screen.findByTestId("suggested-channel")).getByRole("button", { name: "Not now" }));
-    expect(screen.queryByTestId("suggested-channel")).toBeNull();
+    expect(screen.queryByTestId("suggested-channel")).toBeNull();     // the address is turned down, not one checkout
     cleanup();
-    const again = chatApp();
+    const again = chatApp([], clones, { [CLONE]: "github.com/acme/proj" });
     await screen.findByTestId("chat-groups");
     expect(screen.queryByTestId("suggested-channel")).toBeNull();
     expect([...first.created(), ...again.created()]).toEqual([]);

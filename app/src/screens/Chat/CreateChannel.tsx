@@ -16,7 +16,7 @@ export interface CreateChannelProps {
   onCreated(conv: ChatConvDTO): void;
   onClose(): void;
   canPrivate: boolean;
-  suggested?: { name: string; repo: string };
+  suggested?: { name: string; repo: string; address: string };
   /* A direct conversation in place of a channel. */
   direct?: boolean;
 }
@@ -85,7 +85,7 @@ export function CreateChannel({ client, onCreated, onClose, canPrivate, suggeste
             )}
           </fieldset>
         )}
-        {suggested && <p className="text-[12.5px] text-ink-3">Links {suggested.repo} to the channel once it exists.</p>}
+        {suggested && <p className="text-[12.5px] text-ink-3">Links {suggested.address} to the channel once it exists.</p>}
         <PrincipalPicker label={direct ? "People" : "Members"} value={members} onChange={setMembers} load={load} kinds={direct ? ["person"] : ["person", "team"]} />
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
       </form>

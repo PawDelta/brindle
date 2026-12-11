@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from starlette.applications import Starlette
@@ -114,6 +115,47 @@ def test_c1_a_change_from_a_stale_version_is_refused_with_the_conversation_as_it
     shown = client.get("/v1/chat").json()["conversations"][0]["version"]       # the version the app now shows
     done = client.patch("/v1/chat/conversations/c_general", json={"topic": "mine", "if_version": shown})
     assert done.status_code == 200 and done.json()["topic"] == "mine"
+
+
+class CreateApi(FakeApi):
+    """The server's create: it answers the new ``Conv``; the member event and bootstrap come later."""
+
+    def create_conv(self, body: dict) -> dict:
+        self.calls.append(("create", body))
+        return {"conversation": {"conv": "c_new", "type": body["type"], "name": body.get("name"), "version": 1}}
+
+
+def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_the_member_event(monkeypatch):
+    signed_in(monkeypatch, CreateApi(convs={"c_general": []}))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    made = client.post("/v1/chat/conversations", json={"type": "dm", "members": [{"kind": "person", "id": "usr_maya"}]})
+    assert made.status_code == 200 and made.json()["conv"] == "c_new"
+    sent = client.post("/v1/chat/conversations/c_new/messages", json={"text": "hello", "client_id": K1})
+    assert sent.status_code == 202
+
+
+def test_c1_each_checkout_is_listed_with_its_chat_address_and_one_without_a_remote_is_left_out(db, tmp_path, monkeypatch):
+    """UC-70's suggestion is per root Git address: two checkouts of one repository, cloned by https and by
+    ssh, answer the same address; a checkout with no remote has none and is not listed."""
+    import subprocess
+
+    from brindle.db import Workspace
+
+    remotes = {"https": "https://github.com/Acme/Search.git", "ssh": "git@github.com:acme/search.git", "local": None}
+    for name, remote in remotes.items():
+        root = tmp_path / name
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        if remote:
+            subprocess.run(["git", "remote", "add", "origin", remote], cwd=root, check=True)
+        db.add_workspace(Workspace(name, str(root), name, "main", "main", None, str(root), None, "", 0))
+    signed_in(monkeypatch, FakeApi(convs={"c_general": []}))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    got = client.get("/v1/chat/repos").json()["repos"]
+    assert sorted((Path(r["repo_root"]).name, r["address"]) for r in got) == [
+        ("https", "github.com/acme/search"), ("ssh", "github.com/acme/search")]
 
 
 class MarksApi(FakeApi):

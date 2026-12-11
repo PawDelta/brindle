@@ -491,6 +491,7 @@ class ChatLink:
         self._subs: dict[str, str] = {}             # subscription id -> conversation ("" for the person)
         self._numbered = 0
         self.subscribed: set[str] = set()           # conversations the socket confirmed
+        self._joining: set[str] = set()             # joined while connected: read once when the socket confirms
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
         self._gen = 0                               # moves on when the whole cache is deleted
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
@@ -628,6 +629,7 @@ class ChatLink:
             self._conn, self.live = None, False
             self._subs.clear()
             self.subscribed.clear()
+            self._joining.clear()
             pending = [t for t in (*self._catching.values(), self._person, *self._tasks) if t and not t.done()]
             await asyncio.gather(*pending, return_exceptions=True)
 
@@ -651,6 +653,7 @@ class ChatLink:
         if self._conn is not None:
             for row in await self._db(chat_cache.convs, self.org):
                 if row["conv"] in self.members and row["conv"] not in self._subs.values():
+                    self._joining.add(row["conv"])
                     await self._subscribe(row["conv"], channel(self.org, row["conv"]))
                     if int(row["head"]) > int(row["have"]):
                         self._kick(row["conv"])
@@ -746,7 +749,11 @@ class ChatLink:
         if kind == "data" and isinstance(frame.get("event"), dict):
             await self.on_thin_event(frame["event"])
         elif kind == "subscribe_success" and sub in self._subs and self._subs[sub]:
-            self.subscribed.add(self._subs[sub])
+            conv = self._subs[sub]
+            self.subscribed.add(conv)
+            if conv in self._joining:
+                self._joining.discard(conv)
+                self._spawn(self._since_joined(conv))
         elif kind == "subscribe_error" and sub in self._subs:
             # The server ended a subscription: the bootstrap says whether the person is still a member.
             self.subscribed.discard(self._subs.pop(sub))
@@ -808,6 +815,27 @@ class ChatLink:
             except Exception:  # noqa: BLE001 - unknown: nothing is deleted, the next connect catches up
                 log.debug("brindle: catching up %s failed", conv, exc_info=True)
         return 0
+
+    async def _since_joined(self, conv: str) -> None:
+        """A conversation joined while connected: the bootstrap that listed it was read before its
+        subscription was confirmed, and a message posted in between reached no socket here. One read
+        from ``have`` learns the server's head; the usual catch-up takes any further pages."""
+        if conv not in self.members:
+            return
+        epoch = self._epoch_of(conv)
+        have = int((await self._db(chat_cache.conv_row, self.org, conv) or {}).get("have") or 0)
+        try:
+            page = await self._server(self.api.events, conv, have, PAGE)
+        except Exception:  # noqa: BLE001 - its next thin event, or the next connect, catches up
+            log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
+            return
+        self.stats["fetches"] += 1
+        got = await self._db(self._apply, conv, epoch, page)
+        if got is _REMOVED:
+            await self.drop(conv)
+        elif got:
+            self.stats["applied"] += got
+            self._kick(conv)        # more than a page: the head the page gave is now cached
 
     async def catch_up(self, conv: str) -> int:
         """``events(after=have)`` while ``have < head``; each page applied in one transaction that moves

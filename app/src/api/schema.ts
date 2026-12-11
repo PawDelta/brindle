@@ -59,6 +59,7 @@ export interface ApiSchema {
   ChatPrincipalDTO: ChatPrincipalDTO;
   ChatPrivateDTO: ChatPrivateDTO;
   ChatReadDTO: ChatReadDTO;
+  ChatRepoDTO: ChatRepoDTO;
   ChatRequestDTO: ChatRequestDTO;
   ChatRequestsDTO: ChatRequestsDTO;
   ChatResultDTO: ChatResultDTO;
@@ -1122,6 +1123,17 @@ export interface ChatPrivateDTO {
 export interface ChatReadDTO {
   root?: number | null;
   seq: number;
+}
+/**
+ * A checkout on this machine and its chat address: its origin remote as ``host/owner/name``, the
+ * server's own rule (UC-70's suggested channel is one per address, however many checkouts share it).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatRepoDTO".
+ */
+export interface ChatRepoDTO {
+  address: string;
+  repo_root: string;
 }
 /**
  * ``GET /v1/chat/requests``: the work requests sent to the person (``role`` assignee) or by them.

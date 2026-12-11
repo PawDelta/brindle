@@ -229,6 +229,13 @@ export interface FakeChat {
   /* s3: each channel's Active work (GET …/work), and teammates' session logs by `${owner}/${device}/${session}`. */
   work?: Record<string, ChatWorkDTO>;
   logs?: Record<string, Record<string, unknown>[]>;
+  /* c1: a checkout's chat address by its root (null: no remote); by default github.com/acme/<folder>. */
+  addresses?: Record<string, string | null>;
+}
+
+/* A checkout's chat address, as GET /chat/repos and the links route answer it. */
+function chatAddress(chat: FakeChat, root: string): string | null {
+  return chat.addresses && root in chat.addresses ? chat.addresses[root] : root.replace(/^.*\//, "github.com/acme/");
 }
 
 /* permissions.PRESETS, a few rules each (the engine's are longer): the
@@ -3466,6 +3473,12 @@ export class FakeDaemon {
       const q = (query.q ?? "").toLowerCase();
       return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q)) });
     }
+    if (path === "/chat/repos" && method === "GET") {
+      return json({ repos: (this.data.repos ?? []).flatMap((r) => {
+        const address = chatAddress(chat, r.repo_root);
+        return address ? [{ repo_root: r.repo_root, address }] : [];
+      }) });
+    }
     if (path === "/chat/search" && method === "GET") {
       // The cache alone: what was synced, never the outbox.
       const words = (query.q ?? "").toLowerCase().match(/\w+/g) ?? [];
@@ -3571,7 +3584,7 @@ export class FakeDaemon {
       if (body.if_version !== undefined && body.if_version !== row.version) {
         return json({ error: { code: "conflict", message: "the conversation changed; read it again", conversation: row } }, 409);
       }
-      row.links = ((body.repos as string[]) ?? []).map((r) => ({ address: r.replace(/^.*\//, "github.com/acme/"), repo_root: r }));
+      row.links = ((body.repos as string[]) ?? []).map((r) => ({ address: chatAddress(chat, r) ?? r, repo_root: r }));
       row.version = (row.version ?? 1) + 1;
       return asConv(row);
     }

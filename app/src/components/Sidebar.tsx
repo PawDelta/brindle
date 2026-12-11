@@ -700,7 +700,7 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
   );
 }
 
-/* Projects whose suggested channel the person turned down ("Not now"): not suggested again on this machine. */
+/* Addresses whose suggested channel the person turned down ("Not now"): not suggested again on this machine. */
 const DISMISSED_KEY = "brindle.chat.suggestionsDismissed";
 function readDismissed(): string[] {
   try {
@@ -722,14 +722,29 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   const order = useAppState((s) => s.chat.order);
   const convs = useAppState((s) => s.chat.convs);
   const settings = useAppState((s) => s.chat.settings);
-  const [creating, setCreating] = useState<null | { direct: boolean; suggested?: { name: string; repo: string } }>(null);
+  const [creating, setCreating] = useState<null | { direct: boolean; suggested?: { name: string; repo: string; address: string } }>(null);
   const [dismissed, setDismissed] = useState(readDismissed);
+  // Each checkout's chat address (UC-70 suggests per root Git address): asked while chat is on, and again
+  // when the projects change; an answer for an earlier list is dropped.
+  const [addresses, setAddresses] = useState<Record<string, string>>({});
+  const roots = (repos ?? []).map((r) => r.repo_root).join("\n");
+  useEffect(() => {
+    if (!on || !client) return;
+    let current = true;
+    client.chatRepos().then(
+      (got) => { if (current) setAddresses(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))); },
+      () => { if (current) setAddresses({}); });
+    return () => { current = false; };
+  }, [client, on, roots]);
   if (!on) return null;
   const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
   const channels = rows.filter((r) => r.type === "channel");
   const direct = rows.filter((r) => r.type !== "channel" && r.type !== "session");
-  const linked = new Set(rows.flatMap((r) => (r.links ?? []).map((l) => l.repo_root).filter(Boolean)));
-  const unlinked = (repos ?? []).find((r) => !r.demo && !linked.has(r.repo_root) && !dismissed.includes(r.repo_root));
+  // A channel links addresses: any checkout of a linked address is linked, and an address is suggested once.
+  const linked = new Set(rows.flatMap((r) => (r.links ?? []).map((l) => l.address)));
+  const unlinked = (repos ?? []).filter((r) => !r.demo)
+    .map((r) => ({ ...r, address: addresses[r.repo_root] }))
+    .find((r) => r.address && !linked.has(r.address) && !dismissed.includes(r.address));
   const canPrivate = settings?.private_channels !== false;
   const open = (conv: string) => navigate({ screen: "chat", conv });
   const dismiss = (repo: string) => {
@@ -763,10 +778,10 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
     <div className="flex max-h-[38%] shrink-0 flex-col overflow-y-auto" data-testid="chat-groups">
       {heading("Channels", "Create a channel", () => setCreating({ direct: false }))}
       <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
-      {unlinked && client && (
-        <SuggestedChannel repo={unlinked.repo_root} name={channelName(unlinked.name)}
-          onCreate={() => setCreating({ direct: false, suggested: { name: channelName(unlinked.name), repo: unlinked.repo_root } })}
-          onDismiss={() => dismiss(unlinked.repo_root)} />
+      {unlinked?.address && client && (
+        <SuggestedChannel address={unlinked.address} name={channelName(unlinked.name)}
+          onCreate={() => setCreating({ direct: false, suggested: { name: channelName(unlinked.name), repo: unlinked.repo_root, address: unlinked.address! } })}
+          onDismiss={() => dismiss(unlinked.address!)} />
       )}
       {heading("Direct messages", "New message", () => setCreating({ direct: true }))}
       <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>

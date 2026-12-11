@@ -22,6 +22,7 @@ import type {
   ChatPageDTO,
   ChatPendingDTO,
   ChatPrincipalDTO,
+  ChatRepoDTO,
   ChatRequestDTO,
   ChatSendDTO,
   ChatStateDTO,
@@ -2407,6 +2408,11 @@ export class DaemonClient {
 
   chatPeople(q: string, conv?: string) {
     return this.get<{ people: ChatPrincipalDTO[] }>("/chat/people", { q, conv });
+  }
+
+  /* This machine's checkouts with a chat address (UC-70: one suggested channel per address). */
+  chatRepos() {
+    return this.get<{ repos: ChatRepoDTO[] }>("/chat/repos");
   }
 
   /* Search on this device's cache alone (`source: "device"`). */
