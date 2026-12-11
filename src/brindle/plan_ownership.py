@@ -204,6 +204,7 @@ def assign(db, doc_id: str, to: str, *, stop_workers: bool = False, push: bool |
     body = {"to": to, "expected_owner": expected_owner}
     pid = _synced_first(db, doc_id, client=client, store=store)
     if pid is not None and _holds_build(db, pid) and to != _share_owner(db, pid):
+        _signed_in_first(client, store)     # before any worker is stopped for it
         return _give_up(db, pid, ASSIGN, body, stop_workers=stop_workers, push=push, members=members,
                         take_over=take_over, client=client, store=store)
     block = _server(ASSIGN, doc_id, body, client=client, store=store)
@@ -222,11 +223,28 @@ def release(db, doc_id: str, note: str | None = None, *, stop_workers: bool = Fa
     _refuse_secret_note(note)
     pid = _synced_first(db, doc_id, client=client, store=store)
     if pid is not None and _holds_build(db, pid):
+        _signed_in_first(client, store)     # before any worker is stopped for it
         return release_build(db, pid, note, stop_workers=stop_workers, push=push, expected_owner=expected_owner,
                              take_over=take_over, client=client, store=store)
     block = _server(RELEASE, doc_id, {"note": note, "expected_owner": expected_owner}, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
+
+
+def _signed_in_first(client=None, store=None) -> None:
+    """Refused as the Library's own calls refuse it (``_call``: no sign-in held or no Library on the
+    plan, the sign-in busy) before a build given up stops anything: a signed-out Release or Assign
+    leaves its workers running, where its request would be refused only once they were stopped."""
+    from brindle import keystore
+    from brindle.daemon.routes_actions import upstream_error
+    from brindle.pro import analysis_docs as ad
+    from brindle.pro import auth
+
+    try:
+        _, store = ad._session(client, store)
+        ad.require_entitlement(store)
+    except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
+        raise upstream_error(e) from e
 
 
 def admin_release(db, doc_id: str, reason: str, *, expected_owner: str | None = None, client=None,
@@ -247,8 +265,9 @@ def admin_release(db, doc_id: str, reason: str, *, expected_owner: str | None = 
 
 def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, store=None,
                      new_session: bool = True) -> dict | None:
-    """The person's Build on the board, of a plan that did not start on this machine: the local
-    checks (no live plan written here links the document, else 409 ``conflict``; the approved
+    """The person's Build on the board. Of a live plan written here that links the document, its
+    own Build (``_build_written_here``). Of a plan that did not start on this machine: the local
+    checks (the approved
     revision readable; a checkout whose ``repo_key`` is the plan's, else 409 ``not_cloned``;
     nothing claimed when one fails), the server's build at ``rev``, a supervisor for the
     builder's new session (its launch deferred, its task naming the document), ``import_plan``
@@ -274,8 +293,9 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
             return None             # only the person's Build starts a session (a paid agent)
         if pid is None:
             if _written_here(db, doc_id):
-                raise ServiceError(CONFLICT, "This plan was written on this machine: build it from its own page.",
-                                   409)
+                # Its own Build builds it (use case 19), never a second, imported copy: the board's
+                # Build is the only one the author's Library reader shows.
+                return _build_written_here(db, doc_id, rev, reply=reply) if new_session else None
             view = _approved_view(doc_id, rev, client=client, store=store)
             _content(view)                  # an unreadable revision stops here, before the claim
             detail = _detail(doc_id, client=client, store=store)
@@ -296,6 +316,31 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
         root = plans._row(db, pid)["root_id"]
         _brief(db, pid, doc_id, block, reply=reply)
     return _reply(block, pid, root)
+
+
+def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
+    """The board's Build of the live plan written here that links ``doc_id``: its own Build
+    (``plans.build``, whose ``claim_at_build`` claims it on the Library) of its version frozen at
+    Library revision ``rev``, in its own session; refused 409 ``conflict``, nothing claimed, when
+    none of its versions is at ``rev``, and as ``plans.build`` refuses otherwise. Answered with the
+    block as stored here once it is built, its author the share's account; the board reads the
+    Library again after it."""
+    from brindle import approval_sources, plans
+
+    row = db.conn.execute(
+        "SELECT p.id, p.root_id, v.version FROM plans p"
+        " LEFT JOIN plan_versions v ON v.plan_id=p.id AND v.library_rev=?"
+        " WHERE p.library_doc_id=? AND p.origin IS NULL AND p.state IN ('open','redirected','approved')"
+        " ORDER BY p.created_at DESC, v.version DESC LIMIT 1", (rev, doc_id)).fetchone()
+    if row is None or row["version"] is None:
+        raise ServiceError(CONFLICT, "This plan was written on this machine and the Library's revision isn't one "
+                           "of its versions: build it from its own page.", 409)
+    plans.build(db, row["id"], row["version"], approval=approval_sources.PERSON_IN_APP, reply=reply)
+    share = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (row["id"],)).fetchone()
+    review = _loads(share["review"]) if share else {}
+    block = {"owner": None, **{k: review[k] for k in OWNERSHIP_KEYS if k in review},
+             "author": {"id": share["owner"] if share else ""}, "can": {}}
+    return _reply(block, row["id"], row["root_id"])
 
 
 def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, org_id: str | None = None) -> str:
