@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
-import { AskTeammate } from "../Library/AskTeammate";
+import { AskTeammate, type AskClient } from "../Library/AskTeammate";
 import { MessageRow } from "./MessageRow";
 
 afterEach(cleanup);
@@ -32,7 +32,7 @@ describe("l2 Library in chat", () => {
     const client = {
       chatMembers: vi.fn(async () => ({ members: [{ kind: "person", sub: "usr_jon", name: "Jon" }, { kind: "person", sub: ME, name: "Me" }] })),
       chatAskTeammate: vi.fn(async () => ({ client_id: "k", state: "waiting" })),
-    };
+    } as unknown as AskClient;
     render(<AskTeammate client={client} docId="doc_plan" title="Billing plan" me={ME}
       convs={[{ conv: "c_backlog", type: "channel", name: "backlog" }]} />);
     fireEvent.click(screen.getByRole("button", { name: "Ask a teammate…" }));
