@@ -1,10 +1,29 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from conftest import sh
 
 from brindle import config, spawn
+
+
+def test_setup_deps_review_runs_checks_sol_builds_off_by_default_and_brindle_next_enables(tmp_path, brindle_home):
+    settings = ("setup_deps", "review_runs_checks", "sol_builds")
+    cfg = config.load_repo_config(tmp_path)
+    assert all(getattr(cfg, name) is False for name in settings)
+
+    path = tmp_path / ".brindle" / "config.json"
+    path.parent.mkdir()
+    for enabled in settings:
+        path.write_text(json.dumps({enabled: True}))
+        cfg = config.load_repo_config(tmp_path)
+        assert all(getattr(cfg, name) is (name == enabled) for name in settings)
+
+    path.write_text(json.dumps({"brindle_next": True, **dict.fromkeys(settings, False)}))
+    cfg = config.load_repo_config(tmp_path)
+    assert all(getattr(cfg, name) is True for name in settings)
 
 
 def _count_shows(monkeypatch) -> list[list[str]]:
