@@ -1240,17 +1240,18 @@ permission pieces and is enforced where every permission is decided.
 | Read-only Git and shell, tests, local Git run | `ROUTINE_ALLOWS` (tracked reads, the repository's `checks`, read-only Git, read-only pipelines); `git add`, `commit`, `status`, `diff`, `log` allowed by exact and prefix rules; groups `shell/readonly`, `git/readonly` and `git/commit` are `allow` |
 | Everything else asks the owner | Unmatched is `ask`; every ask is the person's (`person_only`), never a supervisor's |
 | Deny and Allow once only | Asks under the preset carry `limits={"life": "once"}`, as the release-branch rule does today, so no approval is saved; the Inbox card for such an ask shows no saved "Allow" |
-| Never: push, merge, deploy, install, env or secret files, network fetches, other MCP tools | Each item is a **preset deny rule**, so it is settled in the first step of the decision ("a deny first", `permission_groups.py`), before any rule that asks and before any group, and no answer reaches it: push (the `git-push` and `push` matchers); merge (`git merge`, `gh pr merge`); deploy (below); install (the commands `shell/install` classifies, written as deny rules: package-manager installs and adds, `pip`, `uv add`/`uv pip install`, `npm`/`pnpm`/`yarn` install and add, `brew`, `apt`, `cargo install`, `go install`, `gem install`); env or secret files (`CREDENTIAL_DENIES`, and `read`/`write`/`edit` of `.env*`); network fetches (the commands `network/fetch` and `network/search` classify: `curl`, `wget`, `http`, `nc`, `ssh`, `scp`, `rsync` to a host, and the fetch and search tools); other MCP tools (any `mcp` request but the allowed list below). The groups `git/push-feature`, `git/push-protected`, `shell/install`, `network/fetch`, `network/search` and `mcp/other` are also `deny`, for what a rule's pattern misses. **Deploy** on the machine (request R5): a command any of whose words is or contains `deploy` or `publish`; `kubectl` `apply`, `create`, `delete`, `patch`, `replace`, `rollout`, `scale`; `helm` `install`, `upgrade`, `uninstall`, `rollback`; `terraform` and `tofu` `apply`, `destroy`, `import`; `pulumi` `up`, `destroy`; `cdk deploy`; `docker push`, `podman push`; `twine upload`; `gh release`; and every `aws`, `gcloud` and `az` command. A deploy the list misses is unmatched, so it asks the owner once and is never saved. `mcp/tool` allows only brindle's own read-only tools (`team_search`, `team_read`, `team_list`, `kb_search`, `decisions`, `read_messages`) and the two it reports through: `team_request_status` (the state, and its `question`, `complete` and `fail`) and `team_post_message` in the request's own thread |
+| Never: push, merge, deploy, install, env or secret files, network fetches, other MCP tools | Each item is a **preset deny**, checked in code by `permissions.restricted_never` before any rule and any group (and before the caller's rules), so it is settled first and no answer reaches it; the env and secret files are also deny rules of the preset (`CREDENTIAL_DENIES`, `.env*`): push (the `git-push` and `push` matchers); merge (`git merge`, `gh pr merge`); deploy (below); install (the commands `shell/install` classifies, written as deny rules: package-manager installs and adds, `pip`, `uv add`/`uv pip install`, `npm`/`pnpm`/`yarn` install and add, `brew`, `apt`, `cargo install`, `go install`, `gem install`); env or secret files (`CREDENTIAL_DENIES`, and `read`/`write`/`edit` of `.env*`); network fetches (the commands `network/fetch` and `network/search` classify: `curl`, `wget`, `http`, `nc`, `ssh`, `scp`, `rsync` to a host, and the fetch and search tools); other MCP tools (any `mcp` request but the allowed list below). The groups `git/push-feature`, `git/push-protected`, `shell/install`, `network/fetch`, `network/search` and `mcp/other` are also `deny`, for what a rule's pattern misses. **Deploy** on the machine (request R5): a command any of whose words is or contains `deploy` or `publish`; `kubectl` `apply`, `create`, `delete`, `patch`, `replace`, `rollout`, `scale`; `helm` `install`, `upgrade`, `uninstall`, `rollback`; `terraform` and `tofu` `apply`, `destroy`, `import`; `pulumi` `up`, `destroy`; `cdk deploy`; `docker push`, `podman push`; `twine upload`; `gh release`; and every `aws`, `gcloud` and `az` command. A command on this list is refused whatever is answered. A command the list does not recognise is unmatched, so it asks the owner once, and the answer is never saved (Decision 82). `mcp/tool` allows only brindle's own read-only tools (`team_search`, `team_read`, `team_list`, `kb_search`, `decisions`, `read_messages`) and the two it reports through: `team_request_status` (the state, and its `question`, `complete` and `fail`) and `team_post_message` in the request's own thread |
 | The owner alone changes the preset | The preset is an entry `session_presets[<root id>]` in the person's permission store (`Store` in `permissions.py`, the file `permissions.json`), written only by the session start the accept route makes and removed only when the person removes the session. No server reply, verb or message writes it |
 | A visible Stop, the owner's only | The session is an ordinary session in the owner's sidebar, with the existing Stop |
 
 **How the decision learns the preset.** Every caller already passes the session (the root
 agent's id) to `permissions.decide` and `decide_all` as `session=`. a3 makes the lookup
-inside those two functions, at the top, so no call site changes and none can be missed:
+at the top of `_decide`, which both reach, so no call site changes and none can be missed:
 when `load_store().session_presets` has the session, the answer is the stricter of two
 decisions (deny over ask over allow):
 
-1. **The preset's own.** The preset's rules alone (its deny rules first, then its allows),
+1. **The preset's own.** The never check (`restricted_never`) first, then the preset's
+   rules alone (its deny rules first, then its allows),
    then the preset's groups (`permission_groups.preset_groups`, which a3 teaches
    `SESSION_PRESETS`), then `ask` for the unmatched; saved actions are ignored.
 2. **The caller's denies and asks.** Of the caller's own rules (the person's, the
@@ -1261,7 +1262,15 @@ A caller's ask rule can therefore turn the preset's allow into an ask, and never
 preset's deny into an ask: a kept ask on `npm install` or `curl` meets the preset's deny
 rule and the answer is deny, with no Allow once. Nothing a caller's rule says can loosen the
 preset. A worker the restricted session starts is decided under the same session id, so it
-inherits the preset. The organization's controls still come first, as they do today.
+inherits the preset. The organization's controls still come first, as they do today; an
+organization rule that asks is asked once, never saved. Every ask under the preset carries
+`limits={"life": "once"}` and is the person's.
+
+**Enforced even with the policy off.** The hook path runs only where the repository's
+`permission_policy` is on. A restricted session is decided by brindle whatever that setting
+says: `agents.under_session_preset` turns the PreToolUse hook (`agents._pre_tool_policy`),
+its matcher (`providers._pre_tool_matcher`) and `permission_request_decision` on for it, and
+a lookup that fails counts as restricted.
 
 - **The call sites.** The hook path (`src/brindle/agents.py`), brindle's own loop
   (`src/brindle/native/runner.py`), `src/brindle/antigravity.py` and
@@ -1270,24 +1279,34 @@ inherits the preset. The organization's controls still come first, as they do to
   nothing, and the per-part deny check in `agents.py`, which can only turn an answer into a
   deny. a3's parametrized test goes through the real hook entry, not `decide` alone.
 - **Written before anything runs.** `service.sessions.start(…, preset="restricted")` writes
-  the entry inside `permissions.editing()` when the session's row is created and before its
-  first process starts; if the write fails, nothing is launched.
+  the entry inside `permissions.editing()` from `agents.spawn`'s `on_row`, called once the
+  session's row is created and before goals are read or its first process starts; if the
+  write fails, the row is marked failed and nothing is launched. A session started with a
+  preset reads no `goals.md` kickoff.
 - **A missing entry stops the session.** The store entry is the preset's one record; nothing
-  copies it. The uploader's status pass, for every running session whose `chat_sessions`
-  row names a `request`, checks that the entry is there; a session whose entry is gone is
-  stopped with the existing Stop, `fail` is sent with "its restricted preset is missing",
-  and the owner is told in the Inbox. Nothing is written back: the person starts the work
-  again by accepting it again, if they want it.
+  copies it. `session_log.stop_without_preset` checks that the entry is there for a running
+  session that took a request; a session whose entry is gone is stopped with the existing
+  Stop, marked failed with `failed_why="preset"` (the Inbox's failed row says "stopped: its
+  restricted preset is missing"), and `fail` is sent with "its restricted preset is
+  missing". Nothing is written back. The server settles the request as `failed`, so it
+  cannot be accepted again: the sender sends a new one. Until s2's uploader and its
+  `chat_sessions` rows exist, the request a session took is recorded as an agent mark
+  (`chat-request`, with the request, conversation, org and preset), and nothing yet runs
+  the check on a timer: s2's status pass calls it.
 - **Providers.** The session starts only on a provider whose every tool call is decided by
-  `permissions.decide` (through brindle's hook or its own loop). If the person's default is
-  not one, the accept route picks the first usable one that is and says which; with none,
-  accept is refused locally and the request stays `submitted` (request R4).
+  `permissions.decide`: `claude` (brindle's hook) or `native` (its own loop). The accept
+  route picks the first of those that `sessions.usable_providers` lists and says which;
+  with none, accept is refused locally (409 `no_provider`) before anything is sent, and the
+  request stays `submitted` (request R4).
 - **Accept.** `POST /v1/chat/requests/{request}/act` with `accept`: the daemon sends the act
   to the server first and waits; only when the server answers `working` with
   `"preset": "restricted"` (or, for a member's request, no preset) does it start the session
-  and send the status call with `request` and `preset`. If the start fails, it sends `fail`
-  with the reason. A second accept for a request that already has a session returns that
-  session and starts nothing.
+  and send the status call with `request` and `preset` (the status call waits for s2's
+  `session_status`). If the start fails, it sends `fail` with the reason. A second accept
+  for a request that already has a session returns that session and starts nothing; accepts
+  for one request are serialised on this machine, and an accept whose earlier answer was
+  lost (the server says `working` and our act was sent) starts the session without sending
+  again. The outbox row's client id is `act-<action>-<request>`, so the act is sent once.
 - **What the session is told.** The request's text is never the owner's instruction.
   `service.sessions.start` is called with `prompt=None`, because a `prompt` there becomes the
   person's own first message (`launch` passes it to `agents.spawn` with `person_prompt=True`).
@@ -1297,14 +1316,19 @@ inherits the preset. The organization's controls still come first, as they do to
   the branch and says that the request follows as remote data; no word of the request's
   title or text is in it. The request's title and text follow as remote mail, the notice of
   5.11, with the sender `remote:agent:<agent name>` (or `remote:person:<handle>` for a
-  member's request). Neither is `PERSON_SENDER`, so `take_turn_input` never calls
+  member's request). The server's `Request.from` names an agent by its id alone, so until it
+  carries the name the sender is `remote:agent:<agent id>`. Neither is `PERSON_SENDER`, so `take_turn_input` never calls
   `autopilot.user_spoke` for them, and brindle sets no goal from the request. The owner can
   make the work theirs only by typing in the session themselves.
 - **Reject.** Sends `reject` with the reason; nothing starts.
 
 **a3's daemon files:** `src/brindle/permissions.py`, `src/brindle/permission_groups.py`,
 `src/brindle/service/sessions.py`, `src/brindle/pro/session_log.py`,
-`src/brindle/daemon/routes_chat.py`, `src/brindle/service/dto.py`.
+`src/brindle/daemon/routes_chat.py`, `src/brindle/service/dto.py`,
+`src/brindle/pro/chat_link.py` (its `ChatApi` methods). Beyond the card's list, three small
+additions: `src/brindle/agents.py` (`spawn`'s `on_row`, `under_session_preset` and the two
+policy checks), `src/brindle/providers.py` (the hook matcher) and
+`src/brindle/service/inbox.py` (the failed row's wording for `preset`).
 
 ### 5.13 Finish line: "answer path reserved" (s2)
 
@@ -1627,7 +1651,7 @@ is built; "checks also" are further named tests the card must also make pass, fr
 | s3 | `app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds and a teammate reading sees no answer buttons` | `app/src/screens/Chat/ActiveWork.test.tsx::s3 Active work lists a teammate's session`; `app/src/screens/Chat/ActiveWork.test.tsx::s3 Tell and Check status work from a row`; `app/src/screens/Chat/ActiveWork.test.tsx::s3 the chip shows the tag and the goal`; `app/src/screens/Chat/ActiveWork.test.tsx::s3 a tag rename leaves earlier messages unchanged`; `app/src/screens/Session/Native/turns.test.ts::s3 a told card is not folded with its turn` |
 | l2 | `tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_attachment_waits_for_its_owner_or_the_policy` | `tests/test_knowledge.py::test_l2_a_recorded_decision_is_queued_for_the_library`; `tests/test_redact.py::test_l2_a_text_attachment_is_masked_before_upload`; integration: `scripts/team_chat_e2e.py --card l2` (a decision recorded on one machine is found in the Library from another) |
 | r2 | `app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place after reload and a drop on another column is refused` | `app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggestion card adds a team rule with a scope`; `app/src/screens/Settings/Organization.test.tsx::r2 the chat switches save`; `tests/test_learned_rules.py::test_r2_a_rule_change_pushes_the_index`; `tests/test_learned_rules.py::test_r2_findings_upload_with_a_stable_key`; `tests/test_learned_rules.py::test_r2_team_rules_enter_only_through_load_rule_packs`; `app/src/screens/Library/libraryStages.test.ts::r2 the board and Active work link both ways` |
-| a3 | `tests/test_work_requests.py::test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason` (also: the session is started with no person prompt, its first message is brindle's, the request's text arrives as remote mail from `remote:agent:<name>` and is not the person's word, and no goal is set from it) | `tests/test_permissions.py::test_a3_the_restricted_preset_decides_as_its_table_says` (one parametrized table through the real hook entry: a read outside the worktree, a write without `write_files`, a push, a merge, an install, a fetch, an install and a fetch each under a kept caller rule that asks (deny, with no Allow once), a deploy command from the list and an unknown one (ask, once only), another MCP tool, an unknown command, a worker of the session); `tests/test_work_requests.py::test_a3_a_second_accept_starts_nothing`; `tests/test_work_requests.py::test_a3_a_missing_preset_entry_stops_the_session` |
+| a3 | `tests/test_work_requests.py::test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason` (also: the session is started with no person prompt, its first message is brindle's, the request's text arrives as remote mail from `remote:agent:<name>` and is not the person's word, and no goal is set from it) | `tests/test_permissions.py::test_a3_the_restricted_preset_decides_as_its_table_says` (one parametrized table through the real hook entry: a read outside the worktree, a write without `write_files`, a push, a merge, an install, a fetch, an install and a fetch each under a kept caller rule that asks (deny, with no Allow once), a deploy command from 5.12's list (deny, whatever is answered: even a saved allow of that exact call does not reach it), a command the list does not recognise (ask the owner once; never saved), another MCP tool (deny) and one of brindle's own read-only tools (not refused), a write with and without `write_files`, local Git (allow), a kept caller ask over a preset allow (ask), an unknown command (ask, once only), a worker of the session (deny, as its root)); `tests/test_work_requests.py::test_a3_a_second_accept_starts_nothing`; `tests/test_work_requests.py::test_a3_a_missing_preset_entry_stops_the_session` |
 | b2 | `app/src/screens/Chat/Slack.test.tsx::b2 linking a channel marks its header and a message from Slack shows under the person's name tagged via Slack` | `app/src/screens/Settings/Integrations.test.tsx::b2 the Slack card connects and disconnects`; `app/src/screens/Chat/Slack.test.tsx::b2 unlinking a channel clears its mark` |
 | z1 | `scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip` (every `UC` of section 1 against the real server code and a real local store; writes `docs/design/team-chat/e2e-report.md`), run by `scripts/team_chat_check.py --final` | `tests/test_team_chat_check.py::test_z1_no_stub_and_no_marker_remain`; `tests/test_routes_chat.py::test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable` (z1 adds it; the file is otherwise c1's and c1 is merged by then) |
 

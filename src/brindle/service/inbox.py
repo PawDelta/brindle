@@ -64,7 +64,10 @@ CONFIRM_SECONDS = 5.0    # for the hook to take the answer
 # before it did) isn't taken for one.
 FAILED = {"auth": "credentials need attention",
           "model": "failed: its model isn't available on this route",
-          "delivery": "failed: its brief wasn't delivered; check its pane and restart it"}
+          "delivery": "failed: its brief wasn't delivered; check its pane and restart it",
+          # A3: a session for a work request whose restricted preset left the permission store
+          # (pro.session_log.stop_without_preset); the request is failed on the server.
+          "preset": "stopped: its restricted preset is missing"}
 FAILED_UNKNOWN = "failed: check its pane and restart it"
 
 

@@ -61,6 +61,7 @@ import { escapeOwned } from "./escape";
 import { HOME, inLibrary, inProfileRail, inRail, libraryView, readLastSession, settingsTab, writeLastSession, type Route, type SessionRef, type SheetRef } from "./routes";
 import { ChannelView } from "./screens/Chat/ChannelView";
 import { useChatSync } from "./screens/Chat/useChat";
+import { WorkRequestPage } from "./screens/Chat/WorkRequest";
 import { InboxScreen } from "./screens/Inbox";
 import { InboxDesign } from "./screens/Inbox/InboxDesign";
 import { KnowledgeScreen } from "./screens/Knowledge";
@@ -259,6 +260,8 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
       return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
     case "chat":
       return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} navigate={navigate} />;
+    case "chat-request":
+      return <WorkRequestPage key={route.request} client={client} request={route.request} navigate={navigate} />;
     case "session":
       return (
         <SessionScreen

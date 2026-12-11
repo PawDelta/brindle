@@ -641,7 +641,118 @@ def section_r2(run: Run) -> None:
 
 
 def section_a3(run: Run) -> None:
-    raise NotBuilt("a3", "team_chat_e2e.section_a3")
+    """J4, a3: an admin registers an outside agent through the owner's daemon (its token shown once);
+    the agent, with that token, asks a member for work in a channel it may use; the request reaches the
+    member's Inbox and the member's daemon lists it with Accept and Reject; rejecting it with a reason
+    settles it on the server; revoking the agent stops its token. Accepting starts a real session under
+    the restricted preset, so it is covered by tests/test_work_requests.py rather than here: a run must
+    not launch a coding agent."""
+    owner, member = run.daemons["owner"], run.daemons["member"]
+    seed = run.server.seed
+    org, conv = seed["chat"]["org"], seed["chat"]["conv"]
+    found: dict = {}
+
+    def server(user: str, method: str, path: str, body: dict | None = None) -> dict:
+        status, got = http(method, f"{seed['base']}/orgs/{org}/chat{path}", seed["users"][user]["access_token"], body,
+                           {"X-Brindle-Device-Id": f"team-chat-e2e-{user}"})
+        if status != 200:
+            raise Failed(f"the server's {method} {path} for {user}: HTTP {status} {got}")
+        return got
+
+    def agent_tool(tool: str, body: dict) -> tuple[int, dict]:
+        return http("POST", f"{seed['base']}/chat/agent/{tool}", found["token"], body)
+
+    def register() -> str:
+        for d in (owner, member):
+            wait_link_settled(d, "connect, subscribe and catch up")
+        got = server("owner", "GET", "/settings")
+        found["settings"] = server("owner", "PUT", "/settings", {"outside_agents": True, "if_version": got["version"]})
+        made = owner.api("POST", "/chat/agents", {"name": "planner-bot", "grants": {
+            "channels": [conv], "chat": True, "work_requests": True, "library": "none", "rules": "none", "learnings": "none"}})
+        if not made.get("token") or not made.get("agent"):
+            raise Failed(f"registering gave no agent or token: {made}")
+        found["agent"], found["token"] = made["agent"], made["token"]
+        listed = owner.api("GET", "/chat/agents")["agents"]
+        mine = next((a for a in listed if a["agent"] == made["agent"]), None)
+        if mine is None or mine.get("token"):
+            raise Failed(f"the agent is not listed, or its token is shown again: {mine}")
+        return f"agent {made['agent']} registered through the owner's daemon; its token shown once"
+
+    if not run.check("a3", "an admin registers an outside agent with its grants (UC-68, UC-81)", register):
+        return
+
+    def ask(handle: str) -> tuple[int, dict]:
+        return agent_tool("send_work_request", {
+            "to": handle, "channel": conv, "title": "Add a changelog entry", "text": "Please add an entry for 0.7.",
+            "idempotency_key": uuid.uuid4().hex})
+
+    def off_refuses() -> str:
+        found["handle"] = look("the member's handle", lambda: ((member.api("GET", "/chat").get("me") or {}).get("handle")))
+        status, got = ask(found["handle"])
+        if status != 403:
+            raise Failed(f"with work requests off, the agent's request was not refused: HTTP {status} {got}")
+        if any(r.get("kind") == "chat_work_request" for r in member.api("GET", "/inbox")):
+            raise Failed("a refused request reached the member's Inbox")
+        server("owner", "PUT", "/settings", {"agent_work_requests": True, "if_version": found["settings"]["version"]})
+        return f"refused with HTTP {status} ({got.get('error')}); then switched on"
+
+    if not run.check("a3", "with the work-requests setting off, an agent's request is refused (UC-91)", off_refuses):
+        return
+
+    def request_reaches_member() -> str:
+        status, got = ask(found["handle"])
+        if status != 200:
+            raise Failed(f"the agent's send_work_request: HTTP {status} {got}")
+        found["request"] = got["request"]["id"].removeprefix("request:")
+
+        def listed():
+            rows = member.api("GET", "/chat/requests?role=assignee")["requests"]
+            return next((r for r in rows if r["request"] == found["request"]), None)
+
+        row = look("the member's daemon to list the request", listed, step=SERVER_STEP)
+        if row.get("mine") != "assignee" or sorted(row.get("actions") or []) != ["accept", "reject"]:
+            raise Failed(f"the member's listing does not offer Accept and Reject: {row}")
+        if (row.get("from") or {}).get("kind") != "agent":
+            raise Failed(f"the request is not from the agent: {row}")
+        item = look("the request to reach the member's Inbox", lambda: next(
+            (i for i in member.api("GET", "/inbox") if i.get("kind") == "chat_work_request"
+             and (i.get("chat") or {}).get("request") == found["request"]), None), step=SERVER_STEP)
+        return f"request {found['request']} listed for the member with accept and reject; Inbox row {item.get('item_key')}"
+
+    if not run.check("a3", "an outside agent's work request reaches the member with Accept and Reject (UC-31, UC-91)",
+                     request_reaches_member):
+        return
+
+    def reject_settles() -> str:
+        status, got = http("POST", f"http://{LOCAL}:{member.port}/v1/chat/requests/{found['request']}/act", member.token,
+                           {"action": "reject", "expect": "submitted", "reason": "Not this sprint"})
+        if status not in (200, 202):
+            raise Failed(f"the member's reject: HTTP {status} {got}")
+        def on_server_now() -> dict:
+            return server("member", "GET", f"/requests/{found['request']}").get("request") or {}
+
+        state = (got.get("request") or {}).get("state")
+        if got.get("pending"):
+            state = look("the reject to reach the server", lambda: (lambda r: r if r.get("state") == "rejected" else None)(
+                on_server_now()), step=SERVER_STEP)["state"]
+        on_server = on_server_now()
+        if state != "rejected" or on_server.get("state") != "rejected":
+            raise Failed(f"the request is not rejected: the daemon said {got}, the server {on_server}")
+        said = [e for e in on_server.get("exchange") or [] if e.get("text") == "Not this sprint"]
+        if not said:
+            raise Failed(f"the reason is not in the request's exchange: {on_server.get('exchange')}")
+        return "rejected through the member's daemon; the server holds the state and the reason"
+
+    run.check("a3", "rejecting a work request sends the reason (UC-42)", reject_settles)
+
+    def revoke_stops_token() -> str:
+        owner.api("DELETE", f"/chat/agents/{found['agent']}")
+        status, got = agent_tool("request_status", {"id": f"request:{found['request']}"})
+        if status not in (401, 403):
+            raise Failed(f"the revoked agent's token still works: HTTP {status} {got}")
+        return f"revoked; the agent's token answers HTTP {status}"
+
+    run.check("a3", "revoking an outside agent stops its token (UC-68)", revoke_stops_token)
 
 
 def section_b2(run: Run) -> None:

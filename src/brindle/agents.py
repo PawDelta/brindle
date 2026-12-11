@@ -689,8 +689,12 @@ def spawn(
     review_launch: ReviewLaunch | None = None,
     route=None,
     carried: dict[str, str] | None = None,
+    on_row: Callable[[Agent], None] | None = None,
 ) -> Agent:
-    """Start an agent in ``ws``. ``route``: a native supervisor's effective
+    """Start an agent in ``ws``. ``on_row``: called with the agent once its row
+    exists and before anything is launched (a session preset is recorded then,
+    service.sessions.start); if it raises, the agent is marked failed and
+    nothing launches. ``route``: a native supervisor's effective
     route, resolved and validated at session start (native.supervisor):
     recorded on its row before the launch, deferred or not, and run as
     recorded. ``carried``: that route's key values as checked then, for its
@@ -798,6 +802,12 @@ def spawn(
     if why:
         raise AgentError(why)
     db.add_agent(agent)
+    if on_row is not None:
+        try:
+            on_row(agent)
+        except Exception:
+            db.set_status(agent_id, "failed")
+            raise
     if route is not None:
         from brindle.native import supervisor as native_supervisor
 
@@ -7106,7 +7116,7 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
         from brindle.config import load_repo_config
 
         cfg = load_repo_config(ws.repo_root)
-        if cfg.permission_policy != "on":
+        if cfg.permission_policy != "on" and not under_session_preset(db, agent.id):
             return None
         req = permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
         if req is None:
@@ -7251,7 +7261,7 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         if ws is None:
             return opencode.UNCHECKED if opencode_unasked else None
         cfg = load_repo_config(ws.repo_root)
-        policy = cfg.permission_policy == "on"
+        policy = cfg.permission_policy == "on" or (provider == "claude" and under_session_preset(db, agent.id))
         if opencode_unasked and not policy:
             # Launched with the rules on and OpenCode's own asks off (opencode.Launch):
             # turning the rules off since must not leave its calls unchecked.
@@ -7457,6 +7467,20 @@ def _subagent_of(payload: dict) -> str | None:
     dialog comes (brindle.daemon.holds)."""
     subagent = payload.get("agent_id")
     return subagent if isinstance(subagent, str) and subagent else None
+
+
+def under_session_preset(db: DB, agent_id: str) -> bool:
+    """Whether ``agent_id``'s session runs under a session preset (a work request's restricted
+    session, permissions.SESSION_PRESETS): its tool calls are decided by the policy whatever the
+    repo's ``permission_policy`` says. A failed lookup reads as yes for a session that has a
+    preset recorded and no for one that can't be found."""
+    try:
+        from brindle import autopilot, permissions
+
+        return permissions.session_preset(autopilot.root_of(db, agent_id)) is not None
+    except Exception:  # noqa: BLE001 - the store unreadable: decide reads it again, fail-closed
+        log.exception("brindle: couldn't read the session preset")
+        return True
 
 
 def _session_of(db: DB, agent: Agent) -> str | None:

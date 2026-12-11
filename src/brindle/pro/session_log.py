@@ -5,6 +5,7 @@ the request and preset fields of the status body and the preset check, in a func
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from brindle.chat_stub import NotBuilt
@@ -63,8 +64,73 @@ class Uploader:
 # -- a3 ---------------------------------------------------------------------------------------------
 
 
+# Which request a session works on: an agent mark on its root, until s2's chat_sessions row holds it
+# (section 5.11 names the field ``request`` there). JSON {"request", "conv", "org", "preset"}.
+REQUEST_MARK = "chat-request"
+PRESET_MISSING = "its restricted preset is missing"
+
+
+def record_request(db: DB, root_id: str, request: str, conv: str, org: str, preset: str | None) -> None:
+    db.set_mark(root_id, REQUEST_MARK, json.dumps({"request": request, "conv": conv, "org": org, "preset": preset}))
+
+
+def request_of(db: DB, root_id: str) -> dict[str, Any] | None:
+    """The request session ``root_id`` works on ({"request", "conv", "org", "preset"}), or None."""
+    raw = db.mark(root_id, REQUEST_MARK)
+    try:
+        got = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) and got.get("request") else None
+
+
+def session_for_request(db: DB, request: str) -> str | None:
+    """The session (root agent id) started for ``request`` on this machine, or None."""
+    for row in db.marks_of_kind(REQUEST_MARK):
+        try:
+            if json.loads(row["value"]).get("request") == request:
+                return str(row["agent_id"])
+        except (ValueError, AttributeError):
+            continue
+    return None
+
+
 def stop_without_preset(db: DB, root_id: str) -> bool:
     """A running session working on a request whose preset entry is missing from the permission store
     is stopped, ``fail`` is sent and its owner is told; nothing is written back (section 5.12). True
     when it stopped the session."""
-    raise NotBuilt("a3", "session_log.stop_without_preset")
+    from brindle import agents, permissions
+
+    made = request_of(db, root_id)
+    root = db.get_agent(root_id)
+    if not made or not made.get("preset") or root is None or root.status in ("paused", "done", "failed"):
+        return False
+    if permissions.session_preset(root_id) is not None:
+        return False
+    # The existing Stop (its work kept), then the root failed with the reason, which the Inbox shows.
+    agents.pause(db, root_id)
+    db.update_agent(root_id, failed_why=FAILED_PRESET)
+    db.set_status(root_id, "failed")
+    _send_fail(db, made, PRESET_MISSING)
+    return True
+
+
+FAILED_PRESET = "preset"      # Agent.failed_why: service.inbox.FAILED says it to the person
+
+
+def _send_fail(db: DB, made: dict[str, Any], reason: str) -> None:
+    """``fail`` for the request through the outbox (sent when the link next can)."""
+    import uuid
+
+    from brindle import plan_outbox
+    from brindle.pro import chat_link
+
+    link = chat_link.active()
+    owner = (link.me or {}).get("sub") if link is not None else None
+    if link is None or not owner or link.org != made.get("org"):
+        return
+    conv = str(made.get("conv") or "")
+    plan_outbox.queue_chat(db, owner, f"{link.org}/{conv}",
+                           (uuid.uuid4().hex, f"/requests/{made['request']}/act",
+                            {"action": "fail", "expect": "working", "reason": reason}), kind="request")
+    link.wake(conv)

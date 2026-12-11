@@ -1,10 +1,13 @@
 /* Settings, Organization, Outside agents: register, scope, rotate and revoke (Team chat card a3;
-   docs/design/team-chat/spec.md, section 5.8). */
+   docs/design/team-chat/spec.md, section 5.8). Each agent's row shows its grants for chat, the
+   Library, rules and learnings (none, read, or read and propose). A token is shown once, in the
+   answer that made it, and never kept. */
 
-import type { ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
-import { NotBuilt } from "../../chatStub";
-import type { ChatConvDTO } from "../../store/chat";
+import { plain } from "../../api/wording";
+import { alert, danger, field, h2, label, main, mono, notice, quiet } from "../../components/ui";
+import type { ChatAgentDTO, ChatConvDTO, ChatGrantLevel, ChatGrantsDTO } from "../../store/chat";
 
 export interface OutsideAgentsProps {
   client: DaemonClient;
@@ -12,6 +15,138 @@ export interface OutsideAgentsProps {
   canControl: boolean;
 }
 
-export function OutsideAgents(_props: OutsideAgentsProps): ReactElement {
-  throw new NotBuilt("a3", "OutsideAgents");
+const AREAS = ["library", "rules", "learnings"] as const;
+const LEVELS: { value: ChatGrantLevel; name: string }[] = [
+  { value: "none", name: "None" }, { value: "read", name: "Read" }, { value: "propose", name: "Read and propose" },
+];
+const AREA_NAMES: Record<(typeof AREAS)[number], string> = { library: "Library", rules: "Rules", learnings: "Learnings" };
+
+export function grantsLine(g: ChatGrantsDTO | undefined): string {
+  const level = (v?: ChatGrantLevel) => LEVELS.find((l) => l.value === (v ?? "none"))?.name.toLowerCase() ?? "none";
+  return [`chat ${g?.chat ? `in ${g.channels?.length ?? 0} channel${g.channels?.length === 1 ? "" : "s"}` : "none"}`,
+    ...AREAS.map((a) => `${AREA_NAMES[a]} ${level(g?.[a])}`), g?.work_requests ? "work requests" : null]
+    .filter(Boolean).join(" · ");
+}
+
+function GrantsForm({ grants, channels, onChange }: { grants: ChatGrantsDTO; channels: ChatConvDTO[]; onChange(g: ChatGrantsDTO): void }) {
+  const picked = new Set(grants.channels ?? []);
+  return (
+    <div className="grid gap-2">
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!grants.chat} onChange={(e) => onChange({ ...grants, chat: e.target.checked })} />Chat in the channels below</label>
+      {grants.chat && (
+        <div className="flex flex-wrap gap-x-3 gap-y-1 pl-6" aria-label="Channels">
+          {channels.filter((c) => (c.type ?? "channel") === "channel").map((c) => (
+            <label key={c.conv} className="flex items-center gap-1.5 text-sm">
+              <input type="checkbox" checked={picked.has(c.conv)} onChange={(e) => {
+                const next = new Set(picked);
+                if (e.target.checked) next.add(c.conv); else next.delete(c.conv);
+                onChange({ ...grants, channels: [...next] });
+              }} />#{c.name ?? c.conv}
+            </label>
+          ))}
+        </div>
+      )}
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!grants.work_requests} onChange={(e) => onChange({ ...grants, work_requests: e.target.checked })} />Send work requests</label>
+      {AREAS.map((a) => (
+        <label key={a} className="flex items-center gap-2 text-sm">{AREA_NAMES[a]}
+          <select className={field} aria-label={AREA_NAMES[a]} value={grants[a] ?? "none"} onChange={(e) => onChange({ ...grants, [a]: e.target.value as ChatGrantLevel })}>
+            {LEVELS.map((l) => <option key={l.value} value={l.value}>{l.name}</option>)}
+          </select>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+export function OutsideAgents({ client, channels, canControl }: OutsideAgentsProps): ReactElement {
+  const [agents, setAgents] = useState<ChatAgentDTO[] | null>(null);
+  const [known, setKnown] = useState<ChatConvDTO[]>(channels);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [callback, setCallback] = useState("");
+  const [grants, setGrants] = useState<ChatGrantsDTO>({});
+  const [editing, setEditing] = useState<string | null>(null);
+  const [token, setToken] = useState<{ agent: string; token: string } | null>(null);
+  const [turn, setTurn] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    client.chatAgents().then((got) => { if (live) setAgents(got.agents); }, (e: unknown) => { if (live) setError(plain(String(e))); });
+    return () => { live = false; };
+  }, [client, turn]);
+  useEffect(() => {
+    if (channels.length) { setKnown(channels); return; }
+    let live = true;
+    client.chatState().then((s) => { if (live) setKnown(s.conversations ?? []); }, () => undefined);
+    return () => { live = false; };
+  }, [client, channels]);
+
+  const run = (work: () => Promise<ChatAgentDTO | unknown>, done?: () => void) => {
+    setBusy(true);
+    setError(null);
+    work().then((got) => {
+      const made = got as ChatAgentDTO | undefined;
+      if (made?.token) setToken({ agent: made.name || made.agent, token: made.token });
+      done?.();
+      setTurn((t) => t + 1);
+    }, (e: unknown) => setError(plain(String(e)))).finally(() => setBusy(false));
+  };
+
+  return (
+    <section className="flex flex-col gap-s2" aria-label="Outside agents" data-testid="outside-agents">
+      <header className="flex flex-wrap items-baseline gap-x-s2"><h2 className={h2}>Outside agents</h2><span className="text-xs text-ink-3">Agents outside brindle that may read and post where you let them.</span></header>
+      {token && (
+        <div className={notice} data-testid="agent-token">
+          The token for {token.agent}, shown this once: <code className={mono}>{token.token}</code>
+          <button type="button" className={`${quiet} ml-2 text-xs`} onClick={() => setToken(null)}>Done</button>
+        </div>
+      )}
+      {!agents && !error && <p role="status" className="text-sm text-ink-3">Loading outside agents…</p>}
+      {agents?.length === 0 && <p className="px-s2 text-sm text-ink-3">No outside agents yet.</p>}
+      {agents?.map((a) => (
+        <div key={a.agent} className="border-t border-line px-s2 py-s1" data-testid="outside-agent" data-agent={a.agent}>
+          <div className="flex flex-wrap items-baseline justify-between gap-s2">
+            <div><h3 className="text-sm font-medium">{a.name || a.agent}</h3><p className="text-xs text-ink-3" data-testid="agent-grants">{grantsLine(a.grants)}</p></div>
+            {canControl && editing !== a.agent && (
+              <div className="flex gap-1">
+                <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => { setEditing(a.agent); setGrants(a.grants ?? {}); }}>Change</button>
+                <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => run(() => client.chatRotateAgent(a.agent))}>New token</button>
+                <button type="button" className={`${danger} text-xs`} disabled={busy} onClick={() => run(() => client.chatRevokeAgent(a.agent))}>Revoke</button>
+              </div>
+            )}
+          </div>
+          {editing === a.agent && (
+            <div className="mt-s1 grid gap-s1">
+              <GrantsForm grants={grants} channels={known} onChange={setGrants} />
+              <div className="flex justify-end gap-s1">
+                <button type="button" className={quiet} disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+                <button type="button" className={main} disabled={busy || !a.version} onClick={() => run(() => client.chatPatchAgent(a.agent, { grants, if_version: a.version ?? 0 }), () => setEditing(null))}>Save</button>
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+      {canControl && !adding && <div><button type="button" className={quiet} onClick={() => { setAdding(true); setGrants({}); }}>Register an agent</button></div>}
+      {canControl && adding && (
+        <form className="grid gap-s1 border-t border-line px-s2 py-s1" onSubmit={(e) => {
+          e.preventDefault();
+          if (!name.trim()) return;
+          run(() => client.chatCreateAgent({ name: name.trim(), grants, ...(callback.trim() ? { callback_url: callback.trim() } : {}) }),
+            () => { setAdding(false); setName(""); setCallback(""); });
+        }}>
+          <label className="grid gap-1"><span className={label}>Name</span><input className={field} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} /></label>
+          <label className="grid gap-1"><span className={label}>Callback address (optional)</span><input className={field} value={callback} placeholder="https://" onChange={(e) => setCallback(e.target.value)} /></label>
+          <p className="text-xs text-ink-3">Without one, the agent asks for what's new when it next runs.</p>
+          <GrantsForm grants={grants} channels={known} onChange={setGrants} />
+          <div className="flex justify-end gap-s1">
+            <button type="button" className={quiet} disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
+            <button type="submit" className={main} disabled={busy || !name.trim()}>Register</button>
+          </div>
+        </form>
+      )}
+      {error && <div role="alert" className={alert}>{error}</div>}
+    </section>
+  );
 }

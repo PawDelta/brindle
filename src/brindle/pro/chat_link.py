@@ -134,6 +134,9 @@ class ChatApi:
         if tail == "/prefs":
             # The route takes no key (it refuses fields it does not know).
             return self.set_prefs(conv, {k: body[k] for k in ("muted", "follow") if k in body})
+        # a3: an act on a work request in the conversation ({"action", "expect", ...}).
+        if tail.startswith("/requests/") and tail.endswith("/act"):
+            return self.act(tail[len("/requests/"):-len("/act")], body)
         raise ValueError(f"the chat outbox has no route for {tail!r}")
 
     # c1
@@ -261,29 +264,39 @@ class ChatApi:
         raise NotBuilt("r2", "chat_link.ChatApi.decide")
 
     # a3
-    def requests(self, role: str | None = None, open_only: bool = False) -> dict:
-        raise NotBuilt("a3", "chat_link.ChatApi.requests")
+    def requests(self, role: str | None = None, open_only: bool = False, cursor: str | None = None) -> dict:
+        """``{"requests": [Request], "more", "cursor"?}``: the work requests sent to the person (role
+        "assignee", the default) or by them ("sender")."""
+        query = {**({"role": role} if role else {}), **({"open": "true"} if open_only else {}),
+                 **({"cursor": cursor} if cursor else {})}
+        return self._call("GET", "/requests" + (f"?{urllib.parse.urlencode(query)}" if query else ""))
 
     def request(self, request: str) -> dict:
-        raise NotBuilt("a3", "chat_link.ChatApi.request")
+        return self._call("GET", f"/requests/{urllib.parse.quote(request, safe='')}")
 
     def act(self, request: str, body: dict) -> dict:
-        raise NotBuilt("a3", "chat_link.ChatApi.act")
+        """Called only by the outbox (kind "request"): accept, reject, cancel, ... with ``expect``,
+        the state the person saw. The route takes no key (it refuses fields it does not know): a
+        repeat answers ``request_settled``."""
+        fields = ("action", "expect", "reason", "text", "as", "summary")
+        return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
+                          {k: body[k] for k in fields if k in body})
 
     def agents(self) -> dict:
-        raise NotBuilt("a3", "chat_link.ChatApi.agents")
+        return self._call("GET", "/agents")
 
     def create_agent(self, body: dict) -> dict:
-        raise NotBuilt("a3", "chat_link.ChatApi.create_agent")
+        """``{"agent": Agent, "token"}``: the token is shown once."""
+        return self._call("POST", "/agents", body)
 
     def patch_agent(self, agent: str, body: dict) -> dict:
-        raise NotBuilt("a3", "chat_link.ChatApi.patch_agent")
+        return self._call("PATCH", f"/agents/{urllib.parse.quote(agent, safe='')}", body)
 
     def rotate_agent(self, agent: str) -> dict:
-        raise NotBuilt("a3", "chat_link.ChatApi.rotate_agent")
+        return self._call("POST", f"/agents/{urllib.parse.quote(agent, safe='')}/rotate")
 
     def revoke_agent(self, agent: str) -> dict:
-        raise NotBuilt("a3", "chat_link.ChatApi.revoke_agent")
+        return self._call("DELETE", f"/agents/{urllib.parse.quote(agent, safe='')}")
 
     # b2
     def slack_connect(self) -> dict:

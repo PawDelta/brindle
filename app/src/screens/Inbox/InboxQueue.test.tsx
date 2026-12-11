@@ -569,4 +569,35 @@ describe("the Inbox queue", () => {
     expect(localStorage.getItem("brindle.inbox.filter")).toBe("yours");
   });
 
+  it("a3 a work request's row opens it with Accept and Reject, and Reject sends the reason", async () => {
+    const item: InboxItemDTO = {
+      kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", read: false, excerpt: "Add a changelog entry",
+      chat: { key: "chat-req:wr_1", org: "o_acme", conv: "c_general", conv_name: "general", seq: 3, request: "wr_1", waiting: true,
+        sender: { kind: "agent", sub: "ag_1", handle: "planner-bot" }, sender_kind: "agent" },
+    };
+    const request = { request: "wr_1", kind: "work" as const, state: "submitted", from: { kind: "agent" as const, agent: "ag_1" }, to: { sub: "u_me" },
+      title: "Add a changelog entry", text: "Please add an entry for 0.7.", mine: "assignee" as const, actions: ["accept", "reject"] };
+    const acted = vi.fn(async () => ({ request: { ...request, state: "rejected", actions: [] }, pending: false }));
+    const { onNavigate } = mount([item], {}, (_daemon, client) => {
+      vi.spyOn(client, "chatRequest").mockResolvedValue(request);
+      vi.spyOn(client, "chatAct").mockImplementation(acted);
+      return client;
+    });
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-testid="chat-row"][data-kind="chat_work_request"]');
+      expect(found?.dataset.state).toBe("waiting");
+      return found!;
+    });
+    fireEvent.click(within(line).getByTestId("chat-row-show"));
+    const card = await within(line).findByTestId("work-request");
+    expect(within(card).getByText("Please add an entry for 0.7.").dataset.remote).toBe("request-text");
+    expect(within(card).getByRole("button", { name: "Accept" })).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
+    fireEvent.change(within(card).getByRole("textbox"), { target: { value: "Not this sprint" } });
+    fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(acted).toHaveBeenCalledWith("wr_1", { action: "reject", reason: "Not this sprint" }));
+    fireEvent.click(within(line).getByTestId("row-go"));
+    expect(onNavigate).toHaveBeenLastCalledWith({ screen: "chat-request", request: "wr_1" });
+  });
+
 });
