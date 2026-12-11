@@ -25,6 +25,8 @@ import { installLibraryUx, libraryUxScene, playLibraryUx, prepareLibraryUx } fro
 import { wideCheckout, wideDiff } from "./wideDiff";
 import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
+import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
+import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
 import "../src/styles.css";
 
 // A page that breaks still renders: the error is shown and the page marks itself ready.
@@ -69,6 +71,9 @@ const SCENES: Record<string, Route> = {
   "new-composer": { screen: "new" },
   "new-conflict": { screen: "new" },
   "new-codex-only": { screen: "new" },
+  "new-runs-on-key": { screen: "new" },
+  "new-runs-on-sub": { screen: "new" },
+  "new-runs-on-none": { screen: "new" },
   inbox: { screen: "inbox" },
   "inbox-news": { screen: "inbox" },
   "inbox-clear": { screen: "inbox" },
@@ -132,6 +137,12 @@ const SCENES: Record<string, Route> = {
   "session-waiting": { screen: "session", root: "sup-42", repo: REPO, agent: "b31c9f02" },
   pty:{ screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "session-paused": { screen: "session", root: "sup-39", repo: REPO },
+  // A native session (the drawn view): paused before the sessions list says so (run-through 2's X1),
+  // and its pane opened with Show raw where it can't be shown (X4).
+  "session-native-paused": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
+  "session-native-raw": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
+  // Dev only: the lead's events arrive over time (window.demo, session-demo-capture.mjs).
+  "session-native-demo": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
   "session-done": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
   // The app's own update offered (the strip on every screen), Update now under way, set aside.
   "update-inbox": { screen: "inbox" },
@@ -291,6 +302,40 @@ if (scene === "practice" || scene === "practice-done") daemon.data.repos = daemo
 if (scene === "practice-done") daemon.completeGoal("sup-42");
 // Only Codex on this Mac: Claude Code neither installed nor signed in.
 if (scene === "new-codex-only") daemon.data.providers = freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.48.0" } });
+// Where a session's lead runs: an Anthropic key only (its models In brindle), a Claude subscription plus
+// that key (Claude Code stays picked), or nothing set up yet (Finish setting up). Each picked last time.
+if (scene.startsWith("new-runs-on-")) {
+  const who = scene.slice("new-runs-on-".length);
+  daemon.data.providers = freshProviders(who === "sub" ? { claude: { path: "/opt/homebrew/bin/claude", version: "2.1.47" } } : {});
+  daemon.data.nativeLeads = who === "none" ? [] : [
+    { model: "anthropic/claude-opus-5-5", label: "Claude Opus 5.5", pays: "Anthropic key", profile: null },
+    { model: "anthropic/claude-sonnet-5-5", label: "Claude Sonnet 5.5", pays: "Anthropic key", profile: null },
+    { model: "anthropic/claude-haiku-5-5", label: "Claude Haiku 5.5", pays: "Anthropic key", profile: null },
+  ];
+  daemon.data.nativeLeadDefault = "anthropic/claude-sonnet-5-5";
+  localStorage.setItem("brindle.supervisorCli", who === "sub" ? "claude" : "native::anthropic/claude-sonnet-5-5");
+  // As the approved renders: a person early on, one project ("ledger"), no goal and nothing in the
+  // Inbox; two idle sessions led on Sonnet 5.5 (none: no sessions yet).
+  const ledger = "/home/sam/Projects/ledger";
+  const lead = daemon.data.workspaces.find((w) => w.id === "pawdelta")!.agents![0];
+  const sessions = who === "none" ? [] : [["sup-1", "Fix the failing rollup test in the monthly report"], ["sup-2", "Bump pydantic to 3.1"]];
+  daemon.data.repos = [{ repo_root: ledger, name: "ledger" }];
+  daemon.data.goal = null;
+  daemon.data.inbox = [];
+  daemon.data.sessions = sessions.map(([id, name], i) => ({
+    id, workspace_id: "ledger", profile: "supervisor", status: "idle", mode: "interactive",
+    created_at: Date.now() / 1000 - 3600 * (i + 1), goal: name, name,
+  }));
+  daemon.data.workspaces = [{
+    id: "ledger", name: "ledger", branch: "main", base_branch: null, path: ledger, ahead: 0, behind: 0, dirty: 0,
+    agents: sessions.map(([id]) => ({
+      ...lead, id, window: `brindle:${id}`, tokens: undefined, status_since: Date.now() / 1000 - 600,
+      ...(who === "key" ? { provider: "native", model: "anthropic/claude-sonnet-5-5" } : { provider: "claude", model: "claude-sonnet-5-5" }),
+      model_display: "Claude Sonnet 5.5",
+    })),
+    review: null, review_state: null, autopilot: false, asking: null,
+  }];
+}
 // The first-run walk-through: no project yet, only Codex on this Mac, and the folder the picker returns isn't a git repository.
 if (scene === "flow") {
   daemon.data.repos = [];
@@ -360,8 +405,43 @@ if (scene === "chat-queued") {
     ],
   });
 }
+// The supervisor on a hosted model through brindle's own runner, drawn rather than in a pane.
+if (scene.startsWith("session-native-")) {
+  const sup = daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!;
+  Object.assign(sup, { provider: "native", surface: "native", model_display: scene === "session-native-demo" ? "Claude Sonnet 5.5" : "Claude Sonnet 4.5", route: "Bedrock us-west-2", tokens_total: 0 });
+}
+// The demo's worker arrives mid-run: its workspace is out of the snapshot until window.demo.startWorker().
+const demoWorker = scene === "session-native-demo" ? daemon.data.workspaces.find((w) => w.id === "pawdelta/desktop-ux-revamp")! : null;
+if (demoWorker) daemon.data.workspaces = daemon.data.workspaces.filter((w) => w !== demoWorker);
+// The lead's events socket (the follow's WebSocket) is fed by window.demo.feed a step at a time.
+const demoSockets = new Set<{ push(events: NativeEvent[], deltas: NativeDelta[]): void }>();
+let demoFed = 0;
+if (scene === "session-native-demo") {
+  class DemoSocket {
+    onopen: ((ev: unknown) => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onclose: ((ev: { code: number }) => void) | null = null;
+    onerror: ((ev: unknown) => void) | null = null;
+    constructor(readonly url: string) {
+      demoSockets.add(this);
+      queueMicrotask(() => this.onopen?.({}));
+    }
+    send() {
+      this.push(DEMO.slice(0, demoFed), []);
+    }
+    push(events: NativeEvent[], deltas: NativeDelta[]) {
+      this.onmessage?.({ data: JSON.stringify({ type: "agent_events", agent_id: "sup-42", events, deltas }) });
+    }
+    close() {
+      demoSockets.delete(this);
+    }
+  }
+  (window as unknown as { WebSocket: unknown }).WebSocket = DemoSocket;
+}
 // Every pane through the fake daemon's pty views: its screen, as a tmux client draws it.
-let views: PtyViews = daemon.ptyViews();
+let views: PtyViews | null = daemon.ptyViews();
+// A browser tab: no pty view, so the raw pane can't be shown and its card says so.
+if (scene === "session-native-raw") views = null;
 // The worker's pane through a real tmux client on a pty, as in the app, but
 // over the e2e tests' bridge (src-tauri/examples/pty_ws.rs, the same Rust
 // as the shell's pty_view commands) to a private tmux server they started:
@@ -450,6 +530,41 @@ if (inboxScene) installThreads(client);
 // Loading: the first inbox never arrives.
 if (scene === "inbox-loading") Object.assign(client, { inbox: () => new Promise(() => {}) });
 const sync = startSync({ client, store, connect: daemon.connect });
+if (scene === "session-native-demo") {
+  const setStatus = (status: string) => {
+    const lead = daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!;
+    lead.status = status as typeof lead.status;
+    daemon.publish("agent.status", { agent_id: "sup-42", root_id: "sup-42", payload: { status } });
+  };
+  Object.assign(window, {
+    demo: {
+      count: DEMO.length,
+      events: DEMO.map((e) => ({ type: e.type, seq: e.seq })),
+      workerAfter: WORKER_AFTER,
+      texts: { ask: ASK },
+      replyLength: (n: number) => { const e = DEMO[n - 1]; return e?.type === "assistant" ? (e.content ?? "").length : 0; },
+      /* The first n events, then the first `upTo` characters of event n+1's reply streamed after them. */
+      feed(n: number, upTo = 0) {
+        const events = DEMO.slice(demoFed, n);
+        demoFed = Math.max(demoFed, n);
+        const next = DEMO[n];
+        const text = upTo > 0 && next?.type === "assistant" ? next.content ?? "" : "";
+        for (const s of demoSockets) s.push(events, text ? stream(text, DEMO[n - 1].seq, upTo) : []);
+        const last = DEMO[demoFed - 1];
+        setStatus(last && last.type !== "turn_end" ? "processing" : "idle");
+        // The token count climbs with the run (about 650 a step, and a little more for each streamed reply).
+        const lead = daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!;
+        lead.tokens_total = demoFed * 650 + Math.round(upTo * 1.4);
+        void sync.refresh();
+      },
+      /* The worker's workspace joins the snapshot, as the lead's assign does. */
+      async startWorker() {
+        if (demoWorker && !daemon.data.workspaces.includes(demoWorker)) daemon.data.workspaces.push(demoWorker);
+        await sync.refresh();
+      },
+    },
+  });
+}
 
 // No StrictMode here: its second mount trips an xterm.js timer on the disposed
 // first terminal (harmless, dev only), which the overlay above would show.
@@ -474,7 +589,9 @@ const OPENS: Record<string, string> = {
   "new-composer": "Options ▾",
   "new-first-clone": "Clone a repository…",
   "new-projects": 'css:button[aria-label^="Project:"]',
-  "new-cli": 'css:button[aria-label^="Supervisor CLI:"]',
+  "new-cli": 'css:button[aria-label^="Session runs on:"]',
+  "new-runs-on-key": 'css:button[aria-label^="Session runs on:"]',
+  "new-runs-on-sub": 'css:button[aria-label^="Session runs on:"]',
   "new-conflict": 'css:button[aria-label="Other ways to start"]',
   "new-codex-only": "Options ▾",
   "knowledge-add": "Add folder",
@@ -483,6 +600,7 @@ const OPENS: Record<string, string> = {
   "session-review-diff-split": "Review changes →",
   "update-downloading": 'css:[data-testid="app-update-now"]',
   terminal: 'css:[data-testid="terminal-toggle"]',
+  "session-native-raw": 'css:[data-testid="native-header"] button[aria-label="More actions"]',
 };
 
 const press = (label: string) => {
@@ -511,7 +629,19 @@ const SHELL_OUTPUT = [
   `% `,
 ].join("\r\n");
 
+/* A goal typed into New session's box, as the person would; the menu as a mouse opened it: the press
+   above is a scripted click, which the browser shows as keyboard focus (a ring on the picked row). */
+const typeGoal = () => {
+  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What should brindle work on?"]');
+  if (!box) return;
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, "Add CSV export to the invoice list. Keep the column order the PDF uses, and add a test for an empty month.");
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  (document.activeElement as HTMLElement | null)?.blur();
+};
+
 const THEN: Record<string, () => void> = {
+  "new-runs-on-key": typeGoal,
+  "new-runs-on-sub": typeGoal,
   terminal: () => {
     // The shell's screen, for a view that opens from now on, and printed into one already open.
     const shell = daemon.actions.filter((a) => a.kind === "shell").at(-1);
@@ -519,6 +649,14 @@ const THEN: Record<string, () => void> = {
     daemon.data.terminals[shell.id] = { live: true, screen: SHELL_OUTPUT, cursor: [2, 12] };
     daemon.print(shell.id, `${E}2J${E}H${SHELL_OUTPUT}`);
   },
+  // Its runner stops on a sign-in failure: the snapshot has it paused at once, and the sessions list is
+  // read in the moment between its runner exiting and its session pausing, so it is in neither list.
+  "session-native-paused": () => {
+    daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!.status = "paused";
+    daemon.data.sessions = daemon.data.sessions.filter((s) => s.id !== "sup-42");
+    daemon.publish("agent.status", { agent_id: "sup-42", root_id: "sup-42", payload: { status: "paused" } });
+  },
+  "session-native-raw": () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((b) => b.textContent?.trim() === "Show raw")?.click(),
   "chat-empty": () => chatEditor()?.focus(),
   "chat-queued": () => chatEditor()?.focus(),
   "chat-long": () => chatTyped(LONG_MESSAGE),

@@ -13,7 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import run_scenario, sh
+from conftest import run_scenario
+from git_lines import adopt_root, sh
 from platform_marks import WINDOWS
 from test_daemon_api import _repo_template, repo  # noqa: F401 - a copied template repo, not conftest's rebuild
 from test_reliability import CLAUDE_BUSY, CLAUDE_IDLE
@@ -148,7 +149,7 @@ def world(db, repo, monkeypatch):
     jobs run inline."""
     from brindle import provider_homes
 
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     db.add_workspace(Workspace("w-1", root.repo_root, "feat", "worktree", "feat", "main", str(repo),
                                None, "brindle-x", time.time()))
     db.add_workspace(Workspace("proj/w-2", root.repo_root, "feat2", "worktree", "feat2", "main",
@@ -1460,11 +1461,12 @@ def _brindle_allows_npm_test() -> bool:
     # An answer written into the database is no answer: the hold runs out.
     pytest.param("allow_once", True, "db-answer", None, None, None, marks=[WAITS_OUT_THE_HOLD,
                  pytest.mark.variant("forged DB answer bypass attempt")]),
-    # A daemon.json rewritten with another token and socket: the hook never reads it.
+    # A daemon.json rewritten with another token and socket: the hook never reads it (the Unix socket's path is fixed).
     pytest.param("allow_once", True, "forged-json", 200, "allow", None, marks=[
         pytest.mark.variant("forged daemon metadata bypass attempt"),
-        pytest.mark.skipif(WINDOWS, reason="Windows hooks find the daemon's port and token in daemon.json, "
-                                           "checking it runs (holds._TcpConnection): there is no fixed socket path")]),
+        pytest.mark.skipif(WINDOWS, reason="Windows hooks find the daemon's port and token in daemon.json "
+                                           "(holds._TcpConnection, faked here): a rewritten file there is "
+                                           "test_daemon_windows.py's, through the real connection")]),
     # Another identity's session: nothing is answered or written.
     pytest.param("allow_always", False, "locked", 409, None, None, marks=WAITS_OUT_THE_HOLD),
     # The agent is closed while it waits: the hold ends, and the request with it.
@@ -1613,12 +1615,38 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
         assert [e["payload"]["choice"] for e in bus.tail(db, kinds=("permission.answered",))] == [choice]
 
 
-@WAITS_OUT_THE_HOLD
+LONG_HOLD = 600        # a hold no runner's slowness outlasts
+HANG_GUARD = 30        # seconds a join or wait gives up after: only a hang guard
+
+
+class _Ahead:
+    """The time module, ``ahead`` seconds on: the hook's clock, moved with the daemon's."""
+
+    def __init__(self, ahead):
+        self.ahead = ahead
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def time(self):
+        return time.time() + self.ahead[0]
+
+    def monotonic(self):
+        return time.monotonic() + self.ahead[0]
+
+
 def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, world, answering, monkeypatch):
     from brindle import permissions
+    from brindle.daemon import holds
     from brindle.db import DB
     from brindle.service import inbox
 
+    # Both holds last until the test has offered and answered them; the last one ends on a
+    # fake clock, the daemon's and the hook's together, not on a real wait.
+    config.set_local(world.repo_root, "permission_hold_seconds", LONG_HOLD)
+    ahead = [0.0]
+    monkeypatch.setattr(holds.HOLDS, "clock", lambda: time.time() + ahead[0])
+    monkeypatch.setattr(agents, "time", _Ahead(ahead))
     asked, publish = threading.Semaphore(0), bus.publish_agent
     monkeypatch.setattr(bus, "publish_agent", lambda d, kind, *a, **k: (
         kind == "permission.pending" and asked.release(), publish(d, kind, *a, **k))[1])
@@ -1631,7 +1659,7 @@ def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, worl
     hooks = [threading.Thread(target=hook, args=(c,)) for c in ("npm test", "npm run lint")]
     for t in hooks:     # one after the other: the older one is held first
         t.start()
-        assert asked.acquire(timeout=5)
+        assert asked.acquire(timeout=HANG_GUARD)
     # The newest row says 'hook', but nothing holds it.
     stale = permissions.Request("claude", "bash", "Bash", command="rm -rf important-data").to_dict()
     db.add_permission_request("wk", "stale", json.dumps(stale), "", None, "hook")
@@ -1641,10 +1669,12 @@ def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, worl
     code, reply = _send("POST", "/v1/inbox/wk/permission",
                         {"request": shown[0].request_id, "digest": shown[0].digest, "choice": "allow_once"})
     assert code == 200, reply
-    hooks[0].join(5)
+    hooks[0].join(HANG_GUARD)
     assert _verdict(out["npm test"]) == "allow" and "npm run lint" not in out    # the newer one still waits
     assert [p.dto.target for p in inbox.pending_permissions(db, wk)] == ["npm run lint"]
-    hooks[1].join(HOLD + 5)
+    ahead[0] = LONG_HOLD + 1    # past its hold_until
+    assert holds.HOLDS.outcome(shown[1].request_id) == "expired"
+    hooks[1].join(HANG_GUARD)
     assert out["npm run lint"] is None      # its hold ran out: the CLI's own prompt asks
 
 
@@ -1908,7 +1938,7 @@ def test_auto_merge_session_pr_failure_reaches_inbox_once(db, session_pr_forge):
     assert [item.kind for item in forge.items()] == ["pr_failed"]
     assert db.conn.execute("SELECT merged_at FROM session_prs").fetchone()[0] is None
     forge.local_head = "unpushed"
-    session_review._head_cache[(forge.local_head, forge.ws.path)] = (time.monotonic(), {})
+    session_review._head_cache[(forge.local_head, forge.ws.path)] = (time.monotonic(), [])
     assert [item.kind for item in forge.items()] == ["pr_failed"]
     forge.payload["state"] = "CLOSED"
     session_review._read_pr_state(forge.url, forge.ws.repo_root)
@@ -1989,7 +2019,7 @@ def test_auto_merge_session_pr_unattended_problem_reaches_inbox(db, session_pr_f
     assert [item.kind for item in forge.items()] == ["pr_failed"]
     assert not forge.merges
     forge.local_head = "unpushed"
-    session_review._head_cache[(forge.local_head, forge.ws.path)] = (time.monotonic(), {})
+    session_review._head_cache[(forge.local_head, forge.ws.path)] = (time.monotonic(), [])
     assert [item.kind for item in forge.items()] == ["pr_failed"]
 
 
@@ -2001,7 +2031,7 @@ def lead(db, repo, tmp_path, monkeypatch):
     # Files checked out as committed, whatever the machine's git says (Git for Windows' own config: CRLF).
     sh("git config core.autocrlf false", repo)
     sh(f"git worktree add -q -b sess {tmp_path / 'sess'} main", repo)
-    ws = workspaces.adopt_root(db, str(tmp_path / "sess"))
+    ws = adopt_root(db, str(tmp_path / "sess"))
     db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, time.time()))
     db.add_autopilot("lead")
     db.update_autopilot("lead", state="done")
@@ -2312,11 +2342,26 @@ def test_pr_waits_for_approval(db, lead, tmp_path, monkeypatch, passed):
     assert code == 409 and "stress/other" in json.dumps(refused)
 
 
-def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, lead, tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy_git", [
+    pytest.param(False, id="installed-git"),
+    pytest.param(True, id="legacy-git", marks=pytest.mark.variant("Git without merge-tree --write-tree")),
+])
+def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, lead, tmp_path, monkeypatch, legacy_git):
     """A merged session PR stays the session's until its branch has changes of its own beyond it (a
     sync's clean merge from main doesn't count, a merge resolved with new content does); then the next PR opens
     from the same branch, replacing the merged one's row."""
+    from brindle import git
     from brindle.daemon import session_review
+
+    if legacy_git:
+        run_git = git.run
+
+        def run(args, *a, **kw):
+            if args[:2] == ["merge-tree", "--write-tree"]:
+                return SimpleNamespace(returncode=128, stdout="", stderr="fatal: unknown rev --write-tree\n")
+            return run_git(args, *a, **kw)
+
+        monkeypatch.setattr(git, "run", run)
 
     sess, first, second = Path(lead.path), "https://github.com/o/r/pull/7", "https://github.com/o/r/pull/8"
     _fake_gh(monkeypatch, tmp_path, second)
@@ -2329,8 +2374,18 @@ def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, l
         _, reply = _send("GET", "/v1/sessions/lead/pr/readiness")
         return reply["ready"], reply["pr"], session_review.goal_phase(db, "lead")
 
-    _commit(repo, "main.py", "m\n")
+    main = _commit(repo, "main.py", "m\n")
     sh("git merge -q --no-ff main -m sync", sess)       # a sync brings main in: nothing new of its own
+    real_run = git.run
+
+    def unavailable_merge_tree(args, *a, **kw):
+        if args == ["merge-tree", "--write-tree", pushed, main]:
+            return SimpleNamespace(returncode=128, stdout="", stderr="fatal: unable to write tree")
+        return real_run(args, *a, **kw)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(git, "run", unavailable_merge_tree)
+        assert readiness() == (False, None, ("done", first))
     ready, pr, phase = readiness()
     assert (ready, pr, phase) == (False, None, ("done", first))
     # Main changes the PR's file in a squash brindle recorded (one edited on the forge, so not replayed
@@ -2701,6 +2756,159 @@ def _codex_trust(codex, repo, level):
 
     # Quoted and commented as a person might: still the repo's own table.
     codex.write_text(f"model = \"x\"\n\n[projects.'{os.path.realpath(repo)}'] # mine\ntrust_level = \"{level}\"\n")
+
+
+@pytest.mark.parametrize("key_source", [None, pytest.param("session", marks=pytest.mark.variant(
+    "the held worker needs a second consent for its session's API key")), pytest.param(
+    "role", marks=pytest.mark.variant("consent must approve the role's key instead of the model profile's key")),
+    pytest.param("onboarding-profile-removed", marks=pytest.mark.variant(
+        "onboarding acknowledgment survives removal of the worker's profile")),
+    pytest.param("key-profile-removed", marks=pytest.mark.variant(
+        "a stale API-key card lets the queue report the removed profile")),
+    pytest.param("key-provider-changed", marks=pytest.mark.variant(
+        "the old provider's key cannot be approved after a provider change retains it")),
+    pytest.param("key-provider-edited-during-consent", marks=pytest.mark.variant(
+        "provider validation and key resolution must use one profile revision"))])
+def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, key_source):
+    from brindle import providers_install, tasks
+
+    _provider_setup(tmp_path, monkeypatch, onboarded=False)
+    # The CLI stub represents a Claude Code that supports exec hooks on Windows.
+    monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")
+    db.update_agent("sup", provider="native")
+    racing = None
+    profile, role = "developer", None
+    if key_source == "session":
+        db.set_session_credential("sup", "ANTHROPIC_API_KEY", SECRET)
+    if key_source not in (None, "session"):
+        profile = "key-model"
+        profiles = config.user_profiles_dir()
+        profiles.mkdir(parents=True, exist_ok=True)
+        model_key = "sk-ant-model-placeholder-0000000000abcd"
+        model_path = profiles / f"{profile}.md"
+        model_path.write_text(
+            f"---\nextends: developer\nmodel: sonnet\nenv.ANTHROPIC_API_KEY: {model_key}\n---\n")
+    if key_source == "role":
+        role = "key-role"
+        (profiles / f"{role}.md").write_text(
+            f"---\nextends: developer\nenv.ANTHROPIC_API_KEY: {SECRET}\n---\n")
+    monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
+    monkeypatch.setattr(tasks, "task_wait", lambda *a: None)
+    monkeypatch.setattr(tasks, "_wait_in_background", lambda *a: pytest.fail("held task queued for room"))
+    opened = []
+    monkeypatch.setattr(agents, "_open_window", lambda db, agent, *a, **kw: opened.append(agent.id) or "%9")
+    monkeypatch.setattr(agents, "_detach", lambda *a, **kw: None)
+    monkeypatch.setattr(agents.processes, "start", lambda *a, **kw: None)
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
+    task = tasks.enqueue(db, db.get_agent("sup"), world, profile, "Fix the worker", "assign",
+                         isolate=True, branch=None, done_when=None, files=None, depends_on=None, agent=role)
+
+    assert not tasks.start_with_room_now(db, task)
+    pending = db.get_task(task.id)
+    assert pending.state == "pending" and pending.agent_id is None
+    assert tasks.held(db, pending)
+    tasks.wait_for_room(db, task, "machine busy")  # a room check that predates the hold
+    workspace_ids = {ws.id for ws in db.find_workspaces(world.repo_root)}
+    assert not tasks.start_with_room_now(db, pending) and not opened
+    status, rows = _send("GET", "/v1/inbox")
+    assert status == 200
+    [card] = [row for row in rows if (row.get("preflight") or {}).get("id") == "claude.onboarding"]
+    if key_source is None:
+        assert _send("POST", "/v1/inbox/x/dismiss", {"item": card})[0] == 409
+        # A dismissal made by an older client must also leave the card actionable.
+        assert _send("POST", "/v1/inbox/x/dismiss", {"item": {**card, "preflight": None}})[0] == 200
+        assert card in _send("GET", "/v1/inbox")[1] and tasks.held(db, pending)
+
+    action = card["preflight"]["action"]
+    if key_source == "onboarding-profile-removed":
+        model_path.unlink()
+    assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+    if key_source in ("key-profile-removed", "key-provider-changed"):
+        [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
+                    if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        if key_source == "key-profile-removed":
+            model_path.unlink()
+        else:
+            model_path.write_text(f"---\nextends: developer\nprovider: codex\nenv.ANTHROPIC_API_KEY: {model_key}\n---\n")
+        assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 409
+        assert not providers.api_key_approved(model_key)
+    if key_source == "key-provider-edited-during-consent":
+        [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
+                    if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        load_profile = agents._load_agent_profile
+        edited = False
+
+        def edit_after_validation(agent, repo_root):
+            nonlocal edited
+            result = load_profile(agent, repo_root)
+            if not edited and agent.profile == profile:
+                edited = True
+                replacement = model_path.with_suffix(".new")
+                replacement.write_text(
+                    f"---\nextends: developer\nprovider: codex\nenv.ANTHROPIC_API_KEY: {SECRET}\n---\n")
+                replacement.replace(model_path)
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(agents, "_load_agent_profile", edit_after_validation)
+            assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+        assert edited and providers.api_key_approved(model_key) and not providers.api_key_approved(SECRET)
+    if key_source == "role":
+        assert tasks.held(db, db.get_task(task.id)) and not opened
+        [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
+                    if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+        assert providers.api_key_approved(SECRET) and not providers.api_key_approved(model_key)
+    if key_source == "session":
+        pending = db.get_task(task.id)
+        assert pending.state == "pending" and tasks.held(db, pending) and not opened
+        status, rows = _send("GET", "/v1/inbox")
+        assert status == 200 and SECRET not in json.dumps(rows)
+        [consent] = [row["preflight"] for row in rows if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        action = consent["action"]
+        body = {**action["body"], "accept": True}
+        assert body["session"] == "sup" and body["profile"] == task.profile and body["repo"] == world.repo_root
+        assert _send(action["method"], action["path"], {**body, "key": "0" * 16})[0] == 409
+        assert not opened and not providers.api_key_approved(SECRET)
+        rotated = "sk-ant-rotated-placeholder-0000000000abcd"
+        db.set_session_credential("sup", "ANTHROPIC_API_KEY", rotated)
+        assert _send(action["method"], action["path"], body)[0] == 409
+        assert not opened and not providers.api_key_approved(rotated)
+        [current] = [row["preflight"]["action"]["body"] for row in _send("GET", "/v1/inbox")[1]
+                     if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        racing = tasks.enqueue(db, db.get_agent("sup"), world, "developer", "Another worker", "assign",
+                               isolate=False, branch=None, done_when=None, files=None, depends_on=None)
+        launch_blockers = agents.launch_blockers
+
+        def approve_during_preflight(agent, ws, *args, **kwargs):
+            blockers = launch_blockers(agent, ws, *args, **kwargs)
+            if ws.id == world.id and any(item.id == "claude.api_key" for item in blockers):
+                # Confirm the first worker's card after the second checked the
+                # key and before it has saved its own hold.
+                assert _send(action["method"], action["path"], {**current, "accept": True})[0] == 200
+            return blockers
+
+        monkeypatch.setattr(agents, "launch_blockers", approve_during_preflight)
+        assert not tasks.start_with_room_now(db, racing)
+        assert db.get_task(racing.id).state == "pending"
+        assert providers.api_key_approved(rotated) and not providers.api_key_approved(SECRET)
+    started = db.get_task(task.id)
+    if key_source in ("onboarding-profile-removed", "key-profile-removed"):
+        assert providers.claude_onboarded()
+        assert started.state == "cancelled" and not opened
+    else:
+        assert started.state == "started", tasks.cancel_reason(db, task.id)
+        assert opened == [started.agent_id]
+    if key_source in ("key-provider-changed", "key-provider-edited-during-consent"):
+        assert db.get_agent(started.agent_id).provider == "codex"
+    if racing:
+        assert tasks.start_with_room(db) == 1
+        second = db.get_task(racing.id)
+        assert second.state == "started" and opened == [started.agent_id, second.agent_id]
+    assert {ws.id for ws in db.find_workspaces(world.repo_root)} == workspace_ids
+    assert not any(row.get("preflight") for row in _send("GET", "/v1/inbox")[1])
 
 
 @pytest.mark.parametrize("how,provider,setup,blocked", [

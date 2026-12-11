@@ -405,7 +405,7 @@ def test_offer_is_created_at_the_limit_recording_hook(db, repo, world, monkeypat
                        "@2", None, NOW))
     monkeypatch.setattr(antigravity.time, "time", lambda: NOW)
 
-    def record(provider, cfg):
+    def record(provider, cfg, **kw):
         world["quotas"][provider] = _limited(provider, NOW + HOUR)
         return NOW + HOUR
 
@@ -440,8 +440,10 @@ def test_no_switch_offer_without_a_confirmed_limit_and_false_offers_are_withdraw
     world["quotas"]["claude"] = quota.Quota("claude", [quota.Window(49, NOW + 5 * 24 * HOUR, 10080),
                                                        quota.Window(25, NOW + 5 * 24 * HOUR, 10080, "Fable")])
     if trigger == "status_line_jitter":
-        provider_health.record_reading("claude", 47, NOW + 5 * 24 * HOUR, now=NOW - 1)
-        provider_health.record_reading("claude", 49, NOW + 5 * 24 * HOUR, now=NOW - 0.5)
+        reset = NOW + 5 * 24 * HOUR
+        provider_health._save({provider_health._key("claude"): {
+            "readings": [[NOW - 1, 47, reset], [NOW - 0.5, 49, reset]],
+        }})
     else:
         provider_health.record_rate_limited("claude", now=NOW)
     # What the earlier build left open for one session.

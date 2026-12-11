@@ -9,10 +9,10 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DaemonError, type DaemonClient, type Repo } from "../api/client";
-import type { SessionDTO } from "../api/schema";
+import type { AgentDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import type { Route } from "../routes";
 import { unknownAncestors, type Hidden } from "../screens/Session/tree";
-import { isPaused } from "./overview";
+import { isPastWorker, isPaused } from "./overview";
 import { BusyReads } from "./store";
 import { useAppState, useStore } from "./useStore";
 import { startupStep } from "../api/startup";
@@ -49,6 +49,14 @@ export interface SessionsFeed {
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/* Top-level agents as the snapshot has them, still part of a session (not closed, not done). Only the
+   ones a list named a session are ever read from it. */
+function snapshotRoots(workspaces: WorkspaceDTO[]): Map<string, AgentDTO> {
+  return new Map(workspaces.flatMap((ws) => ws.agents ?? [])
+    .filter((a) => !a.parent_id && !isPastWorker(a) && a.status !== "done")
+    .map((a) => [a.id, a]));
+}
 
 export const SessionsContext = createContext<SessionsFeed | null>(null);
 
@@ -98,6 +106,11 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   const [closing, setClosing] = useState<ReadonlySet<string>>(new Set());
   // Closed roots → the newest load started before the engine said so: only a later load settles them.
   const closedAt = useRef(new Map<string, number>());
+  // Each row the lists last had, by root, with its repo. A list read in the moment between a chat
+  // exiting and its session pausing has the session in neither its live nor its paused list; while
+  // the snapshot still holds its root, its last row stays (its dot follows the snapshot), not gone from the
+  // sidebar under the person until the next read.
+  const known = useRef(new Map<string, { repo: string; row: SessionDTO }>());
 
   /* "waiting": answered busy, and loads again once the lane that refused it frees. */
   const load = useCallback(async (): Promise<boolean | "waiting"> => {
@@ -109,6 +122,15 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
       const lists = await Promise.all(found.map((r) => client.sessions(r.repo_root)));
       if (seq !== latest.current) return false;
       busy.current.clear();
+      const held = snapshotRoots(storeNow.current.getState().workspaces);
+      // A session closed since is never kept: not from a read begun before its close (still listing
+      // it), nor carried on by a later one while the snapshot still has its root.
+      const closed = closedAt.current;
+      const listed = new Map(found.flatMap((r, i) => lists[i].filter((row) => !closed.has(row.id)).map((row) => [row.id, { repo: r.repo_root, row }] as const)));
+      for (const [id, was] of known.current) {
+        if (!listed.has(id) && !closed.has(id) && held.has(id) && found.some((r) => r.repo_root === was.repo)) listed.set(id, was);
+      }
+      known.current = listed;
       setRepos(found);
       setSessions(Object.fromEntries(found.map((r, i) => [r.repo_root, lists[i]])));
       setError(null);
@@ -207,10 +229,16 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
   }, [client, workspaces, hidden]);
 
   const [closeError, setCloseError] = useState<string | null>(null);
-  const shown = useMemo(
-    () => (closing.size === 0 ? sessions : Object.fromEntries(Object.entries(sessions).map(([repo, list]) => [repo, list.filter((s) => !closing.has(s.id))]))),
-    [sessions, closing],
-  );
+  const heldRoots = useMemo(() => snapshotRoots(workspaces), [workspaces]);
+  const shown = useMemo(() => {
+    const listed = new Set(Object.values(sessions).flat().map((s) => s.id));
+    const kept = [...known.current].filter(([id, { repo }]) => !listed.has(id) && heldRoots.has(id) && sessions[repo]);
+    // Unchanged lists keep their identity: the snapshot changes with every event.
+    if (kept.length === 0 && closing.size === 0) return sessions;
+    const out = Object.fromEntries(Object.entries(sessions).map(([repo, list]) => [repo, [...list]]));
+    for (const [, { repo, row }] of kept) out[repo].push(row);
+    return Object.fromEntries(Object.entries(out).map(([repo, list]) => [repo, list.filter((s) => !closing.has(s.id))]));
+  }, [sessions, closing, heldRoots]);
   const close = useCallback(
     async (root: string) => {
       if (!client) return;
@@ -223,8 +251,9 @@ export function SessionsProvider({ client, children }: { client: DaemonClient | 
         setCloseError(`Couldn't close ${root}: ${message(e)}`);
         return;
       }
-      // Closed: hidden until a list asked for from now on answers (load settles it).
+      // Closed: hidden until a list asked for from now on answers (load settles it), and never kept.
       closedAt.current.set(root, latest.current);
+      known.current.delete(root);
       await reload();
     },
     [client, reload],

@@ -80,6 +80,24 @@ def app_account():
     return json.loads(routes_read.account(request).body)
 
 
+def held_open(monkeypatch, *names):
+    """Files ``names`` open elsewhere without sharing delete (a virus scanner, say), as Windows
+    treats them: replacing or removing one is refused."""
+    import os
+
+    from brindle import private_file
+
+    replace, safe_replace, unlink = os.replace, private_file.replace, os.unlink
+
+    def refused(path):
+        if os.path.basename(path) in names:
+            raise PermissionError(13, "The process cannot access the file", os.fspath(path))
+
+    monkeypatch.setattr(os, "replace", lambda src, dst, **kw: refused(dst) or replace(src, dst, **kw))
+    monkeypatch.setattr(private_file, "replace", lambda src, dst: refused(dst) or safe_replace(src, dst))
+    monkeypatch.setattr(os, "unlink", lambda path, **kw: refused(path) or unlink(path, **kw))
+
+
 def sign_in(backend):
     """`brindle account login` (its browser or device flow faked in ``seat``)."""
     return run(backend, "login")
@@ -144,6 +162,9 @@ def test_joined_team_seat_a_sign_in_replaced_after_the_org_list_is_left_alone(se
 @pytest.mark.parametrize("route, when", [
     pytest.param("refresh", "orgs", marks=pytest.mark.variant("the refresh route has its own read; the link row does not cover it")),  # B signs in while A's org list is on its way
     ("link", "orgs"),
+    # ... and the entitlement cache on disk can't be invalidated: Windows refuses to replace or
+    # remove a file while anyone has it open without sharing delete (a virus scanner, say).
+    ("refresh", "orgs-cache-held"),
     ("refresh", "liveness-idle"),   # ... while sessions are checked: the switch is refused under the lock
     ("link", "liveness-busy"),      # ... while sessions are checked, and one is running
     ("refresh", "sign-out"),        # A signs out while the org list is on its way
@@ -160,13 +181,15 @@ def test_joined_team_seat_daemon_drops_an_org_list_read_for_a_replaced_sign_in(s
         login(seat, claims(plan="free", sub="user_2"), signin="b")
         seat.orgs.remove(org(TEAM))             # B isn't in A's team
 
-    if when in ("orgs", "sign-out"):
+    if when in ("orgs", "orgs-cache-held", "sign-out"):
         listed = seat.routes["GET /orgs"]
 
         def then(form, headers):
             answer = listed(form, headers)      # A's list, with A's team
             seat.routes["GET /orgs"] = listed
-            b_signs_in() if when == "orgs" else seat.store.delete()
+            b_signs_in() if when != "sign-out" else seat.store.delete()
+            if when == "orgs-cache-held":
+                held_open(monkeypatch, license.DISK_CACHE_GEN, license.DISK_CACHE_FILE)
             return answer
 
         seat.routes["GET /orgs"] = then

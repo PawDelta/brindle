@@ -68,7 +68,8 @@ const base = server.resolvedUrls.local[0].replace(/\/$/, "");
 try {
   for (const scene of scenes) {
     for (const theme of themes) {
-      const url = `${base}/shots/preview.html?scene=${scene}&theme=${theme}`;
+      const page = scene === "native-farewell" ? "native-conversation.html?f=lead" : `preview.html?scene=${scene}`;
+      const url = `${base}/shots/${page}&theme=${theme}`;
       const file = resolve(out, `${scene}-${theme}.png`);
       await run("npx", [
         "-y", PLAYWRIGHT, "screenshot",

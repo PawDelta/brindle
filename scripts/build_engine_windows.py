@@ -47,7 +47,7 @@ rebuilds.
 
 Signing: Tauri signs the app's exe and its installer, not the resources. When
 tauri.windows.conf.json has a bundle.windows.signCommand (the release job's
-signing setup merges one in with `sign-config`), every .exe, .dll and .pyd of
+signing setup merges one in with `sign-config`), every PE .exe, .dll and .pyd of
 the engine without a valid Authenticode signature is signed with that same
 command, and each must then verify, or the build fails.
 
@@ -73,6 +73,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -221,9 +222,10 @@ PRUNE = (
     "python/include", "python/libs", "python/tcl", "python/Scripts",
     "python/Lib/idlelib", "python/Lib/tkinter", "python/Lib/turtledemo", "python/Lib/turtle.py",
     "python/Lib/ensurepip", "python/DLLs/_tkinter.pyd", "python/DLLs/tcl86t.dll", "python/DLLs/tk86t.dll",
+    "python/DLLs/zlib1.dll",  # Tcl/Tk's DLL. CPython builds its own zlib module separately.
 )
 PRUNE_GLOBS = ("python/DLLs/_test*.pyd", "python/DLLs/_ctypes_test.pyd", "python/Lib/site-packages/pip*")
-# The files Authenticode signs.
+# The file types to check for PE images.
 SIGNED_SUFFIXES = (".exe", ".dll", ".pyd")
 # The most characters of file paths in one signing command (Windows takes 32767 in all).
 SIGN_BATCH_CHARS = 20000
@@ -508,8 +510,16 @@ def sign_argvs(command: dict, files: list[Path]) -> list[list[str]]:
 
 
 def signed_files(root: Path) -> list[Path]:
-    """The engine's files Authenticode signs."""
-    return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in SIGNED_SUFFIXES)
+    """The engine's PE executables, libraries and extension modules."""
+    files = []
+    for path in root.rglob("*"):
+        if path.suffix.lower() in SIGNED_SUFFIXES and path.is_file():
+            try:
+                pe_machine(path)
+            except BuildError:
+                continue
+            files.append(path)
+    return sorted(files)
 
 
 def signature_status(files: list[Path]) -> dict[Path, str]:
@@ -530,19 +540,79 @@ def signature_status(files: list[Path]) -> dict[Path, str]:
     return {f: status.get(f, "Unknown") for f in files}
 
 
+def _certificate_table_entry(data: bytes) -> int | None:
+    """Where a PE file's header keeps its certificate table entry (file offset
+    and size of the Authenticode signature), or None when it has none."""
+    if len(data) < 64 or data[:2] != b"MZ":
+        return None
+    pe = int.from_bytes(data[60:64], "little")
+    optional = pe + 24
+    if data[pe:pe + 4] != b"PE\0\0" or len(data) < optional + 2:
+        return None
+    magic = int.from_bytes(data[optional:optional + 2], "little")
+    if magic not in (0x10B, 0x20B):
+        return None
+    count_at = optional + (108 if magic == 0x20B else 92)
+    entry = count_at + 4 + 8 * 4    # IMAGE_DIRECTORY_ENTRY_SECURITY is the fifth
+    if len(data) < entry + 8 or int.from_bytes(data[count_at:count_at + 4], "little") < 5:
+        return None
+    return entry
+
+
+def clear_dangling_certificate_table(path: Path) -> bool:
+    """Empty `path`'s certificate table entry when the table it names is not in
+    the file. python-build-standalone's stripped zlib1.dll is one: stripping cut
+    the signature off the end and left the header pointing at it, and signtool
+    refuses such a file (0x800700C1, "bad exe format") instead of signing it.
+    A table that lies within the file is a signature and is never touched.
+    Whether it changed the file."""
+    data = path.read_bytes()
+    entry = _certificate_table_entry(data)
+    if entry is None:
+        return False
+    offset = int.from_bytes(data[entry:entry + 4], "little")
+    size = int.from_bytes(data[entry + 4:entry + 8], "little")
+    if not (offset or size) or (size and offset + size <= len(data)):
+        return False
+    fd, tmp = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data[:entry] + bytes(8) + data[entry + 8:])
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return True
+
+
 def sign_engine(root: Path, command: dict,
                 status_of: Callable[[list[Path]], dict[Path, str]] = signature_status,
                 execute: Callable[[list[str]], object] = lambda argv: run(argv)) -> int:
-    """Sign every file of the engine at `root` that has no valid signature
+    """Sign every PE file of the engine at `root` that has no valid signature
     with `command`, then require all of them to verify. How many it signed."""
     files = signed_files(root)
     unsigned = [f for f, state in status_of(files).items() if state != "Valid"]
+    for f in unsigned:
+        if clear_dangling_certificate_table(f):
+            print(f"build_engine_windows: {f.relative_to(root)} named a signature it no longer carries; cleared")
     for argv in sign_argvs(command, unsigned):
         execute(argv)
     bad = [f"{f.relative_to(root)} ({state})" for f, state in status_of(files).items() if state != "Valid"]
     if bad:
         raise BuildError("not validly signed after signing: " + ", ".join(bad))
     return len(unsigned)
+
+
+def verify_engine_signatures(root: Path, signtool: str) -> int:
+    files = signed_files(root)
+    if not files:
+        raise BuildError(f"no PE files to verify in {root}")
+    for path in files:
+        try:
+            run([signtool, "verify", "/pa", "/q", str(path)], capture=True)
+        except BuildError as exc:
+            raise BuildError(f"{path} failed Authenticode verification: {exc}") from exc
+    return len(files)
 
 
 def missing_parts(engine: Path) -> list[str]:
@@ -624,15 +694,37 @@ def arch_for(target: str | None) -> Arch:
 
 def pe_machine(path: Path) -> str:
     """The machine a Windows executable or DLL is for, as PE_MACHINES names it."""
+    invalid = BuildError(f"{path.name} is not a Windows executable")
     with path.open("rb") as f:
+        size = os.fstat(f.fileno()).st_size
         head = f.read(64)
         if len(head) < 64 or head[:2] != b"MZ":
-            raise BuildError(f"{path.name} is not a Windows executable")
-        f.seek(int.from_bytes(head[60:64], "little"))
-        pe = f.read(6)
-    if len(pe) < 6 or pe[:4] != b"PE\0\0":
-        raise BuildError(f"{path.name} is not a Windows executable")
-    code = int.from_bytes(pe[4:6], "little")
+            raise invalid
+        offset, = struct.unpack_from("<I", head, 60)
+        if offset < len(head):
+            raise invalid
+        f.seek(offset)
+        pe = f.read(24)  # PE signature and COFF header.
+        if len(pe) != 24 or pe[:4] != b"PE\0\0":
+            raise invalid
+        code, sections, _, _, _, optional_size, flags = struct.unpack_from("<HHIIIHH", pe, 4)
+        if not sections or not flags & 0x0002:  # IMAGE_FILE_EXECUTABLE_IMAGE
+            raise invalid
+        optional = f.read(optional_size)
+        if len(optional) != optional_size or optional_size < 2:
+            raise invalid
+        magic, = struct.unpack_from("<H", optional)
+        directory_start = {0x10B: 96, 0x20B: 112}.get(magic)  # PE32 and PE32+
+        if directory_start is None or optional_size < directory_start:
+            raise invalid
+        directories, = struct.unpack_from("<I", optional, directory_start - 4)
+        section_table_end = f.tell() + sections * 40
+        if directory_start + directories * 8 > optional_size or section_table_end > size:
+            raise invalid
+        for _ in range(sections):
+            raw_size, raw_offset = struct.unpack_from("<II", f.read(40), 16)
+            if raw_size and (raw_offset < section_table_end or raw_offset + raw_size > size):
+                raise invalid
     return PE_MACHINES.get(code, f"0x{code:04x}")
 
 
@@ -777,8 +869,10 @@ def build(force: bool, target: str | None = None) -> None:
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", nargs="?", choices=["build", "sign-config", "check-arch"], default="build")
-    parser.add_argument("files", nargs="*", type=Path, help="check-arch: the executables to check")
+    parser.add_argument("command", nargs="?", choices=["build", "sign-config", "check-arch", "verify-engine"],
+                        default="build")
+    parser.add_argument("files", nargs="*", type=Path, help="executables for check-arch or the root for verify-engine")
+    parser.add_argument("--signtool", help="SignTool executable for verify-engine")
     parser.add_argument("--force", action="store_true", help="rebuild even when the engine is up to date")
     parser.add_argument("--target", help="the app's Rust target triple (default: TAURI_ENV_TARGET_TRIPLE, else x86_64)")
     parser.add_argument("--conf", type=Path, default=CONF, help=argparse.SUPPRESS)
@@ -786,6 +880,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     try:
         if args.command == "sign-config":
             write_sign_config(args.conf, json.loads(sys.stdin.read()))
+        elif args.command == "verify-engine":
+            if len(args.files) != 1 or not args.signtool:
+                raise BuildError("verify-engine requires an engine directory and --signtool")
+            count = verify_engine_signatures(args.files[0], args.signtool)
+            print(f"The engine's {count} executables and libraries verify.")
         elif args.command == "check-arch":
             machine = arch_for(args.target).target.split("-", 1)[0]
             if not args.files:

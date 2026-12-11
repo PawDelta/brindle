@@ -20,12 +20,19 @@ refused), ``release`` hands it to the hook. The one other is a worker's
 supervisor's, while the hold is still with it (``supervise_until``): the
 supervise route, which tells the supervisor by the calling process's
 ancestry (brindle.permission_routing.answer). Nothing in the database is ever
-taken as an answer, and the hook finds the daemon by its fixed socket path,
-not by anything in daemon.json.
+taken as an answer. Where the daemon has a Unix socket the hook finds it by
+its fixed path, not by anything in daemon.json. On Windows (peer.TCP_ONLY)
+it must read the port and token from daemon.json, which any process of this
+user can rewrite, so it takes an answer only from a listener that passes
+_daemon_behind: one traced to an agent, one the kernel can't name, or one
+that isn't the file's pid is refused; one detached or re-parented out of
+every agent's ancestry is still obeyed, the same limit brindle.daemon.peer
+documents for the daemon's own check of who may answer.
 
 The hold routes are the only ones a process descended from an agent may
-call (a hook is one), only over the Unix socket, and without the token:
-the nonce is what they check (see brindle.daemon.auth)."""
+call (a hook is one), over the Unix socket without the token, or on Windows
+over loopback TCP with it: the nonce is what they check (see
+brindle.daemon.auth)."""
 
 from __future__ import annotations
 
@@ -34,10 +41,12 @@ import hashlib
 import hmac
 import http.client
 import json
+import logging
 import secrets
 import socket
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from starlette.requests import Request
@@ -46,6 +55,7 @@ from starlette.routing import Route
 
 from brindle import sweep_timing
 
+log = logging.getLogger(__name__)
 PREFIX = "/v1/holds"
 WAIT_SECONDS = 20.0      # longest one wait call lasts before the hook asks again
 WAIT_STEP = 0.1          # seconds between a wait's looks at its hold (no thread is held meanwhile)
@@ -58,8 +68,18 @@ OUTCOMES_KEPT = 1024     # how many ended holds' outcomes are remembered
 CALL_SECONDS = 5.0       # longest a hook's register, end or a supervisor's answer waits on the daemon
 
 
+def _bytes(text: str) -> bytes:
+    """Any str a caller can send (JSON decodes lone surrogates too) as bytes."""
+    return text.encode("utf-8", "surrogatepass")
+
+
 def _hash(nonce: str) -> str:
-    return hashlib.sha256(nonce.encode()).hexdigest()
+    return hashlib.sha256(_bytes(nonce)).hexdigest()
+
+
+def _same(a: str, b: str) -> bool:
+    """A constant-time comparison of caller-sent text that never raises."""
+    return hmac.compare_digest(_bytes(a), _bytes(b))
 
 
 @dataclass
@@ -83,6 +103,14 @@ class Hold:
     # Registered while the same request of the agent's waited on its supervisor,
     # unanswered: the supervisor's answer to that one settles this one too (``settle``).
     joined: bool = False
+    # What the person's answer keeps once the hook took it and said so (``deliver``, ``ack``).
+    on_consume: Callable[[], None] | None = None
+    # Whether an answer may keep a grant for what is asked (``deliver``'s on_consume): False
+    # where a grant couldn't take effect (a native call the shared permission policy asks about).
+    keepable: bool = True
+    # The receipt given out with the released answer (``receipt``), which ``ack`` needs:
+    # one per answer, in memory only, given only to its nonce's holder.
+    receipt: str | None = None
 
     def supervised(self, now: float) -> bool:
         return self.supervise_until is not None and now < self.supervise_until
@@ -135,12 +163,13 @@ class Holds:
             return self._outcomes.get(request_id)
 
     def register(self, agent_id: str, request_id: str, digest: str, nonce: str, hold_until: float,
-                 supervise_until: float | None = None, join_key: str | None = None) -> bool:
+                 supervise_until: float | None = None, join_key: str | None = None, *,
+                 keepable: bool = True) -> bool:
         """False when the id is held already, the hold would already be over,
         or the agent (or everyone) holds too many live ones. ``supervise_until``:
         its supervisor may answer it until then (``settle``); it joins the same
         request (``join_key``) already waiting there unanswered, if one is
-        (``joined``)."""
+        (``joined``). ``keepable``: Hold.keepable."""
         with self._changed:
             self._purge()
             now = self.clock()
@@ -154,7 +183,8 @@ class Holds:
                 agent_id, request_id, digest, _hash(nonce), hold_until, now + LEASE_SECONDS,
                 supervise_until=supervise_until, supervised_for=max(0.0, (supervise_until or now) - now),
                 join_key=join_key if supervise_until is not None else None,
-                joined=supervise_until is not None and bool(self._waiting_on_supervisor(agent_id, join_key, now)))
+                joined=supervise_until is not None and bool(self._waiting_on_supervisor(agent_id, join_key, now)),
+                keepable=keepable)
             self._outcomes.pop(request_id, None)
             return True
 
@@ -197,7 +227,7 @@ class Holds:
             self._purge()
             hold = self._holds.get(request_id)
             if (hold is None or hold.agent_id != agent_id or hold.answer is not None
-                    or not hmac.compare_digest(hold.digest, digest)):
+                    or not _same(hold.digest, digest)):
                 return False
             hold.answer = answer
             return True
@@ -243,6 +273,25 @@ class Holds:
             hold.released = True
             return True
 
+    def deliver(self, agent_id: str, request_id: str, digest: str, answer: str,
+                on_consume: Callable[[], None] | None = None) -> bool:
+        """``claim`` and ``release`` in one step: the person's ``answer``
+        handed to the hook at once. False, with nothing changed, when it
+        isn't held (or no longer live), is another agent's, answers a request
+        that differs from the one held, or another answer won.
+        ``on_consume`` (keeping what the answer allows from now on) runs
+        only once the hook has taken the answer (``take``) and confirmed it
+        got it (``ack``): a hold that expires, ends or is dropped first, or
+        whose answer never reaches its holder, runs it never."""
+        with self._changed:
+            self._purge()
+            hold = self._holds.get(request_id)
+            if (hold is None or hold.agent_id != agent_id or hold.answer is not None
+                    or not _same(hold.digest, digest)):
+                return False
+            hold.answer, hold.released, hold.on_consume = answer, True, on_consume
+            return True
+
     def unclaim(self, agent_id: str, request_id: str) -> None:
         with self._changed:
             hold = self._holds.get(request_id)
@@ -252,17 +301,59 @@ class Holds:
     def take(self, request_id: str, nonce: str) -> tuple[bool, str | None]:
         """For the hook holding ``nonce``, without blocking: (whether the hold
         is its own and still live, the answer released to it, if any). Its
-        waiting renews the lease; an answer taken ends the hold."""
+        waiting renews the lease; an answer taken ends the hold, unless it
+        keeps something: that one ends with the holder's ``ack``."""
         with self._changed:
             self._purge()
             hold = self._holds.get(request_id)
             if hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)):
                 return False, None
-            if hold.released:
-                self._leave(request_id, "consumed")
-                return True, hold.answer
-            hold.lease_until = self.clock() + LEASE_SECONDS
-            return True, None
+            if not hold.released or hold.on_consume is not None:
+                # One with something to keep stays until its holder confirms it got the
+                # answer (``ack``): a reply lost on the way keeps nothing.
+                hold.lease_until = self.clock() + LEASE_SECONDS
+                return True, hold.answer if hold.released else None
+            self._leave(request_id, "consumed")
+            return True, hold.answer
+
+    def receipt(self, request_id: str, nonce: str) -> str | None:
+        """For the answer ``take`` just gave the holder of ``nonce``, when it
+        keeps something: its receipt, sent with that answer (the wait route)
+        and needed to ``ack`` it. One per answer: a wait asked again gets the
+        same one, so whichever reply reaches the holder, its ack counts.
+        None when there is nothing to acknowledge."""
+        with self._changed:
+            self._purge()
+            hold = self._holds.get(request_id)
+            if (hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)) or not hold.released
+                    or hold.on_consume is None):
+                return None
+            if hold.receipt is None:
+                hold.receipt = secrets.token_urlsafe(32)
+            return hold.receipt
+
+    def ack(self, request_id: str, nonce: str, receipt: str) -> bool:
+        """The holder of ``nonce`` got its released answer, as the
+        ``receipt`` that came with it shows: the hold is consumed, and what
+        the answer keeps (``deliver``'s ``on_consume``) is kept now. False
+        when nothing was kept: not its hold, no receipt given out for it (an
+        ack before the answer reached the holder) or another one, or the hold
+        ended, expired or was dropped first (which discards it), or keeping
+        it failed."""
+        with self._changed:
+            self._purge()
+            hold = self._holds.get(request_id)
+            if (hold is None or not hmac.compare_digest(hold.nonce_hash, _hash(nonce)) or not hold.released
+                    or hold.on_consume is None or hold.receipt is None
+                    or not _same(hold.receipt, receipt)):
+                return False
+            self._leave(request_id, "consumed")
+        try:
+            hold.on_consume()   # outside the lock: the answer is the holder's whatever happens here
+        except Exception:
+            log.warning("permission hold %s: keeping its answer failed", request_id, exc_info=True)
+            return False
+        return True
 
     async def wait(self, request_id: str, nonce: str, seconds: float) -> tuple[bool, str | None]:
         """``take``, looking again every WAIT_STEP for up to ``seconds``: on
@@ -284,6 +375,13 @@ class Holds:
 
 
 HOLDS = Holds()
+RESENDS = Holds()
+RESEND_PREFIX = "resend-"
+
+
+def _holds_for(request_id: str) -> Holds:
+    # Resend controls share the worker transport but never enter permission routing.
+    return RESENDS if request_id.startswith(RESEND_PREFIX) else HOLDS
 
 
 # -- the hook-facing routes ---------------------------------------------------------------------
@@ -319,12 +417,18 @@ async def register(request: Request) -> JSONResponse:
     pid = request.scope.get(peer.PEER_PID)
     if pid is None or fields[0] not in await asyncio.to_thread(peer.caller_agents, pid):
         return JSONResponse({"error": {"code": "forbidden", "message": "a hook holds only its own agent's requests"}}, 403)
+    store = _holds_for(fields[1])
+    if store is RESENDS:
+        if not store.register(*fields, float(hold_until), keepable=False):
+            return JSONResponse({"error": {"code": "conflict", "message": "resend wait unavailable"}}, 409)
+        return JSONResponse({"held": True})
     # Checked last: the awaits above are where the app may have just gone. A request
     # the supervisor answers first needs no app until it is the person's (wait).
     if supervise_until is None and not events.connected:
         return JSONResponse({"error": {"code": "no_app", "message": "no app is connected to answer"}}, 503)
     if not HOLDS.register(*fields, float(hold_until),
-                          float(supervise_until) if supervise_until is not None else None, join_key):
+                          float(supervise_until) if supervise_until is not None else None, join_key,
+                          keepable=body.get("keepable") is not False):
         return JSONResponse({"error": {"code": "conflict", "message": "already held, or too many holds"}}, 409)
     hold = HOLDS.held(fields[0], fields[1])
     return JSONResponse({"held": True, "joined": bool(hold and hold.joined)})
@@ -337,18 +441,33 @@ async def wait(request: Request) -> JSONResponse:
     nonce = _str(body, "nonce") or ""
     seconds = body.get("seconds")
     seconds = min(float(seconds), WAIT_SECONDS) if isinstance(seconds, (int, float)) and seconds > 0 else WAIT_SECONDS
-    hold = HOLDS._holds.get(request.path_params["id"])
-    if hold is not None and not hold.released and not hold.supervised(HOLDS.clock()) and not events.connected:
+    request_id = request.path_params["id"]
+    store = _holds_for(request_id)
+    hold = store._holds.get(request_id)
+    if (store is HOLDS and hold is not None and not hold.released
+            and not hold.supervised(store.clock()) and not events.connected):
         # Past its supervisor and no app to show it in: let go, so the CLI's own prompt asks.
-        HOLDS.end(request.path_params["id"], nonce)
+        store.end(request_id, nonce)
         return JSONResponse({"held": False, "answer": None})
-    held, answer = await HOLDS.wait(request.path_params["id"], nonce, seconds)
-    return JSONResponse({"held": held, "answer": answer})
+    held, answer = await store.wait(request_id, nonce, seconds)
+    reply: dict = {"held": held, "answer": answer}
+    receipt = store.receipt(request_id, nonce) if answer is not None else None
+    if receipt is not None:
+        reply["receipt"] = receipt  # only a reply with the answer carries it: an ack without it keeps nothing
+    return JSONResponse(reply)
 
 
 async def end(request: Request) -> JSONResponse:
-    HOLDS.end(request.path_params["id"], _str(await _body(request), "nonce") or "")
+    request_id = request.path_params["id"]
+    _holds_for(request_id).end(request_id, _str(await _body(request), "nonce") or "")
     return JSONResponse({"held": False})
+
+
+async def ack(request: Request) -> JSONResponse:
+    """The holder got the answer ``wait`` gave it, with its receipt: what it keeps is kept (Holds.ack)."""
+    body = await _body(request)
+    request_id, nonce, receipt = request.path_params["id"], _str(body, "nonce") or "", _str(body, "receipt") or ""
+    return JSONResponse({"kept": await asyncio.to_thread(HOLDS.ack, request_id, nonce, receipt)})
 
 
 async def supervise(request: Request) -> JSONResponse:
@@ -393,6 +512,7 @@ ROUTES = [
     Route(PREFIX + "/app", app_presence, methods=["POST"]),
     Route(PREFIX + "/{id}/wait", wait, methods=["POST"]),
     Route(PREFIX + "/{id}/end", end, methods=["POST"]),
+    Route(PREFIX + "/{id}/ack", ack, methods=["POST"]),
     Route(PREFIX + "/{id}/supervise", supervise, methods=["POST"]),
 ]
 
@@ -411,13 +531,64 @@ class _UnixConnection(http.client.HTTPConnection):
         self.sock.connect(self._path)
 
 
+_DAEMONS: set[tuple[int, int]] = set()     # (pid, when it began) of listeners _daemon_behind passed
+
+
+def _listener(sock: socket.socket):
+    """The process the kernel's TCP table names at the far end of ``sock``,
+    held open (peer.PinnedPeer), or None when it can't be named for sure."""
+    from brindle.daemon import peer
+
+    return peer.pin_tcp_peer(sock.getpeername()[:2], sock.getsockname()[:2])
+
+
+def _daemon_behind(sock: socket.socket, info: dict) -> bool:
+    """Whether to take answers from the process behind ``sock`` as from the
+    daemon ``info`` (daemon.json) names. The file proves nothing alone: any
+    process of this user can rewrite it, an agent's too, to name a listener
+    of its own with that listener's pid and when it began. So the pid the
+    kernel gives for the connection's far end must be the file's, and
+    peer.agent_caller (the rule the daemon refuses an agent's answer by)
+    must find no agent in its ancestry. A listener traced to an agent, one
+    that can't be named or checked, or one that isn't the file's pid is
+    refused. A listener detached or re-parented out of every agent's
+    ancestry is still obeyed: the same limit peer.py documents for that
+    rule, and such a process could read the token and answer through the
+    real daemon anyway."""
+    from brindle.daemon import peer
+
+    pinned = _listener(sock)
+    if pinned is None:
+        return False
+    try:
+        if pinned.pid != info.get("pid"):
+            return False
+        if (pinned.pid, pinned.birth) in _DAEMONS:     # pinned, so no other process with its pid
+            return True
+        try:
+            refused = peer.agent_caller(pinned.pid)
+        except Exception:  # noqa: BLE001 - the listener or the agent panes can't be read: not checked
+            return False
+        if refused is not None:
+            return False
+        _DAEMONS.add((pinned.pid, pinned.birth))
+        return True
+    finally:
+        pinned.close()
+
+
 class _TcpConnection(http.client.HTTPConnection):
     """To the daemon daemon.json names, on loopback, each request with its
     token. Only to one that runs: the port of one that died may be anyone's
-    by now, and whoever has it would get the request and could answer it."""
+    by now, and whoever has it would get the request and could answer it.
+    And only once the process listening there passes _daemon_behind, before
+    anything is sent: a listener traced to an agent, unnameable or not the
+    file's pid is refused; one detached out of every agent's ancestry is
+    still obeyed (the limit peer.py documents)."""
 
     def __init__(self, timeout: float) -> None:
         super().__init__("127.0.0.1", timeout=timeout)
+        self._info: dict | None = None
 
     def request(self, method, url, body=None, headers=None, **kwargs) -> None:
         from brindle.daemon import lifecycle
@@ -425,8 +596,15 @@ class _TcpConnection(http.client.HTTPConnection):
         info = lifecycle.running()
         if info is None or not isinstance(info.get("port"), int) or not isinstance(info.get("token"), str):
             raise ConnectionRefusedError("no brindle daemon listens on TCP")
-        self.port = info["port"]
+        self.port, self._info = info["port"], info
         super().request(method, url, body, {**(headers or {}), "Authorization": f"Bearer {info['token']}"}, **kwargs)
+
+    def connect(self) -> None:
+        super().connect()
+        if self._info is None or not _daemon_behind(self.sock, self._info):
+            self.sock.close()
+            self.sock = None
+            raise ConnectionRefusedError("the process on the daemon's port isn't brindle's daemon")
 
 
 def daemon_connection(seconds: float) -> http.client.HTTPConnection:
@@ -482,13 +660,18 @@ class Holder:
     def __init__(self, agent_id: str, request_id: str, digest: str) -> None:
         self.agent_id, self.request_id, self.digest = agent_id, request_id, digest
         self.nonce = secrets.token_urlsafe(32)
+        self.receipt: str | None = None   # given with an answer that keeps something (Holds.receipt)
 
-    def register(self, hold_until: float, supervise_until: float | None = None, join_key: str | None = None) -> bool:
+    def register(self, hold_until: float, supervise_until: float | None = None, join_key: str | None = None, *,
+                 keepable: bool = True) -> bool:
         """Whether the daemon holds it now, until ``hold_until`` at most
         (False: no daemon to answer through), with the worker's supervisor
-        until ``supervise_until`` when given (``join_key``: Holds.register's)."""
-        body = {"agent_id": self.agent_id, "request_id": self.request_id, "digest": self.digest,
-                "nonce": self.nonce, "hold_until": hold_until}
+        until ``supervise_until`` when given (``join_key``, ``keepable``:
+        Holds.register's)."""
+        body: dict = {"agent_id": self.agent_id, "request_id": self.request_id, "digest": self.digest,
+                      "nonce": self.nonce, "hold_until": hold_until}
+        if not keepable:
+            body["keepable"] = False
         if supervise_until is not None:
             body["supervise_until"] = supervise_until
         if join_key is not None:
@@ -503,8 +686,18 @@ class Holder:
                    timeout=seconds + 10)
         if got is None:
             return False, None
-        answer = got.get("answer")
+        answer, receipt = got.get("answer"), got.get("receipt")
+        if isinstance(receipt, str):
+            self.receipt = receipt
         return bool(got.get("held")), answer if isinstance(answer, str) else None
+
+    def ack(self) -> bool:
+        """Say the answer ``wait`` gave arrived, with the receipt that came
+        with it: whether what it keeps was kept."""
+        if self.receipt is None:
+            return False
+        got = call(f"{PREFIX}/{self.request_id}/ack", {"nonce": self.nonce, "receipt": self.receipt}, CALL_SECONDS)
+        return bool(got and got.get("kept"))
 
     def end(self) -> None:
         call(f"{PREFIX}/{self.request_id}/end", {"nonce": self.nonce}, timeout=5.0)

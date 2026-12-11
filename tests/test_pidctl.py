@@ -1,5 +1,5 @@
 import base64
-import json
+import ctypes
 import os
 import signal
 import subprocess
@@ -9,6 +9,7 @@ import threading
 import pytest
 
 from brindle import agents, pidctl, procs, reap, sidebar_follow, spawn, tmux
+from brindle.daemon import winproc
 from brindle.db import Agent, Workspace
 from brindle.service import errors
 
@@ -71,6 +72,12 @@ class _Kernel32:
 
     def WaitForSingleObject(self, pid, ms):
         return 0
+
+    now = 10**6
+
+    def GetSystemTimeAsFileTime(self, filetime):
+        filetime._obj.dwLowDateTime = self.now
+        return None
 
     def CloseHandle(self, handle):
         return 1
@@ -141,7 +148,8 @@ class _Machine:
         _on_windows(monkeypatch, self.kernel)
         monkeypatch.setattr(pidctl, "_windows_parents",
                             lambda k, without=(): {pid: row[0] for pid, row in k.rows.items()})
-        monkeypatch.setattr(spawn, "read", self.read)
+        monkeypatch.setattr(pidctl, "windows_processes", self.listed)
+        monkeypatch.setattr(winproc, "split_command_line", str.split)  # these fixture arguments have no quoting
         monkeypatch.setattr(agents, "same_server", lambda *a: True)
         monkeypatch.setattr(agents, "owns_pane", lambda *a: True)
         monkeypatch.setattr(agents, "is_alive", lambda *a: True)
@@ -151,15 +159,116 @@ class _Machine:
         db.add_workspace(Workspace("w", "/repo", "w", "worktree", "main", "main", "/repo", None, "s", 1.0))
         db.add_agent(Agent("a1", "w", "developer", "claude", None, "interactive", "idle", "%7", None, 1.0))
 
-    def read(self, argv, **kw):
-        rows = [{"ProcessId": pid, "ParentProcessId": parent, "CommandLine": command, "Began": began}
-                for pid, (parent, began, command) in self.rows.items()]
-        return subprocess.CompletedProcess(argv, self.code, "" if self.code else json.dumps(rows), "")
+    def listed(self):
+        """What Windows' snapshot and each process's own read give (pidctl.windows_processes)."""
+        if self.code:
+            raise OSError("no process list")
+        return 10**6, {pid: (parent, began, command) for pid, (parent, began, command) in self.rows.items()}
 
 
 @pytest.fixture
 def machine(db, monkeypatch, real_process_table):
     return _Machine(db, monkeypatch)
+
+
+def test_windows_lists_its_processes_without_starting_one(monkeypatch, real_process_table):
+    """CI runs 48348228828 and 48368799682: PowerShell's Get-CimInstance list of every
+    process ran 30 s on a loaded runner without answering, and a chat's exit closed
+    nothing. The list is Toolhelp32's snapshot, each process then read by a handle."""
+    me = os.getpid()
+    kernel = _Kernel32(**{f"p{me}": (4, 100), "p4": (0, 10), "p40": (me, 400), "p41": (40, 350),
+                          "p42": (40, 900)})
+    kernel.now = 800        # the snapshot was over before 42 began: its pid was another's then
+    _on_windows(monkeypatch, kernel)
+    lines = {me: "python -m pytest", 40: r'claude.exe --mcp-config {\"BRINDLE_AGENT_ID\": \"a1\"}',
+             41: "older than 40: its parent was another 40", 42: "began after the snapshot"}
+
+    def line(handle, pid):
+        if pid not in lines:
+            raise OSError("protected")
+        return lines[pid]
+
+    monkeypatch.setattr(pidctl, "_windows_parents",
+                        lambda k, without=(): {0: 0, 5: me, **{pid: row[0] for pid, row in k.rows.items()}})
+    monkeypatch.setattr(pidctl, "_windows_line", line, raising=False)     # absent where PowerShell listed
+
+    def started(*a, **kw):
+        raise AssertionError("a process was started to list processes")
+
+    monkeypatch.setattr(subprocess, "Popen", started)
+    monkeypatch.setattr(spawn, "read", started)
+    argv = ("claude.exe", "--mcp-config", '{"BRINDLE_AGENT_ID": "a1"}')
+    monkeypatch.setattr(winproc, "split_command_line", lambda cmd: list(argv))   # CommandLineToArgvW's answer
+    assert procs.windows_table() == {
+        me: procs.Proc(me, 4, "python -m pytest", "python -m pytest", "10"),
+        4: procs.Proc(4, 0, "", "", "1"),                       # its command line can't be read
+        5: procs.Proc(5, 0, "", "", None),                      # gone since the snapshot
+        40: procs.Proc(40, me, 'claude.exe --mcp-config {"BRINDLE_AGENT_ID": "a1"}',
+                       'claude.exe --mcp-config {"BRINDLE_AGENT_ID": "a1"}', "40", argv),
+        41: procs.Proc(41, 0, lines[41], lines[41], "35"),
+        42: procs.Proc(42, 0, lines[42], lines[42], "90"),
+    }
+
+
+@pytest.mark.variant("a pid reused between the snapshot and the cutoff: the cutoff must come first")
+def test_a_reused_pid_parent_is_not_given_to_a_process_born_after_the_snapshot_began(monkeypatch,
+                                                                                      real_process_table):
+    """PR 655 review: the moment the list is good to was read after the snapshot,
+    so a pid reused in between kept the parent of the process the snapshot saw."""
+    me = os.getpid()
+    kernel = _Kernel32(**{f"p{me}": (4, 100), "p4": (0, 10), "p25": (4, 200), "p41": (25, 300)})
+    kernel.now = 500
+    _on_windows(monkeypatch, kernel)
+
+    def snapshot(k, without=()):
+        parents = {pid: row[0] for pid, row in k.rows.items()}
+        kernel.rows[41] = [4, kernel.now + 1, 259]     # 41 exits once listed; a process of 4's gets its pid
+        kernel.now += 2
+        return parents
+
+    monkeypatch.setattr(pidctl, "_windows_parents", snapshot)
+    monkeypatch.setattr(pidctl, "_windows_line", lambda handle, pid: f"process {pid}")
+    assert procs.windows_table()[41].ppid == 0
+
+
+class _Snapshot(_Kernel32):
+    """Toolhelp32's walk of ``rows``, which stops with Windows error ``last`` after ``listed`` of them."""
+
+    def __init__(self, listed, last, **started):
+        super().__init__(**started)
+        self.walk, self.listed, self.last, self.error = [], listed, last, 0
+
+    def CreateToolhelp32Snapshot(self, flags, pid):
+        self.walk = list(self.rows)[:self.listed]
+        return 1
+
+    def Process32FirstW(self, snapshot, entry):
+        return self.Process32NextW(snapshot, entry)
+
+    def Process32NextW(self, snapshot, entry):
+        if not self.walk:
+            self.error = self.last
+            return 0
+        pid = self.walk.pop(0)
+        entry._obj.pid, entry._obj.parent, entry._obj.exe = pid, self.rows[pid][0], "x.exe"
+        return 1
+
+
+@pytest.mark.parametrize("listed, last", [
+    pytest.param(3, 18, marks=pytest.mark.variant("the walk ends as it should: every process is listed")),
+    (2, 5),     # access denied part way: a partial list, with this process in it
+])
+def test_a_partial_snapshot_is_unlisted_not_taken_for_every_process(monkeypatch, real_process_table, listed, last):
+    me = os.getpid()
+    kernel = _Snapshot(listed, last, **{f"p{me}": (4, 100), "p4": (0, 10), "p40": (me, 400)})
+    _on_windows(monkeypatch, kernel)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: kernel.error, raising=False)
+    monkeypatch.setattr(pidctl, "_windows_line", lambda handle, pid: f"process {pid}")
+    if listed == len(kernel.rows):
+        assert set(procs.windows_table()) == {me, 4, 40}
+    else:
+        with pytest.raises(procs.Unlisted):
+            procs.windows_table()
 
 
 @pytest.mark.variant("the one close that must reach all of the tree: the others each miss a part of it")
@@ -210,6 +319,46 @@ def test_nothing_is_ended_on_windows_when_the_process_list_fails(db, machine):
     assert errors.from_exception(told.value).code == "busy"
     assert machine.kernel.ended == machine.closed == []
     assert db.get_agent("a1").dismissed_at is None
+
+
+@pytest.mark.parametrize("own_exit", [
+    True,   # the chat's own exit: its windows close (psmux ends their trees), the session is paused
+    pytest.param(False, marks=pytest.mark.variant("a pause nobody's exit asked for closes nothing, and "
+                                                  "must not leave the agents recorded paused")),
+])
+def test_a_pause_whose_windows_process_list_fails_leaves_no_agent_paused_with_its_window_open(
+        db, machine, monkeypatch, own_exit):
+    machine.code = 1
+    monkeypatch.setattr(tmux, "kill_session", machine.closed.append)
+    if own_exit:
+        agents.ended(db, "a1")      # brindle _ended
+        assert "%7" in machine.closed
+        assert db.get_agent("a1").status == "paused"
+    else:
+        with pytest.raises(procs.Unlisted):
+            agents.pause(db, "a1")
+        assert machine.closed == []
+        assert db.get_agent("a1").status == "idle"
+    assert machine.kernel.ended == []
+
+
+def test_an_unlisted_pause_rollback_puts_back_subagents_and_the_restart_hold(db, machine):
+    """PR 655 review: a pause that stopped nothing put back only the statuses. The
+    agent's own subagent was left ended and its pending restart's hold dropped,
+    though it all kept running."""
+    import time
+
+    from brindle import supervisor_state
+    from brindle.db import RESTART_HOLD
+
+    machine.code = 1
+    db.start_native_subagent("sub1", "a1", "explore")
+    assert supervisor_state._claim(db, db.get_agent("a1"), time.time()) is not None
+    hold = db.mark("a1", RESTART_HOLD)
+    with pytest.raises(procs.Unlisted):
+        agents.pause(db, "a1")
+    assert [s.ended_at for s in db.native_subagents("a1")] == [None]
+    assert db.mark("a1", RESTART_HOLD) == hold
 
 
 def test_a_windows_session_being_reaped_loses_only_this_homes_panes(machine):

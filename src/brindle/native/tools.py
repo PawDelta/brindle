@@ -193,8 +193,10 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
         if old == new:
             return ToolResult("old_string and new_string are the same", True)
         path.write_text(text.replace(old, new), encoding="utf-8")
-        return ToolResult(f"edited {args.get('path')}: {count} replacement{'s' if count > 1 else ''}"
-                          + language_result(path))
+        # Where the (first) replacement starts: the app numbers the edit's diff from it.
+        line = text.count("\n", 0, text.index(old)) + 1
+        return ToolResult(f"edited {args.get('path')}: {count} replacement{'s' if count > 1 else ''} "
+                          f"from line {line}" + language_result(path))
 
     def glob_(args: dict) -> ToolResult:
         pattern = str(args.get("pattern") or "**/*")

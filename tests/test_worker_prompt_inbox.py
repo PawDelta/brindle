@@ -15,7 +15,7 @@ import pytest
 
 from brindle import agents, cull, permission_routing, tmux
 from brindle.config import set_local
-from brindle.db import Agent
+from brindle.db import Agent, DB
 from brindle.service import inbox
 
 from test_launch_health import root, screens  # noqa: F401 - fixtures
@@ -143,6 +143,24 @@ def test_an_escalation_the_rules_cant_decide_reaches_the_person_as_a_sentence(db
 
     inbox.answer_permission(db, "w1", item.permission.request_id, item.permission.digest, "allow_once")
     assert pane.answered == "Yes, proceed (y)"
+
+
+@pytest.mark.variant("regression: the Inbox read path must route a prompt without writing on its read-only connection")
+def test_inbox_reader_lists_a_worker_permission_before_the_sweep(db, codex):
+    pane_for, _, ws = codex
+    set_local(ws.repo_root, "permission_supervisor_hold_seconds", 0)
+    command = "/Users/dev/Projects/web/.venv/bin/python -m pytest -q -n 6 tests"
+    pane_for(command)
+
+    reader = DB.reader(db.path)
+    try:
+        [item] = [i for i in inbox.items(reader, ws.repo_root) if i.agent_id == "w1"]
+    finally:
+        reader.done()
+
+    assert item.kind == "permission"
+    assert item.permission.target == command
+    assert [choice.choice for choice in item.permission.choices] == ["allow_once", "deny"]
 
 
 @pytest.mark.parametrize("shape,choice,picked", [

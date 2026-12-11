@@ -114,9 +114,9 @@ def test_typed_checkpoint_waits_for_a_usable_pane_and_its_turn(db, repo, clock, 
     pytest.param("API Error (429 rate_limit_error) · trying again in 5 seconds… (attempt 2/10)",
                  id="a 429 waited out mid-turn"),
     pytest.param("You're approaching your usage limit", id="the CLI's approaching-limit notice",
-                 marks=pytest.mark.variant("a notice on screen with no Notification hook is the other pane trigger")),
+                 marks=pytest.mark.variant("a limit notice on screen must leave the worker running at 92%")),
 ])
-def test_92_percent_pauses_no_worker_and_asks_only_once_its_pane_shows_the_limit(
+def test_92_percent_keeps_the_worker_running_despite_a_pane_notice(
         db, repo, clock, pane, monkeypatch, shown):
     ws = _worker(db, repo, "claude")
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "processing", "@0", None, NOW))
@@ -137,4 +137,4 @@ def test_92_percent_pauses_no_worker_and_asks_only_once_its_pane_shows_the_limit
 
     pane["screen"] = f"working on it\n{shown}\n"
     checkpoint.sweep(db)
-    assert _claude_hook(db)
+    assert _claude_hook(db) is None

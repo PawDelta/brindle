@@ -97,6 +97,16 @@ def open_shared(path: str | os.PathLike[str]) -> TextIO:
     return open(path, encoding="utf-8")
 
 
+def read_bytes_shared(path: str | os.PathLike[str]) -> bytes:
+    """``path``'s bytes, read as ``open_shared`` opens it: for a file another process
+    removes or replaces while this may be reading it (a native agent's streamed-text
+    sidecar, which the agent empties while the daemon follows it)."""
+    if WINDOWS:
+        with os.fdopen(_windows_open_shared(os.fspath(path)), "rb") as f:
+            return f.read()
+    return Path(path).read_bytes()
+
+
 def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
     """``os.replace(src, dst)``, which on Windows also replaces a ``dst`` that readers have
     open through ``open_shared``. ``os.replace`` there (MoveFileExW) refuses a target that
@@ -500,7 +510,11 @@ def _windows_open_no_link(path: str, flags: int) -> int:
     else:
         disposition = _OPEN_EXISTING
     kernel32, _ = _windows_libraries()
-    handle = kernel32.CreateFileW(path, access, _SHARE_READ_WRITE, None, disposition, _NORMAL | _REPARSE_ITSELF, None)
+    # A reader shares delete too, as POSIX has it: a file replaced (``replace``) or removed
+    # while it is read goes, and the reader keeps what it opened. Without it the writer of a
+    # file read all the time (Pro's credentials, the entitlement cache) is refused at random.
+    share = _SHARE_ALL if access == _GENERIC_READ else _SHARE_READ_WRITE
+    handle = kernel32.CreateFileW(path, access, share, None, disposition, _NORMAL | _REPARSE_ITSELF, None)
     if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
         raise _error()
 

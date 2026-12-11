@@ -80,7 +80,7 @@ def _serve_connected_app(pipe):
             scope[peer.PEER_PID] = 310
         await app(scope, receive, send)
 
-    feed = SimpleNamespace(start=lambda: [{"ready": True}], tick=lambda now: [])
+    feed = SimpleNamespace(start=lambda: [{"ready": True}], tick=lambda now: [], agent_behind=False)
     with patch("brindle.daemon.events.Feed", return_value=feed), TestClient(unix_app) as client:
         with client.websocket_connect("/v1/events") as ws:
             ws.send_text(TOKEN)

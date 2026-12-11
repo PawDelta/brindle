@@ -1,10 +1,16 @@
 """Release build contracts for assets outside Python coverage."""
+import functools
 import json
+import os
 import plistlib
 import re
 import shlex
+import shutil
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -182,3 +188,225 @@ def test_intel_builds_on_apple_silicon():
     executable = f"{place}/Contents/MacOS/{info['CFBundleExecutable']}"
     assert executable in (app_root / "src-tauri/src/engine.rs").read_text()
     assert mac["files"][place] in build and f"Contents/MacOS/{info['CFBundleExecutable']}" in build
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RELEASE_PUBLISH = ROOT / "app/scripts/release_publish.mjs"
+WORKFLOW_IDS = {".github/workflows/ci.yml": 1, ".github/workflows/app.yml": 2, ".github/workflows/app-release.yml": 3}
+
+
+class _FakeActions(BaseHTTPRequestHandler):
+    """The few Actions API calls release_publish.mjs makes, answered from the server's `state`."""
+
+    def _answer(self, status, body=None):
+        self.server.requests.append((self.command, urlsplit(self.path).path))
+        data = json.dumps(body or {}).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if self.headers.get("authorization") != "Bearer t":
+            return self._answer(401)
+        if path == "/repos/o/r/actions/workflows":
+            return self._answer(200, {"workflows": [{"id": i, "path": p, "state": "active"} for p, i in WORKFLOW_IDS.items()]})
+        runs = re.fullmatch(r"/repos/o/r/actions/workflows/(\d+)/runs", path)
+        if runs:
+            return self._answer(200, {"workflow_runs": self.server.state.get(int(runs.group(1)), [])})
+        # Each job's latest execution; one attempt's listing answers alike.
+        if re.fullmatch(r"/repos/o/r/actions/runs/\d+(/attempts/\d+)?/jobs", path):
+            return self._answer(200, {"jobs": self.server.state.get("jobs", [])})
+        self._answer(404)
+
+    def do_POST(self):
+        if re.fullmatch(r"/repos/o/r/actions/jobs/\d+/rerun", urlsplit(self.path).path):
+            return self._answer(201)
+        self._answer(404)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def actions(tmp_path_factory):
+    """A fake Actions API and a repository whose main is A-B, with X off A, as release_publish.mjs sees them."""
+    repo = tmp_path_factory.mktemp("release-repo")
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo,
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    commit = lambda m: (git("commit", "-q", "--allow-empty", "-m", m), git("rev-parse", "HEAD"))[1]  # noqa: E731
+    commit("A")
+    git("checkout", "-q", "-b", "side")
+    off_main = commit("X")
+    git("checkout", "-q", "main")
+    sha = commit("B")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeActions)
+    server.state, server.requests = {}, []
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+
+    def run(command, state, commit=sha):
+        server.state, server.requests = state, []
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"}
+        env.update(GITHUB_API_URL=f"http://127.0.0.1:{server.server_port}", GITHUB_REPOSITORY="o/r",
+                   GITHUB_TOKEN="t", MAIN_REF="main", GITHUB_SHA=commit, HEAD_SHA=commit)
+        done = subprocess.run([shutil.which("node"), str(RELEASE_PUBLISH), command], cwd=repo, env=env,
+                              capture_output=True, text=True)
+        return done.returncode, done.stdout + done.stderr, list(server.requests)
+
+    yield {"run": run, "sha": sha, "off_main": off_main}
+    server.shutdown()
+
+
+def _run(run_id, sha, *, conclusion="success", status="completed", updated="2026-12-08T10:10:00Z", event="push",
+         attempt=1):
+    return {"id": run_id, "head_sha": sha, "head_branch": "main", "event": event, "status": status,
+            "conclusion": conclusion if status == "completed" else None, "run_attempt": attempt,
+            "created_at": f"2026-12-08T10:00:{run_id:02d}Z", "updated_at": updated}
+
+
+# The staff-gate job's conclusion and its pending step's, for each state the gate records ("pending, red":
+# as the workflow recorded a pending gate before it ended green).
+_GATE = {"pending": ("success", "success"), "pending, red": ("failure", "success"), "go": ("success", "skipped"),
+         "refused": ("failure", "skipped")}
+
+
+def _release_jobs(*, mac="success", gate="pending", looked="2026-12-08T10:04:00.000-00:00"):
+    """The App release run's jobs: its Mac build, and a staff-gate that recorded `gate`, its look step
+    starting at `looked` (the jobs API's step shape; the checks finish at 10:10)."""
+    conclusion, pending = _GATE[gate]
+    return [
+        {"id": 11, "name": "macos (aarch64)", "conclusion": mac},
+        {"id": 12, "name": "staff-gate", "conclusion": conclusion,
+         "steps": [{"name": "On main, CI and App passed", "conclusion": conclusion, "started_at": looked},
+                   {"name": _step_name("PENDING_STEP"), "conclusion": pending}]},
+    ]
+
+
+@functools.cache
+def _step_name(constant):
+    """A staff-gate step name release_publish.mjs reads the jobs API by."""
+    script = "import(process.argv[1]).then((m) => process.stdout.write(m[process.argv[2]]))"
+    return subprocess.run([shutil.which("node"), "-e", script, RELEASE_PUBLISH.as_uri(), constant],
+                          check=True, capture_output=True, text=True).stdout
+
+
+def _pending_step():
+    return _step_name("PENDING_STEP")
+
+
+def _workflows():
+    return {name: yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
+            for name in ("ci.yml", "app.yml", "app-release.yml", "app-staff-gate.yml")}
+
+
+def _ancestors(jobs, name):
+    needs = jobs[name].get("needs", [])
+    needs = [needs] if isinstance(needs, str) else needs
+    return set(needs).union(*(_ancestors(jobs, parent) for parent in needs))
+
+
+@pytest.mark.variant("the staff gate's wiring is workflow YAML and release_publish.mjs, outside Python coverage")
+def test_staff_gate_holds_no_runner_while_ci_runs():
+    flows = _workflows()
+    jobs = flows["app-release.yml"]["jobs"]
+    # The build starts at once on the push; the gate looks once, after it, so no job waits beside it.
+    for build in ("staff-identity", "macos", "windows"):
+        assert "staff-gate" not in _ancestors(jobs, build), build
+    assert {"macos", "windows"} <= _ancestors(jobs, "staff-gate")
+    assert "needs.macos.result == 'success'" in jobs["staff-gate"]["if"]
+    # The re-run comes from CI, App or App release completing, never from a runner left waiting.
+    trigger = flows["app-staff-gate.yml"][True]["workflow_run"]
+    names = {flows[name]["name"] for name in ("ci.yml", "app.yml", "app-release.yml")}
+    assert set(trigger["workflows"]) == names and trigger["types"] == ["completed"]
+
+
+@pytest.mark.variant("the staff gate's wiring is workflow YAML and release_publish.mjs, outside Python coverage")
+def test_pending_gate_ends_green_and_is_re_run_by_its_recorded_state(actions):
+    jobs = _workflows()["app-release.yml"]["jobs"]
+    # A check still running: one look at each workflow, then pending at once, never a second look, and
+    # the step passes: an ordinary push whose build beats CI is no failed run and sends no failure notice.
+    sha = actions["sha"]
+    code, out, requests = actions["run"]("ci-gate", {1: [_run(1, sha)], 2: [_run(2, sha, status="in_progress")]})
+    assert code == 0 and "go=false" in out and "state=pending" in out and "::error::" not in out, out
+    assert sorted(p for _, p in requests if p.endswith("/runs")) == [
+        "/repos/o/r/actions/workflows/1/runs", "/repos/o/r/actions/workflows/2/runs"]
+    # Its pending step runs on the recorded state, the job having passed; publishing still keys on go alone.
+    pending = next(s for s in jobs["staff-gate"]["steps"] if s.get("name") == _pending_step())
+    assert pending["if"] == "steps.gate.outputs.state == 'pending'"
+    assert "needs.staff-gate.result" not in yaml.safe_dump(jobs)
+    # rerun-gate finds that green pending gate by its pending step, not by a failed job.
+    state = {1: [_run(1, sha)], 2: [_run(2, sha)], 3: [_run(3, sha)], "jobs": _release_jobs(gate="pending")}
+    code, out, requests = actions["run"]("rerun-gate", state)
+    assert code == 0, out
+    assert [p for m, p in requests if m == "POST"] == ["/repos/o/r/actions/jobs/12/rerun"], out
+
+
+@pytest.mark.variant("the staff gate's wiring is workflow YAML and release_publish.mjs, outside Python coverage")
+def test_pending_gate_that_looked_after_the_checks_finished_is_re_run_once(actions):
+    sha = actions["sha"]
+    checks = {1: [_run(1, sha)], 2: [_run(2, sha)]}  # both finished at 10:10
+    # The gate looked at 10:20, after both finished, yet the runs it read still showed one running: it
+    # recorded pending. The App release run's own completion is the last trigger; it must re-run the gate.
+    stranded = _release_jobs(gate="pending, red", looked="2026-12-08T10:20:00.000-00:00")
+    code, out, requests = actions["run"]("rerun-gate", {**checks, 3: [_run(3, sha)], "jobs": stranded})
+    assert code == 0, out
+    assert [p for m, p in requests if m == "POST"] == ["/repos/o/r/actions/jobs/12/rerun"], out
+    # A second trigger for the same finish finds that re-run attempt running and leaves it, looking once.
+    running = {**checks, 3: [_run(3, sha, status="in_progress", attempt=2)], "jobs": stranded}
+    code, out, requests = actions["run"]("rerun-gate", running)
+    assert code == 0 and "rerun=false" in out, out
+    assert not [r for r in requests if r[0] == "POST"] and len(requests) == len(set(requests)), out
+    # The re-run attempt went: its own completion re-runs nothing.
+    went = {**checks, 3: [_run(3, sha, attempt=2)], "jobs": _release_jobs(gate="go")}
+    code, out, requests = actions["run"]("rerun-gate", went)
+    assert code == 0 and "rerun=false" in out, out
+    assert not [r for r in requests if r[0] == "POST"], out
+
+
+@pytest.mark.variant("the staff gate's wiring is workflow YAML and release_publish.mjs, outside Python coverage")
+@pytest.mark.parametrize("case,ci,app,jobs,commit,reruns", [
+    ("both passed after a pending gate", "success", "success", {}, "sha", True),
+    ("CI failed", "failure", "success", {}, "sha", False),
+    ("App has no run for the commit", "success", None, {}, "sha", False),
+    ("the gate refused rather than waited", "success", "success", {"gate": "refused"}, "sha", False),
+    ("no Mac build kept", "success", "success", {"mac": "failure"}, "sha", False),
+    ("a commit off main", "success", "success", {}, "off_main", False),
+])
+def test_staff_gate_publishes_only_when_ci_and_app_passed_for_the_commit(actions, case, ci, app, jobs, commit, reruns):
+    flows = _workflows()
+    release = flows["app-release.yml"]["jobs"]
+    # Only release-publish publishes staff, and only past the gate's go on a main push.
+    staff = [n for n, j in release.items() if j.get("environment") == "desktop-staff-release"]
+    assert staff == ["release-publish"]
+    assert "staff-gate" in release["release-publish"]["needs"]
+    assert "needs.staff-gate.outputs.go == 'true'" in release["release-publish"]["if"]
+    # A re-run attempt queues outside the ref's group, so it cannot cancel a newer commit's pending run.
+    group = flows["app-release.yml"]["concurrency"]["group"]
+    assert group.startswith("app-release-${{ github.ref }}")
+    assert "github.run_attempt != '1'" in group and "github.run_id" in group
+    # The re-run workflow can publish nothing: no environment, no secrets, a token that only reads and re-runs.
+    gate = flows["app-staff-gate.yml"]
+    assert gate["permissions"] == {"contents": "read"}
+    assert [j["permissions"] for j in gate["jobs"].values()] == [{"contents": "read", "actions": "write"}]
+    assert "environment" not in yaml.safe_dump(gate) and "secrets." not in yaml.safe_dump(gate)
+    # It never checks out the triggering run's head, and the head's commit reaches no script but as data.
+    for job in gate["jobs"].values():
+        assert "github.event.workflow_run.event == 'push'" in job["if"]
+        assert "head_repository.full_name == github.repository" in job["if"]
+        for step in job["steps"]:
+            assert not {"ref", "repository"} & set(step.get("with", {})), step
+            assert "github.event" not in step.get("run", ""), step
+    # rerun-gate re-runs the gate only once CI and App both passed for that commit, on main.
+    sha = actions[commit]
+    state = {1: [_run(1, sha, conclusion=ci)], 2: [_run(2, sha, conclusion=app)] if app else [],
+             3: [_run(3, sha)], "jobs": _release_jobs(**jobs)}
+    code, out, requests = actions["run"]("rerun-gate", state, sha)
+    assert code == 0, out
+    posts = [path for method, path in requests if method == "POST"]
+    assert posts == (["/repos/o/r/actions/jobs/12/rerun"] if reruns else []), (case, out)

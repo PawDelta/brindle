@@ -34,7 +34,8 @@ _ERROR_ALREADY_EXISTS = 183
 _EVENT_MODIFY_STATE = 0x0002
 _WAIT_OBJECT_0 = 0x0
 _WAIT_TIMEOUT = 0x102
-_LONGEST_WAIT_MS = 0xFFFFFFFE       # one below INFINITE
+_INFINITE = 0xFFFFFFFF
+_LONGEST_WAIT_MS = _INFINITE - 1
 _SDDL_REVISION = 1
 
 
@@ -105,10 +106,11 @@ def set_event(name: str) -> bool:
         kernel32.CloseHandle(event)
 
 
-def wait(event: int, seconds: float) -> bool:
-    """Until the event is set (True; it resets) or ``seconds`` pass (False)."""
+def wait(event: int, seconds: float | None) -> bool:
+    """Until the event is set (True; it resets) or ``seconds`` pass (False).
+    ``None`` means wait for the event without a deadline."""
     kernel32, _ = _libraries()
-    ms = min(math.ceil(max(0.0, seconds) * 1000), _LONGEST_WAIT_MS)
+    ms = _INFINITE if seconds is None else min(math.ceil(max(0.0, seconds) * 1000), _LONGEST_WAIT_MS)
     ended = kernel32.WaitForSingleObject(event, ms)
     if ended == _WAIT_OBJECT_0:
         return True

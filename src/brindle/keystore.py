@@ -468,7 +468,7 @@ class FileStore:
                 fh.write(_encode(creds))
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, self.path)
+            private_file.replace(tmp, self.path)   # Windows: also while a load has it open
         except BaseException:
             try:
                 os.unlink(tmp)
@@ -537,8 +537,9 @@ def _key_store(name: str):
 def _provider_names() -> set[str]:
     """Every variable a provider reads (no profile file is read)."""
     from brindle import providers, secrets
+    from brindle.native.catalog import KEY_PROVIDERS
 
-    names: set[str] = set()
+    names = {name for provider in KEY_PROVIDERS.values() for name in provider.key_envs}
     for group in (*secrets._CREDENTIALS.values(), *providers._ENV_AUTH.values()):
         names.update(group)
     return names

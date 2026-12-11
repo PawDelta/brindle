@@ -220,11 +220,14 @@ def _cwds(ignore: frozenset[str] = frozenset(), why: list | None = None) -> dict
     """Every process's folder by pid (``procs.cwds``), resolved; None when
     they can't be inspected. ``ignore``: names a repo's
     ``live_check_ignore`` excuses. ``why``: gets the ``procs.Refused`` that
-    made it None, if a process was what couldn't be read."""
+    made it None, if a process was what couldn't be read. A
+    ``procs.Listing``: its ``unread`` as ``procs.cwds`` gave it."""
     from brindle import procs
 
     try:
-        return {pid: os.path.realpath(c) for pid, c in procs.cwds(ignore).items()}
+        found = procs.cwds(ignore)
+        return procs.Listing({pid: os.path.realpath(c) for pid, c in found.items()},
+                             getattr(found, "unread", ()))
     except OSError as e:
         log.warning("brindle: can't see which processes use a worktree, so none is removed: %s", e)
         if why is not None and isinstance(e, procs.Refused):
@@ -262,7 +265,7 @@ def _its_own(db, ws, keep_session: bool = False, stopping=()) -> tuple[set[int],
 
 
 def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, own=None,
-            keep_session: bool = False, stopping=(), why: list | None = None) -> bool:
+            keep_session: bool = False, stopping=(), why: list | None = None, stops_work: bool = False) -> bool:
     """Whether anything is live in ``path``: a running agent of a workspace
     there, any process whose folder is in it (a detached dev server, a shell
     on any tmux server or terminal, this very process) or a pane of brindle's
@@ -273,7 +276,15 @@ def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, ow
     shows (a ``tmux.VIEW_PREFIX`` session), unless someone is attached to
     the session it kills. ``why``: gets the ``procs.Refused`` process that made it
     unknown, if that is why (see ``_cwds``). On Windows, last, whether
-    anything holds the folder itself (``_held``)."""
+    anything holds the folder itself (``_held``): there a process whose
+    folder can't be read is left out of the listing (``procs._windows_cwds``),
+    and that check, then the rename every Windows removal starts with, keep
+    a folder it holds. ``stops_work``: the caller stops agents or a session
+    as soon as this says the folder is free, before that rename, so it asks
+    right before then; when the listing left such a process out, that
+    check walks every folder under ``path`` too (``_held_below``), as one
+    in a subfolder holds that subfolder, which the rename alone would find
+    only once the work was stopped."""
     from brindle import tmux, workspaces
 
     real = os.path.realpath(path)
@@ -310,28 +321,67 @@ def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, ow
                     return True
     except tmux.TmuxTimeout:
         return True
-    return _held(real, [c for pid, c in cwds.items() if pid in excused])
+    return _held(real, [c for pid, c in cwds.items() if pid in excused],
+                 below=stops_work and bool(getattr(cwds, "unread", ())))
 
 
-def _held(real: str, excused_in: list[str]) -> bool:
+def _held(real: str, excused_in: list[str], below: bool = False) -> bool:
     """The last check on Windows (``wincwd.held``): whether something holds
     the folder ``real`` itself, which the folder listing may have missed (a
     process of another user, an open handle); unknown counts as held. Not
-    asked while a process the removal ends has that very folder as its
-    own: its hold would answer. Never asked elsewhere."""
+    asked of a folder that a process the removal ends has as its own: its
+    hold would answer. ``below``: every folder under ``real`` is asked too
+    (``_held_below``). Never asked elsewhere."""
     from brindle import wincwd
 
     api = wincwd.API   # set on Windows only
-    if api is None or any(_inside(c, real) and _inside(real, c) for c in excused_in):
+    if api is None:
         return False
     try:
-        held = api.held(real)
+        if below:
+            holder = _held_below(api, real, excused_in)
+        elif any(_inside(c, real) and _inside(real, c) for c in excused_in):
+            holder = None
+        else:
+            holder = real if api.held(real) else None
     except OSError as e:
         log.warning("brindle: can't tell whether something holds %s, so it is kept: %s", real, e)
         return True
-    if held:
-        log.info("brindle: something holds %s open, so it is kept", real)
-    return held
+    if holder is not None:
+        log.info("brindle: something holds %s open, so %s is kept", holder, real)
+    return holder is not None
+
+
+def _held_below(api, real: str, excused_in: list[str]) -> str | None:
+    """The first folder at or under ``real`` that something holds
+    (``api.held``), or None: none does. Every folder is asked, none left
+    out by its name, except one that a process the removal ends has as its
+    own; links and junctions aren't followed (what they lead to isn't in
+    ``real``). A folder that can't be listed, or can't be asked about,
+    raises OSError: unknown, never "nothing holds it". One CreateFileW per
+    folder."""
+    pending = [real]
+    while pending:
+        folder = pending.pop()
+        # A folder the removal's own pane is in isn't asked: its hold would answer, and an unread process
+        # (one is always there on a real machine) can't be told apart from it, so asking would keep every
+        # worktree. One sharing that folder costs only the pane, which the removal ends anyway: Windows
+        # then refuses the rename, which keeps the folder whole and says it is in use.
+        if not any(_inside(c, folder) and _inside(folder, c) for c in excused_in) and api.held(folder):
+            return folder
+        with os.scandir(folder) as found:
+            for entry in found:
+                if entry.is_dir(follow_symlinks=False) and not _reparse_point(entry):
+                    pending.append(entry.path)
+    return None
+
+
+def _reparse_point(entry: os.DirEntry) -> bool:
+    """A junction or other reparse point. Python 3.11's DirEntry has no
+    is_junction and its is_dir(follow_symlinks=False) is true for a
+    junction, so this reads the attribute the listing already holds."""
+    attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 @dataclass

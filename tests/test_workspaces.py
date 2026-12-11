@@ -526,6 +526,48 @@ def test_remove_forgets_the_row_when_brindle_ran_from_the_removed_worktree(db, f
 
 
 
+@pytest.mark.parametrize("held", [True, pytest.param(False, marks=pytest.mark.variant(
+    "nothing held: the guard that asks every subfolder must still let the removal go ahead"))])
+def test_on_windows_a_process_left_out_of_the_listing_in_a_subfolder_keeps_the_workspace_before_anything_stops(
+        db, feature, monkeypatch, real_process_scan, held):
+    """PR 655's review: Windows' listing leaves out a process of this user
+    whose folder can't be read (an elevated terminal's), and ``wincwd.held``
+    asked of the worktree alone misses one in a subfolder. The removal then
+    stopped the agents and the session, and only Windows' refusal to rename
+    the worktree kept it. Every folder under it is asked now, before anything
+    stops; with nothing held the removal still goes ahead."""
+    from brindle import tmux, wincwd
+
+    ws = feature
+    add(db, ws, "worker", "assign")
+    deep = Path(ws.path) / "src" / "deep"
+    deep.mkdir(parents=True)
+    me = "S-1-5-21-1-2-3-1001"
+
+    def folder(pid):
+        if pid == os.getpid():
+            return os.getcwd()
+        raise PermissionError(13, "Access is denied")     # pid 4242: an elevated cmd.exe of this user
+
+    holding = {os.path.realpath(deep)} if held else set()
+    monkeypatch.setattr(wincwd, "API", SimpleNamespace(
+        me=lambda: me, processes=lambda: [(os.getpid(), "python.exe", me), (4242, "cmd.exe", me)],
+        folder=folder, held=lambda path: os.path.realpath(path) in holding))
+    stopped, killed = [], []
+    monkeypatch.setattr(agents, "_stop", lambda db, a: stopped.append(a.id))
+    monkeypatch.setattr(tmux, "kill_session", killed.append)
+
+    if held:
+        with pytest.raises(workspaces.WorkspaceError):
+            workspaces.remove(db, ws, stop=[db.get_agent("worker")], delete_branch=False)
+        assert (stopped, killed) == ([], [])
+        assert db.get_workspace(ws.id) is not None and deep.is_dir()
+    else:
+        workspaces.remove(db, ws, stop=[db.get_agent("worker")], delete_branch=False)
+        assert stopped == ["worker"] and killed == [ws.tmux_session]
+        assert db.get_workspace(ws.id) is None and not os.path.exists(ws.path)
+
+
 def _fake_pr_forge(monkeypatch):
     opened = {}
     real_action = workspaces.spawn.action
@@ -581,6 +623,19 @@ def test_session_pr_body_omits_squashed_work_and_merges(repo, session_workspace,
     (repo / "main-only.txt").write_text("unrelated work\n")
     sh("git add main-only.txt && git commit -qm 'Advance main'", repo)
     sh(f"git merge --squash {ws.branch} && git commit -qm 'Land earlier PR' && git push -q", repo)
+    target, shipped = git.head(repo), git.head(path)
+    real_run = git.run
+
+    def unavailable_merge_tree(args, *a, **kw):
+        if args == ["merge-tree", "--write-tree", target, shipped]:
+            return SimpleNamespace(returncode=128, stdout="", stderr="fatal: unable to write tree")
+        return real_run(args, *a, **kw)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(git, "run", unavailable_merge_tree)
+        assert git.has_pr_changes(path, target, shipped)
+    assert not git.has_pr_changes(path, target, shipped)
+
     (path / "new.txt").write_text("remaining\n")
     sh("git add new.txt && git commit -qm 'Add remaining work'", path)
     sh("git merge --no-ff -m 'Sync main' origin/main", path)

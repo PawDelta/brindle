@@ -16,7 +16,7 @@ import pytest
 from conftest import sh
 from typer.testing import CliRunner
 
-from brindle import cli, clone, filelock, git, github_connect, keystore, mac_keychain, providers
+from brindle import cli, clone, filelock, git, github_connect, keystore, mac_keychain, private_file, providers
 from brindle.daemon import auth, holds, peer, routes_actions, routes_read
 from brindle.service.errors import ServiceError
 
@@ -198,7 +198,7 @@ def test_connection_routes_keep_the_token_and_refuse_what_github_wont_take(db, t
     denied[0] = False
 
     # A connect that can't be written leaves the one before it whole, and nothing half-written behind.
-    _fails_to_store(monkeypatch, os, "replace", _disk_full)
+    _fails_to_store(monkeypatch, private_file, "replace", _disk_full)
     assert github_connect.credential() == ("octo", TOKEN)
     assert not list(github_connect._dir().glob(".*.tmp"))
     # Another connect is mid-write, holding the lock every change takes: git still gets the old one, whole,
@@ -330,10 +330,10 @@ def test_under_the_app_only_the_helper_daemon_holds_the_token_and_the_rest_ask_i
     # it whole and takes back what it staged: also when it would have moved the token to or from the file.
     locked = mac_keychain.Refused(-25293, locked=True)
     _fails_to_store(monkeypatch, _HelpersItem, "refuses", locked)
-    _fails_to_store(monkeypatch, os, "replace", _disk_full)                     # the list: so nothing is staged
+    _fails_to_store(monkeypatch, private_file, "replace", _disk_full)                     # the list: so nothing is staged
     _fails_to_store(monkeypatch, keystore.FileStore, "save", _disk_full)        # the record, with the token staged
     monkeypatch.setenv(github_connect.STORE_ENV, "file")
-    _fails_to_store(monkeypatch, os, "replace", _disk_full)
+    _fails_to_store(monkeypatch, private_file, "replace", _disk_full)
     monkeypatch.delenv(github_connect.STORE_ENV)
     assert github_connect.credential() == ("octo", TOKEN) and list(items.values()) == [TOKEN.encode()]
 

@@ -188,16 +188,81 @@ pub fn command_files(name: &Path) -> Vec<PathBuf> {
 /// When the process with a pid began, in Windows' ticks; None when none has it.
 type BeganOf<'a> = &'a dyn Fn(u32) -> Option<u64>;
 
-/// The daemon daemon.json in brindle's home `home` names, if it still runs (see above).
-pub fn running_in(home: &Path, began_of: BeganOf) -> Option<DaemonInfo> {
-    #[derive(Deserialize)]
-    struct Began {
-        began: u64,
-    }
+/// What a Windows daemon's daemon.json says besides `DaemonInfo`: when its
+/// process began, and whether its port has listened (lifecycle's
+/// Server.startup writes the file again saying so; one still starting hasn't).
+#[derive(Deserialize)]
+struct Recorded {
+    began: u64,
+    #[serde(default)]
+    listening: bool,
+}
+
+/// The daemon daemon.json in brindle's home `home` names, and what else it
+/// says, if it still runs (see above).
+fn recorded_in(home: &Path, began_of: BeganOf) -> Option<(DaemonInfo, Recorded)> {
     let text = read_info_text(&home.join("daemon.json")).ok()?;
     let info = parse_info(&text).ok().filter(|info| info.port.is_some())?;
-    let Began { began } = serde_json::from_str(&text).ok()?;
-    (began_of(info.pid)? == began).then_some(DaemonInfo { socket: None, ..info })
+    let recorded: Recorded = serde_json::from_str(&text).ok()?;
+    (began_of(info.pid)? == recorded.began).then_some((DaemonInfo { socket: None, ..info }, recorded))
+}
+
+/// The daemon daemon.json in brindle's home `home` names, if it still runs (see above).
+pub fn running_in(home: &Path, began_of: BeganOf) -> Option<DaemonInfo> {
+    recorded_in(home, began_of).map(|(info, _)| info)
+}
+
+/// Whether `info`'s daemon, still the one that runs in `home`, has stopped
+/// serving: it said its port listened, its port refuses connections now
+/// (`refuses`), and it isn't pausing on its way out (it closes its listener
+/// to pause its sessions). Pausing is read after the refusal: a daemon says
+/// so before it closes its listener, so one that began its pause meanwhile is seen. On Windows asyncio closed a daemon's listener
+/// for good when an accept failed, and the daemon ran on: its port refused
+/// every app ("the brindle daemon is unreachable") until the person ended it.
+/// A daemon slow to answer still takes connections: it never refuses.
+fn stopped_listening(home: &Path, info: &DaemonInfo, began_of: BeganOf, refuses: &dyn Fn(&DaemonInfo) -> bool) -> bool {
+    recorded_in(home, began_of).is_some_and(|(now, recorded)| {
+        recorded.listening && now.port == info.port && now.token == info.token
+    }) && refuses(info)
+        && !pausing(home, info.pid)
+}
+
+/// Whether `info`'s port refuses a connection now: nothing listens there. Not
+/// an answer that is late, nor any other failure: those can't be told apart
+/// from a daemon at work.
+fn refuses(info: &DaemonInfo) -> bool {
+    address(info).is_some_and(|at| {
+        TcpStream::connect_timeout(&at, CHECK_TIMEOUT).is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+    })
+}
+
+/// Ends the daemon process `pid` that began at `began` (Windows' ticks, as
+/// its daemon.json says), only while `still` holds when asked right before
+/// the end: Ok(false) when it no longer does, or `pid` is another process now.
+type End<'a> = &'a dyn Fn(u32, u64, &dyn Fn() -> bool) -> Result<bool, String>;
+
+/// How `ensure_in` tells a daemon that stopped serving, and ends it.
+pub struct Stale<'a> {
+    /// Whether its port refuses connections now (`refuses`).
+    pub refuses: &'a dyn Fn(&DaemonInfo) -> bool,
+    pub end: End<'a>,
+}
+
+/// End `info`'s daemon, which runs and has stopped serving
+/// (`stopped_listening`), so this build's can start in its place. All of it
+/// is asked again right before it is ended (`end`): still the daemon that
+/// runs in `home`, still not listening; and the process ended is the one
+/// whose start time was checked (on Windows, through one handle).
+fn end_stopped(home: &Path, info: &DaemonInfo, began_of: BeganOf, stale: &Stale) -> Result<(), String> {
+    let Some((_, recorded)) = recorded_in(home, began_of).filter(|(now, _)| now.token == info.token) else {
+        return Err(format!("{ENGINE_STARTING}: the previous daemon (pid {}) has changed", info.pid));
+    };
+    let still = || stopped_listening(home, info, began_of, stale.refuses);
+    match (stale.end)(info.pid, recorded.began, &still) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("{ENGINE_STARTING}: the previous daemon (pid {}) has changed", info.pid)),
+        Err(why) => Err(format!("couldn't end the brindle daemon (pid {}) that no longer listens: {why}", info.pid)),
+    }
 }
 
 /// Where `info`'s daemon listens: loopback, whatever `localhost` resolves to.
@@ -290,13 +355,17 @@ fn usable(home: &Path, info: DaemonInfo) -> Result<DaemonInfo, String> {
 /// that doesn't listen within `patience` stays in `pending` and is waited on
 /// by the next call, never started again: that isn't a failure (ENGINE_STARTING).
 /// One `judge` finds an older build's is asked to stop (`stop`, once), and
-/// this build's started once it has gone (`replace`).
+/// this build's started once it has gone (`replace`). One that runs and has
+/// stopped serving, whoever's build it is, can't be asked anything: it is
+/// ended (`stale`, `end_stopped`) and this build's started in its place.
+#[allow(clippy::too_many_arguments)]
 pub fn ensure_in(
     home: &Path,
     pending: &Mutex<Pending>,
     began_of: BeganOf,
     judge: impl FnOnce(&DaemonInfo) -> Running,
     stop: impl FnOnce(&DaemonInfo) -> Stop,
+    stale: &Stale,
     start: impl FnOnce() -> Result<Starting, String>,
     patience: Duration,
 ) -> Result<DaemonInfo, String> {
@@ -304,6 +373,11 @@ pub fn ensure_in(
     let starting = match pending.starting.take() {
         Some(starting) => starting,
         None => match running_in(home, began_of) {
+            Some(info) if stopped_listening(home, &info, began_of, stale.refuses) => {
+                end_stopped(home, &info, began_of, stale)?;
+                pending.asked = None;
+                start()?
+            }
             Some(info) if judge(&info) == Running::OtherBuild => {
                 return replace(home, &mut pending, info, began_of, stop)
             }
@@ -580,8 +654,9 @@ mod run {
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
     use windows::Win32::System::Threading::{
-        GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+        WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE,
     };
 
     use super::*;
@@ -683,6 +758,37 @@ mod run {
             .then(|| u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime))
     }
 
+    /// How long an ended daemon has to be gone, in milliseconds.
+    const END_WAIT_MS: u32 = 2_000;
+
+    /// End the daemon process `pid` (an `End`): one handle reads that it still
+    /// runs and began at `began`, then `still` is asked, then it is ended
+    /// through that handle and waited on. A pid that came round again is
+    /// another process's and is left alone (Ok(false)).
+    fn end_daemon(pid: u32, began: u64, still: &dyn Fn() -> bool) -> Result<bool, String> {
+        let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+        // SAFETY: the handle is this function's own and closed once; the calls fill what they are given.
+        unsafe {
+            let process = OpenProcess(access, false, pid).map_err(|e| e.to_string())?;
+            let ended = (|| -> Result<bool, String> {
+                let mut code = 0;
+                let mut times = [FILETIME::default(); 4];
+                let [created, exited, kernel, user] = &mut times;
+                GetExitCodeProcess(process, &mut code).map_err(|e| e.to_string())?;
+                GetProcessTimes(process, created, exited, kernel, user).map_err(|e| e.to_string())?;
+                let began_now = u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime);
+                if code != STILL_ACTIVE.0 as u32 || began_now != began || !still() {
+                    return Ok(false);
+                }
+                TerminateProcess(process, 1).map_err(|e| e.to_string())?;
+                let _ = WaitForSingleObject(process, END_WAIT_MS);
+                Ok(true)
+            })();
+            let _ = CloseHandle(process);
+            ended
+        }
+    }
+
     fn start(home: &Path) -> Result<Starting, String> {
         let path = crate::setup::tool_path()?;
         let cmd = start_command(&found(&path).ok_or(NOT_INSTALLED)?, &path)?;
@@ -695,7 +801,8 @@ mod run {
         let own = own_engine();
         // Only a daemon running from this app's own engines folder is ever asked to stop.
         let judged = |info: &DaemonInfo| own.as_deref().map_or(Running::Other, |own| judge(own, image_of(info.pid).as_deref()));
-        let got = ensure_in(&home, &PENDING, &began, judged, ask_to_stop, || start(&home), START_TIMEOUT);
+        let stale = Stale { refuses: &refuses, end: &end_daemon };
+        let got = ensure_in(&home, &PENDING, &began, judged, ask_to_stop, &stale, || start(&home), START_TIMEOUT);
         // A daemon still starting is waited on again: its step stands till then.
         if !matches!(&got, Err(why) if why.starts_with(ENGINE_STARTING)) {
             set_step(&home, None);
@@ -768,6 +875,21 @@ mod tests {
         );
         std::fs::write(home.join("daemon.json"), text).unwrap();
     }
+
+    /// daemon.json as a Windows daemon writes it again once its port listens (lifecycle's Server.startup).
+    fn write_listening(home: &Path, port: u16, token: &str, pid: u32, began: u64) {
+        let text = format!(
+            r#"{{"socket": null, "port": {port}, "token": "{token}", "version": "0.9.0", "pid": {pid}, "began": {began}, "listening": true}}"#
+        );
+        std::fs::write(home.join("daemon.json"), text).unwrap();
+    }
+
+    fn never_end(_: u32, _: u64, _: &dyn Fn() -> bool) -> Result<bool, String> {
+        panic!("a daemon was ended")
+    }
+
+    /// The daemons these tests find listen, or never said they did: none is ended.
+    const NEVER_ENDED: Stale<'static> = Stale { refuses: &refuses, end: &never_end };
 
     /// A start whose end the test tells.
     fn fake_start() -> (Starting, mpsc::Sender<String>) {
@@ -889,7 +1011,7 @@ mod tests {
         let began = |pid: u32| (pid == 42).then_some(5);
         let never = || -> Result<Starting, String> { panic!("a second daemon was started") };
         let ensure = |start: &dyn Fn() -> Result<Starting, String>| {
-            ensure_in(&home, &pending, &began, |_| Running::Own, |_| panic!("asked to stop"), start, Duration::ZERO)
+            ensure_in(&home, &pending, &began, |_| Running::Own, |_| panic!("asked to stop"), &NEVER_ENDED, start, Duration::ZERO)
         };
 
         // Not listening yet: still starting, not failed, and the next call waits on the same one.
@@ -976,7 +1098,7 @@ mod tests {
             write_info(&home, old.local_addr().unwrap().port(), "restarted", 42, 5);
             judge(info)
         };
-        let why = ensure_in(&home, &pending, &began, changed, ask_again, never, Duration::ZERO).unwrap_err();
+        let why = ensure_in(&home, &pending, &began, changed, ask_again, &NEVER_ENDED, never, Duration::ZERO).unwrap_err();
         assert!(why.starts_with(ENGINE_STARTING), "{why}");
 
         // Asked once; while it runs, and then while it pauses its sessions, not again and nothing started.
@@ -986,29 +1108,112 @@ mod tests {
             asked.set(asked.get() + 1);
             Stop::Sent
         };
-        assert!(ensure_in(&home, &pending, &began, judge, stop, never, Duration::ZERO).is_err());
+        assert!(ensure_in(&home, &pending, &began, judge, stop, &NEVER_ENDED, never, Duration::ZERO).is_err());
         assert_eq!(asked.get(), 1);
-        assert!(ensure_in(&home, &pending, &began, judge, ask_again, never, Duration::ZERO).is_err());
+        assert!(ensure_in(&home, &pending, &began, judge, ask_again, &NEVER_ENDED, never, Duration::ZERO).is_err());
         std::fs::write(home.join("daemon-pausing"), "42").unwrap();
-        let why = ensure_in(&home, &pending, &began, judge, ask_again, never, Duration::ZERO).unwrap_err();
+        let why = ensure_in(&home, &pending, &began, judge, ask_again, &NEVER_ENDED, never, Duration::ZERO).unwrap_err();
         assert!(why.starts_with(ENGINE_STARTING), "{why}");
 
         // Gone: this build's daemon is started, and used once it listens.
         std::fs::remove_file(home.join("daemon.json")).unwrap();
         std::fs::remove_file(home.join("daemon-pausing")).unwrap();
         let (starting, _ended) = fake_start();
-        assert!(ensure_in(&home, &pending, &began, judge, ask_again, || Ok(starting), Duration::ZERO).is_err());
+        assert!(ensure_in(&home, &pending, &began, judge, ask_again, &NEVER_ENDED, || Ok(starting), Duration::ZERO).is_err());
         let new = TcpListener::bind("127.0.0.1:0").unwrap();
         write_info(&home, new.local_addr().unwrap().port(), "new", 43, 6);
-        let info = ensure_in(&home, &pending, &began, judge, ask_again, never, Duration::ZERO).unwrap();
+        let info = ensure_in(&home, &pending, &began, judge, ask_again, &NEVER_ENDED, never, Duration::ZERO).unwrap();
         assert_eq!(info.token, "new");
 
         // One that can't be asked (from before /v1/engine/stop) is used as it is, and not asked again.
         write_info(&home, old.local_addr().unwrap().port(), "older", 42, 5);
         let refuse = |_: &DaemonInfo| Stop::Refused;
-        assert_eq!(ensure_in(&home, &pending, &began, judge, refuse, never, Duration::ZERO).unwrap().token, "older");
-        assert_eq!(ensure_in(&home, &pending, &began, judge, ask_again, never, Duration::ZERO).unwrap().token, "older");
+        assert_eq!(ensure_in(&home, &pending, &began, judge, refuse, &NEVER_ENDED, never, Duration::ZERO).unwrap().token, "older");
+        assert_eq!(ensure_in(&home, &pending, &began, judge, ask_again, &NEVER_ENDED, never, Duration::ZERO).unwrap().token, "older");
         set_step(&home, None);
+    }
+
+    /// A daemon whose process runs and whose record says its port listened,
+    /// though nothing listens there now (asyncio closed its listener after a
+    /// failed accept and it ran on): the app ends it and starts its own, not
+    /// "the brindle daemon is unreachable" forever. Nothing is ended that
+    /// never said it listened, is pausing, or changed between the look and the end.
+    #[test]
+    fn native_engine_an_unreachable_daemon_is_replaced() {
+        let ended = std::cell::Cell::new(false);
+        let began = |pid: u32| match pid {
+            42 if !ended.get() => Some(5),
+            43 => Some(6),
+            _ => None,
+        };
+        let own = |_: &DaemonInfo| Running::Own;
+        let ask = |_: &DaemonInfo| -> Stop { panic!("asked to stop") };
+        let never = || -> Result<Starting, String> { panic!("started while the old daemon runs") };
+        let refused = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+
+        for case in ["refuses", "starting", "pausing", "listens", "restarted"] {
+            let home = scratch(&format!("stopped-listening-{case}"));
+            let pending = Mutex::new(Pending::new());
+            let port = refused();       // it listened there; closed now, every connection is refused
+            if case == "starting" {
+                write_info(&home, port, "stuck", 42, 5);
+            } else {
+                write_listening(&home, port, "stuck", 42, 5);
+            }
+            if case == "pausing" {
+                std::fs::write(home.join("daemon-pausing"), "42").unwrap();
+            }
+            let again = std::cell::RefCell::new(Vec::new());
+            let asked = std::cell::Cell::new(None);
+            let end = |pid: u32, from: u64, still: &dyn Fn() -> bool| -> Result<bool, String> {
+                asked.set(Some((pid, from)));
+                match case {
+                    "listens" => again.borrow_mut().push(TcpListener::bind(("127.0.0.1", port)).unwrap()),
+                    "restarted" => write_listening(&home, port, "restarted", 42, 5),
+                    _ => {}
+                }
+                let go = still();
+                ended.set(go);
+                Ok(go)
+            };
+            let stale = Stale { refuses: &refuses, end: &end };
+            let (starting, _ended) = fake_start();
+            let starting = std::cell::Cell::new(Some(starting));
+            let start = || Ok(starting.take().unwrap());
+            let got = ensure_in(&home, &pending, &began, own, ask, &stale, start, Duration::ZERO);
+
+            match case {
+                "refuses" => {
+                    // Ended through the start time its record gave, and this build's started (still starting).
+                    assert_eq!(asked.get(), Some((42, 5)));
+                    assert!(got.unwrap_err().starts_with(ENGINE_STARTING));
+                    assert!(pending.lock().unwrap().starting.is_some());
+                    let new = TcpListener::bind("127.0.0.1:0").unwrap();
+                    write_listening(&home, new.local_addr().unwrap().port(), "new", 43, 6);
+                    let info = ensure_in(&home, &pending, &began, own, ask, &NEVER_ENDED, never, Duration::ZERO).unwrap();
+                    assert_eq!(info.token, "new");
+                }
+                "starting" => {
+                    assert_eq!(got.unwrap().token, "stuck", "one still starting is used as before");
+                    assert_eq!(asked.get(), None);
+                }
+                "pausing" => {
+                    assert!(got.unwrap_err().starts_with(ENGINE_STARTING));
+                    assert_eq!(asked.get(), None);
+                }
+                _ => {
+                    // Looked at, then found changed right before the end: nothing ended, nothing started.
+                    assert!(asked.get().is_some(), "{case}");
+                    assert!(got.unwrap_err().starts_with(ENGINE_STARTING), "{case}");
+                    assert!(starting.take().is_some(), "{case}: started");
+                }
+            }
+            if case != "refuses" {
+                assert!(!ended.get(), "{case}: ended");
+            }
+            ended.set(false);
+            set_step(&home, None);
+        }
     }
 
     /// An engines folder after a few updates: this app's build, an older one,

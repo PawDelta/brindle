@@ -376,6 +376,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     # 3. Launches stopped on a startup prompt; workers stuck on a prompt
     # nobody is answering, or gone silent.
     decline_environment_setups(db, panes)
+    done.extend(read_kept_screens(db, panes))
     done.extend(settle_startups(db, now, panes))
     done.extend(read_busy_screens(db, panes))
     # Before note_stuck: a goal loop marks the worker waiting, told once, here.
@@ -621,6 +622,27 @@ def settle_startups(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
             continue
         if prompt_answer.finish_launch(db, a):
             done.append(f"{a.id} past its startup prompts")
+    return done
+
+
+def read_kept_screens(db: DB, panes: dict[str, bool]) -> list[str]:
+    """Read again the screen of each agent a daemon's recovery kept running
+    whose status is still 'unknown' (agents.kept_unread: its screen couldn't be
+    read or classified while the resume's follow-up looked), until it gives
+    its true status (agents.read_kept). Nothing else reads it: no hook may
+    come, the other sweeps leave 'unknown' out and a chat refuses sends. An
+    unreadable screen says nothing: the agent is never taken for dead here."""
+    done = []
+    owners = agents.pane_owners(db, panes)
+    for listed in db.list_agents():
+        a = db.get_agent(listed.id)
+        if (a is None or not agents.kept_unread(a) or a.dismissed_at is not None
+                or not agents.same_server(a, panes) or not agents.is_alive(a, panes)
+                or not agents.owns_pane(db, a, owners)):
+            continue
+        state = agents.read_kept(db, a)
+        if state is not None:
+            done.append(f"{a.id}'s screen shows it {state} after a recovery kept it running")
     return done
 
 

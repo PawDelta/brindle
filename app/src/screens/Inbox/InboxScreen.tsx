@@ -68,7 +68,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const synced = useAppState((s) => s.synced);
   const error = useAppState((s) => s.error);
   const { find, repoOf, hidden, repos } = useSessions();
-  const actions = useInboxActions(client, refresh, 0, inbox);
+  const actions = useInboxActions(client, refresh);
   const asks = usePermissionAsks(client, inbox);
 
   useEffect(() => forgetGone(inbox), [inbox]);
