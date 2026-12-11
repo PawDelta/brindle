@@ -8,7 +8,8 @@ BRINDLE_HOME, all in a fresh folder with ports of their own, so separate runs ne
 a server or a port. Nothing reaches AWS, and ~/.brindle and the desktop app are never touched.
 
     uv run python scripts/team_chat_e2e.py --card f3     # one card's section
-    uv run python scripts/team_chat_e2e.py --all         # every section: z1's one test
+    uv run python scripts/team_chat_e2e.py --all         # z1: every section and the tests outside it
+    uv run python scripts/team_chat_e2e.py --all --write-report   # the same, writing e2e-report.md
 
 The server repository comes from BRINDLE_SERVER_REPO, by default the path in SERVER_REPO below;
 its Python from BRINDLE_SERVER_PYTHON, by default the nearest ``.venv`` at or above it.
@@ -22,8 +23,11 @@ does. Until f3 wires the chat link into the daemon, the launcher here starts it 
 manager and adds two routes for this driver (``/v1/team-chat-slice/...``), in the daemon's process only.
 
 z1's one test is ``test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`` below:
-``python -m pytest scripts/team_chat_e2e.py::test_z1_...`` runs it by its node id. It fails, never
-skips, when the server repository is missing or a section is not built.
+``python -m pytest scripts/team_chat_e2e.py::test_z1_...`` runs it by its node id. Each section runs
+against a server of its own; then the tests of ELSEWHERE (the use cases no journey step reaches, the
+browser journey among them) run once. It only reads: docs/design/team-chat/e2e-report.md is written from
+such a run only by ``--all --write-report``.
+It fails, never skips, when the server repository is missing or any step fails.
 """
 
 from __future__ import annotations
@@ -49,8 +53,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
-
-from brindle.chat_stub import NotBuilt  # noqa: E402
 
 SERVER_REPO = Path("/Users/davidlerner/Github/pawdelta-web/.brindle/worktrees/brindle/session-4")
 LOCAL = "127.0.0.1"
@@ -314,8 +316,8 @@ async def _slice_state(request):
         try:
             rows = chat_cache.messages(db, SLICE["org"], SLICE["conv"])
             return {"row": chat_cache.conv_row(db, SLICE["org"], SLICE["conv"]),
-                    "messages": [{"seq": r["seq"], "id": r["id"], "text": (r["message"] or {}).get("text")}
-                                 for r in rows]}
+                    "messages": [{"seq": r["seq"], "id": r["id"], "text": (r["message"] or {}).get("text"),
+                                  "by": (r["message"] or {}).get("by")} for r in rows]}
         finally:
             db.conn.close()
 
@@ -381,7 +383,7 @@ class Run:
     def check(self, card: str, name: str, fn: Callable[[], str]) -> bool:
         try:
             detail = fn()
-        except (Failed, NotBuilt, OSError) as e:      # OSError: a daemon or the server went away
+        except (Failed, OSError) as e:      # OSError: a daemon or the server went away
             self.results.append(("FAIL", f"{card}: {name}", str(e)))
             return False
         self.results.append(("PASS", f"{card}: {name}", detail or ""))
@@ -444,10 +446,19 @@ def section_f3(run: Run) -> None:
         thin, fetches = after["thin"] - before["thin"], after["fetches"] - before["fetches"]
         if (thin, fetches) != (1, 1):
             raise Failed(f"expected one thin event and one fetch, the member's link counted {thin} and {fetches}")
+        sent["by"] = rows[0]["by"] or {}
         return f"seq {sent['seq']} cached once on the member's device after 1 thin event and 1 fetch"
 
-    if not run.check("f3", "a sent message reaches the second device once", arrives):
+    if not run.check("f3", "a sent message reaches the second device once (UC-01)", arrives):
         return
+
+    def names_sender() -> str:
+        by, owner_sub = sent["by"], run.server.seed["users"]["owner"].get("sub")
+        if by.get("kind") != "person" or not by.get("device") or (owner_sub and by.get("sub") != owner_sub):
+            raise Failed(f"the cached message does not name the owner and their device: {by}")
+        return f"by {by.get('sub')} from device {str(by['device'])[:8]}…"
+
+    run.check("f3", "the message carries the sender and their device id (UC-05)", names_sender)
 
     def once() -> str:
         before = wait_settled(member, "settle")["stats"]
@@ -464,7 +475,7 @@ def section_f3(run: Run) -> None:
             raise Failed(f"the repeated send changed the member's cache or link: {seqs} {s['stats']} {before}")
         return "the repeated key was one row and one message; the server answered it as a duplicate"
 
-    if not run.check("f3", "a repeated send is applied once", once):
+    if not run.check("f3", "a repeated send is applied once (UC-03)", once):
         return
 
     def threads_return() -> str:
@@ -804,7 +815,7 @@ def section_l2(run: Run) -> None:
         found["doc"] = doc["doc_id"]
         return f"'{doc.get('title')}' ({doc['doc_id']}) listed in the member's Library"
 
-    if not run.check("l2", "a decision recorded on one machine is found in the Library from another (UC-47)",
+    if not run.check("l2", "a decision recorded on one machine is found in the Library from another (UC-45)",
                      decision_reaches_library):
         return
 
@@ -842,7 +853,7 @@ def section_l2(run: Run) -> None:
             raise Failed(f"the downloaded file is not the masked text: {body[:200]!r}")
         return f"{file} downloaded on the owner's machine as {body.decode().strip()!r}"
 
-    if not run.check("l2", "a text attachment is masked before it is uploaded, and downloads as sent (UC-44)",
+    if not run.check("l2", "a text attachment is masked before it is uploaded, and downloads as sent (UC-37)",
                      attachment_masked):
         return
 
@@ -866,7 +877,7 @@ def section_l2(run: Run) -> None:
             raise Failed(f"an upload resent with its key made a second file: {ids}")
         return f"both sends answered with {ids[0]}"
 
-    run.check("l2", "an upload resent with its idempotency key is one file on the server", resend_is_one_file)
+    run.check("l2", "an upload resent with its idempotency key is one file on the server (UC-37)", resend_is_one_file)
 
     def library_card() -> str:
         got = member.api("GET", f"/chat/library/{found['doc']}/links")
@@ -877,7 +888,7 @@ def section_l2(run: Run) -> None:
             raise Failed(f"the member may read an organization document, but the card says otherwise: {link}")
         return f"'{link['title']}' ({link.get('kind')}), access {link['access']}"
 
-    run.check("l2", "a message's Library card shows title, kind and whether the reader may open it (UC-45)",
+    run.check("l2", "a message's Library card shows title, kind and whether the reader may open it (UC-36)",
               library_card)
 
 
@@ -1172,19 +1183,320 @@ SECTIONS: dict[str, Callable[[Run], None]] = {
 }
 
 
-def write_report(results: list[tuple[str, str, str]]) -> None:
-    """docs/design/team-chat/e2e-report.md: every use case of section 1 and its outcome."""
-    raise NotBuilt("z1", "team_chat_e2e.write_report")
-
-
 def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, str]]:
-    with Run(keep) as run:
-        for card in cards:
-            try:
+    """Each card's section in a run of its own: its own server, store and daemons. The server limits each
+    address's signed-in calls a minute (``bearer_ip``), and in a local run both daemons and this driver
+    are one address, so the sections together would exceed it where separate devices never would."""
+    results: list[tuple[str, str, str]] = []
+    for card in cards:
+        try:
+            with Run(keep) as run:
                 SECTIONS[card](run)
-            except NotBuilt as e:
-                run.results.append(("FAIL", card, str(e)))
-        return run.results
+                results += run.results
+        except Failed as e:
+            results.append(("FAIL", f"{card}: setup", str(e)))
+    return results
+
+
+# -- z1: the use cases no journey step reaches, and the report ------------------------------------------
+
+SPEC = ROOT / "docs" / "design" / "team-chat" / "spec.md"
+REPORT = ROOT / "docs" / "design" / "team-chat" / "e2e-report.md"
+BROWSER = "app/e2e/chat.e2e.ts"
+B_C2 = f"{BROWSER}::c2 a mention in a channel reaches the Inbox, opens the channel at the message and clears its mark"
+B_S3 = (f"{BROWSER}::s3 Active work: Tell a teammate's session, check its status, and read its transcript with no "
+        "answer buttons")
+B_B2 = (f"{BROWSER}::b2 a channel linked to Slack carries the mark and its pop-up, and a message from Slack is tagged "
+        "via Slack")
+B_OFF = f"{BROWSER}::r2 with Team chat switched off for the organization, the Channels and Direct messages groups are gone"
+CHAT = "app/src/screens/Chat"
+ACTIVE = f"{CHAT}/ActiveWork.test.tsx::s3 "
+MARKS = (f"{CHAT}/ChatMarks.test.tsx::c2 a mention raises the Inbox number, marks the channel and notifies; an "
+         "ordinary message, a muted channel, a non-member mention and pause each behave as specified")
+INBOX_KINDS = "app/src/screens/Inbox/InboxQueue.test.tsx::c2 each chat Inbox kind renders from its shape"
+INBOX_A3 = ("app/src/screens/Inbox/InboxQueue.test.tsx::a3 a work request's row opens it with Accept and Reject, and "
+            "Reject sends the reason")
+TOLD = ("app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds and "
+        "a teammate reading sees no answer buttons")
+BOARD = ("app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place after "
+         "reload and a drop on another column is refused")
+BOARD_LINKS = "app/src/screens/Library/libraryStages.test.ts::r2 the board and Active work link both ways"
+ASK = f"{CHAT}/LibraryCard.test.tsx::l2 Ask a teammate sends a request to take the plan to the teammate picked"
+TAKE = ("app/src/screens/Library/LibraryBoard.take.test.tsx::taking a card keeps it in Approved under the taker and "
+        "Build moves it to Building")
+SUGGESTION = "app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggestion card adds a team rule with a scope"
+ROUTES = "tests/test_routes_chat.py::"
+POSTED = f"{ROUTES}test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced"
+NOTICE = ("tests/test_native_supervisor.py::test_s2_a_teammates_message_is_a_data_notice_that_unblocks_nothing_and_a_"
+          "private_session_uploads_nothing")
+WORK = "tests/test_work_requests.py::test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason"
+PERMISSION = "tests/test_session_log.py::test_s2_permission_request_is_published_and_the_answer_path_is_reserved"
+CHAT_LIBRARY = ("tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_"
+                "attachment_waits_for_its_owner_or_the_policy")
+
+# Tests outside the journey that cover a use case (section 7's tests and the cards' own), run with it and
+# reported beside its steps. A use case in neither this table nor a journey step's name is a gap.
+ELSEWHERE: dict[str, list[str]] = {
+    "UC-02": ["tests/test_chat_link.py::test_f3_offline_device_resumes_from_its_last_sequence_once_in_order"],
+    "UC-03": ["tests/test_plan_outbox.py::test_f3_a_chat_send_goes_through_the_plan_outbox"],
+    "UC-04": ["tests/test_chat_link.py::test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted"],
+    "UC-06": ["tests/test_chat_link.py::test_f3_a_session_type_conversation_is_cached_with_no_schema_change"],
+    "UC-13": [f"{CHAT}/Chat.test.tsx::c1 a reply opens in the thread panel", POSTED],
+    "UC-14": [INBOX_KINDS],
+    "UC-15": [POSTED],
+    "UC-16": [ACTIVE + "Active work lists a teammate's session", B_S3],
+    "UC-17": [BOARD_LINKS],
+    "UC-18": [ACTIVE + "Tell and Check status work from a row", B_S3],
+    "UC-19": [ACTIVE + "Tell and Check status work from a row", NOTICE, B_S3],
+    "UC-20": [ACTIVE + "the picker finds a teammate's session by its goal, and picking it mentions the session"],
+    "UC-21": [ACTIVE + "the picker finds a teammate's session by its goal, and picking it mentions the session"],
+    "UC-22": [MARKS],
+    "UC-23": [INBOX_KINDS],
+    "UC-24": [PERMISSION, B_S3],
+    "UC-25": [TOLD, B_S3],
+    "UC-26": [INBOX_KINDS, "tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed"],
+    "UC-27": ["tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed"],
+    "UC-28": [INBOX_KINDS],
+    "UC-29": [B_C2],
+    "UC-30": [ACTIVE + "a tag rename leaves earlier messages unchanged"],
+    "UC-31": [INBOX_A3],
+    "UC-32": [TOLD, B_S3],
+    "UC-33": [MARKS],
+    "UC-34": ["app/src/screens/Settings/Organization.test.tsx::r2 the chat switches save"],
+    "UC-36": [f"{CHAT}/LibraryCard.test.tsx::l2 a member without access sees the title and kind, no Open, and asks "
+              "for access", CHAT_LIBRARY],
+    "UC-37": ["tests/test_redact.py::test_l2_a_text_attachment_is_masked_before_upload"],
+    "UC-39": ["tests/test_mcp_server.py::test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_list"],
+    "UC-40": [NOTICE],
+    "UC-41": [WORK, "tests/test_permissions.py::test_a3_the_restricted_preset_decides_as_its_table_says"],
+    "UC-42": [WORK, INBOX_A3],
+    "UC-45": ["tests/test_knowledge.py::test_l2_a_recorded_decision_is_queued_for_the_library"],
+    "UC-46": [BOARD],
+    "UC-47": [BOARD],
+    "UC-48": [ASK],
+    "UC-50": [TAKE],
+    "UC-51": [BOARD_LINKS],
+    "UC-52": [BOARD, ASK, TAKE],
+    "UC-53": [WORK],
+    "UC-54": [SUGGESTION],
+    "UC-55": ["tests/test_learned_rules.py::test_r2_a_rule_change_pushes_the_index",
+              "tests/test_learned_rules.py::test_r2_team_rules_enter_only_through_load_rule_packs"],
+    "UC-60": [MARKS, B_C2],
+    "UC-61": [MARKS, f"{ROUTES}test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_"
+              "taken_handle_waits"],
+    "UC-62": ["app/src/screens/Inbox/notify.test.ts::c2 pause holds a notification and raises it when the pause ends"],
+    "UC-63": [f"{CHAT}/Slack.test.tsx::b2 linking a channel marks its header and a message from Slack shows under the "
+              "person's name tagged via Slack", f"{CHAT}/Slack.test.tsx::b2 unlinking a channel clears its mark", B_B2],
+    "UC-64": ["app/src/screens/Settings/Integrations.test.tsx::b2 the Slack card connects and disconnects"],
+    "UC-65": [TOLD, "app/src/screens/Session/Native/turns.test.ts::s3 a told card is not folded with its turn"],
+    "UC-66": ["tests/test_session_log.py::test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame"],
+    "UC-69": [NOTICE],
+    "UC-71": [ACTIVE + "the chip shows the tag and the goal"],
+    "UC-80": [MARKS, "app/src/screens/Inbox/notify.test.ts::c2 pause holds a notification and raises it when the "
+              "pause ends"],
+    "UC-82": [CHAT_LIBRARY],
+    "UC-86": [ACTIVE + "Active work lists a teammate's session", B_S3],
+    "UC-88": [SUGGESTION],
+    "UC-90": [PERMISSION],
+    "UC-92": [f"{ROUTES}test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable", B_OFF],
+}
+
+# What this run found that the report states beside the tables (spec section 1: every difference, and why).
+NOTES = [
+    "**Server.** No difference from the spec was found in the server's answers. One property of a local run: "
+    "the server allows each address 120 signed-in calls a minute (`bearer_ip`), and here both daemons and the "
+    "driver are one address, so the sections run together got HTTP 429 in a3 and b2. Separate devices never share "
+    "an address, so this is not a spec difference; each section now runs against a server of its own.",
+    "**brindle, fixed in z1.** With Team chat off, the session routes (`/chat/sessions/{root}/private`, `/tag`, "
+    "`/tell`) read the path and the body before checking that chat was on, and `private` and `tag` then worked "
+    "locally. UC-92 says the daemon's chat routes refuse: each now answers 403 `chat_off` first "
+    "(`tests/test_routes_chat.py::test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable`).",
+    "**Screens the spec records as differing from the mock-up.** UC-45 and UC-88: Team rules is an entry in the "
+    "Library's rail beside Decisions, where the mock-up draws tabs. UC-87: the Library opens from the button at "
+    "the foot of the sidebar, where the app keeps it; the mock-up draws a row near the top. UC-48: Ask a teammate "
+    "sends the message only; the plan's owner does not change in this build. UC-50: taking a plan is the "
+    "plan-ownership work already in the app, so it is reported through that work's test. UC-89: the settings rail "
+    "and an inline status line stand where the mock-up draws tabs and toasts. No other built screen was found to "
+    "differ.",
+    "**Not reached by any test** (the gaps table below): these use cases have no journey step and no test of "
+    "their own. Their screens and routes are built, but nothing in this run exercises them.",
+]
+
+PERSONAS = {"david": "owner", "maya": "member", "jon": "teammate"}     # the mock-up's names, as the run's roles
+
+
+def use_cases() -> list[tuple[str, str]]:
+    """Section 1's use cases, ``(id, title)``, with the mock-up's people named by their role in the run."""
+    import re
+
+    found = []
+    for line in SPEC.read_text().splitlines():
+        m = re.match(r"^\| (UC-\d+) \| (.+?) \| ", line)
+        if not m:
+            continue
+        title = re.sub(r"\b(david|maya|jon)\b", lambda w: PERSONAS[w.group(1).lower()].capitalize()
+                       if w.group(1)[0].isupper() else PERSONAS[w.group(1)], m.group(2), flags=re.I)
+        title = title.replace("**", "").replace("|", "/")
+        found.append((m.group(1), title if len(title) <= 160 else title[:157].rsplit(" ", 1)[0] + "…"))
+    return found
+
+
+def _kind(entry: str) -> str:
+    path = entry.split("::", 1)[0]
+    return "pytest" if path.endswith(".py") else ("playwright" if path.endswith(".e2e.ts") else "vitest")
+
+
+def _child_env() -> dict:
+    return {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TEAM_CHAT_CHECK"))}
+
+
+def run_elsewhere(entries: list[str]) -> dict[str, tuple[str, str]]:
+    """Run each test of ELSEWHERE once: the pytest tests in one child pytest, the vitest files in one
+    ``vitest run``, the browser journey in one ``playwright test``; each entry's outcome from the reports."""
+    import re
+
+    wanted = sorted(set(entries))
+    got: dict[str, tuple[str, str]] = {e: ("FAIL", "no result: the test did not run") for e in wanted}
+    nodes = [e for e in wanted if _kind(e) == "pytest"]
+    if nodes:
+        out = subprocess.run([sys.executable, "-m", "pytest", *nodes, "-q", "-p", "no:cacheprovider", "-rA"],
+                             cwd=str(ROOT), env=_child_env(), capture_output=True, text=True, check=False).stdout
+        seen: dict[str, list[str]] = {}
+        for outcome, node in re.findall(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+)", out, re.M):
+            seen.setdefault(node.split("[", 1)[0], []).append(outcome)
+        for node in nodes:
+            outcomes = seen.get(node, [])
+            if outcomes:
+                got[node] = ("PASS", "pytest") if set(outcomes) == {"PASSED"} else ("FAIL", ", ".join(outcomes))
+    app = ROOT / "app"
+    with tempfile.TemporaryDirectory(prefix="team-chat-z1-") as tmp:
+        tests = [e for e in wanted if _kind(e) == "vitest"]
+        if tests:
+            files = sorted({e.split("::", 1)[0].removeprefix("app/") for e in tests})
+            report_file = Path(tmp) / "vitest.json"
+            subprocess.run(["npx", "vitest", "run", *files, "--reporter=json", f"--outputFile={report_file}"],
+                           cwd=str(app), env=_child_env(), capture_output=True, text=True, check=False)
+            try:
+                results = json.loads(report_file.read_text()).get("testResults", [])
+            except (OSError, ValueError):
+                results = []
+            for entry in tests:
+                file, title = entry.split("::", 1)
+                hits = [a.get("status") for t in results if str(t.get("name", "")).endswith(file.removeprefix("app/"))
+                        for a in t.get("assertionResults", []) if a.get("title") == title]
+                if hits:
+                    got[entry] = ("PASS", "vitest") if set(hits) == {"passed"} else ("FAIL", ", ".join(hits))
+        journeys = [e for e in wanted if _kind(e) == "playwright"]
+        if journeys:
+            report_file = Path(tmp) / "playwright.json"
+            subprocess.run(["npx", "playwright", "test", BROWSER.removeprefix("app/"), "--reporter=json"], cwd=str(app),
+                           env={**_child_env(), "PLAYWRIGHT_JSON_OUTPUT_NAME": str(report_file)},
+                           capture_output=True, text=True, check=False)
+            try:
+                suites = json.loads(report_file.read_text()).get("suites", [])
+            except (OSError, ValueError):
+                suites = []
+            specs: dict[str, list[str]] = {}
+
+            def walk(suite: dict) -> None:
+                for spec in suite.get("specs", []):
+                    specs.setdefault(spec.get("title", ""), []).extend(
+                        f"{t.get('projectName')} {t.get('status')}" for t in spec.get("tests", []))
+                for inner in suite.get("suites", []):
+                    walk(inner)
+
+            for suite in suites:
+                walk(suite)
+            for entry in journeys:
+                runs = specs.get(entry.split("::", 1)[1], [])
+                if runs:
+                    ok = all(r.endswith(" expected") for r in runs)
+                    got[entry] = ("PASS" if ok else "FAIL", "browser: " + ", ".join(sorted(runs)))
+    return got
+
+
+def _commit(repo: Path) -> str:
+    got = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(repo), capture_output=True, text=True,
+                         check=False)
+    return got.stdout.strip() or "unknown"
+
+
+def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
+    """docs/design/team-chat/e2e-report.md: each use case of section 1, the steps that cover it and their
+    results from this run, then every journey step. Returns the use cases no step covers."""
+    import datetime
+    import re
+
+    steps: dict[str, list[tuple[str, str]]] = {}
+    for outcome, name, _ in results:
+        for uc in re.findall(r"UC-\d+", name):
+            steps.setdefault(uc, []).append((f"journey: {name.split(' (UC-')[0]}", outcome))
+    for uc, entries in ELSEWHERE.items():
+        for entry in entries:
+            steps.setdefault(uc, []).append((f"{'browser' if _kind(entry) == 'playwright' else 'test'}: `{entry}`",
+                                             elsewhere.get(entry, ("FAIL", ""))[0]))
+    rows, gaps = [], []
+    for uc, title in use_cases():
+        covered = steps.get(uc, [])
+        if not covered:
+            gaps.append(uc)
+            rows.append(f"| {uc} | {title} | none | not covered |")
+            continue
+        verdict = "PASS" if all(o == "PASS" for _, o in covered) else "FAIL"
+        rows.append(f"| {uc} | {title} | {'<br>'.join(f'{s} ({o})' for s, o in covered)} | {verdict} |")
+    passed = sum(1 for o, _, _ in results if o == "PASS") + sum(1 for o, _ in elsewhere.values() if o == "PASS")
+    total = len(results) + len(elsewhere)
+    lines = [
+        "# Team chat: the final run (card z1)",
+        "",
+        "Every use case of `spec.md` section 1, the steps that cover it, and their results from one run. "
+        "Written by `scripts/team_chat_e2e.py --all --write-report`, which runs what z1's one test runs "
+        "(`scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): "
+        "the journey runs two brindle daemons from this checkout against the server repository's code, run "
+        "locally with its in-memory store, one server per section; the tests outside the journey run beside it, "
+        f"the browser journey (`{BROWSER}`) in WebKit and Chromium over the fake daemon.",
+        "",
+        f"- Run on {datetime.date.today().isoformat()}; brindle at `{_commit(ROOT)}` (with this branch's changes), "
+        f"the server at `{_commit(server_repo())}`.",
+        f"- {passed} of {total} steps passed: {len(results)} journey steps and {len(elsewhere)} tests outside it.",
+        f"- {len(rows) - len(gaps)} of {len(rows)} use cases are covered by at least one step; {len(gaps)} are not "
+        "(listed at the end).",
+        "- Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_e2e.py --all "
+        "--write-report`.",
+        "",
+        "## What the run found",
+        "",
+        *[f"- {note}" for note in NOTES],
+        "",
+        "## Use cases",
+        "",
+        "| UC | Use case | Steps that cover it (result) | Result |",
+        "|---|---|---|---|",
+        *rows,
+        "",
+        "## Journey steps",
+        "",
+        "| Result | Step | Detail |",
+        "|---|---|---|",
+        *[f"| {o} | {n} | {d.replace('|', '/')} |" for o, n, d in results],
+        "",
+        "## Not covered by any step",
+        "",
+        ", ".join(gaps) if gaps else "None.",
+        "",
+    ]
+    REPORT.write_text("\n".join(lines))
+    return gaps
+
+
+def run_all(keep: bool = False, write: bool = False) -> list[tuple[str, str, str]]:
+    """Every section, then the tests outside the journey; with ``write``, the report too (only on request:
+    a check such as z1's test changes no tracked file). Returns every step's result."""
+    results = run_sections(list(SECTIONS), keep)
+    elsewhere = run_elsewhere([e for entries in ELSEWHERE.values() for e in entries])
+    if write:
+        write_report(results, elsewhere)
+    return results + [(o, f"outside the journey: {e}", d) for e, (o, d) in sorted(elsewhere.items())]
 
 
 def report(results: list[tuple[str, str, str]]) -> int:
@@ -1200,9 +1512,9 @@ def test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip():
     repo = server_repo()
     assert (repo / "scripts" / "brindle_local_backend.py").exists(), \
         f"the server repository is not at {repo}: set BRINDLE_SERVER_REPO"
-    results = run_sections(list(SECTIONS))
-    write_report(results)
-    assert all(outcome == "PASS" for outcome, _, _ in results), results
+    results = run_all()
+    failed = [r for r in results if r[0] != "PASS"]
+    assert results and not failed, failed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1212,16 +1524,15 @@ def main(argv: list[str] | None = None) -> int:
     which.add_argument("--all", action="store_true", help="every section: z1's one test")
     which.add_argument("--sign-in", nargs=2, metavar=("SEED", "USER"), help=argparse.SUPPRESS)
     parser.add_argument("--keep", action="store_true", help="keep the run's folder and logs")
+    parser.add_argument("--write-report", action="store_true",
+                        help="with --all: write docs/design/team-chat/e2e-report.md from the run")
     args = parser.parse_args(argv)
+    if args.write_report and not args.all:
+        parser.error("--write-report goes with --all")
     if args.sign_in:
         sign_in_main(*args.sign_in)
         return 0
-    try:
-        results = run_sections(list(SECTIONS) if args.all else args.card, args.keep)
-    except Failed as e:
-        print(f"FAIL setup: {e}")
-        return 1
-    return report(results)
+    return report(run_all(args.keep, args.write_report) if args.all else run_sections(args.card, args.keep))
 
 
 if __name__ == "__main__":

@@ -3066,7 +3066,7 @@ export class FakeDaemon {
     if (method === "POST" && /^\/sessions(\/|$)/.test(path)) return this.write(path, (body ?? {}) as Record<string, unknown>);
     const chat = this.chat(method, path, body);
     if (chat) return chat;
-    if (path === "/chat" || path.startsWith("/chat/")) return this.teamChat(method, path, query, (body ?? {}) as Record<string, unknown>);
+    if (path === "/chat" || path.startsWith("/chat/")) return this.chatRoute(method, path, query, (body ?? {}) as Record<string, unknown>);
     if (path === "/github/connection") {
       const fields = (body ?? {}) as Record<string, unknown>;
       if (method === "POST" && this.holdGithub) return new Promise<Response>((resolve) => (this.releaseGithub = () => resolve(this.githubConnection(method, fields))));
@@ -3419,7 +3419,7 @@ export class FakeDaemon {
   chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]> }[] = [];
 
   /* Team chat's routes (routes_chat.py, c1): reads from `data.chat`, writes into its outbox. */
-  private teamChat(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
+  private chatRoute(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
     const chat = this.data.chat;
     if (path === "/chat" && method === "GET") return json(chat?.state ?? { on: false, why_off: "signed_out", link: "offline" });
     if (!chat || !chat.state.on) return error("chat_off", "Team chat needs a brindle Pro account signed in", 403);

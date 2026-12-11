@@ -413,7 +413,9 @@ def vitest_collected(root: Path, runner: Runner) -> list[Failure]:
 
 def check_card(root: Path, card: str, runner: Runner) -> list[Failure]:
     spec = CARDS[card]
-    failures = [Failure(card, "missing file", f) for f in spec["files"] if not (root / f).exists()]
+    gone = {f for other in CARDS.values() for f in other.get("deleted", [])}     # the scaffold z1 removes
+    failures = [Failure(card, "missing file", f) for f in spec["files"]
+                if not (root / f).exists() and f not in gone]
     failures += [Failure(card, "file not deleted", f) for f in spec.get("deleted", []) if (root / f).exists()]
     failures += [Failure(card, "not built", where) for where in not_built(root, card)]
     for entry in [spec["test"], *spec["also"]]:

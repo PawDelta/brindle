@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_chat_link import ORG, FakeApi, FakeTransport
@@ -205,3 +206,43 @@ def test_b2_a_linked_channel_stays_marked_until_slack_is_disconnected(monkeypatc
 
     assert client.delete("/v1/chat/slack").json() == {"disconnected": True}
     assert marks() == {"c_general": False, "c_search": False}       # disconnecting removed every link
+
+
+def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, monkeypatch):
+    """Spec 5.15 and UC-92: once the server says Team chat is off, every chat route refuses with
+    chat_off (the state route says it is off), and an offered session's seven verbs are gone."""
+    import re
+
+    from brindle import chat_verbs
+    from brindle.db import Agent, Workspace
+    from brindle.native.tools import Toolbox, chat_tools
+    from brindle.pro import session_log
+
+    conv = "c_general"
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    link = signed_in(monkeypatch, FakeApi(convs={conv: []}))
+    session_log.note_offered(db, "boss", ORG, conv)
+    assert chat_verbs.allowed(db, "boss") == "boss"             # on: the lead's verbs are offered
+
+    asyncio.run(link.switched_off("chat_off"))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    assert client.get("/v1/chat").json()["on"] is False
+    reached = []
+    for route in CHAT_ROUTES:
+        names = {"conv": conv, "root": "boss"}          # the cached channel and the offered session
+        path = re.sub(r"\{(\w+)(:path)?\}", lambda m: names.get(m.group(1), "x1"), route.path)
+        for method in sorted(route.methods - {"HEAD"}):
+            if path == "/v1/chat" and method == "GET":
+                continue
+            got = client.request(method, path, json={})
+            code = got.json().get("error", {}).get("code") if got.headers.get("content-type", "").startswith(
+                "application/json") else None
+            if (got.status_code, code) != (403, "chat_off"):
+                reached.append((method, path, got.status_code, code))
+    assert reached == [], reached
+    assert Toolbox().add(*chat_tools("boss")).specs() == []
+    for verb in chat_verbs.VERBS:
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, "boss", verb, {"area": "library", "query": "x", "id": "x"})
