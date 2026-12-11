@@ -38,6 +38,18 @@ def test_unrelated_work_with_a_reason_starts_while_the_plan_is_open(db, session)
         "bump the release version", HOTFIX, "working", True)
 
 
+@pytest.mark.variant("fast-path work with a reason held behind the open plan by its small-fix goal row")
+def test_alongside_work_is_not_held_once_it_gains_a_goal_row(db, session):
+    boss, _ = session
+    pid = _open_plan(db, boss)
+    asyncio.run(mcp_server.assign("developer", "bump the release version", outside_plan=HOTFIX))
+    [task] = db.list_tasks()
+
+    db.set_task_milestone(task.id, "bump the release version")   # as the fast path does
+
+    assert not tasks.plan_work(db, task, pid)
+
+
 @pytest.mark.variant("the plan's own task released early alongside unrelated work")
 def test_plan_worker_task_stays_held_while_alongside_work_runs(db, session):
     boss, started = session
@@ -166,3 +178,82 @@ def test_stop_cancels_a_queued_task_running_alongside_the_plan(db, session, monk
     [row] = r.json()["alongside"]
     assert (row["state"], row["can_stop"]) == ("cancelled", False)
     assert queued.id in messages(db)[-1]          # its supervisor is told, as for cancel_task
+
+
+def _queue_fast_fix(db, monkeypatch, depends_on=None) -> tasks.Task:
+    """A fix assigned outside the open plan that stays queued, with the fast path's small-fix goal row."""
+    monkeypatch.setattr(tasks, "start_in_background", lambda task_id: None)   # it waits for room
+    asyncio.run(mcp_server.assign("developer", "fix the release build", outside_plan=HOTFIX,
+                                  depends_on=depends_on))
+    [task] = db.list_tasks(state="pending")
+    tasks.mark_fast_path(db, task.id)
+    db.set_task_milestone(task.id, "fix the release build")
+    return task
+
+
+@pytest.mark.variant("the SQL copy of the plan-work rule counted the fix that the Python check excludes")
+def test_a_queued_alongside_fix_is_neither_counted_nor_held_by_the_plan_cancel(db, session, monkeypatch):
+    boss, _ = session
+    pid = _open_plan(db, boss)
+    task = _queue_fast_fix(db, monkeypatch)
+
+    counted = plans.holding_count(db, boss.id, pid)
+    plans.cancel(db, pid, 1, person=True)
+
+    assert (counted, db.cancelled_hold(task.id)) == (0, None)
+
+
+@pytest.mark.variant("the alongside match named the plan open at assign time, so a later plan held the fix")
+def test_alongside_work_is_separate_from_a_plan_opened_after_it_was_assigned(db, session, monkeypatch):
+    boss, started = session
+    first = _open_plan(db, boss)
+    asyncio.run(mcp_server.assign("developer", "bump the release version", outside_plan=HOTFIX))
+    [upstream] = db.list_tasks()
+    fix = _queue_fast_fix(db, monkeypatch, depends_on=[upstream.branch or "w1"])
+    plans.decide(db, first, 1, True, approval=PERSON_IN_APP, then_build=True)
+    _open_plan(db, boss)
+
+    db.update_task(upstream.id, state="merged")
+    tasks.sweep(db)
+
+    assert db.get_task(fix.id).state == "started" and not tasks.plan_holds(db, db.get_task(fix.id))
+
+
+@pytest.mark.variant("a requeue that drops the outside-plan record: the requeued task is held by the open plan; fails on base")
+def test_a_requeued_alongside_fix_stays_separate_from_the_open_plan(db, session, monkeypatch):
+    boss, _ = session
+    pid = _open_plan(db, boss)
+    old = _queue_fast_fix(db, monkeypatch)
+    assert tasks._cancel(db, old.id, "given up")
+
+    tasks.requeue(db, boss, db.get_workspace(old.caller_ws_id), old.id)
+    new = max(db.list_tasks(), key=lambda t: t.created_at)
+
+    assert [r["task_id"] for r in plans.to_dto(db, plans.get(db, pid))["alongside"]] == [old.id, new.id]
+    assert not tasks.plan_holds(db, new)
+
+
+@pytest.mark.variant("a Cancel landing before the alongside row is written: it holds the fix; fails on base")
+def test_a_cancel_landing_while_an_alongside_task_is_queued_holds_nothing(db, session, monkeypatch, tmp_path):
+    from brindle import bus
+
+    boss, _ = session
+    (tmp_path / ".brindle").mkdir()
+    (tmp_path / ".brindle" / "config.json").write_text('{"fast_path": true}')
+    db.add_autopilot("boss", enabled=False)
+    db.update_autopilot("boss", goal="Releases build")      # so the fast path adds its small-fix row
+    pid = _open_plan(db, boss)
+    publish = bus.publish
+
+    def cancel_then_publish(db_, kind, **kw):
+        if kind == "task.queued":
+            plans.cancel(db_, pid, 1, person=True)      # the person's Cancel lands as the task is queued
+        return publish(db_, kind, **kw)
+    monkeypatch.setattr(bus, "publish", cancel_then_publish)
+    monkeypatch.setattr(tasks, "start_in_background", lambda task_id: None)
+
+    asyncio.run(mcp_server.assign("developer", "fix the release build", outside_plan=HOTFIX, fast_path=True,
+                                  weight="light", done_when="`uv run pytest tests/test_x.py -q` passes"))
+    [task] = db.list_tasks(state="pending")
+
+    assert db.task_milestone(task.id) is not None and db.cancelled_hold(task.id) is None

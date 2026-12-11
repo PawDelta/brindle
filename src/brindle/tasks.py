@@ -1401,6 +1401,7 @@ def enqueue(
     weight: str | None = None, waiting: str | None = None,
     pipeline: str | None = None, unanswered: bool = False, milestone: str | None = None,
     regions_from: str | None = None, fast_path: bool = False, agent: str | None = None,
+    alongside: tuple[str, str] | None = None,
 ) -> Task:
     """Record a task that can't start yet: no worker, no workspace, just what
     it takes to start it once its dependencies are merged, or (``waiting``,
@@ -1411,7 +1412,10 @@ def enqueue(
     ``regions_from``: the commit its declared regions were read against
     (``regions_at``); by default the caller's checkout now. ``fast_path``:
     a small request on the repo's fast path (``mark_fast_path``). ``agent``:
-    who does it (``task_agent``), joined to ``profile`` at launch."""
+    who does it (``task_agent``), joined to ``profile`` at launch.
+    ``alongside``: (plan id, reason) it was assigned outside that plan
+    (``plans.record_alongside``), recorded before any goal row so no plan's
+    cancel can read it as the plan's work."""
     t = Task(
         id=new_id(), repo_root=caller_ws.repo_root, agent_id=None,
         caller_id=caller.id if caller else None, caller_ws_id=caller_ws.id,
@@ -1421,6 +1425,10 @@ def enqueue(
         created_at=time.time(), weight=weight,
     )
     db.add_task(t)
+    if alongside:
+        from brindle import plans
+
+        plans.record_alongside(db, alongside[0], t.id, alongside[1])
     if fast_path:
         mark_fast_path(db, t.id)
     if agent:
@@ -1718,9 +1726,15 @@ def plan_holds(db: DB, t: Task) -> bool:
 def plan_work(db: DB, t: Task, plan_id: str) -> bool:
     """Whether ``t`` is plan ``plan_id``'s own work: linked to one of its
     split's workers (assign's plan_worker), or assigned to a milestone of
-    the session's goal, which the plan plans."""
+    the session's goal, which the plan plans. A task assigned as separate
+    work (assign's outside_plan) is not, whatever goal row it gained since:
+    the fast path gives it a small-fix row. Separate from every plan, not
+    only the one open when it was assigned."""
     linked = db.conn.execute("SELECT 1 FROM plan_tasks WHERE plan_id=? AND task_id=?", (plan_id, t.id)).fetchone()
-    return linked is not None or db.task_milestone(t.id) is not None
+    if linked is not None:
+        return True
+    alongside = db.conn.execute("SELECT 1 FROM plan_alongside WHERE task_id=?", (t.id,)).fetchone()
+    return alongside is None and db.task_milestone(t.id) is not None
 
 
 def open_plan_holds(db: DB, t: Task) -> bool:
@@ -2461,10 +2475,18 @@ def requeue(db: DB, caller: Agent | None, caller_ws: Workspace, task_id: str,
         plan_first=None if old.plan_first is None else bool(old.plan_first), weight=old.weight,
         milestone=db.task_milestone(old.id), regions_from=regions_at(db, old.id),
         fast_path=fast_path_task(db, old.id), agent=task_agent(db, old.id),
+        alongside=_alongside_of(db, old.id),
     )
     if unmet:
         return f"Requeued task {old.id} as {new.id}, waiting on {', '.join(unmet)}."
     return start_requeued(db, new, f"task {old.id}")
+
+
+def _alongside_of(db: DB, task_id: str) -> tuple[str, str] | None:
+    """(plan id, reason) task ``task_id`` was assigned outside, if it was."""
+    row = db.conn.execute("SELECT plan_id, reason FROM plan_alongside WHERE task_id=? "
+                          "ORDER BY created_at DESC, rowid DESC", (task_id,)).fetchone()
+    return (row["plan_id"], row["reason"]) if row else None
 
 
 def start_requeued(db: DB, new: Task, label: str) -> str:
