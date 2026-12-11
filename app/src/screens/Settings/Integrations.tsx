@@ -6,12 +6,16 @@
    app's. brindle never holds a tracker token here: the Library seals it. */
 
 import { useEffect, useState } from "react";
-import type { DaemonClient, TrackerIntegrations, TrackerName, TrackerSettings } from "../../api/client";
+import type { ChatSlackState, DaemonClient, TrackerIntegrations, TrackerName, TrackerSettings } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import { plain } from "../../api/wording";
-import { alert, button, card, field, h2, label, notice } from "../../components/ui";
+import { alert, button, card, danger, field, h2, label, notice, quiet } from "../../components/ui";
+import type { ChatConvDTO } from "../../store/chat";
 
-export type IntegrationsClient = Pick<DaemonClient, "account" | "trackerIntegrations" | "saveTrackerSettings" | "testTracker" | "disconnectTracker">;
+export type SlackClient = Pick<DaemonClient, "chatState" | "chatSlack" | "chatSlackConnect" | "chatSlackDisconnect" | "chatSlackLink"
+  | "chatSlackUnlink" | "chatSlackLinkUser" | "chatSlackUnlinkUser">;
+export type IntegrationsClient = Pick<DaemonClient, "account" | "trackerIntegrations" | "saveTrackerSettings" | "testTracker" | "disconnectTracker">
+  & Partial<SlackClient>;
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
 
@@ -54,8 +58,161 @@ function complete(s: Partial<TrackerSettings> | undefined, connected: TrackerNam
   };
 }
 
+/* The Slack card (Team chat card b2; spec.md 5.6, UC-63, UC-64): connect the organization's Slack workspace,
+   link a channel to a Slack channel, and link the person's own Slack user. Connecting and linking a Slack
+   user are Slack's own sign-ins, in the browser at the address the server gives, so the card reads the
+   connection again when the person says they are done. Shown while Team chat and the organization's Slack
+   setting are on; connecting and channel links are an admin's, the person's own Slack user anyone's. */
+const isOpenChannel = (c: ChatConvDTO) => c.type === "channel" && c.visibility !== "private" && !c.ended_at && c.state !== "archived";
+const slackName = (c: ChatConvDTO) => (c.slack_channel?.name ? ` #${c.slack_channel.name}` : c.slack_channel?.id ? ` ${c.slack_channel.id}` : "");
+
+export function SlackCard({ client, open = openExternal, admin }: { client: SlackClient; open?: OpenUrl; admin: boolean }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [state, setState] = useState<ChatSlackState | null>(null);
+  const [convs, setConvs] = useState<ChatConvDTO[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState<string | null>(null);     // "disconnect", or the channel to unlink
+  const [waiting, setWaiting] = useState(false);                  // a sign-in is open in the browser
+  const [pick, setPick] = useState("");
+  const [slackChannel, setSlackChannel] = useState("");
+
+  const load = async (live: () => boolean = () => true) => {
+    const chat = await client.chatState();
+    const slackOn = chat.on && chat.settings?.slack === true;
+    if (!live()) return;
+    setConvs(chat.conversations ?? []);
+    setOn(slackOn);
+    if (slackOn) {
+      const got = await client.chatSlack();
+      if (live()) setState(got);
+    }
+  };
+
+  useEffect(() => {
+    let live = true;
+    load(() => live).catch(() => live && setOn(false));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per client
+  }, [client]);
+
+  if (on === null || (!on && !admin)) return null;
+
+  const run = async (what: () => Promise<string | null>) => {
+    setBusy(true);
+    setError(null);
+    setSaid(null);
+    try {
+      setSaid(await what());
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+      setAsking(null);
+    }
+  };
+  const replace = (got: ChatConvDTO) => setConvs((cs) => cs.map((c) => (c.conv === got.conv ? { ...c, ...got } : c)));
+  const signIn = (start: () => Promise<{ url: string }>, then: string) => run(async () => {
+    const { url } = await start();
+    await open(url);
+    setWaiting(true);
+    return then;
+  });
+
+  const connected = !!state?.connected;
+  const linked = convs.filter((c) => isOpenChannel(c) && c.slack);
+  const free = convs.filter((c) => isOpenChannel(c) && !c.slack);
+  const chosen = free.some((c) => c.conv === pick) ? pick : free[0]?.conv ?? "";
+
+  return (
+    <div className={`${card} flex flex-col gap-1 px-s2 py-s1 text-sm`} data-testid="slack-card" data-connected={connected}>
+      <div className="flex flex-wrap items-center justify-between gap-s1">
+        <span><strong>Slack</strong> <span className="text-ink-3">{!on ? "Off for this organization: turn it on in Organization settings"
+          : connected ? `Connected · ${[state?.team?.name, state?.connected_by && `by ${state.connected_by}`, when(state?.connected_at)].filter(Boolean).join(" · ")}`
+          : "Not connected"}</span></span>
+        {on && admin && (
+          <span className="flex gap-1">
+            {connected && <button type="button" className={button} disabled={busy} onClick={() => setAsking("disconnect")}>Disconnect</button>}
+            <button type="button" className={button} disabled={busy}
+              onClick={() => void signIn(() => client.chatSlackConnect(), "Finish connecting Slack in your browser, then check again here.")}>{connected ? "Reconnect…" : "Connect Slack…"}</button>
+          </span>
+        )}
+      </div>
+      {on && <span className="text-xs text-ink-3">Slack gets channel messages only; no transcripts, direct messages or approvals. Messages written in Slack appear in the channel tagged “via Slack”.</span>}
+      {asking === "disconnect" && (
+        <div role="group" aria-label="Disconnect Slack" className="flex flex-wrap items-center gap-1 text-xs">
+          <span>Disconnect Slack? Every channel link is removed; nothing already posted is.</span>
+          <button type="button" className={danger} disabled={busy} onClick={() => void run(async () => {
+            await client.chatSlackDisconnect();
+            await load();
+            return "Slack is disconnected and no channel is linked.";
+          })}>Disconnect Slack</button>
+          <button type="button" className={quiet} onClick={() => setAsking(null)}>Cancel</button>
+        </div>
+      )}
+      {on && connected && admin && (
+        <div className="flex flex-col gap-1" role="group" aria-label="Channels linked to Slack">
+          {linked.length === 0 && <span className="text-xs text-ink-3">No channel is linked.</span>}
+          {linked.map((c) => (
+            <div key={c.conv} className="flex flex-wrap items-center gap-1" data-slack-link={c.conv}>
+              <span className="font-mono text-xs"># {c.name || c.conv} ⇄ Slack{slackName(c)}</span>
+              {asking === c.conv ? (
+                <>
+                  <span className="text-xs">{`Unlink # ${c.name || c.conv} from Slack? Messages stop flowing; nothing already posted is removed.`}</span>
+                  <button type="button" className={danger} disabled={busy} onClick={() => void run(async () => {
+                    replace(await client.chatSlackUnlink(c.conv));
+                    return `# ${c.name || c.conv} is no longer linked to Slack.`;
+                  })}>Unlink</button>
+                  <button type="button" className={quiet} onClick={() => setAsking(null)}>Cancel</button>
+                </>
+              ) : <button type="button" className={quiet} disabled={busy} onClick={() => setAsking(c.conv)}>Unlink…</button>}
+            </div>
+          ))}
+          {free.length > 0 ? (
+            <form className="flex flex-wrap items-center gap-1" onSubmit={(e) => {
+              e.preventDefault();
+              const id = slackChannel.trim();
+              if (!id || !chosen) return;
+              void run(async () => {
+                const got = await client.chatSlackLink(chosen, id);
+                replace(got);
+                setSlackChannel("");
+                return `# ${got.name || got.conv} is linked to Slack${slackName(got)}. Its header shows the Slack mark.`;
+              });
+            }}>
+              <select className={field} aria-label="Channel to link" value={chosen} onChange={(e) => setPick(e.target.value)}>
+                {free.map((c) => <option key={c.conv} value={c.conv}># {c.name || c.conv}</option>)}
+              </select>
+              <input className={field} aria-label="Slack channel ID" placeholder="Slack channel ID, e.g. C0123ABCD" value={slackChannel}
+                onChange={(e) => setSlackChannel(e.target.value)} />
+              <button type="submit" className={button} disabled={busy || !slackChannel.trim()}>Link</button>
+            </form>
+          ) : linked.length > 0 && <span className="text-xs text-ink-3">Every open channel is linked.</span>}
+        </div>
+      )}
+      {on && connected && (
+        <div className="flex flex-wrap items-center gap-1 text-xs" data-testid="slack-me" data-linked={!!state?.user_linked}>
+          <span>{state?.user_linked ? "Your Slack account is linked: what you write in Slack shows under your name." : "Link your Slack account so what you write in Slack shows under your name."}</span>
+          {state?.user_linked
+            ? <button type="button" className={quiet} disabled={busy} onClick={() => void run(async () => { await client.chatSlackUnlinkUser(); await load(); return "Your Slack account is unlinked."; })}>Unlink my Slack account</button>
+            : <button type="button" className={quiet} disabled={busy} onClick={() => void signIn(() => client.chatSlackLinkUser(), "Finish signing in with Slack in your browser, then check again here.")}>Link my Slack account…</button>}
+        </div>
+      )}
+      {waiting && <div><button type="button" className={quiet} disabled={busy} onClick={() => void run(async () => { await load(); setWaiting(false); return null; })}>Check again</button></div>}
+      {said && <p role="status" className={notice}>{said}</p>}
+      {error && <p role="alert" className={alert}>{error}</p>}
+    </div>
+  );
+}
+
+const hasSlack = (client: IntegrationsClient): client is IntegrationsClient & SlackClient =>
+  typeof client.chatState === "function" && typeof client.chatSlack === "function";
+
 export function Integrations({ client, open = openExternal }: { client: IntegrationsClient; open?: OpenUrl }) {
-  const [admin, setAdmin] = useState(false);
+  const [admin, setAdmin] = useState<boolean | null>(null);
   const [state, setState] = useState<TrackerIntegrations | null>(null);
   const [draft, setDraft] = useState<TrackerSettings | null>(null);
   /* The done states as typed: split only when saved, so a comma or a space can be typed. */
@@ -78,9 +235,10 @@ export function Integrations({ client, open = openExternal }: { client: Integrat
     let live = true;
     client.account().then(
       (a) => {
-        if (!live || (a.role !== "owner" && a.role !== "admin")) return;
-        setAdmin(true);
-        void load(() => live);
+        if (!live) return;
+        const isAdmin = a.role === "owner" || a.role === "admin";
+        setAdmin(isAdmin);
+        if (isAdmin) void load(() => live);
       },
       () => undefined,
     );
@@ -90,7 +248,9 @@ export function Integrations({ client, open = openExternal }: { client: Integrat
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per client
   }, [client]);
 
-  if (!admin) return null;
+  if (admin === null) return null;
+  // A member sees only the Slack card: their own Slack user (b2).
+  if (!admin) return hasSlack(client) ? <SlackCard client={client} open={open} admin={false} /> : null;
 
   const run = async (what: () => Promise<string>, reload = false) => {
     setBusy(true);
@@ -192,6 +352,7 @@ export function Integrations({ client, open = openExternal }: { client: Integrat
           </div>
         </div>
       )}
+      {hasSlack(client) && <SlackCard client={client} open={open} admin />}
       {said && <p role="status" className={notice}>{said}</p>}
       {error && <p role="alert" className={alert}>{error}</p>}
     </section>

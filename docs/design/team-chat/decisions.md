@@ -468,9 +468,40 @@ on `inbox`, reads the Inbox feed at once (`inbox_team.poll`) instead of waiting 
 Rejected: the daemon counting fetched messages that mention the person, which would be a second rule
 beside the server's.
 
+## Card b2 (Slack in the app; 2026-12-10)
+
+**D-66. b2: the Slack connection read (the supervisor's decision).** b2 found three gaps against the
+server at session-4: no read of the organization's Slack connection, no name for a linked Slack user's
+message, and no event when a channel is linked. Without them the card can't say whether Slack is
+connected, a message can't show "under the person's name" (UC-63), and other devices miss the mark. The
+supervisor sent all three to the server (`team-chat/b1-slack-gaps`), with a fake Slack workspace in its
+local backend for J5. What b2 builds against:
+- `GET /orgs/{org}/chat/slack`, readable by any member: `{"connected", "team": {"id", "name"},
+  "connected_by", "connected_at", "user_linked"}`. The daemon serves it as `GET /v1/chat/slack`
+  (`ChatSlackDTO`; spec.md 5.6).
+- A `ConvRow` and a `Conv` carry `slack_channel: {"id", "name"}` beside `slack`. `PUT` and `DELETE …/slack`
+  answer `{"conversation": Conv}`, as every other change to a conversation does.
+- Linking and unlinking append the `conv` event (`changed: ["slack"]`). On any `conv` event the link
+  reads the conversation again (`ChatApi.conversation`) and keeps it on the cached row
+  (`chat_cache.keep_conv`, which a rename also uses). That adds `chat_cache.py` to b2's list: it alone
+  writes the cache's tables.
+- A Slack message's `by` carries the member's `name` and `handle` when the Slack user is linked.
+
+**D-67. The Slack mark is the header's own, not a slot.** `ChannelHeader` shows it from `conv.slack`, so
+every channel header has it without `ChannelView.tsx` (not in b2's list) passing anything. Linking and
+unlinking happen in Settings › Integrations (the Slack card), as section 2 says; the mark's pop-up
+points there.
+
+**D-68. The Slack card shows only while Team chat and the `slack` setting are on.** Connecting, the
+channel links and disconnecting are an admin's. Linking one's own Slack user is anyone's, so a member
+sees the Slack card alone in Integrations. Connecting and linking a Slack user are Slack's sign-ins in
+the browser, so the card offers "Check again" instead of polling. A channel is linked by the Slack
+channel's id (`C0123ABCD`), which is what the server takes. Rejected: a name typed as in the mock-up
+(`#eng-billing`), which the server can't resolve without a Slack call on the request thread.
+
 ## Card a3 (outside agents, work requests, the restricted preset; 2026-12-10)
 
-**D-66. The first message of a session started from a work request is brindle's: `sender_id is None`.**
+**D-69. The first message of a session started from a work request is brindle's: `sender_id is None`.**
 spec.md 5.12 and a3's test said the same thing in two ways ("its first message is brindle's" and
 "`sender_id is None`"). The code follows what the server does for brindle's own acts (the server marks
 them `by.kind` "brindle"), and the local session shows a message with no sender as brindle
@@ -478,32 +509,32 @@ them `by.kind` "brindle"), and the local session shows a message with no sender 
 test asserts `sender_id is None`. 5.12 now says both, in one sentence. Rejected: a literal sender
 `brindle`, which no reader of the queue knows and which would read as a remote sender.
 
-**D-67. The restricted preset never deploys a known deploy command; an unknown command asks once
+**D-70. The restricted preset never deploys a known deploy command; an unknown command asks once
 (Decision 82, the person's, in pawdelta-web's decisions.md).** A command on 5.12's deploy list is
 refused whatever is answered: even a saved allow of that exact call does not reach it. A command the
 list does not recognise is unmatched, so it asks the owner once, with no saved Allow. spec.md 5.12 and
 section 7's a3 row say exactly that, and `test_a3_the_restricted_preset_decides_as_its_table_says`
 has one row for each (`kubectl apply` denied, `ansible-playbook` asks).
 
-**D-68. The never list is a check in code, run first.** `permissions.restricted_never` refuses push,
+**D-71. The never list is a check in code, run first.** `permissions.restricted_never` refuses push,
 merge, the network Git verbs, the deploy list, installs, network programs, fetches, other MCP tools and
 paths outside the worktree before any rule, group or caller rule is read. 5.12 called these "preset deny
 rules"; a matcher per item would miss forms (`python -m pip install`, `rsync host:`) that a check reads
 directly. The preset's rules still deny env and secret files, and its groups still deny what the check
 does not name.
 
-**D-69. A restricted session is enforced even with the permission policy off.** The PreToolUse hook,
+**D-72. A restricted session is enforced even with the permission policy off.** The PreToolUse hook,
 its matcher and `permission_request_decision` ran only where the repository's `permission_policy` is
 on, so a repository with it off would have run the session with no preset at all. They now run for a
 session with a preset entry (`agents.under_session_preset`), and a lookup that fails counts as
 restricted. This touched `agents.py` and `providers.py`, outside a3's list.
 
-**D-70. The preset entry is written from `agents.spawn`'s `on_row`.** `sessions.start` gains `preset`
+**D-73. The preset entry is written from `agents.spawn`'s `on_row`.** `sessions.start` gains `preset`
 and `write_files`; `spawn` calls `on_row` once the root's row exists and before goals are read or
 anything launches, and marks the row failed if it raises. A session started with a preset reads no
 `goals.md` kickoff (`claim_goals=False`), so nothing in the worktree becomes its first prompt.
 
-**D-71. The request a session took is an agent mark until s2.** spec.md 5.12 keeps the request in s2's
+**D-74. The request a session took is an agent mark until s2.** spec.md 5.12 keeps the request in s2's
 `chat_sessions` row, which does not exist yet. a3 records it as a `chat-request` mark on the root
 (request, conversation, org, preset); `session_for_request` and `stop_without_preset` read it. s2's
 status pass is what will call `stop_without_preset`; until then nothing runs it on a timer, and the

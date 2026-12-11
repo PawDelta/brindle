@@ -59,6 +59,11 @@ export interface ApiSchema {
   ChatSendDTO: ChatSendDTO;
   ChatSenderDTO: ChatSenderDTO;
   ChatSetMeDTO: ChatSetMeDTO;
+  ChatSlackChannelDTO: ChatSlackChannelDTO;
+  ChatSlackDTO: ChatSlackDTO;
+  ChatSlackLinkDTO: ChatSlackLinkDTO;
+  ChatSlackTeamDTO: ChatSlackTeamDTO;
+  ChatSlackUrlDTO: ChatSlackUrlDTO;
   ChatStateDTO: ChatStateDTO;
   ChatWhoDTO: ChatWhoDTO;
   CloudLoginDTO: CloudLoginDTO;
@@ -686,7 +691,8 @@ export interface ChatByDTO {
 }
 /**
  * A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
- * (``head > have``: still catching up) and ``links`` with the local checkout.
+ * (``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to
+ * a Slack channel, ``slack_channel`` (b2).
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatConvDTO".
@@ -704,6 +710,7 @@ export interface ChatConvDTO {
   name?: string | null;
   read_seq?: number;
   slack?: boolean;
+  slack_channel?: ChatSlackChannelDTO | null;
   state?: string | null;
   topic?: string | null;
   type?: string | null;
@@ -720,6 +727,16 @@ export interface ChatConvDTO {
 export interface ChatConvLinkDTO {
   address: string;
   repo_root?: string | null;
+}
+/**
+ * The Slack channel a channel is linked to (card b2): its id, and its name as Slack gave it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackChannelDTO".
+ */
+export interface ChatSlackChannelDTO {
+  id: string;
+  name?: string | null;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1063,6 +1080,47 @@ export interface ChatSetMeDTO {
   notify?: ("all" | "mentions" | "nothing") | null;
   pause_until?: number | null;
   told_notify?: ("always" | "asked") | null;
+}
+/**
+ * ``GET /v1/chat/slack`` (card b2): the organization's Slack connection, and whether the person's own
+ * Slack user is linked.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackDTO".
+ */
+export interface ChatSlackDTO {
+  connected?: boolean;
+  connected_at?: number | null;
+  connected_by?: string | null;
+  team?: ChatSlackTeamDTO | null;
+  user_linked?: boolean;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackTeamDTO".
+ */
+export interface ChatSlackTeamDTO {
+  id: string;
+  name?: string | null;
+}
+/**
+ * ``PUT /v1/chat/conversations/{conv}/slack``: the Slack channel's id (``C0123ABCD``).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackLinkDTO".
+ */
+export interface ChatSlackLinkDTO {
+  slack_channel: string;
+}
+/**
+ * ``POST /v1/chat/slack/connect`` and ``…/slack/users/link``: the address to open in the person's
+ * browser (Slack's own sign-in).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSlackUrlDTO".
+ */
+export interface ChatSlackUrlDTO {
+  url: string;
 }
 /**
  * ``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's

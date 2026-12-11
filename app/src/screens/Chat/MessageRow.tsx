@@ -104,7 +104,8 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
       {message.by && !AVATAR_KINDS.has(message.by.kind) && <span className="text-xs text-ink-3" data-by-kind="other">{message.by.kind}</span>}
       {message.at && <time className="font-mono text-[11.5px] text-ink-3" dateTime={new Date(message.at * 1000).toISOString()}>{when(message.at)}</time>}
       {message.edited_at && !message.deleted && <span className="text-[11.5px] text-ink-3" data-state="edited">(edited)</span>}
-      {message.via && <span className="text-[11.5px] text-ink-3">via {message.via}</span>}
+      {message.via === "slack" ? <span className="text-[11.5px] text-ink-3" data-testid="via-slack" title="Written in Slack">via Slack</span>
+        : message.via && <span className="text-[11.5px] text-ink-3">via {message.via}</span>}
     </div>
   );
 

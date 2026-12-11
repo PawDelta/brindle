@@ -48,6 +48,7 @@ from brindle.service.dto import (
     ChatSetMeDTO,
     ChatStateDTO,
 )
+from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
 from brindle.service.errors import ServiceError
 
 Body = dict[str, Any]
@@ -841,28 +842,75 @@ def chat_rotate_agent(db: DB, params: Params, body: Body) -> dict:
 # -- b2: Slack -----------------------------------------------------------------------------------------
 
 
+# Every Slack route waits on one server call (spec.md 6.12); Slack's own sign-ins open in the person's
+# browser, at the address the server gives.
+
+
+def _open_address(got: dict) -> dict:
+    url = got.get("url")
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise ServiceError("slack_failed", "the server gave no Slack address to open", 502)
+    return ChatSlackUrlDTO(url=url).to_json()
+
+
+def _slack_changed(db: DB, org: str, conv: str, got: dict) -> dict:
+    """A channel's Slack link changed on the server: the ``Conv`` it answered is kept on the cached row
+    (the link's other devices learn it from the ``conv`` event), and the app is told."""
+    answered = got.get("conversation") if isinstance(got.get("conversation"), dict) else {}
+    if answered:
+        _keep_version(db, org, answered)
+        chat_cache.keep_conv(db, org, conv, answered)
+        _publish(db, org, "conv", conv=conv)
+    cached = chat_cache.conv_row(db, org, conv)
+    row = json.loads(cached["row"]) if cached and cached.get("row") else {}
+    links = [a for a in row.get("links") or [] if isinstance(a, str)]
+    return _conv_dto(cached, answered, roots=_repo_roots(db, links))
+
+
+def chat_slack(db: DB, params: Params, body: Body) -> dict:
+    _org, _sub, link = _account(db)
+    return ChatSlackDTO.model_validate(_server(link.api.slack)).to_json()
+
+
 def chat_slack_connect(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("b2", "routes_chat.chat_slack_connect")
+    _org, _sub, link = _account(db)
+    return _open_address(_server(link.api.slack_connect))
 
 
 def chat_slack_disconnect(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("b2", "routes_chat.chat_slack_disconnect")
+    """Disconnecting removes every channel link on the server (server.md, "Settle 8"), so no cached
+    channel is shown linked after it."""
+    org, _sub, link = _account(db)
+    got = _server(link.api.slack_disconnect)
+    for cached in chat_cache.convs(db, org):
+        row = json.loads(cached["row"]) if cached.get("row") else {}
+        if row.get("slack") or row.get("slack_channel"):
+            chat_cache.keep_conv(db, org, cached["conv"], {"slack": False, "slack_channel": None})
+            _publish(db, org, "conv", conv=cached["conv"])
+    return {"disconnected": bool(got.get("disconnected"))}
 
 
 def chat_slack_link_channel(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("b2", "routes_chat.chat_slack_link_channel")
+    org, _sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    want = ChatSlackLinkDTO.model_validate(body)
+    return _slack_changed(db, org, conv, _server(link.api.slack_link_channel, conv, want.slack_channel.strip()))
 
 
 def chat_slack_unlink_channel(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("b2", "routes_chat.chat_slack_unlink_channel")
+    org, _sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    return _slack_changed(db, org, conv, _server(link.api.slack_unlink_channel, conv))
 
 
 def chat_slack_link_user(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("b2", "routes_chat.chat_slack_link_user")
+    _org, _sub, link = _account(db)
+    return _open_address(_server(link.api.slack_link_user))
 
 
 def chat_slack_unlink_user(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("b2", "routes_chat.chat_slack_unlink_user")
+    _org, _sub, link = _account(db)
+    return {"unlinked": bool(_server(link.api.slack_unlink_user).get("unlinked"))}
 
 
 def _r(path: str, fn, method: str) -> Route:
@@ -919,6 +967,7 @@ CHAT_ROUTES = [
     _r("/agents/{agent}", chat_revoke_agent, "DELETE"),
     _r("/agents/{agent}/rotate", chat_rotate_agent, "POST"),
     # b2
+    _r("/slack", chat_slack, "GET"),
     _r("/slack/connect", chat_slack_connect, "POST"),
     _r("/slack", chat_slack_disconnect, "DELETE"),
     _r(f"{CONV}/slack", chat_slack_link_channel, "PUT"),

@@ -58,6 +58,7 @@ export interface ChatConvDTO {
   ended_at?: number | null;
   links?: ChatConvLinkDTO[];
   slack?: boolean;
+  slack_channel?: { id: string; name?: string | null } | null;   // b2: the linked Slack channel
   version?: number | null;                   // the version a change names (if_version), once known
   unread?: boolean;
   behind?: boolean;

@@ -41,6 +41,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable
@@ -96,7 +97,8 @@ def listening(port: int) -> bool:
 def http(method: str, url: str, token: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, dict]:
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("Authorization", f"Bearer {token}")
+    if token:       # none: a browser's request, such as Slack's redirect back to the server (b2)
+        req.add_header("Authorization", f"Bearer {token}")
     for name, value in (headers or {}).items():
         req.add_header(name, value)
     if data is not None:
@@ -755,8 +757,125 @@ def section_a3(run: Run) -> None:
     run.check("a3", "revoking an outside agent stops its token (UC-68)", revoke_stops_token)
 
 
+def _slack_signed(secret: str, payload: dict) -> tuple[bytes, dict]:
+    """A body and Slack's v0 signature headers for it (HMAC-SHA256 over "v0:<timestamp>:<body>")."""
+    import hashlib
+    import hmac
+
+    body = json.dumps(payload).encode()
+    stamp = str(int(time.time()))
+    signature = "v0=" + hmac.new(secret.encode(), b"v0:" + stamp.encode() + b":" + body, hashlib.sha256).hexdigest()
+    return body, {"X-Slack-Request-Timestamp": stamp, "X-Slack-Signature": signature, "Content-Type": "application/json"}
+
+
 def section_b2(run: Run) -> None:
-    raise NotBuilt("b2", "team_chat_e2e.section_b2")
+    """J5, b2: the owner connects the organization's fake Slack workspace from the daemon's Slack routes and
+    finishes Slack's sign-in as the browser would; links the seed channel, which both devices then show
+    linked; the member links their own Slack user; a message written in Slack reaches the member's device
+    under their name, tagged via Slack; unlinking clears the mark; disconnecting leaves Slack unconnected.
+    The fake workspace is the local backend's (seed["slack"]; decisions.md D-66)."""
+    owner, member = run.daemons["owner"], run.daemons["member"]
+    seed = run.server.seed
+    conv = seed["chat"]["conv"]
+    fake = seed.get("slack") if isinstance(seed.get("slack"), dict) else None
+    channel = "C0E2ESLACK"
+    found: dict = {}
+
+    def conv_row(d: Daemon) -> dict:
+        return next((c for c in d.api("GET", "/chat").get("conversations") or [] if c["conv"] == conv), {})
+
+    def finish_sign_in(url: str, callback: str, code: str) -> dict:
+        """Slack's redirect back to the server, as the browser follows it: the address's state, and a code."""
+        state = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("state", [""])[0]
+        query = urllib.parse.urlencode({"code": code, "state": state})
+        status, got = http("GET", f"{seed['base']}{callback}?{query}", "")
+        if status != 200:
+            raise Failed(f"the server's {callback}: HTTP {status} {got}")
+        return got
+
+    def connects() -> str:
+        if fake is None:
+            raise Failed("the local backend's seed has no fake Slack workspace (seed['slack']; decisions.md D-66): "
+                         "nothing can be connected, linked or sent from Slack")
+        for d in (owner, member):
+            wait_link_settled(d, "connect, subscribe and catch up")
+        started = owner.api("POST", "/chat/slack/connect")
+        if not started.get("url", "").startswith("https://slack.com/"):
+            raise Failed(f"connecting did not answer Slack's address: {started}")
+        finish_sign_in(started["url"], "/chat/slack/oauth/callback", "e2e-install")
+        state = owner.api("GET", "/chat/slack")
+        if not state.get("connected") or (state.get("team") or {}).get("id") != fake["team"]:
+            raise Failed(f"the daemon's Slack read does not show the workspace connected: {state}")
+        return f"connected to the fake workspace {fake['team']} ({(state.get('team') or {}).get('name')})"
+
+    if not run.check("b2", "the Slack card connects the workspace (UC-64)", connects):
+        return
+
+    def links() -> str:
+        got = owner.api("PUT", f"/chat/conversations/{conv}/slack", {"slack_channel": channel})
+        if not got.get("slack") or (got.get("slack_channel") or {}).get("id") != channel:
+            raise Failed(f"the link's answer does not mark the channel: {got}")
+        if not conv_row(owner).get("slack"):
+            raise Failed("the owner's cached channel is not marked linked")
+        look("the member's device to show the channel linked", lambda: conv_row(member).get("slack"))
+        return f"{conv} linked to Slack {channel}; both devices show the mark"
+
+    if not run.check("b2", "a linked channel is marked on every device (UC-63, UC-64)", links):
+        return
+
+    def user_links() -> str:
+        started = member.api("POST", "/chat/slack/users/link")
+        finish_sign_in(started.get("url", ""), "/chat/slack/users/callback", fake["user_code"])
+        if not member.api("GET", "/chat/slack").get("user_linked"):
+            raise Failed("the member's Slack user is not shown linked")
+        found["me"] = member.api("GET", "/chat").get("me") or {}
+        return f"the member's Slack user {fake['slack_user']} is linked"
+
+    if not run.check("b2", "a member links their own Slack user", user_links):
+        return
+
+    def from_slack() -> str:
+        text = f"from slack {uuid.uuid4().hex[:8]}"
+        body, headers = _slack_signed(fake["signing_secret"], {
+            "type": "event_callback", "team_id": fake["team"], "event_id": f"Ev{uuid.uuid4().hex[:12]}",
+            "event": {"type": "message", "channel": channel, "user": fake["slack_user"], "text": text,
+                      "ts": f"{time.time():.6f}"}})
+        req = urllib.request.Request(f"{seed['base']}/chat/slack/events", data=body, method="POST", headers=headers)
+        with urllib.request.urlopen(req, None, PATIENCE) as resp:
+            if resp.status != 200:
+                raise Failed(f"the server refused Slack's event: HTTP {resp.status}")
+
+        def arrived():
+            page = member.api("GET", f"/chat/conversations/{conv}/messages")
+            return next((m for m in page.get("messages") or [] if m.get("text") == text), None)
+
+        got = look("the message from Slack to reach the member's device", arrived)
+        by, me = got.get("by") or {}, found["me"]
+        if got.get("via") != "slack" or by.get("sub") != me.get("sub"):
+            raise Failed(f"the message is not the member's, via Slack: {got}")
+        if not by.get("name") and not by.get("handle"):
+            raise Failed(f"the message from Slack carries no name to show it under: {by}")
+        return f"seq {got['seq']} on the member's device, by {by.get('name') or by.get('handle')}, via Slack"
+
+    run.check("b2", "a message from Slack shows under the person's name, via Slack (UC-63)", from_slack)
+
+    def unlinks() -> str:
+        got = owner.api("DELETE", f"/chat/conversations/{conv}/slack")
+        if got.get("slack"):
+            raise Failed(f"the unlink's answer still marks the channel: {got}")
+        look("the member's device to clear the mark", lambda: not conv_row(member).get("slack"))
+        return "unlinked; the mark is gone on both devices"
+
+    run.check("b2", "unlinking a channel clears its mark (UC-63)", unlinks)
+
+    def disconnects() -> str:
+        if not owner.api("DELETE", "/chat/slack").get("disconnected"):
+            raise Failed("the server did not answer the disconnect")
+        if owner.api("GET", "/chat/slack").get("connected"):
+            raise Failed("Slack still reads as connected after the disconnect")
+        return "disconnected; the daemon's Slack read says so"
+
+    run.check("b2", "the Slack card disconnects the workspace (UC-64)", disconnects)
 
 
 SECTIONS: dict[str, Callable[[Run], None]] = {

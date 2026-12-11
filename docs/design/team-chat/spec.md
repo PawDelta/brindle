@@ -579,8 +579,12 @@ the Settings route that picks one does not change (section 5.12).
 - `app/src/api/client.ts`
 - `src/brindle/daemon/routes_chat.py`
 - `src/brindle/service/dto.py`
-- `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
+- `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2; a `conv` event reads the conversation again)
 - `scripts/team_chat_e2e.py` (section J5)
+- `src/brindle/chat_cache.py` (`keep_conv`: a `Conv` kept on the cached row; decisions.md, "b2: the Slack connection read")
+- `app/src/store/chat.ts` (`ChatConvDTO.slack_channel`)
+- `tests/test_chat_link.py`
+- `tests/test_routes_chat.py`
 
 **z1** (brindle side)
 - `docs/design/team-chat/e2e-report.md` (new)
@@ -630,7 +634,7 @@ named, the later card adds its own new file and touches the shared file only at 
 | `src/brindle/daemon/api-schema.json`, `app/src/api/schema.ts` | c1 → c2 → s2 → l2 → r2 → a3 → b2 | Generated. Never merged by hand: the later card regenerates both after it rebases (`npm --prefix app run gen:api`) |
 | `src/brindle/native/tools.py` | s2 → l2 | s2: the seven verbs. l2: the `files` argument of `team_post_message` and its permission ask |
 | `src/brindle/permissions.py` | l2 → a3 | l2: the attachment permission kind. a3: the restricted preset |
-| `src/brindle/chat_cache.py` | f3 → c1 | c1 adds the full-text table's writes |
+| `src/brindle/chat_cache.py` | f3 → c1 → b2 | c1 adds the full-text table's writes; b2 adds `keep_conv` at the end of the module |
 | `src/brindle/pro/chat_link.py` | f3 → c1 → c2 → s2 → l2 → r2 → a3 → b2 | f3: the link, the transport and its own `ChatApi` methods. Each later card fills only its own `ChatApi` methods of section 5.2, which part c stubbed under a `# <card>` comment in the class |
 | `src/brindle/pro/session_log.py` | s2 → a3 | s2: the uploader. a3: two fields in the status body and the preset check, in a function of its own |
 | `scripts/team_chat_e2e.py` | f3 → c2 → s3 → l2 → r2 → a3 → b2 → z1 | One section per journey |
@@ -927,8 +931,9 @@ bodies are DTOs in `src/brindle/service/dto.py`, so the API schema check covers 
 | `GET /v1/chat/requests?role=&open=` and `GET /v1/chat/requests/{request}` | a3 | | **waits**: `{"requests": [ChatRequestDTO]}` or one |
 | `POST /v1/chat/requests/{request}/act` | a3 | `{"action", "expect", "reason"?, "text"?, "summary"?, "repo"?}` | **waits**: the act is written to the outbox (kind `request`) and that row's delivery pass runs in a worker thread, under `auth.TIMEOUT`; the reply is the server's answer as a `ChatRequestDTO`, and `accept` also answers `{"session": root_id}` (section 5.12). A network error leaves the row waiting and answers 202 with the request as cached |
 | `GET`, `POST /v1/chat/agents`; `PATCH`, `DELETE /v1/chat/agents/{agent}`; `POST …/rotate` | a3 | server.md's `Grants`, `callback_url`, `if_version` | **waits**: `ChatAgentDTO`; `POST` and `rotate` add `token`, once |
-| `POST /v1/chat/slack/connect`, `DELETE /v1/chat/slack` | b2 | | **waits**: `{"url"}` or `{"disconnected": true}` |
-| `PUT` and `DELETE /v1/chat/conversations/{conv}/slack` | b2 | `{"slack_channel"}` | **waits**: `ChatConvDTO` |
+| `GET /v1/chat/slack` | b2 | | **waits**: `ChatSlackDTO` `{"connected", "team", "connected_by", "connected_at", "user_linked"}` (the server's `GET …/chat/slack`; decisions.md, "b2: the Slack connection read") |
+| `POST /v1/chat/slack/connect`, `DELETE /v1/chat/slack` | b2 | | **waits**: `{"url"}` or `{"disconnected": true}`; a disconnect clears every cached channel's Slack link, as the server removes them |
+| `PUT` and `DELETE /v1/chat/conversations/{conv}/slack` | b2 | `{"slack_channel"}` (the Slack channel's id) | **waits**: `ChatConvDTO`, with `slack` and `slack_channel` `{"id", "name"}`; the server's answer, `{"conversation": Conv}`, is kept on the cached row |
 | `POST /v1/chat/slack/users/link`, `DELETE /v1/chat/slack/users/me` | b2 | | **waits**: `{"url"}` or `{"unlinked": true}` |
 
 **Versioned changes** (c1). The server changes a conversation only from the version the caller

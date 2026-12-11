@@ -2887,9 +2887,35 @@
           ],
           "title": "ChatConvLinkDTO",
           "type": "object"
+        },
+        "ChatSlackChannelDTO": {
+          "description": "The Slack channel a channel is linked to (card b2): its id, and its name as Slack gave it.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "ChatSlackChannelDTO",
+          "type": "object"
         }
       },
-      "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout.",
+      "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2).",
       "properties": {
         "behind": {
           "default": false,
@@ -2973,6 +2999,17 @@
           "default": false,
           "title": "Slack",
           "type": "boolean"
+        },
+        "slack_channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatSlackChannelDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "state": {
           "anyOf": [
@@ -6546,10 +6583,170 @@
       "title": "ChatSetMeDTO",
       "type": "object"
     },
+    "ChatSlackChannelDTO": {
+      "description": "The Slack channel a channel is linked to (card b2): its id, and its name as Slack gave it.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ChatSlackChannelDTO",
+      "type": "object"
+    },
+    "ChatSlackDTO": {
+      "$defs": {
+        "ChatSlackTeamDTO": {
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "ChatSlackTeamDTO",
+          "type": "object"
+        }
+      },
+      "description": "``GET /v1/chat/slack`` (card b2): the organization's Slack connection, and whether the person's own\nSlack user is linked.",
+      "properties": {
+        "connected": {
+          "default": false,
+          "title": "Connected",
+          "type": "boolean"
+        },
+        "connected_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Connected At"
+        },
+        "connected_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Connected By"
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatSlackTeamDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "user_linked": {
+          "default": false,
+          "title": "User Linked",
+          "type": "boolean"
+        }
+      },
+      "title": "ChatSlackDTO",
+      "type": "object"
+    },
+    "ChatSlackLinkDTO": {
+      "description": "``PUT /v1/chat/conversations/{conv}/slack``: the Slack channel's id (``C0123ABCD``).",
+      "properties": {
+        "slack_channel": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Slack Channel",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slack_channel"
+      ],
+      "title": "ChatSlackLinkDTO",
+      "type": "object"
+    },
+    "ChatSlackTeamDTO": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ChatSlackTeamDTO",
+      "type": "object"
+    },
+    "ChatSlackUrlDTO": {
+      "description": "``POST /v1/chat/slack/connect`` and ``\u2026/slack/users/link``: the address to open in the person's\nbrowser (Slack's own sign-in).",
+      "properties": {
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "ChatSlackUrlDTO",
+      "type": "object"
+    },
     "ChatStateDTO": {
       "$defs": {
         "ChatConvDTO": {
-          "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout.",
+          "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2).",
           "properties": {
             "behind": {
               "default": false,
@@ -6633,6 +6830,17 @@
               "default": false,
               "title": "Slack",
               "type": "boolean"
+            },
+            "slack_channel": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChatSlackChannelDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "state": {
               "anyOf": [
@@ -6808,6 +7016,32 @@
             }
           },
           "title": "ChatMeDTO",
+          "type": "object"
+        },
+        "ChatSlackChannelDTO": {
+          "description": "The Slack channel a channel is linked to (card b2): its id, and its name as Slack gave it.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "ChatSlackChannelDTO",
           "type": "object"
         }
       },
@@ -26320,6 +26554,10 @@
     },
     {
       "method": "DELETE",
+      "path": "/v1/chat/slack"
+    },
+    {
+      "method": "GET",
       "path": "/v1/chat/slack"
     },
     {

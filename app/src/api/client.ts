@@ -1950,6 +1950,15 @@ export interface BusNote {
   payload: Record<string, unknown>;
 }
 
+/* GET /v1/chat/slack (b2): the organization's Slack connection, and whether the person's own Slack user is linked. */
+export interface ChatSlackState {
+  connected: boolean;
+  team?: { id: string; name?: string | null } | null;
+  connected_by?: string | null;
+  connected_at?: number | null;
+  user_linked?: boolean;
+}
+
 function chatConvPath(conv: string): string {
   return `/chat/conversations/${encodeURIComponent(conv)}`;
 }
@@ -2381,6 +2390,37 @@ export class DaemonClient {
 
   chatRotateAgent(agent: string) {
     return this.post<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}/rotate`, {});
+  }
+
+  /* b2: Slack. Connecting the workspace and linking the person's own Slack user are Slack's sign-ins, in
+     the browser, at the address the server gives (`url`); every call waits on the server. */
+  chatSlack() {
+    return this.get<ChatSlackState>("/chat/slack");
+  }
+
+  chatSlackConnect() {
+    return this.post<{ url: string }>("/chat/slack/connect", {});
+  }
+
+  chatSlackDisconnect() {
+    return this.delete<{ disconnected: boolean }>("/chat/slack", {});
+  }
+
+  /* `slackChannel`: the Slack channel's id (C0123ABCD). Answers the channel as it is now. */
+  chatSlackLink(conv: string, slackChannel: string) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/slack`, { slack_channel: slackChannel });
+  }
+
+  chatSlackUnlink(conv: string) {
+    return this.delete<ChatConvDTO>(`${chatConvPath(conv)}/slack`, {});
+  }
+
+  chatSlackLinkUser() {
+    return this.post<{ url: string }>("/chat/slack/users/link", {});
+  }
+
+  chatSlackUnlinkUser() {
+    return this.delete<{ unlinked: boolean }>("/chat/slack/users/me", {});
   }
 
   /* The bus events this client's sync hears (store/sync.ts hands each one over), for a chat screen shown
