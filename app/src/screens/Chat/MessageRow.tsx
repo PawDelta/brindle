@@ -15,6 +15,7 @@ import type { ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { Prose } from "../Session/Native/Prose";
 import { ReportCard } from "../Session/Native/ReportCard";
+import { SupervisorChip } from "./SupervisorChip";
 import { WorkRequestCard } from "./WorkRequest";
 
 export interface MessageRowProps {
@@ -33,7 +34,7 @@ export interface MessageRowProps {
 }
 
 /* The kinds a person's or a supervisor's message has (server.md's `Message.kind`); none means "message". */
-const SAID = new Set(["message", "update", "question", "answer"]);
+const SAID = new Set(["message", "update", "question", "answer", "tell"]);   // s3: a tell is a person's message to a session
 const AVATAR_KINDS = new Set<string>(["person", "supervisor", "agent", "slack", "brindle"]);
 
 /* What a sender is called: their name, else @handle, else a supervisor session's tag. */
@@ -176,7 +177,9 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
       <div className="pt-0.5"><PersonAvatar name={message.by?.name || message.by?.handle || name} sub={message.by?.sub} kind={avatarKind(message.by?.kind)} /></div>
       <div className="min-w-0 flex-1">
         {head}
-        {message.session?.tag && message.by?.kind === "supervisor" && <div className="font-mono text-[11.5px] text-ink-3">{message.session.tag}{message.session.goal ? ` · ${message.session.goal}` : ""}</div>}
+        {message.session?.tag && message.by?.kind === "supervisor" && (
+          <div><SupervisorChip tag={message.session.tag} owner={message.by.handle ?? ""} goal={message.session.goal ?? undefined} /></div>
+        )}
         {body}
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
         {notices}

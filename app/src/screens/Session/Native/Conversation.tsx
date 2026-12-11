@@ -22,8 +22,8 @@ import { noteOf, planNotes, type TurnNote, type Worker } from "./notes";
 import type { PermissionChoice, PermissionPort } from "./permission";
 import { Prose } from "./Prose";
 import { ReportCard, soft } from "./ReportCard";
-import { CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
-import { acknowledgementOf, foldOf, forPerson, isOpen, layout, pendingPermission, stopped, tidy, type Conversation as State, type Credit, type Failure, type Item, type Message, type Role, type Said, type Step, type Turn } from "./turns";
+import { afterNote, CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
+import { acknowledgementOf, foldOf, forPerson, isOpen, layout, pendingPermission, stopped, tidy, toldCards, type Conversation as State, type Credit, type Failure, type Item, type Message, type Role, type Said, type Step, type Told, type Turn } from "./turns";
 
 /* Level 1: a fill a step off the page, no edge, no shadow. */
 const hair = "border-[color-mix(in_srgb,var(--line)_70%,transparent)]";
@@ -64,13 +64,24 @@ export interface ConversationProps {
   /* A lead's conversation or a worker's: what brindle does behind the scenes is left out of the
      person's view (turns.forPerson). Without it, everything is drawn. */
   role?: Role;
+  /* Team chat (s3, UC-25, UC-32): a teammate reading this session's log through a channel. Nothing here
+     answers anything: no answer buttons on a permission, no keys, no Continue or Retry now. */
+  readOnly?: boolean;
+  /* Team chat (s3, UC-65): teammates' notes given from outside the log, drawn as Told-by cards that stay in
+     view when their turn folds (a told prompt in the log is one already). */
+  told?: Told[];
 }
 
-export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onContinue, continuing, role }: ConversationProps) {
+export function Conversation({ conversation, agent, where, now = null, permission: port = null, resending = null, onResendNow: resendNow, onContinue: carryOn, continuing, role, readOnly = false, told }: ConversationProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [atFoot, setAtFoot] = useState(true);
+  // Read-only: the hold on the owner's machine is the only authority, so nothing here can answer it.
+  const permission = readOnly ? null : port;
+  const onResendNow = readOnly ? undefined : resendNow;
+  const onContinue = readOnly ? undefined : carryOn;
   const view = useMemo(() => forPerson(conversation.turns, role), [conversation.turns, role]);
   const { folded, summary, shown } = useMemo(() => layout({ ...conversation, turns: view.turns }), [conversation, view]);
+  const cards = useMemo(() => toldCards({ folded, shown }, told), [folded, shown, told]);
   const asked = pendingPermission(conversation);
   const failure = stopped(conversation);
   const lastCompleted = conversation.turns.reduce(
@@ -94,13 +105,13 @@ export function Conversation({ conversation, agent, where, now = null, permissio
   };
 
   const notes = useMemo(() => planNotes(conversation.turns), [conversation.turns]);
-  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes, role, credits: view.credits, task: view.task ?? null };
+  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes, role, credits: view.credits, task: view.task ?? null, readOnly, told: cards.byTurn };
   const last = shown[shown.length - 1];
   return (
-    <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation">
+    <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation" data-state={readOnly ? "read-only" : undefined}>
       <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-[736px] flex-col gap-8 px-6 pb-6 pt-8">
-          {(folded.length > 0 || summary) && <History turns={folded} summary={summary} agent={agent} ctx={ctx} />}
+          {(folded.length > 0 || summary || cards.early.length > 0) && <History turns={folded} summary={summary} agent={agent} told={cards.early} ctx={ctx} />}
           {shown.map((turn) => (
             <TurnView key={turn.seq} turn={turn} latest={turn === last} live={turn === last ? conversation.live : ""} resending={turn === last && isOpen(turn) ? resending : null} onResendNow={onResendNow} ctx={ctx} />
           ))}
@@ -135,17 +146,24 @@ interface Ctx {
   credits: Map<Said, Credit>;
   /* A worker's chat: the message that gave it its task. */
   task: Message | null;
+  /* A teammate reading (Conversation's readOnly). */
+  readOnly: boolean;
+  /* Told-by cards given from outside the log, by the shown turn they arrived in (turns.toldCards). */
+  told: Map<number, Told[]>;
 }
 
 /* ---------- earlier turns and the summary rule ---------- */
 
 const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
-function History({ turns, summary, agent, ctx }: { turns: Turn[]; summary: { at: number; text: string } | null; agent: string; ctx: Ctx }) {
+function History({ turns, summary, agent, told, ctx }: { turns: Turn[]; summary: { at: number; text: string } | null; agent: string; told: Told[]; ctx: Ctx }) {
   const [open, setOpen] = useState(false);
   const steps = turns.reduce((n, t) => n + foldOf(t).steps.length, 0);
   return (
     <div className="flex flex-col gap-3">
+      {/* Teammates' notes from the folded turns stay in view above the chip (UC-65), so opened, those
+          turns don't draw them again. */}
+      {told.map((t, i) => <ToldCard key={`${t.at}:${i}`} told={t} pinned />)}
       {turns.length > 0 && (
         <div className="flex justify-center">
           <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={`flex h-7 items-center gap-2 rounded-ctl ${soft} px-3 text-[12.5px] text-ink-2`} data-testid="earlier-turns">
@@ -159,7 +177,7 @@ function History({ turns, summary, agent, ctx }: { turns: Turn[]; summary: { at:
       )}
       {open && (
         <div className="flex flex-col gap-8 pb-3">
-          {turns.map((t) => <TurnView key={t.seq} turn={t} latest={false} live="" resending={null} ctx={ctx} />)}
+          {turns.map((t) => <TurnView key={t.seq} turn={t} latest={false} live="" resending={null} ctx={ctx} toldPinned />)}
         </div>
       )}
       {summary && (
@@ -175,9 +193,16 @@ function History({ turns, summary, agent, ctx }: { turns: Turn[]; summary: { at:
 
 /* ---------- one turn ---------- */
 
-function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: Turn; latest: boolean; live: string; resending: Resending | null; onResendNow?: () => void; ctx: Ctx }) {
+function TurnView({ turn, latest, live, resending, onResendNow, ctx, toldPinned = false }: { turn: Turn; latest: boolean; live: string; resending: Resending | null; onResendNow?: () => void; ctx: Ctx; /* its Told-by card is drawn above the chip */ toldPinned?: boolean }) {
   const [unfolded, setUnfolded] = useState(false);
   const note = noteOf(ctx.notes, turn);
+  // A teammate's note that started the turn, or arrived while it ran: its card stays above the fold, and
+  // the folded line says the work came after it (UC-65).
+  const toldActivity = turn.prompt?.activity?.kind === "told" ? turn.prompt.activity : null;
+  const given = ctx.told.get(turn.seq) ?? [];
+  const toldBy = toldActivity?.by ?? given[0]?.by ?? null;
+  const givenCards = given.map((t, i) => <ToldCard key={`${t.at}:${i}`} told={t} />);
+  if (toldActivity && toldPinned && turn.items.length === 0) return null;
   // A finished turn's work folds when the next turn starts; the latest stays open. A turn
   // whose fold carries its note or its workers' state folds as soon as it ends.
   const fold = (!latest || !!note.label || !!note.workers) && !isOpen(turn);
@@ -197,7 +222,8 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
   if (!note.label && turn.prompt?.activity && turn.reason === "done" && !turn.summarised && (turn.items.length === 0 || acknowledgement)) {
     return (
       <div data-activity="" className="[&+[data-activity]]:-mt-5">
-        <MessageOf message={turn.prompt} acknowledgement={acknowledgement?.text} ctx={ctx} />
+        {!(toldActivity && toldPinned) && <MessageOf message={turn.prompt} acknowledgement={acknowledgement?.text} ctx={ctx} />}
+        {givenCards}
       </div>
     );
   }
@@ -208,8 +234,9 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
   const folds = fold && (drawn(work).length > 0 || unfolded || !!note.label);
   return (
     <section className="flex flex-col gap-4" data-testid="turn" data-state={isOpen(turn) ? "open" : "done"}>
-      {note.line ? <WorkerLine worker={note.line} now={ctx.now} /> : turn.prompt && !note.bare && <MessageOf message={turn.prompt} ctx={ctx} />}
-      {folds && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} note={note} now={ctx.now} light={ctx.role === "worker"} />}
+      {note.line ? <WorkerLine worker={note.line} now={ctx.now} /> : turn.prompt && !note.bare && !(toldActivity && toldPinned) && <MessageOf message={turn.prompt} ctx={ctx} />}
+      {givenCards}
+      {folds && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} note={note} now={ctx.now} light={ctx.role === "worker"} toldBy={toldBy} />}
       {folds && unfolded && note.label && turn.prompt && <MessageOf message={turn.prompt} ctx={ctx} />}
       {items ? items.map((item, i) => <ItemView key={i} item={item} resolved={item === resolved} ctx={ctx} />) : said && <Words reply={said} ctx={ctx} />}
       {folds && unfolded && note.workers?.map((w) => w.report && <MessageView key={w.branch ?? w.who} message={w.report} />)}
@@ -248,6 +275,7 @@ function CreditLine({ credit }: { credit: Credit }) {
 
 /* A message in the flow: in a worker's chat, every message brindle sends it is one soft pill (WorkerNote). */
 function MessageOf({ message, acknowledgement, ctx }: { message: Message; acknowledgement?: string; ctx: Ctx }) {
+  if (message.activity?.kind === "told") return <ToldCard told={{ by: message.activity.by, text: message.activity.text, at: message.at }} />;
   if (ctx.role === "worker" && message.from !== null) return <WorkerNote message={message} task={message === ctx.task} />;
   return <MessageView message={message} acknowledgement={acknowledgement} />;
 }
@@ -322,16 +350,30 @@ function ItemView({ item, resolved, ctx }: { item: Item; resolved: boolean; ctx:
       return (
         <>
           {rows.length > 0 && <StepsBlock steps={rows} now={ctx.now} />}
-          {held && <Permission step={held} agent={ctx.agent} where={ctx.where} port={ctx.permission} />}
+          {held && (ctx.readOnly
+            ? <ReadOnlyPermission step={held} agent={ctx.agent} where={ctx.where} />
+            : <Permission step={held} agent={ctx.agent} where={ctx.where} port={ctx.permission} />)}
         </>
       );
     }
   }
 }
 
+/* A teammate's note (Team chat, UC-65): "Told by @maya", what they wrote, and when. Information from a named
+   teammate, never the person's instruction; it stays in view when its turn folds. */
+function ToldCard({ told, pinned = false }: { told: Told; pinned?: boolean }) {
+  return (
+    <ReportCard testId="told" tone="info" pinned={pinned} title={<>Told by <span className="font-mono text-[12.5px]">@{told.by}</span></>}
+      from={<span className="shrink-0 text-ink-3">· {clock(told.at)} · information, not an instruction</span>}>
+      <Prose text={told.text} />
+    </ReportCard>
+  );
+}
+
 function MessageView({ message, acknowledgement }: { message: Message; acknowledgement?: string }) {
   const activity = message.activity;
   const time = <span className="shrink-0 text-ink-3">· {clock(message.at)}</span>;
+  if (activity?.kind === "told") return <ToldCard told={{ by: activity.by, text: activity.text, at: message.at }} />;
   if (activity?.kind === "notice") {
     return (
       <details className="group px-1 py-1 text-[12px] leading-[19px] text-ink-2" data-testid="notice">
@@ -411,14 +453,16 @@ function DidView({ did }: { did: Did }) {
       );
     case "failed":
       return <span className="text-fail">{did.n} failed</span>;
+    case "told":
+      return <span data-testid="after-note">after @{did.by}'s note</span>;
   }
 }
 
 /* A finished turn's work on one line: how many steps, what they did, how long. On a soft card; in a
    worker's chat (light), a quiet line with no card over the worker's own words, as that work is
    theirs, so a round there reads as two voices: brindle's pill, then the worker. */
-function Folded({ turn, steps, work, resolved, open, onToggle, note, now, light = false }: { turn: Turn; steps: Step[]; work: Item[]; resolved: boolean; open: boolean; onToggle(): void; note: TurnNote; now: number | null; light?: boolean }) {
-  const did = didOf(steps);
+function Folded({ turn, steps, work, resolved, open, onToggle, note, now, light = false, toldBy = null }: { turn: Turn; steps: Step[]; work: Item[]; resolved: boolean; open: boolean; onToggle(): void; note: TurnNote; now: number | null; light?: boolean; toldBy?: string | null }) {
+  const did = afterNote(toldBy, didOf(steps));
   const n = steps.length;
   const said = work.filter((i) => i.kind !== "steps").length;
   const count = n > 0 ? `${n} ${n === 1 ? "step" : "steps"}` : `${said} ${said === 1 ? "message" : "messages"}`;
@@ -748,6 +792,26 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
       </div>
       {!port && <p className="mt-2 px-1 text-[12px] text-ink-2" data-testid="permission-elsewhere">Answer it from its card in the Inbox.</p>}
       {error && <p className="mt-2 px-1 text-[12px] text-fail" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+/* The same request as a teammate reads it in the session's log (UC-25): what is asked and that it waits on
+   the session's owner, with no buttons and no keys. The hold on the owner's machine is the only authority. */
+function ReadOnlyPermission({ step, agent, where }: { step: Step; agent: string; where?: string }) {
+  return (
+    <div className="rounded-card bg-sap-soft p-3" data-testid="permission" data-state="waiting-owner">
+      <div className="flex items-center gap-2 px-1 text-[13px]">
+        <span className="size-1.5 shrink-0 rounded-full bg-sap" />
+        <span className="font-medium text-ink">{asking(step, agent)}</span>
+        <span className="flex-1" />
+        {where && <span className="truncate text-[12px] text-ink-2">in {where}</span>}
+      </div>
+      <div className={`mt-2.5 ${well} overflow-x-auto px-3 py-2 font-mono text-[12.5px] leading-[20px] text-ink`}>
+        {step.name === "Bash" && <span className="select-none text-ink-3">$ </span>}
+        {targetOf(step)}
+      </div>
+      <p className="mt-2 px-1 text-[12px] text-ink-2">Waiting on the session's owner to answer.</p>
     </div>
   );
 }

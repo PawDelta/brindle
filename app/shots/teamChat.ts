@@ -30,6 +30,18 @@ export function teamChatScene(): { chat: FakeChat; inbox: InboxItemDTO[] } {
       threads: {}, pending: [], members: {},
       people: [{ kind: "person", sub: "u_jon", handle: "jon", name: "Jon", member: true },
         { kind: "person", sub: "u_maya", handle: "maya", name: "Maya", member: true }],
+      // s3: Maya's supervisor works in #general's repository; its log holds a request only she can answer.
+      work: { c_general: { people: [{ sub: "u_maya", handle: "maya", name: "Maya", sessions: [
+        { session: "s_cache", sub: "u_maya", device: "d_maya", tag: "cache", goal: "Cache the search index", state: "waiting_owner",
+          repo: "github.com/acme/search", branch: "feat/cache", milestone: "cache warmed", blocked_on: "Maya: allow the migration" },
+      ] }], finished: [] } },
+      logs: { "u_maya/d_maya/s_cache": [
+        { v: 1, masked: 1, seq: 1, ts: AT, type: "turn_start", content: "Cache the search index" },
+        { v: 1, masked: 1, seq: 2, ts: AT + 5, type: "assistant", content: "The cache is warm; the migration is next.", stop_reason: "end_turn" },
+        { v: 1, masked: 1, seq: 3, ts: AT + 6, type: "tool_call", id: "b1", name: "Bash", arguments: { command: "make migrate ENV=staging" } },
+        { v: 1, masked: 1, seq: 4, ts: AT + 6, type: "permission_request", id: "p1", tool_call_id: "b1", name: "Bash", arguments: { command: "make migrate ENV=staging" },
+          tool: "Bash", via: "app", command: "make migrate ENV=staging" },
+      ] },
     },
     inbox: [{
       kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",

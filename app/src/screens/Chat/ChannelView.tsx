@@ -11,7 +11,8 @@ import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
-import { ChannelHeader, MuteToggle, convTitle } from "./ChannelHeader";
+import { ActiveWorkPanel, sessionHandle } from "./ActiveWork";
+import { ActiveWorkToggle, ChannelHeader, MuteToggle, convTitle } from "./ChannelHeader";
 import { ConflictNote, conflictOf } from "./conflict";
 import { Members } from "./Members";
 import { MessageList } from "./MessageList";
@@ -65,6 +66,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
   const send = useChatSend(client, conv);
   const [members, setMembers] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [working, setWorking] = useState(false);   // s3: Active work open beside the messages
   const [conflict, setConflict] = useState<{ was: ChatConvDTO; now: ChatConvDTO } | null>(null);
   // The thread open beside the channel, and the message brought into view; the route's when it changes.
   const [root, setRoot] = useState(thread);
@@ -125,7 +127,10 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
       <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
           onRename={row.type === "channel" ? rename : undefined}
-          slots={<MuteToggle conv={row} onMute={mute} />}
+          slots={<>
+            <MuteToggle conv={row} onMute={mute} />
+            {row.type === "channel" && <ActiveWorkToggle open={working} onToggle={() => setWorking((now) => !now)} />}
+          </>}
           note={conflict && <div className="mt-1"><ConflictNote was={conflict.was} now={conflict.now} /></div>} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
         {hold.failed && <p role="alert" data-state="failed" className="px-5 py-1.5 text-[12.5px] text-sap">Couldn't read this conversation just now.</p>}
@@ -153,6 +158,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
             draftKey={`chat:${conv}`} attach={false} busy={row.state === "archived"} people={people} />
         </div>
       </section>
+      {working && row.type === "channel" && <ActiveWorkPanel client={client} conv={conv} navigate={navigate} onClose={() => setWorking(false)} />}
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} onClose={closeThread} folded={folded} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)} />}
     </>
@@ -231,9 +237,18 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
     Promise.resolve().then(() => client.chatPeople("", conv)).then(({ people }) => {
       if (!live) return;
       const rows = (people ?? []).filter((p) => p.kind !== "team" && p.kind !== "session" && p.sub && p.handle);
+      // s3 (UC-20, UC-21): the supervisor sessions Active work would show here. The daemon's session row
+      // carries the session id as `sub` and the owner's handle; the owner's account comes from their row.
+      const subs = new Map(rows.map((p) => [p.handle!, p.sub!]));
+      const sessions = (people ?? []).filter((p) => p.kind === "session" && p.sub && p.tag && subs.has(p.owner ?? p.handle ?? ""))
+        .map((p) => {
+          const owner = p.owner ?? p.handle!;
+          return { key: p.sub!, name: sessionHandle(owner, p.tag), group: "supervisor" as const,
+            session: { sub: subs.get(owner)!, owner, tag: p.tag!, ...(p.goal ? { goal: p.goal } : {}) } };
+        });
       setScope({ conv, scope: { repliesReach: false, here: channel,
-        people: rows.filter((p) => p.member !== false || channel)
-          .map((p) => ({ key: p.sub!, name: p.handle!, group: p.member === false ? "outside" as const : "member" as const })) } });
+        people: [...rows.filter((p) => p.member !== false || channel)
+          .map((p) => ({ key: p.sub!, name: p.handle!, group: p.member === false ? "outside" as const : "member" as const })), ...sessions] } });
     }, () => {
       // The picker stays closed; a typed @handle still goes as text.
     });

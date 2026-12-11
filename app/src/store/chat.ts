@@ -209,6 +209,10 @@ export interface ChatWorkRow {
   plan?: string | null;
   mine?: boolean;
   root_id?: string;
+  /* s3: whose session, on which machine, and since when (a log read names owner and device). */
+  sub?: string | null;
+  device?: string | null;
+  since?: number | null;
 }
 
 export interface ChatWorkDTO {

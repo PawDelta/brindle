@@ -90,6 +90,10 @@ export type Route =
   | { screen: "chat"; conv: string; thread?: number; at?: number }
   /* Team chat (a3): a work request's page, with Accept, Reject and its exchange. */
   | { screen: "chat-request"; request: string }
+  /* Team chat (s3, UC-32): a teammate's supervisor session read through a channel (`via`, one the reader
+     is in): the drawn view, read-only. `owner` is the owner's sub, `device` their machine; `tag`, for
+     the title until the log answers. */
+  | { screen: "chat-log"; owner: string; device: string; session: string; via: string; tag?: string }
   | ({
       screen: "session";
       agent?: string;

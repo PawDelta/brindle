@@ -51,6 +51,15 @@ export function MuteToggle({ conv, onMute }: { conv: ChatConvDTO; onMute(muted: 
   );
 }
 
+/* Active work, in the header's slots (s3, UC-16): opens the channel's supervisor sessions beside its
+   messages. */
+export function ActiveWorkToggle({ open, onToggle }: { open: boolean; onToggle(): void }): ReactElement {
+  return (
+    <button type="button" className={quiet} aria-pressed={open} data-testid="active-work-toggle" data-state={open ? "open" : "closed"}
+      title="The supervisor sessions working in this channel's repositories" onClick={onToggle}>Active work</button>
+  );
+}
+
 /* The Slack mark (b2, UC-63): a channel linked to a Slack channel shows it in the header; it opens a pop-up
    saying what flows between them. Linking and unlinking are Settings › Integrations'. */
 export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {

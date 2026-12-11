@@ -27,6 +27,7 @@ import type {
   ChatStateDTO,
   Who,
 } from "../store/chat";
+import type { ChatLogDTO, ChatSessionDTO, ChatWorkDTO } from "../store/chat";   // s3
 import type {
   AccountDTO,
   AgentDTO,
@@ -2392,6 +2393,31 @@ export class DaemonClient {
     return this.post<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}/rotate`, {});
   }
 
+  /* s3: supervisors in chat. Active work and a teammate's session log wait on the server and are not cached;
+     a session's tag and private switch are the person's own sessions on this machine (`root`: its root
+     agent's id); `tell` passes a message of a conversation to one of them, as information or as the
+     person's instruction. Telling a teammate's supervisor is a message that mentions its session (chatPost). */
+  chatWork(conv: string) {
+    return this.get<ChatWorkDTO>(`${chatConvPath(conv)}/work`);
+  }
+
+  chatSessionLog(owner: string, device: string, session: string, query: { via: string; after?: number }) {
+    const path = [owner, device, session].map(encodeURIComponent).join("/");
+    return this.get<ChatLogDTO>(`/chat/sessions/${path}/log`, query);
+  }
+
+  chatSessionTag(root: string, tag: string) {
+    return this.patch<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/tag`, { tag });
+  }
+
+  chatSessionPrivate(root: string, isPrivate: boolean) {
+    return this.put<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/private`, { private: isPrivate });
+  }
+
+  chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction" }) {
+    return this.post<{ queued: boolean }>(`/chat/sessions/${encodeURIComponent(root)}/tell`, tell);
+  }
+
   /* b2: Slack. Connecting the workspace and linking the person's own Slack user are Slack's sign-ins, in
      the browser, at the address the server gives (`url`); every call waits on the server. */
   chatSlack() {
@@ -3837,6 +3863,8 @@ export class DaemonClient {
       if (err?.ownership && typeof err.ownership === "object") failure.ownership = err.ownership as PlanOwnershipDTO;
       const conversation = (err as { conversation?: unknown } | undefined)?.conversation;
       if (conversation && typeof conversation === "object") failure.conversation = conversation as Record<string, unknown>;
+      const suggest = (err as { suggest?: unknown } | undefined)?.suggest;   // s3: a taken tag's free one
+      if (typeof suggest === "string") failure.suggest = suggest;
       throw failure;
     }
     const route = new URL(url).pathname;
