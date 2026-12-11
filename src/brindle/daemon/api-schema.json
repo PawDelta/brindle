@@ -14062,7 +14062,7 @@
           "type": "object"
         }
       },
-      "description": "The daemon's answer to a board action (take, assign, build, release, admin release):\nthe plan's ownership block as the Library left it. A Build also names the local plan it\nimported and the session it started. A release or assign that stopped workers names those whose\nuncommitted edits it committed on their branch (``work_saved``) and those whose edits went to the\ntrash because that commit couldn't be made (``work_trashed``), and the paths of the stopped\nworkers' worktrees it left in place because something was in them (``worktrees_left``).",
+      "description": "The daemon's answer to a board action (take, assign, build, release, admin release):\nthe plan's ownership block as the Library left it. A Build also names the local plan it\nimported and the session it started. A release or assign that stopped workers names those whose\nuncommitted edits it committed on their branch (``work_saved``) and those whose edits went to the\ntrash because that commit couldn't be made (``work_trashed``), with the trash entry each one's\nwent to where one was made (``work_trashed_entries``: ``{\"worker\", \"entry\"}``, the id\n``brindle trash restore`` takes), and the paths of the stopped workers' worktrees it left in\nplace because something was in them (``worktrees_left``).",
       "properties": {
         "ownership": {
           "$ref": "#/$defs/PlanOwnershipDTO"
@@ -14103,6 +14103,16 @@
             "type": "string"
           },
           "title": "Work Trashed",
+          "type": "array"
+        },
+        "work_trashed_entries": {
+          "items": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "title": "Work Trashed Entries",
           "type": "array"
         },
         "worktrees_left": {

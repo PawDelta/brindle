@@ -2750,6 +2750,10 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
             _note_unconfirmed(db, row["plan_id"], unavailable, store)
         return 0
     _send_unshares(db, ent.sub, client, store)
+    from brindle import plan_ownership
+
+    # A release cut short by brindle's end, finished first: the syncs and progress below send what it left.
+    plan_ownership.recover_releases(db, now=now, client=client, store=store)     # never raises
     done = 0
     # An approved plan's comments keep coming back while this account owns or builds it (finding F3,
     # docs/design/plan-ownership/spec.md): the ownership block a sync stored with the share says so.
@@ -2772,8 +2776,6 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
         except Exception:  # noqa: BLE001 - it stays held: the next pass looks again
             log.warning("brindle: couldn't settle plan %s's held approval", row["plan_id"], exc_info=True)
     plan_progress.sweep(db, ent.sub, getattr(ent, "org_id", None), client=client, store=store)   # never raises
-    from brindle import plan_ownership
-
     plan_ownership.refresh_taken(db, client=client, store=store)    # a copy handed back comes back (never raises)
     plan_ownership.resume_imports(db, client=client, store=store)   # a Build from the board that stopped
     return done
