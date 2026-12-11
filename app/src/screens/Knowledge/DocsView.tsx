@@ -23,7 +23,7 @@ import { docMatch, useLibrarySearch, type LibraryHit, type SearchClient } from "
 import { ReaderChrome } from "../Session/Visuals/VisualReader";
 import { useDocZoom } from "../Session/Visuals/DocZoom";
 import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges } from "../../store/libraryReader";
-import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
+import { LIBRARY_STAGES, type LibraryStage, type Route } from "../../routes";
 import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
 import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
@@ -65,6 +65,11 @@ export interface DocsViewProps {
   /* A doc to open in the reader on arrival. */
   doc?: string;
   pickFolder?: PickFolder;
+  /* Team chat r2: the channel whose board order the board shows and saves, a card to bring into view, and the
+     app's navigation for a Building card's builder. */
+  conv?: string;
+  card?: string;
+  navigate?(route: Route): void;
   /* What the sidebar picked: a stage, a folder (libraryStages.folderKey) or a repo (its root). */
   stage?: LibraryStage;
   folder?: string;
@@ -474,7 +479,7 @@ function Seg<T extends string>({ name, value, options, onChange }: { name: strin
 
 const signed = (n: number) => `${n < 0 ? "−" : "+"}${Math.abs(n)}%`;
 
-export function DocsView({ client, repo, session: initialSession, doc, pickFolder, stage, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design }: DocsViewProps) {
+export function DocsView({ client, repo, session: initialSession, doc, pickFolder, stage, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, navigate }: DocsViewProps) {
   const [layout, setLayout] = useState<Layout>(readLayout);
   const pickLayout = (next: Layout) => {
     setLayout(next);
@@ -795,7 +800,8 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
         />
       )}
       {shown.length > 0 && layout === "board" && (
-        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} folderOf={(id) => {
+        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed}
+          order={conv && "chatOrder" in client ? { conv, client: client as DaemonClient } : null} navigate={navigate} card={focusCard} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
           const draft = drafts.get(id);

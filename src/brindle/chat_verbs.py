@@ -23,8 +23,6 @@ import threading
 import uuid
 from typing import Any
 
-from brindle.chat_stub import NotBuilt
-
 Args = dict[str, Any]
 
 VERBS = ("team_search", "team_read", "team_list", "team_propose", "team_post_message",
@@ -163,7 +161,7 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
     from brindle.daemon.routes_chat import _account
     from brindle.service.errors import ServiceError
 
-    if verb not in VERBS or (verb == "team_propose" and args.get("area") != "library"):
+    if verb not in VERBS or (verb == "team_propose" and args.get("area") not in ("library", "rules", "learnings")):
         raise VerbError(f"no Team chat verb {verb!r} runs here")
     root_id = allowed(db, agent_id)
     if root_id is None:
@@ -400,6 +398,8 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
 
 
 def _propose(ctx: _Ctx, args: Args) -> str:
+    if args.get("area") in ("rules", "learnings"):
+        return _propose_rules(ctx, args)
     return _propose_library(ctx, args)
 
 
@@ -564,5 +564,58 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
 
 
 def propose_rules(args: Args) -> str:
-    """The ``rules`` and ``learnings`` areas of ``team_propose`` (section 5.17)."""
-    raise NotBuilt("r2", "chat_verbs.propose_rules")
+    """The ``rules`` and ``learnings`` areas of ``team_propose`` (section 5.17), run by the daemon
+    (:func:`_propose_rules`)."""
+    return _ask("team_propose", args)
+
+
+RULE_TEXT = 2000
+RULE_WHY = 500
+
+
+def _propose_rules(ctx: _Ctx, args: Args) -> str:
+    """A rule or learning a person decides on; nothing applies until they do. A rule for this repository
+    and a learning become a pending learned rule here (``brindle rules accept`` or the person's decision
+    in get_progress); a rule for a channel or the whole org is asked in the channel as this session, for
+    a person to add from Team rules."""
+    import time
+
+    from brindle import learned_rules
+    from brindle.db import LearnedRule
+
+    body = args.get("body") if isinstance(args.get("body"), dict) else {}
+    area, text = args.get("area"), str(body.get("text") or "").strip()
+    why = str(body.get("why") or "").strip()[:RULE_WHY]
+    if not text or len(text) > RULE_TEXT:
+        raise VerbError(f"body.text is the rule, 1 to {RULE_TEXT} characters")
+    scope = "repo" if area == "learnings" else body.get("scope")
+    if scope not in ("repo", "channel", "org"):
+        raise VerbError("body.scope is repo, channel or org")
+    agent = ctx.db.get_agent(ctx.root_id)
+    ws = ctx.db.get_workspace(agent.workspace_id) if agent else None
+    if scope == "repo":
+        if ws is None:
+            raise VerbError("this session's repository isn't known")
+        key = learned_rules.make_key("team", text)
+        existing = ctx.db.get_learned_rule(ws.repo_root, key)
+        if existing is not None and existing.status in ("rejected", "accepted"):
+            return f"That rule was already {existing.status} here (rule {key}); nothing changed."
+        title = " ".join(text.split())[:60] + (f" ({why})" if why else "")
+        ctx.db.save_learned_rule(LearnedRule(repo_root=ws.repo_root, key=key, profile="team", title=title,
+                                             rule=text, checks=None, findings="[]", branches="[]",
+                                             status="pending", created_at=time.time()))
+        return (f"Proposed as learned rule {key} for this repository: a person adds it with "
+                f"`brindle rules accept {key}` or turns it down; until then it changes nothing.")
+    from brindle.pro import session_log
+
+    channel = body.get("channel") or (session_log.row(ctx.db, ctx.root_id) or {}).get("conv")
+    if not channel:
+        raise VerbError("body.channel names the channel to ask in")
+    row = _channel(ctx, channel)
+    where = "this channel's repositories" if scope == "channel" else "every repository the team works in"
+    said = f"Proposed team rule, for {where}: {text}" + (f"\nWhy: {why}" if why else "")
+    said += "\nA person can add it from Team rules in the Library; until then it changes nothing."
+    payload = {"text": said, "as": {"session": ctx.root_id, "kind": "question"}, "expects_answer": True}
+    key = _key(args)
+    _queue(ctx, row["conv"], key, "/messages", payload, "chat")
+    return f"Asked in #{row['name']} as this session (key {key}): a person decides whether to add it."

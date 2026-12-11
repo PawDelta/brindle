@@ -130,6 +130,17 @@ export interface ChatPostDTO {
   client_id?: string | null;                 // the idempotency key, echoed to the message's sender
   mine?: boolean;
   notices?: ChatNotice[];
+  /* r2: a `suggestion` message's rule: the suggestion's id, the rule's text, the repository address, and on how
+     many branches (`branches`) and by how many people (`people`) the finding was seen. */
+  rule?: ChatRuleSuggestion | null;
+}
+
+export interface ChatRuleSuggestion {
+  suggestion?: string;
+  text?: string;
+  repo?: string;
+  branches?: number;
+  people?: number;
 }
 
 export interface ChatPendingDTO {

@@ -10,6 +10,7 @@ import { DaemonClient } from "../../api/client";
 import { BASE_URL, FakeDaemon, TOKEN, type DaemonData } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { KnowledgeScreen } from ".";
+import { MessageRow } from "../Chat/MessageRow";
 
 afterEach(cleanup);
 
@@ -180,6 +181,48 @@ describe("knowledge screen", () => {
     await waitFor(() => expect(screen.queryByRole("form", { name: "Add a folder" })).toBeNull());
     expect(screen.queryByTestId("source-error")).toBeNull();
     stop();
+  });
+});
+
+describe("team rules", () => {
+  it("r2 a suggestion card adds a team rule with a scope", async () => {
+    // The daemon's two routes, as the server answers them: deciding adds the rule to the org library.
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], decisions: [], kbSources: [] });
+    const rules: { name: string; text: string; scope: { kind: "org" } | { kind: "repos"; repos: string[] } }[] = [];
+    const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/v1/chat/rules") return answer({ rules, version: rules.length, updated_by: "Maya" });
+      const decide = path.match(/^\/v1\/chat\/suggestions\/([0-9a-f]+)\/decide$/);
+      if (decide) {
+        const body = JSON.parse(String(init?.body));
+        if (body.action !== "add") return answer({ decided: "not_now" });
+        const scope = body.scope === "org" ? { kind: "org" as const } : { kind: "repos" as const, repos: ["github.com/acme/search"] };
+        rules.push({ name: `suggested-${decide[1].slice(0, 12)}`, text: body.text, scope });
+        return answer({ decided: "added", rule: { name: rules.at(-1)!.name, version: rules.length } });
+      }
+      return daemon.fetch(input, init);
+    };
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch });
+    const store = createAppStore();
+    const message = { id: "c-search:41", seq: 41, kind: "suggestion", by: { kind: "brindle" }, text: "Set a timeout on every HTTP call.",
+      rule: { suggestion: "ab".repeat(16), text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: 2 } };
+    render(<StoreContext.Provider value={store}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
+
+    const card = within(screen.getByTestId("rule-suggestion"));
+    fireEvent.change(card.getByLabelText("Rule text"), { target: { value: "Set a timeout on every outbound HTTP call." } });
+    fireEvent.click(card.getByRole("radio", { name: /Every repository the team works in/ }));
+    fireEvent.click(card.getByRole("button", { name: "Add as a team rule" }));
+    await waitFor(() => expect(screen.getByTestId("rule-suggestion").getAttribute("data-state")).toBe("added"));
+    cleanup();
+
+    // Team rules lists it, with its text as edited and the scope picked.
+    render(<StoreContext.Provider value={store}><SessionsProvider client={client}><KnowledgeScreen client={client} view="rules" /></SessionsProvider></StoreContext.Provider>);
+    await waitFor(() => expect(screen.getByTestId("team-rules").getAttribute("data-state")).toBe("loaded"));
+    const listed = within(screen.getByTestId("team-rules")).getAllByRole("listitem");
+    expect(listed).toHaveLength(1);
+    expect(within(listed[0]).getByText("Set a timeout on every outbound HTTP call.")).toBeTruthy();
+    expect(within(listed[0]).getByText("every repository the team works in")).toBeTruthy();
   });
 });
 

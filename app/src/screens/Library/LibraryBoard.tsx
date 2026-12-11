@@ -3,13 +3,16 @@
    newest first in each. A card carries what a row carries: its folder, reviewers with their
    sign-off rings and open threads, the linked work item, its plan's tasks once building and the
    briefs it went into once shipped. A card that waits on you has an orange foot saying what for.
-   Cards are not dragged: a stage is a fact about the design, not something set by hand. */
+   A stage is a fact about the design, not something set by hand: a card never changes column by a drag. Within
+   Drafting, In review and Approved a channel's members order the cards (Team chat r2), by drag or the arrows. */
 
-import { useMemo, type ReactNode } from "react";
-import type { AnalysisDoc } from "../../api/client";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/client";
+import type { Route } from "../../routes";
+import type { ChatOrderDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
-import { asksTeammate, BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
+import { asksTeammate, BOARD_STAGES, builderRoute, buildersOf, changedAgo, isPlanDoc, latestRows, moveCard, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type Builder, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
@@ -133,12 +136,74 @@ function withApplied(records: Map<string, DesignRecord>, means?: Ownership | nul
   return out;
 }
 
-export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+/* Team chat r2 (UC-46, UC-47): a channel's stored order for the first three columns. Read once, saved whole from
+   the version read; a save another member beat is answered with their order, which is shown instead. */
+export type BoardOrderProps = { conv: string; client: Pick<DaemonClient, "chatOrder" | "chatPutOrder"> & Partial<Pick<DaemonClient, "chatWork">> };
+
+function useBoardOrder(order?: BoardOrderProps | null) {
+  const [state, setState] = useState<{ conv: string; order: ChatOrderDTO } | null>(null);
+  const [work, setWork] = useState<{ conv: string; builders: Map<string, Builder> } | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const asked = useRef(0);
+  const conv = order?.conv, client = order?.client;
+  useEffect(() => {
+    if (!conv || !client) return;
+    const n = ++asked.current;
+    let live = true;
+    client.chatOrder(conv).then((got) => n === asked.current && setState({ conv, order: got }), () => undefined);
+    client.chatWork?.(conv).then((got) => live && setWork({ conv, builders: buildersOf([{ conv, work: got }]) }), () => undefined);
+    return () => { asked.current++; live = false; };
+  }, [conv, client]);
+  const builders = work && work.conv === conv ? work.builders : undefined;
+  const current = state && state.conv === conv ? state.order : null;
+  const save = async (next: ChatOrderDTO) => {
+    if (!conv || !client) return;
+    const n = ++asked.current;
+    setState({ conv, order: next });
+    setNote(null);
+    try {
+      const got = await client.chatPutOrder(conv, next);
+      if (n === asked.current) setState({ conv, order: got });
+    } catch (e) {
+      if (n !== asked.current) return;
+      if (e instanceof DaemonError && e.status === 409) {
+        const theirs = await client.chatOrder(conv).catch(() => current ?? {});
+        if (n !== asked.current) return;
+        setState({ conv, order: theirs });
+        setNote("Someone moved a card first; their order is shown. Move it again if you still want to.");
+      } else {
+        setState({ conv, order: current ?? {} });
+        setNote(e instanceof Error ? e.message : String(e));
+      }
+    }
+  };
+  return { order: conv ? current : null, save, note, setNote, builders };
+}
+
+/* The arrows (the keyboard path) and the drag handle's label for a card in an ordered column. */
+function OrderArrows({ title, first, last, onMove }: { title: string; first: boolean; last: boolean; onMove(by: -1 | 1): void }) {
+  return (
+    <span className="flex items-center gap-0.5" data-testid="card-order">
+      <button type="button" className="rounded px-1 text-xs text-ink-3 hover:text-ink disabled:opacity-40" aria-label={`Move ${title} up`} disabled={first} onClick={() => onMove(-1)}>↑</button>
+      <button type="button" className="rounded px-1 text-xs text-ink-3 hover:text-ink disabled:opacity-40" aria-label={`Move ${title} down`} disabled={last} onClick={() => onMove(1)}>↓</button>
+    </span>
+  );
+}
+
+export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, builders, navigate, card: focus }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
   /* Plan ownership on approved shared plans (DocsView's useOwnership): absent on a daemon without its routes. */
   ownership?: Ownership | null;
   /* l2: Ask a teammate in the footer, beside the ownership controls: absent while Team chat is off. */
-  ask?: Omit<AskTeammateProps, "docId" | "title"> | null }) {
+  ask?: Omit<AskTeammateProps, "docId" | "title"> | null;
+  /* r2: the channel's stored order (absent without a channel: newest first); who builds each plan, from Active
+     work; a card to bring into view. */
+  order?: BoardOrderProps | null; builders?: Map<string, Builder>; navigate?(route: Route): void; card?: string }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
+  const board = useBoardOrder(ordering);
+  const [dragging, setDragging] = useState<{ id: string; column: string } | null>(null);
+  useEffect(() => {
+    if (focus) document.querySelector(`[data-doc="${CSS.escape(focus)}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [focus]);
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const ownership = record?.design?.ownership;
@@ -160,21 +225,69 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
     return { ...got, footer: got.footer ? <div className="flex flex-wrap items-center gap-1.5">{got.footer}{asking}</div> : asking };
   };
   const sorted = newestFirst(latestRows(docs, records));
+  const move = (column: OrderColumn, shown: string[], id: string, index: number) => {
+    const next = board.order && moveCard(board.order, id, column, column, index, shown);
+    if (next) void board.save(next);
+  };
+  const builtBy = (d: AnalysisDoc): ReactNode => {
+    const b = (builders ?? board.builders)?.get(d.id);
+    if (!b || !navigate) return null;
+    return <button type="button" className="text-[11.5px] text-ink-2 hover:underline" data-testid="card-builder" onClick={() => navigate(builderRoute(b))}>Built by {b.tag}</button>;
+  };
+  const withFooter = (got: { owner?: ReactNode; mine?: boolean; footer?: ReactNode }, ...more: ReactNode[]) => {
+    const extra = more.filter(Boolean);
+    if (!extra.length) return got;
+    return { ...got, footer: <div className="flex flex-wrap items-center gap-1.5">{got.footer}{extra}</div> };
+  };
+  const changer = board.order?.changed_by;
   return (
-    <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(5,minmax(244px,1fr))] overflow-auto border-t border-line" data-testid="library-board">
-      {BOARD_STAGES.map((column) => {
-        const cards = sorted.filter((d) => stageOf(d.id, queue, records.get(d.id)) === column.id);
-        return (
-          <section key={column.id} aria-label={column.label} data-column={column.id} className="flex min-w-0 flex-col gap-2.5 border-r border-line px-3 pb-5 pt-3.5 last:border-r-0">
-            <h5 className="mx-0.5 mb-0.5 flex items-center gap-[7px] text-[11px] font-medium uppercase tracking-[0.07em] text-ink-3">
-              <i className="h-2 w-2 rounded-full" style={{ background: DOT[column.id] }} />
-              {column.label}
-              <small className="ml-auto font-mono text-[11px] tracking-normal">{cards.length}</small>
-            </h5>
-            {cards.map((d) => <Card key={d.id} doc={d} record={records.get(d.id)} queue={queue} folder={folderOf(d.id)} onOpen={() => onOpen(d.id)} {...parts(d)} />)}
-          </section>
-        );
-      })}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {(board.note || changer) && (
+        <p role={board.note ? "alert" : undefined} className="border-t border-line px-3 py-1.5 text-xs text-ink-3" data-testid="board-order-note">
+          {board.note ?? `Order last changed by ${changer}${board.order?.changed_at ? `, ${changedAgo(board.order.changed_at)}` : ""}.`}
+        </p>
+      )}
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(5,minmax(244px,1fr))] overflow-auto border-t border-line" data-testid="library-board">
+        {BOARD_STAGES.map((column) => {
+          const inColumn = sorted.filter((d) => stageOf(d.id, queue, records.get(d.id)) === column.id);
+          const key = ORDER_COLUMNS[column.id];
+          const cards = key && board.order ? orderedColumn(inColumn, board.order.columns?.[key] ?? []) : inColumn;
+          const ids = cards.map((d) => d.id);
+          const drop = (index: number) => (e: DragEvent) => {
+            e.preventDefault();
+            const from = dragging;
+            setDragging(null);
+            if (!from) return;
+            if (!key || from.column !== column.id) {
+              board.setNote("A card moves to another column only when its stage changes; drag it up or down within its column.");
+              return;
+            }
+            move(key, ids, from.id, index);
+          };
+          return (
+            <section key={column.id} aria-label={column.label} data-column={column.id} onDragOver={(e) => e.preventDefault()} onDrop={drop(ids.length)}
+              className="flex min-w-0 flex-col gap-2.5 border-r border-line px-3 pb-5 pt-3.5 last:border-r-0">
+              <h5 className="mx-0.5 mb-0.5 flex items-center gap-[7px] text-[11px] font-medium uppercase tracking-[0.07em] text-ink-3">
+                <i className="h-2 w-2 rounded-full" style={{ background: DOT[column.id] }} />
+                {column.label}
+                <small className="ml-auto font-mono text-[11px] tracking-normal">{cards.length}</small>
+              </h5>
+              {cards.map((d, i) => {
+                const arrows = key && board.order
+                  ? <OrderArrows key="order" title={d.title || d.id} first={i === 0} last={i === cards.length - 1} onMove={(by) => move(key, ids, d.id, i + by)} /> : null;
+                const shown = withFooter(parts(d), column.id === "building" ? builtBy(d) : null, arrows);
+                return (
+                  <div key={d.id} draggable={!!(key && board.order)} data-card={d.id} data-focused={focus === d.id || undefined}
+                    onDragStart={() => setDragging({ id: d.id, column: column.id })} onDragEnd={() => setDragging(null)}
+                    onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.stopPropagation(); drop(i)(e); }}>
+                    <Card doc={d} record={records.get(d.id)} queue={queue} folder={folderOf(d.id)} onOpen={() => onOpen(d.id)} {...shown} />
+                  </div>
+                );
+              })}
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }

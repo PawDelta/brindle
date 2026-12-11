@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { DaemonError, type DaemonClient, type OrgSettingName, type OrgSettings, type ProviderUpdateMode } from "../../api/client";
+import { DaemonError, isChatSetting, type ChatSettingName, type DaemonClient, type OrgSettingName, type OrgSettings, type ProviderUpdateMode } from "../../api/client";
 import { plain } from "../../api/wording";
 import { alert, field, h2, label, main, quiet } from "../../components/ui";
 import { OutsideAgents } from "./OutsideAgents";
@@ -13,20 +13,47 @@ const ROWS: { id: OrgSettingName; name: string; help: string }[] = [
   { id: "assist", name: "Briefs", help: "New work starts with a brief from the plans that match it." },
   { id: "import_upload", name: "Imported folders", help: "Folders people add to the Library are uploaded, so briefs can draw on them." },
   { id: "provider_cli_updates", name: "Provider CLI updates", help: "How brindle updates provider CLIs when their workers are idle." },
+  // Team chat r2 (UC-34, UC-91, UC-92): the chat switches and admin limits, saved for everyone.
+  { id: "team_chat", name: "Team chat", help: "Channels and direct messages for the organization. Off, the Channels and Direct messages groups are gone." },
+  { id: "transcripts", name: "Supervisor transcripts", help: "Members can read a teammate's supervisor session through a channel they share." },
+  { id: "slack", name: "Slack", help: "Channels can be linked to Slack channels." },
+  { id: "outside_agents", name: "Outside agents", help: "Agents outside brindle can join channels with a token." },
+  { id: "agent_work_requests", name: "Agent work requests", help: "An outside agent can ask a member's supervisor for work, through the member's Inbox." },
+  { id: "create_channels", name: "Who creates channels", help: "Everyone, or only admins." },
+  { id: "private_channels", name: "Private channels", help: "Whether channels can be private to their members." },
 ];
 
+// The server's defaults (chat_settings.DEFAULTS), for a reply that leaves one out.
+const CHAT_DEFAULTS: Record<ChatSettingName, string> = { team_chat: "off", transcripts: "off", slack: "off", outside_agents: "off", agent_work_requests: "off", create_channels: "everyone", private_channels: "on" };
+
+function chatValue(state: OrgSettings, id: ChatSettingName): string {
+  const got = state.chat?.settings[id];
+  if (id === "create_channels") return typeof got === "string" ? got : CHAT_DEFAULTS[id];
+  return got === undefined ? CHAT_DEFAULTS[id] : got ? "on" : "off";
+}
+
 function valueOf(state: OrgSettings, id: OrgSettingName) {
+  if (isChatSetting(id)) return chatValue(state, id);
   if (id === "provider_cli_updates") return state.can_edit_org ? state.policy.provider_cli_updates?.mode ?? "automatic" : "automatic";
   if (id === "share_links") return state.policy.share_links ?? "org";
   const teamPlan = "plan" in state && (state.plan === "team" || state.plan === "enterprise");
   return state.policy.switches[id] ?? (teamPlan && (id === "store" || id === "share") ? "default_on" : "off");
 }
 function fixed(state: OrgSettings, id: OrgSettingName) {
+  if (isChatSetting(id)) return true;   // the org's own setting: members read it and never change it
   if (id === "provider_cli_updates") return state.can_edit_org && (state.policy.provider_cli_updates?.locked ?? false);
   return id === "share_links" || valueOf(state, id).startsWith("enforced_");
 }
 function choices(id: OrgSettingName) {
   if (id === "provider_cli_updates") return PROVIDER_UPDATE_CHOICES;
+  if (id === "create_channels") return [
+    { value: "everyone", name: "Everyone", help: "Any member can create a channel." },
+    { value: "admins", name: "Admins only", help: "Members ask an admin for a new channel." },
+  ];
+  if (isChatSetting(id)) return [
+    { value: "on", name: "On", help: id === "team_chat" ? "Everyone in the organization can use Team chat." : "Allowed for everyone." },
+    { value: "off", name: "Off", help: id === "team_chat" ? "Team chat is turned off for everyone; channels and messages are kept." : "Turned off for everyone." },
+  ];
   if (id === "share_links") return [
     { value: "org", name: "People in this organization", help: "A link requires sign-in to this organization." },
     { value: "anyone", name: "Anyone with the link", help: "Anyone who has the link can open the plan." },
@@ -43,6 +70,7 @@ function choices(id: OrgSettingName) {
 }
 function display(state: OrgSettings, id: OrgSettingName) {
   const raw = valueOf(state, id);
+  if (isChatSetting(id)) return choices(id).find(c => c.value === raw)?.name ?? raw;
   const on = raw === "default_on" || raw === "enforced_on";
   const value = id === "share_links" || id === "provider_cli_updates" ? choices(id).find(c => c.value === raw)?.name ?? raw
     : id === "store" ? on ? "brindle servers" : "Each person's Mac"
@@ -79,14 +107,14 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
     ...organizationSwitches, ...state.policy.groups[scope]?.switches,
     ...Object.fromEntries(Object.entries(organizationSwitches).filter(([, value]) => value?.startsWith("enforced_"))),
   } } } : state;
-  const canEdit = (id: OrgSettingName) => !!state && (scope
+  const canEdit = (id: OrgSettingName) => !!state && (isChatSetting(id) ? !scope && !!state.chat : scope
     ? state.can_edit_groups && !(state.can_edit_org && state.policy.switches[id as keyof typeof state.policy.switches]?.startsWith("enforced_"))
     : state.can_edit_org);
 
   const open = (id: OrgSettingName) => {
     if (!view || !canEdit(id) || saving.current) return;
     const raw = valueOf(view, id);
-    setSelected(id === "share_links" || id === "provider_cli_updates" ? raw : raw === "default_on" || raw === "enforced_on" ? "on" : "off");
+    setSelected(id === "share_links" || id === "provider_cli_updates" || isChatSetting(id) ? raw : raw === "default_on" || raw === "enforced_on" ? "on" : "off");
     setMembersChoose(!fixed(view, id));
     setEditing(id);
     setError(null);
@@ -96,7 +124,7 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
     const current = generation.current;
     const id = editing;
     const value = id === "provider_cli_updates" ? { mode: selected as ProviderUpdateMode, locked: !membersChoose }
-      : id === "share_links" ? selected : membersChoose ? selected === "on" ? "default_on" : "off" : `enforced_${selected}`;
+      : id === "share_links" || isChatSetting(id) ? selected : membersChoose ? selected === "on" ? "default_on" : "off" : `enforced_${selected}`;
     saving.current = true;
     setBusy(true);
     setError(null);
@@ -135,11 +163,11 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
     {!state && !error && <p role="status" className="text-sm text-ink-3">Loading organization settings…</p>}
     {view && [true, false].map(isFixed => <div key={String(isFixed)} className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-baseline gap-s2 px-s2"><h3 className={label}>{isFixed ? "Set for everyone" : "Members choose"}</h3><span className="text-xs text-ink-3">{isFixed ? "Members see the value and can't change it." : "Each person starts with the value shown."}</span></div>
-      {ROWS.filter(row => (!scope || (row.id !== "share_links" && row.id !== "provider_cli_updates")) && fixed(view, row.id) === isFixed).map(row => <div key={row.id} data-testid={`org-setting-${row.id}`} data-state={editing === row.id ? "editing" : "reading"} className={`border-t px-s2 py-s1 ${editing === row.id ? "border-branch" : "border-line"}`}>
+      {ROWS.filter(row => (!scope || (row.id !== "share_links" && row.id !== "provider_cli_updates")) && (!isChatSetting(row.id) || (!!view.chat && !scope)) && fixed(view, row.id) === isFixed).map(row => <div key={row.id} data-testid={`org-setting-${row.id}`} data-state={editing === row.id ? "editing" : "reading"} className={`border-t px-s2 py-s1 ${editing === row.id ? "border-branch" : "border-line"}`}>
         {editing === row.id ? <div className="flex flex-col gap-s1">
           <div className="flex items-baseline justify-between gap-s2"><div><h4 className="text-sm font-medium">{row.name}</h4><p className="text-xs text-ink-3">{row.help}</p></div><span className="text-xs font-medium uppercase tracking-wider text-branch">Changing</span></div>
           <fieldset disabled={busy} className="flex flex-col gap-1.5"><legend className="sr-only">{row.name}</legend>{choices(row.id).map(choice => <label key={choice.value} className="flex items-start gap-2.5 text-sm"><input type="radio" name={`org-${row.id}`} value={choice.value} checked={selected === choice.value} onChange={() => setSelected(choice.value)} className="mt-1 accent-branch" /><span>{choice.name}<span className="block text-xs text-ink-3">{choice.help}</span></span></label>)}</fieldset>
-          {row.id !== "share_links" && <label className="flex items-center gap-2.5 border-t border-line pt-s1 text-sm"><input type="checkbox" checked={membersChoose} disabled={busy} onChange={e => setMembersChoose(e.target.checked)} />Members can change this<span className="text-ink-3">· unticked, it moves to Set for everyone</span></label>}
+          {row.id !== "share_links" && !isChatSetting(row.id) && <label className="flex items-center gap-2.5 border-t border-line pt-s1 text-sm"><input type="checkbox" checked={membersChoose} disabled={busy} onChange={e => setMembersChoose(e.target.checked)} />Members can change this<span className="text-ink-3">· unticked, it moves to Set for everyone</span></label>}
           <p className="text-[13px] text-ink-2">{membersChoose && row.id !== "share_links" ? "This becomes the starting value. Members keep their own choices." : row.id === "store" ? `This fixes the Library destination for ${scope ? "this group" : "everyone"}. Existing plans stay where they are; this change does not move them.` : `This applies to ${scope ? "this group" : "everyone"}. Members see the value in Settings and cannot change it.`}</p>
           <div className="flex justify-end gap-s1"><button type="button" className={quiet} disabled={busy} onClick={() => setEditing(null)}>Cancel</button><button type="button" className={main} disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : scope ? "Save for group" : "Save for everyone"}</button></div>
         </div> : <div className="grid grid-cols-[minmax(0,1fr)_minmax(120px,280px)_64px] items-center gap-x-s3"><div><h4 className="text-sm font-medium">{row.name}</h4><p className="text-xs text-ink-3">{row.help}</p></div><span className="text-sm">{display(view, row.id)}</span>{canEdit(row.id) ? <button type="button" className={`${quiet} justify-self-end text-xs`} aria-label={`Change ${row.name}`} disabled={busy} onClick={() => open(row.id)}>Change</button> : <span className="text-xs text-ink-3">{scope ? "Org policy" : "Enterprise"}</span>}</div>}

@@ -36,6 +36,8 @@ const SOURCES: { id: Exclude<KnowledgeView, "docs">; label: string; glyph: strin
   { id: "map", label: "Map", glyph: "⌗" },
   { id: "imported", label: "Imported docs", glyph: "⇩", count: "imported" },
   { id: "decisions", label: "Decisions", glyph: "✎", count: "decisions" },
+  // Team chat r2 (UC-45, UC-88): the org's team rules, beside Decisions.
+  { id: "rules", label: "Team rules", glyph: "§" },
   { id: "kept", label: "Kept docs", glyph: "▣", count: "kept" },
 ];
 

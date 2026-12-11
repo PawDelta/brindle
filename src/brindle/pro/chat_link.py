@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 
 from brindle import chat_cache
-from brindle.chat_stub import NotBuilt
 from brindle.db import DB
 from brindle.pro import live_docs
 
@@ -324,25 +323,39 @@ class ChatApi:
 
     # r2
     def settings(self) -> dict:
-        raise NotBuilt("r2", "chat_link.ChatApi.settings")
+        """The organization's chat switches: ``{"settings", "version", "available", "why_off"?}``."""
+        return self._call("GET", "/settings")
 
     def put_settings(self, body: dict) -> dict:
-        raise NotBuilt("r2", "chat_link.ChatApi.put_settings")
+        """Change the chat switches (``if_version`` from :meth:`settings`): ``{"settings", "version"}``."""
+        return self._call("PUT", "/settings", body)
 
     def order(self, conv: str) -> dict:
-        raise NotBuilt("r2", "chat_link.ChatApi.order")
+        """A channel's board order: ``{"columns", "version", "changed_by", "changed_at"}``."""
+        return self._call("GET", f"/conversations/{conv}/order")
 
     def put_order(self, conv: str, body: dict) -> dict:
-        raise NotBuilt("r2", "chat_link.ChatApi.put_order")
+        """Save the board order whole (``{"columns", "if_version"}``); 409 ``conflict`` on a lost race."""
+        return self._call("PUT", f"/conversations/{conv}/order",
+                          {"columns": body.get("columns") or {}, "if_version": int(body.get("if_version") or 0)})
 
     def push_index(self, body: dict) -> dict:
-        raise NotBuilt("r2", "chat_link.ChatApi.push_index")
+        """A repository's read-only rules index (``{"repo", "hash", "rules"}``): ``{"stored"}`` or ``{"unchanged"}``."""
+        return self._call("PUT", "/repos/index", body)
 
     def findings(self, repo: str) -> dict:
-        raise NotBuilt("r2", "chat_link.ChatApi.findings")
+        """The repository's pooled finding keys (``{"findings": [{"key", "summary"}]}``)."""
+        return self._call("GET", f"/findings?{urllib.parse.urlencode({'repo': repo})}")
+
+    def upload_findings(self, repo: str, findings: list[dict]) -> dict:
+        """A review's grouped findings (at most 50): ``{"counted", "suggested"}`` (section 5.17)."""
+        return self._call("POST", "/findings", {"repo": repo, "findings": list(findings)[:50]})
 
     def decide(self, suggestion: str, body: dict) -> dict:
-        raise NotBuilt("r2", "chat_link.ChatApi.decide")
+        """A person's decision on a suggestion card: ``{"decided", "rule"?, "apply_in_repo"?}``."""
+        fields = ("action", "scope", "text", "conv")
+        return self._call("POST", f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide",
+                          {k: body[k] for k in fields if body.get(k) is not None})
 
     # a3
     def requests(self, role: str | None = None, open_only: bool = False, cursor: str | None = None) -> dict:

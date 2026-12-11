@@ -30,6 +30,12 @@ import type {
 import type { ChatLogDTO, ChatSessionDTO, ChatWorkDTO } from "../store/chat";   // s3
 import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
 import type { ChatAttachmentDTO } from "./schema";                                // l2
+import type { ChatOrderDTO } from "../store/chat";                                 // r2
+/* r2: a team rule in the org library, and where it applies. */
+export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
+export type TeamRuleScopeKind = "repo" | "channel" | "org";
+export interface TeamRuleDTO { name: string; text: string; scope: TeamRuleScope }
+export interface TeamRulesDTO { rules: TeamRuleDTO[]; version: number; updated_by?: string | null; updated_at?: number | null }
 import type {
   AccountDTO,
   AgentDTO,
@@ -1197,13 +1203,26 @@ export type DocSwitchName = "store" | "share" | "assist" | "prompt_analysis" | "
 
 export type ProviderUpdateMode = "automatic" | "ask" | "off";
 export type ProviderUpdatePolicy = { mode: ProviderUpdateMode; locked: boolean };
-export type OrgSettingName = DocSwitchName | "share_links" | "provider_cli_updates";
+export type OrgSettingName = DocSwitchName | "share_links" | "provider_cli_updates" | ChatSettingName;
+/* Team chat r2: the chat switches and admin limits (the server's chat settings, saved for everyone). */
+export type ChatSwitchName = "team_chat" | "transcripts" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
+export type ChatSettingName = ChatSwitchName | "create_channels";
+export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
+export const isChatSetting = (name: string): name is ChatSettingName => (CHAT_SETTING_NAMES as readonly string[]).includes(name);
+export interface ChatOrgSettings {
+  settings: Partial<Record<ChatSwitchName, boolean>> & { create_channels?: "everyone" | "admins" };
+  version: number;
+  available?: boolean;
+  why_off?: string | null;
+}
 export type OrgSwitchState = "off" | "default_on" | "enforced_on" | "enforced_off";
 export interface OrgSettings {
   org_id: string;
   actor_sub: string;
   can_edit_org: boolean;
   can_edit_groups: boolean;
+  /* r2: present when an account is signed in here and its chat settings could be read. */
+  chat?: ChatOrgSettings;
   policy: {
     switches: Partial<Record<DocSwitchName, OrgSwitchState>>;
     groups: Record<string, { switches: Partial<Record<DocSwitchName, OrgSwitchState>> }>;
@@ -2324,6 +2343,33 @@ export class DaemonClient {
     return this.get<{ links: ChatLibraryLinkDTO[] }>(`/chat/library/${encodeURIComponent(doc)}/links`);
   }
 
+  /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the
+     current one as `order`), a rule suggestion's decision, and the org's team rules. */
+  chatOrder(conv: string) {
+    return this.get<ChatOrderDTO>(`${chatConvPath(conv)}/order`);
+  }
+
+  chatPutOrder(conv: string, order: ChatOrderDTO) {
+    return this.put<ChatOrderDTO>(`${chatConvPath(conv)}/order`, order);
+  }
+
+  chatDecide(suggestion: string, body: { action: "add" | "not_now"; scope?: TeamRuleScopeKind; text?: string; conv: string }) {
+    return this.post<{ decided?: string; rule?: { name?: string; version?: number } | null; committed?: string | null }>(
+      `/chat/suggestions/${encodeURIComponent(suggestion)}/decide`, body);
+  }
+
+  chatRules() {
+    return this.get<TeamRulesDTO>("/chat/rules");
+  }
+
+  chatPutRule(name: string, rule: { text: string; scope: TeamRuleScope }) {
+    return this.put<TeamRulesDTO>(`/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`, rule);
+  }
+
+  chatDeleteRule(name: string) {
+    return this.request<TeamRulesDTO>(this.url(`/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`), { method: "DELETE" });
+  }
+
   chatEdit(conv: string, seq: number, text: string, root?: number) {
     return this.patch<ChatPendingDTO>(`${chatConvPath(conv)}/messages/${seq}`, { text, ...(root ? { root } : {}) });
   }
@@ -3365,6 +3411,7 @@ export class DaemonClient {
   }
 
   setOrgSetting(state: OrgSettings, name: OrgSettingName, value: string | ProviderUpdatePolicy, group?: string) {
+    if (isChatSetting(name)) return this.put<OrgSettings>("/org-settings", { org_id: state.org_id, actor_sub: state.actor_sub, name, value, previous: state.chat?.version ?? 0 });
     const switches = group ? state.policy.groups[group].switches : state.policy.switches;
     const previous = name === "provider_cli_updates" ? state.policy.provider_cli_updates ?? { mode: "automatic", locked: false }
       : name === "share_links" ? state.policy.share_links ?? "org" : switches[name] ?? ((name === "store" || name === "share") && "plan" in state && (state.plan === "team" || state.plan === "enterprise") ? "default_on" : "off");

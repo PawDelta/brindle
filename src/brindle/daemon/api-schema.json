@@ -3275,6 +3275,103 @@
       "title": "ChatCreateConvDTO",
       "type": "object"
     },
+    "ChatDecideDTO": {
+      "description": "``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope) or Not now.",
+      "properties": {
+        "action": {
+          "enum": [
+            "add",
+            "not_now"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "conv": {
+          "title": "Conv",
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "enum": [
+                "repo",
+                "channel",
+                "org"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        }
+      },
+      "required": [
+        "action",
+        "conv"
+      ],
+      "title": "ChatDecideDTO",
+      "type": "object"
+    },
+    "ChatDecidedDTO": {
+      "description": "What the decision did: ``rule`` for a team rule the server wrote; ``committed`` is the learned\nrule's file for scope ``repo``, written in the repository for the person to commit.",
+      "properties": {
+        "committed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Committed"
+        },
+        "decided": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decided"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rule"
+        }
+      },
+      "title": "ChatDecidedDTO",
+      "type": "object"
+    },
     "ChatEditDTO": {
       "description": "``PATCH \u2026/messages/{seq}``: the new text; ``root`` for a reply in a thread.",
       "properties": {
@@ -4255,6 +4352,112 @@
       "title": "ChatMessageDTO",
       "type": "object"
     },
+    "ChatOrderColumnsDTO": {
+      "properties": {
+        "approved": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Approved",
+          "type": "array"
+        },
+        "drafting": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Drafting",
+          "type": "array"
+        },
+        "in_review": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "In Review",
+          "type": "array"
+        }
+      },
+      "title": "ChatOrderColumnsDTO",
+      "type": "object"
+    },
+    "ChatOrderDTO": {
+      "$defs": {
+        "ChatOrderColumnsDTO": {
+          "properties": {
+            "approved": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Approved",
+              "type": "array"
+            },
+            "drafting": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Drafting",
+              "type": "array"
+            },
+            "in_review": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "In Review",
+              "type": "array"
+            }
+          },
+          "title": "ChatOrderColumnsDTO",
+          "type": "object"
+        }
+      },
+      "description": "A channel's Library board order, saved whole by compare-and-set on ``version``.",
+      "properties": {
+        "changed_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Changed At"
+        },
+        "changed_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Changed By"
+        },
+        "columns": {
+          "$ref": "#/$defs/ChatOrderColumnsDTO",
+          "default": {
+            "approved": [],
+            "drafting": [],
+            "in_review": []
+          }
+        },
+        "version": {
+          "default": 0,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "title": "ChatOrderDTO",
+      "type": "object"
+    },
     "ChatPageDTO": {
       "$defs": {
         "ChatByDTO": {
@@ -4729,6 +4932,19 @@
               ],
               "default": null,
               "title": "Root"
+            },
+            "rule": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Rule"
             },
             "seq": {
               "title": "Seq",
@@ -5527,6 +5743,19 @@
           ],
           "default": null,
           "title": "Root"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rule"
         },
         "seq": {
           "title": "Seq",
@@ -7262,6 +7491,108 @@
         "tag"
       ],
       "title": "ChatTagDTO",
+      "type": "object"
+    },
+    "ChatTeamRuleDTO": {
+      "description": "A team rule in the org library: ``scope`` is ``{\"kind\": \"org\"}`` or ``{\"kind\": \"repos\",\n\"repos\": [address]}``. ``PUT /v1/chat/rules/{name}`` takes ``text`` and ``scope``.",
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63}){0,3}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "scope": {
+          "additionalProperties": true,
+          "title": "Scope",
+          "type": "object"
+        },
+        "text": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "text",
+        "scope"
+      ],
+      "title": "ChatTeamRuleDTO",
+      "type": "object"
+    },
+    "ChatTeamRulesDTO": {
+      "$defs": {
+        "ChatTeamRuleDTO": {
+          "description": "A team rule in the org library: ``scope`` is ``{\"kind\": \"org\"}`` or ``{\"kind\": \"repos\",\n\"repos\": [address]}``. ``PUT /v1/chat/rules/{name}`` takes ``text`` and ``scope``.",
+          "properties": {
+            "name": {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63}){0,3}$",
+              "title": "Name",
+              "type": "string"
+            },
+            "scope": {
+              "additionalProperties": true,
+              "title": "Scope",
+              "type": "object"
+            },
+            "text": {
+              "maxLength": 2000,
+              "minLength": 1,
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "text",
+            "scope"
+          ],
+          "title": "ChatTeamRuleDTO",
+          "type": "object"
+        }
+      },
+      "description": "The org's team rules, with who last changed the library and when (the server keeps no author\nper rule).",
+      "properties": {
+        "rules": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatTeamRuleDTO"
+          },
+          "title": "Rules",
+          "type": "array"
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
+        "updated_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated By"
+        },
+        "version": {
+          "default": 0,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "title": "ChatTeamRulesDTO",
       "type": "object"
     },
     "ChatTellDTO": {
@@ -27319,6 +27650,18 @@
     {
       "method": "POST",
       "path": "/v1/chat/requests/{request}/act"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/rules"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/chat/rules/{name:path}"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/chat/rules/{name:path}"
     },
     {
       "method": "GET",

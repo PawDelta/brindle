@@ -217,6 +217,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
           session={route.session}
           fromRepo={docsFrom?.repo ?? route.designRepo}
           onBackToSession={docsFrom && (() => navigate({ screen: "session", root: docsFrom.root, repo: docsFrom.repo, agent: docsFrom.root }))}
+          conv={route.conv} card={route.card} navigate={navigate}
         />
       );
     case "shared-design":

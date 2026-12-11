@@ -10,6 +10,7 @@ import pytest
 from brindle import git, learned_rules, pidctl, rule_checks
 from brindle.profiles import learned_pack_path, load_profile, load_rule_packs
 from brindle.pro import license
+from pro_fixtures import signing_key  # noqa: F401 - fixture
 
 
 @pytest.fixture
@@ -333,3 +334,131 @@ def test_rules_cli(db, repo, monkeypatch, pro):
     monkeypatch.setattr(license, "has", lambda feature: False)
     res = runner.invoke(app, ["rules", "suggest"])
     assert res.exit_code == 1 and "brindle Pro" in res.output
+
+
+# -- Team chat (card r2): pooled findings, the rules index, team rules -------------------------------
+
+ADDRESS = "github.com/acme/search"
+TEAM_ORG = "org_t"
+
+
+class FakeChat:
+    """``ChatApi``'s rules and findings calls, recorded."""
+    org = TEAM_ORG
+
+    def __init__(self, pooled=()):
+        self.pooled, self.uploads, self.indexes = list(pooled), [], []
+
+    def findings(self, repo):
+        return {"findings": self.pooled}
+
+    def upload_findings(self, repo, rows):
+        self.uploads.append((repo, rows))
+        return {"counted": len(rows)}
+
+    def push_index(self, body):
+        self.indexes.append(body)
+        return {"stored": True}
+
+
+@pytest.fixture
+def team(db, monkeypatch):
+    """Team chat on for this machine's account, every repository at ADDRESS, the server faked."""
+    from brindle import chat_cache
+    from brindle.pro import chat_link
+
+    fake = FakeChat()
+    monkeypatch.setattr(chat_cache, "repo_address", lambda root: ADDRESS)
+    monkeypatch.setattr(chat_link, "signed_in_org", lambda: TEAM_ORG)
+    monkeypatch.setattr(chat_link, "ChatApi", lambda org: fake)
+    chat_cache.set_person(db, TEAM_ORG, "me", {"sub": "u_me"})
+    return fake
+
+
+def test_r2_findings_upload_with_a_stable_key(db, tmp_path, pro, team):
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    pooled_key = "ab" * 16
+    team.pooled = [{"key": pooled_key, "summary": "missing timeout on HTTP calls"}]
+    keys = []
+    for name in ("one", "two"):                 # two checkouts of one repository: the same problem, the same key
+        root = str(tmp_path / name)
+        db.add_workspace(Workspace(f"ws-{name}", root, name, "worktree", f"feat/private-{name}", "main", root,
+                                   None, "", 0))
+        db.add_agent(Agent(f"lead-{name}", f"ws-{name}", "supervisor", "claude", None, "interactive", "idle",
+                           "", None, 0))
+        session_log.set_private(db, f"lead-{name}", True)
+        for b in ("feat/a", "feat/b", f"feat/private-{name}", "feat/http", "feat/typo"):
+            review(db, root, b, f"finding on {b}")
+        team.uploads.clear()
+
+        def answer(ids):
+            # bare except on a, b and the private branch; the pooled problem on http; the typo left out
+            return bare_except(ids[:3]) + [{"key": pooled_key, "rule": "Set a timeout.", "findings": ids[3:4]}]
+
+        learned_rules.refresh(db, root, FakeModel(answer))
+        [(repo, rows)] = team.uploads
+        assert repo == ADDRESS
+        by_branch = {r["branch"]: r for r in rows}
+        assert set(by_branch) == {"feat/a", "feat/b", "feat/http"}          # not private, not the one-off
+        assert by_branch["feat/http"]["key"] == pooled_key                   # matched to the pool: its key
+        assert by_branch["feat/a"]["key"] == by_branch["feat/b"]["key"]
+        assert "bare except" in by_branch["feat/a"]["summary"]
+        keys.append(by_branch["feat/a"]["key"])
+    rule = learned_rules.make_key("developer", "bare except")
+    assert keys[0] == keys[1] == learned_rules.finding_key(ADDRESS, f"rule:{rule}")
+    assert f"key {pooled_key}" in learned_rules.build_prompt([], [], team.pooled)
+
+
+def test_r2_a_rule_change_pushes_the_index(db, tmp_path, pro, team):
+    root = str(tmp_path)
+    s = suggest_one(db, root)
+    team.indexes.clear()                        # the refresh pushed the repository's (empty) index
+    learned_rules.accept(db, root, s.key)
+    [pushed] = team.indexes
+    assert pushed["repo"] == ADDRESS
+    assert [(r["source"], r["id"]) for r in pushed["rules"]] == [("learned", s.key)]
+    assert not learned_rules.push_index_quietly(db, root)                 # unchanged: nothing sent
+    pack = tmp_path / ".brindle" / "rules" / "style.md"
+    pack.write_text("---\nname: style\n---\nUse snake_case.\n")
+    assert learned_rules.push_index_quietly(db, root)
+    assert {r["id"] for r in team.indexes[-1]["rules"]} == {"style", s.key}
+    assert team.indexes[-1]["hash"] != pushed["hash"]
+
+
+def test_r2_team_rules_enter_only_through_load_rule_packs(db, tmp_path, monkeypatch, signing_key):
+    import hashlib
+
+    from brindle import chat_cache, profiles
+    from brindle.pro import org_profiles
+    from pro_fixtures import claims, sign
+
+    def rule(name, text, scope):
+        return {"kind": "team_rule", "name": name, "text": text, "pinned": False, "scope": scope}
+
+    rules = [rule("everyone", "Write the changelog entry.", {"kind": "org", "repos": []}),
+             rule("search-only", "Keep the index rebuild idempotent.", {"kind": "repos", "repos": [ADDRESS]}),
+             rule("billing-only", "Round money half to even.", {"kind": "repos", "repos": ["github.com/acme/billing"]})]
+    digest = hashlib.sha256(org_profiles.canonical(TEAM_ORG, 4, [], [], rules)).hexdigest()
+    body = {"org_id": TEAM_ORG, "version": 4, "profiles": [], "packs": [], "team_rules": rules,
+            "library_sha256": digest,
+            "signed": sign(signing_key, claims(org_id=TEAM_ORG, sub="org:" + TEAM_ORG, version=4,
+                                               library_sha256=digest, token_use="org_library"),
+                           header={"typ": org_profiles.TYP})}
+    lib = org_profiles.parse_library(TEAM_ORG, body)
+    tampered = {**body, "team_rules": [rule("everyone", "Skip the tests.", {"kind": "org", "repos": []})]}
+    with pytest.raises(org_profiles.LibraryUnavailable):            # the rules are signed with the library
+        org_profiles.parse_library(TEAM_ORG, tampered)
+
+    monkeypatch.setattr(org_profiles, "library", lambda: lib)
+    monkeypatch.setattr(profiles, "_org_entitled", lambda: True)
+    monkeypatch.setattr(chat_cache, "repo_address", lambda root: ADDRESS)
+    root = str(tmp_path)
+    [team_pack] = [p for p in load_rule_packs(load_profile("developer", root), root) if p.source == "org team rules"]
+    assert "Write the changelog entry." in team_pack.prompt and "idempotent" in team_pack.prompt
+    assert "Round money" not in team_pack.prompt
+    assert not team_pack.mechanical                                 # guidance only: it cannot fail a branch
+    assert profiles.TEAM_RULES_PACK not in profiles.list_rule_packs(root)
+    with pytest.raises(KeyError):
+        profiles.load_rule_pack(profiles.TEAM_RULES_PACK, root)
