@@ -29,7 +29,7 @@ from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
-from brindle import agents, codemap, git, paths, wake_event, workspaces
+from brindle import agents, chat_verbs, codemap, git, paths, wake_event, workspaces
 from brindle.config import brindle_home
 from brindle.db import DB, NATIVE_RECOVERY, NATIVE_STOP_EVENT, Workspace
 from brindle.native import asks
@@ -37,7 +37,7 @@ from brindle.native.client import APIS, CLOUD_APIS, Client, ClientError, Credent
 from brindle.native.loop import InboxInput, LoopConfig, NativeAgent
 from brindle.native.lsp import LSP
 from brindle.native.permissions import Permissions
-from brindle.native.tools import Tool, Toolbox, ToolResult, core_tools
+from brindle.native.tools import Tool, Toolbox, ToolResult, chat_tools, core_tools
 from brindle.profiles import Profile, load_profile, subscription_token_problem
 from brindle.providers import DELIVERY_NOTE
 from brindle.redact import mask
@@ -529,6 +529,8 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     core = core_tools(ws.path, write_scope=profile.write_scope, read_scope=profile.read_scope, lsp=lsp)
     own = (resources.enter_context(supervisor.SupervisorTools(agent_id)).tools() if lead
            else brindle_tools(db, agent_id, ws, agent.mode))
+    if lead:    # Team chat's seven verbs, offered while the session is (they replace the MCP server's copies)
+        own = [*(t for t in own if t.name not in chat_verbs.VERBS), *chat_tools(agent_id)]
     toolbox = Toolbox().add(*core).add(*own)
     # With the patterns the person allowed for this profile in the app since (asks.add_allowed).
     profile_name = agent.profile

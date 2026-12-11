@@ -614,7 +614,6 @@ def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeyp
     assert db.pending_count("boss") == 0
 
 
-@pytest.mark.team_chat("s2")
 def test_s2_a_teammates_message_is_a_data_notice_that_unblocks_nothing_and_a_private_session_uploads_nothing(db, root):
     """docs/design/team-chat/spec.md, section 5.11: remote mail is a one-line notice, never the person's word."""
     from brindle.pro import session_log

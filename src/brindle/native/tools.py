@@ -39,6 +39,9 @@ class Tool:
     description: str
     parameters: dict
     run: Callable[[dict], ToolResult]
+    # Whether the model is offered the tool right now (None: always), asked before each request: a tool
+    # that comes and goes with state outside the run, as the Team chat verbs do (chat_tools).
+    shown: Callable[[], bool] | None = None
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
@@ -55,10 +58,12 @@ class Toolbox:
         return self
 
     def specs(self) -> list[ToolSpec]:
-        return [t.spec() for t in self.tools.values()]
+        return [t.spec() for t in self.tools.values() if t.shown is None or t.shown()]
 
     def call(self, name: str, args: dict) -> ToolResult:
         tool = self.tools.get(name)
+        if tool is not None and tool.shown is not None and not tool.shown():
+            tool = None
         if tool is None:
             return ToolResult(f"unknown tool {name!r}; available: {', '.join(self.tools)}", True)
         try:
@@ -309,6 +314,41 @@ def lsp_tools(lsp: LSP) -> list[Tool]:
                           {"type": "object", "properties": properties, "required": required},
                           lambda args, op=operation: ToolResult(lsp.run(op, args))))
     return tools
+
+
+# -- Team chat (card s2; docs/design/team-chat/spec.md, 5.10) ------------------
+
+
+def chat_tools(root_id: str) -> list[Tool]:
+    """The seven Team chat verbs (brindle.chat_verbs) for session lead ``root_id``, added to its Toolbox
+    beside core_tools. Each is offered only while the session is offered (chat on, not private, its
+    repository linked to a channel the person is in), asked again before every request; the daemon checks
+    each call too."""
+    from brindle import chat_verbs
+
+    def shown() -> bool:
+        from brindle.db import DB
+
+        db = DB()
+        try:
+            return chat_verbs.allowed(db, root_id) is not None
+        except Exception:  # noqa: BLE001 - what can't be told is "not offered"
+            return False
+        finally:
+            db.conn.close()
+
+    def runner(verb: str) -> Callable[[dict], ToolResult]:
+        def run(args: dict) -> ToolResult:
+            from brindle.service.errors import ServiceError
+
+            try:
+                return ToolResult(getattr(chat_verbs, verb)({**args, chat_verbs.CALLER: root_id}))
+            except (chat_verbs.VerbError, ServiceError) as e:
+                return ToolResult(str(e), True)
+        return run
+
+    return [Tool(verb, chat_verbs.DESCRIPTIONS[verb], chat_verbs.schema(verb), runner(verb), shown)
+            for verb in chat_verbs.VERBS]
 
 
 def _near_miss(text: str, old: str) -> str | None:

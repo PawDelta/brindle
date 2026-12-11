@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
 from brindle.pro import brief_learning
+from brindle.chat_verbs import DESCRIPTIONS as _VERB_HELP
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
 from brindle.profiles import list_profiles, load_profile
@@ -73,7 +74,7 @@ class _Server(MCPServer):
 
             if not doc_questions.tool_allowed(_calling_agent(), name):
                 raise ToolError("This read-only supervisor can only answer its design question.")
-            refused = coordinator.refusal(_calling_agent(), name)
+            refused = coordinator.refusal(_calling_agent(), name) or _chat_refusal(_calling_agent(), name)
             if refused:
                 raise ToolError(refused)
             result = await super().call_tool(name, arguments, context)
@@ -110,9 +111,10 @@ class _Server(MCPServer):
 
         agent = _calling_agent()
         hidden = () if visuals.enabled() else VISUAL_TOOLS
+        chat = _chat_refusal(agent, "team_search") is None     # the seven verbs: an offered session's lead only
         tools = [t for t in await super().list_tools()
                  if coordinator.refusal(agent, t.name) is None and t.name not in hidden
-                 and doc_questions.tool_allowed(agent, t.name)]
+                 and doc_questions.tool_allowed(agent, t.name) and (chat or t.name not in _VERB_HELP)]
         if pidctl.WINDOWS:   # the shell checks run in there, where the model writes one
             tools = [t.model_copy(update={"description": f"{t.description or ''}\n\n{spawn.CMD_CHECK_NOTE}"})
                      if t.name in CHECK_TOOLS else t for t in tools]
@@ -2880,6 +2882,78 @@ def _wants_reload(reloaded: bool) -> bool:
     migrated the database. A server that a reload started and still finds
     the database newer than its code gets nothing from another one."""
     return upgrade.install.changed() or (not reloaded and migrated_by_newer())
+
+
+# -- Team chat: the seven verbs (card s2; docs/design/team-chat/spec.md, 5.10) -----------------------
+#
+# Each is chat_verbs' function, registered once here and once in native/tools.py (chat_tools). Only an
+# offered session's lead sees or may call them (_chat_refusal, in list_tools and call_tool).
+
+
+def _chat_refusal(agent: Agent | None, name: str) -> str | None:
+    from brindle import chat_verbs
+
+    if name not in chat_verbs.VERBS:
+        return None
+    if agent is None or chat_verbs.allowed(DB(), agent.id) is None:
+        return ("Team chat verbs are for an offered session's lead: this session is private, its repository "
+                "isn't linked to a channel you are in, or Team chat is off.")
+    return None
+
+
+def _verb(name: str, args: dict) -> str:
+    from brindle import chat_verbs
+    from brindle.service.errors import ServiceError
+
+    given = {k: v for k, v in args.items() if v is not None}
+    given[chat_verbs.CALLER] = os.environ.get("BRINDLE_AGENT_ID") or ""
+    try:
+        return getattr(chat_verbs, name)(given)
+    except (chat_verbs.VerbError, ServiceError) as e:
+        raise ToolError(str(e)) from None
+
+
+@mcp.tool(description=_VERB_HELP["team_search"])
+def team_search(area: str, query: str, channel: str | None = None, sender: str | None = None,
+                after: str | None = None, before: str | None = None, thread: str | None = None,
+                limit: int | None = None, cursor: str | None = None) -> str:
+    return _verb("team_search", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_read"])
+def team_read(id: str, area: str | None = None, around: int | None = None, section: str | None = None) -> str:  # noqa: A002
+    return _verb("team_read", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_list"])
+def team_list(area: str, channel: str | None = None, what: str | None = None, repo: str | None = None,
+              limit: int | None = None, cursor: str | None = None) -> str:
+    return _verb("team_list", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_propose"])
+def team_propose(area: str, body: dict, idempotency_key: str | None = None) -> str:
+    return _verb("team_propose", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_post_message"])
+def team_post_message(channel: str, text: str, kind: str, thread: str | None = None,
+                      expects_answer: bool | None = None, to: list[str] | None = None,
+                      idempotency_key: str | None = None) -> str:
+    return _verb("team_post_message", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_send_work_request"])
+def team_send_work_request(to: str, channel: str, title: str, text: str, repo: str | None = None,
+                           branch: str | None = None, may_write_files: bool | None = None,
+                           idempotency_key: str | None = None) -> str:
+    return _verb("team_send_work_request", locals())
+
+
+@mcp.tool(description=_VERB_HELP["team_request_status"])
+def team_request_status(id: str, action: str | None = None, text: str | None = None,  # noqa: A002
+                        summary: str | None = None, reason: str | None = None) -> str:
+    return _verb("team_request_status", locals())
 
 
 def _reload_policy(backend: bool) -> Callable[[bool], bool]:

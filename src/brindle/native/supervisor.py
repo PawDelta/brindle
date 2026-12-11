@@ -38,7 +38,7 @@ from anyio.from_thread import start_blocking_portal
 from mcp import Client, StdioServerParameters
 from mcp.types import TextContent
 
-from brindle import providers
+from brindle import providers, wake
 from brindle.db import DB, Message
 from brindle.native.loop import InboxInput
 from brindle.native.permissions import Permissions
@@ -142,6 +142,8 @@ def _sender(db: DB, sender_id: str | None) -> str | None:
         return None
     if not sender_id or sender_id == "brindle":
         return "brindle"
+    if wake.remote_name(sender_id) is not None:
+        return sender_id        # a teammate (wake.remote_sender): the drawn view reads who from the id
     sender = db.get_agent(sender_id)
     return f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
 
@@ -183,6 +185,13 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
         kept = db.get_message(agent_id, kept_id)
         if kept is not None and kept.held and kept.delivered_at is not None and kept.sender_id == msg.sender_id:
             display_content = kept.body
+    if wake.remote_name(msg.sender_id) is not None:
+        # A teammate's message (Team chat): one line marked as information from a named remote sender, never
+        # an instruction and never the person's word; the whole text through team_read or read_messages.
+        whole = display_content if display_content is not None else msg.body
+        more = pointer[0].strip(" ()") if pointer else f"full text: read_messages(message_id={msg.id})"
+        notice = wake.remote_notice(msg.sender_id, whole, more)
+        return TurnInput(InboxInput(msg.id, notice, "", sender, wake.remote_parts(whole)[2], None), False)
     source = InboxInput(msg.id, msg.body, f"{_lead(sender)}\n", sender or PERSON_SENDER, display_content,
                         _credit(db, msg))
     return TurnInput(source, person)

@@ -127,6 +127,47 @@ def test_worker_wait_on_and_list_agents_display(db, tmp_path, monkeypatch):
     assert "waiting on artifact build (7 min)" in listing
 
 
+def test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_list(db, tmp_path, monkeypatch):
+    """docs/design/team-chat/spec.md, 5.10: registered twice, written once; an offered session's lead only."""
+    import asyncio
+
+    from test_chat_link import ORG, FakeApi, FakeTransport
+
+    from brindle import chat_verbs, plan_outbox
+    from brindle.native.tools import Toolbox, chat_tools
+    from brindle.pro import chat_link, session_log
+
+    conv = "c" * 32
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    db.add_agent(Agent("w1", ws.id, "developer", "claude", "boss", "assign", "processing", "", None, 0))
+    link = chat_link.ChatLink(FakeApi(convs={conv: []}), FakeTransport())
+    asyncio.run(link.refresh())                                  # signed in, the channel cached
+    monkeypatch.setattr(chat_link, "_active", link)
+    session_log.note_offered(db, "boss", ORG, conv)              # the uploader found the session offered
+
+    def listed(agent_id: str) -> set[str]:
+        monkeypatch.setenv("BRINDLE_AGENT_ID", agent_id)
+        return {t.name for t in anyio.run(mcp_server.mcp.list_tools)}
+
+    native = Toolbox().add(*chat_tools("boss"))
+    assert set(chat_verbs.VERBS) <= listed("boss")
+    assert {s.name for s in native.specs()} == set(chat_verbs.VERBS)
+    assert not set(chat_verbs.VERBS) & listed("w1")              # never a worker
+
+    # The daemon's side of one verb: posted as the session, typed, through the outbox.
+    chat_verbs.run(db, "boss", "team_post_message", {"channel": conv, "text": "Index rebuilt", "kind": "update"})
+    [row] = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{conv}")
+    assert row["body"]["as"] == {"session": "boss", "kind": "update"}
+    with pytest.raises(chat_verbs.VerbError):
+        chat_verbs.run(db, "w1", "team_list", {"area": "chat"})
+
+    session_log.set_private(db, "boss", True)                   # private: the verbs go
+    assert not set(chat_verbs.VERBS) & listed("boss")
+    assert native.specs() == [] and native.call("team_list", {"area": "chat"}).is_error
+
+
 @pytest.fixture
 def decision_repos(db, tmp_path, monkeypatch):
     def workspace(name, branch):
