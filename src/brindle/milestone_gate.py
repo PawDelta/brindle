@@ -140,8 +140,8 @@ def _run(db: DB, ws: Workspace, cfg: RepoConfig, gate: Gate) -> Outcome:
     # left lying there, a check's output) doesn't merge, but the check sees it.
     clean = not git.dirty_files(ws.path)
     tree = git.out(["rev-parse", "HEAD^{tree}"], ws.path) if clean else None
-    ok, out = gates.run_checked(db, ws, gate.milestone.check_cmd, workspaces.workspace_env(ws, cfg),
-                                cfg.check_timeout, full=True)
+    env = workspaces.workspace_env(ws, cfg, session_root=gate.root_id)
+    ok, out = gates.run_checked(db, ws, gate.milestone.check_cmd, env, cfg.check_timeout, full=True)
     if tree is not None and (git.dirty_files(ws.path) or git.out(["rev-parse", "HEAD^{tree}"], ws.path) != tree):
         tree = None
     return Outcome(ok, out, tree)

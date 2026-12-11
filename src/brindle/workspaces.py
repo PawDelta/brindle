@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import filecmp
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -31,7 +33,7 @@ from typing import Callable
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
 # in it), and a module first imported after that can't be found, which left
 # the row behind.
-from brindle import build_caches, disk, git, history, paths, rewind, services, spawn, tmux
+from brindle import build_caches, disk, filelock, git, history, paths, rewind, services, spawn, tmux
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
@@ -69,7 +71,8 @@ def config_for(db: DB, ws: Workspace) -> RepoConfig:
     return workspace_config(ws, session=any(a.profile == "supervisor" for a in db.list_agents(ws.id)))
 
 
-def workspace_env(ws: Workspace, cfg: RepoConfig | None = None) -> dict[str, str]:
+def workspace_env(ws: Workspace, cfg: RepoConfig | None = None, *,
+                  session_root: str | None = None) -> dict[str, str]:
     env = {
         "BRINDLE_ROOT_PATH": ws.repo_root,
         "BRINDLE_WORKSPACE_PATH": ws.path,
@@ -84,14 +87,78 @@ def workspace_env(ws: Workspace, cfg: RepoConfig | None = None) -> dict[str, str
     for key in ("BRINDLE_HOME", "BRINDLE_TMUX_SOCKET", "BRINDLE_CLAUDE_BIN"):
         if key in os.environ:
             env[key] = os.environ[key]
-    if ws.kind != "main" and os.path.isdir(ws.repo_root):
+    if os.path.isdir(ws.repo_root):
         try:
-            cfg = cfg or workspace_config(ws)
-            env.update(build_caches.env(ws.repo_root, cfg))
-            env.update(services.env(ws, cfg))
+            if ws.kind != "main":
+                cfg = cfg or workspace_config(ws)
+                env.update(build_caches.env(ws.repo_root, cfg))
+                env.update(services.env(ws, cfg))
+            env.update(setup_deps_env(ws, cfg, session_root=session_root))
         except ValueError:
             pass  # a broken config is reported elsewhere
     return env
+
+
+def _dependency_venv(repo_root: str, session_root: str) -> Path:
+    key = hashlib.sha256(session_root.encode()).hexdigest()
+    return build_caches.repo_cache_dir(repo_root) / "session-deps" / key / ".venv"
+
+
+def setup_deps_env(ws: Workspace, cfg: RepoConfig | None = None, *,
+                   session_root: str | None = None) -> dict[str, str]:
+    root = session_root or ws.session_root
+    if not root:
+        return {}
+    venv = _dependency_venv(ws.repo_root, root)
+    if not (venv / ".brindle-ready").is_file():
+        return {}
+    try:
+        if not (cfg or workspace_config(ws)).setup_deps:
+            return {}
+    except ValueError:
+        return {}  # configuration errors are reported outside environment setup
+    bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
+    return {"VIRTUAL_ENV": str(venv), "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", os.defpath)}
+
+
+def _dependency_sources(checkout: Path) -> list[str]:
+    pyproject = checkout / "pyproject.toml"
+    if pyproject.is_file():
+        with pyproject.open("rb") as source:
+            project = tomllib.load(source).get("project", {})
+        extras = project.get("optional-dependencies", {})
+        extra = next((name for name in ("test", "tests") if name in extras), None)
+        if project.get("dependencies") or "dependencies" in project.get("dynamic", ()) or extra:
+            return ["-r", pyproject.name, *(["--extra", extra] if extra else [])]
+    return [arg for path in sorted(checkout.glob("requirements*.txt")) if path.is_file()
+            for arg in ("-r", path.name)]
+
+
+def run_dependency_setup(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) -> SetupResult:
+    """Prepare one environment per session in this repo before starting its workers."""
+    if not ws.session_root or not cfg.setup_deps:
+        return SetupResult(True, "")
+    venv = _dependency_venv(ws.repo_root, ws.session_root)
+    ready = venv / ".brindle-ready"
+    try:
+        with filelock.locked(venv.parent / "install.lock"):
+            if ready.is_file():
+                return SetupResult(True, "")
+            sources = _dependency_sources(Path(ws.path))
+            if not sources:
+                return SetupResult(True, "")
+            result = setup_admitted(
+                [["uv", "venv", "--clear", str(venv)], ["uv", "pip", "install", "--python", str(venv), *sources]],
+                ws.path, workspace_env(ws, cfg), ws.repo_root, anyway=anyway,
+            )
+            if result.waiting:
+                return SetupResult(False, f"{result.waiting}; dependency installation did not run", result.waiting)
+            if not result.ok:
+                return SetupResult(False, f"dependency installation failed:\n{result.log}")
+            ready.touch()
+            return result
+    except (OSError, ValueError) as e:
+        return SetupResult(False, f"dependency installation failed: {e}")
 
 
 def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) -> SetupResult:
@@ -101,6 +168,9 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
     why = None if anyway or not cfg.setup else disk.low_disk(ws.repo_root)
     if why is not None:
         return SetupResult(False, f"{why}; setup not run (`brindle setup --anyway` runs it now)", why)
+    deps = run_dependency_setup(ws, cfg, anyway=anyway)
+    if not deps.ok or not cfg.setup:
+        return deps
     bases = [ws.repo_root]
     if ws.base_branch:
         try:
@@ -110,7 +180,7 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
         if found:
             bases.insert(0, found)
     env = workspace_env(ws, cfg)
-    log: list[str] = []
+    log: list[str] = [deps.log] if deps.log else []
     for cmd in cfg.setup:
         cloned = build_caches.clone_node_modules(cmd, ws.path, bases)
         if cloned:
@@ -292,12 +362,13 @@ def _copy_local_files(
     return copied
 
 
-def run_commands(commands: list[str], cwd: str, env: dict[str, str]) -> SetupResult:
+def run_commands(commands: list[str] | list[list[str]], cwd: str, env: dict[str, str]) -> SetupResult:
     log: list[str] = []
     full_env = {**os.environ, **env}
     for cmd in commands:
-        log.append(f"$ {cmd}")
-        proc = spawn.action(spawn.shell_line(cmd), cwd=cwd, env=full_env)
+        log.append(f"$ {cmd if isinstance(cmd, str) else spawn.command_line(cmd)}")
+        argv = spawn.shell_line(cmd) if isinstance(cmd, str) else cmd
+        proc = spawn.action(argv, cwd=cwd, env=full_env)
         if proc.stdout:
             log.append(proc.stdout.rstrip())
         if proc.stderr:
@@ -308,7 +379,7 @@ def run_commands(commands: list[str], cwd: str, env: dict[str, str]) -> SetupRes
     return SetupResult(True, "\n".join(log))
 
 
-def setup_admitted(commands: list[str], cwd: str, env: dict[str, str], repo_root: str, *,
+def setup_admitted(commands: list[str] | list[list[str]], cwd: str, env: dict[str, str], repo_root: str, *,
               anyway: bool = False) -> SetupResult:
     """``run_commands`` for setup, which builds (dependencies, a venv,
     node_modules): held while free disk is low (``disk.low_disk``), unless
@@ -500,10 +571,21 @@ def create(
         if problem := git.windows_branch_problem(branch, _taken_branch_names(repo_root, cfg)):
             raise WorkspaceError(f"branch {branch!r} can't get a worktree on Windows: {problem}")
     cfg = load_repo_config(repo_root, branch=base)  # setup, copy and checks as committed on the base
+    setup_deps = run_setup and session_root is not None and cfg.setup_deps
 
     if reuse_registered:
         existing = _reuse_registered(db, repo_root, branch, base)
         if existing is not None:
+            if setup_deps:
+                existing.workspace = replace(existing.workspace, session_root=session_root)
+
+                def finish_existing() -> SetupResult:
+                    return run_dependency_setup(existing.workspace, cfg, anyway=setup_anyway)
+
+                if defer_setup:
+                    existing.finish = finish_existing
+                else:
+                    existing.setup = finish_existing()
             return existing
 
     name = _unique_name(db, repo_root, branch)
@@ -624,12 +706,16 @@ def create(
         if run_setup:
             services.up(ws, cfg)  # before setup, so setup commands can reach them
         if claimed is None:
-            return run_setup_commands(ws, cfg, anyway=setup_anyway) if run_setup and cfg.setup else None
+            if run_setup and (cfg.setup or setup_deps):
+                return run_setup_commands(ws, cfg, anyway=setup_anyway)
+            return None
         from brindle import pool
 
         setup = None
         if cfg.setup and pool.fingerprint(repo_root, start_sha, cfg) != claimed.fingerprint:
             setup = run_setup_commands(ws, cfg, anyway=setup_anyway)
+        elif setup_deps:
+            setup = run_dependency_setup(ws, cfg, anyway=setup_anyway)
         pool.fill_in_background(repo_root)
         return setup
 

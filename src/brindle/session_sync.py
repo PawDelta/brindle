@@ -885,7 +885,8 @@ def run_checks(db: DB, ws_id: str, old_sha: str) -> str | None:
     if not cfg.checks:
         return None
     files = git.paths(["diff", "--name-only", "--no-renames", old_sha, "HEAD"], ws.path)
-    env = workspaces.workspace_env(ws)
+    roots = supervisors(db, ws) if cfg.setup_deps else []
+    env = workspaces.workspace_env(ws, cfg, session_root=roots[-1].id if roots else None)
     failed: list[str] = []
     for cmd in cfg.checks:
         # Scoped by what the sync brought in, with the repo's caps; a tree whose full run passed is reused.

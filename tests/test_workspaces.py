@@ -309,6 +309,63 @@ def test_failed_setup_keeps_workspace(db, repo):
     assert db.get_workspace(created.workspace.id)
 
 
+def test_setup_deps_installs_once_per_session(db, repo, monkeypatch):
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "example"\nversion = "1.0"\ndependencies = ["packaging"]\n'
+        '[project.optional-dependencies]\ntest = ["pytest"]\n'
+    )
+    (repo / "requirements.txt").write_text("other-dependency\n")
+    sh("git add pyproject.toml requirements.txt && git commit -qm deps", repo)
+    write_config(repo, setup_deps=True)
+    installs = []
+
+    def install(commands, cwd, env):
+        create, _ = commands
+        venv = Path(create[-1])
+        venv.mkdir()
+        installs.append(venv)
+        return workspaces.SetupResult(True, "")
+
+    monkeypatch.setattr(workspaces, "run_commands", install)
+    first = workspaces.create(db, str(repo), "first", session_root="session")
+    second = workspaces.create(db, str(repo), "second", session_root="session")
+    assert first.setup and first.setup.ok
+    assert len(installs) == 1
+    for created in (first, second):
+        env = workspaces.workspace_env(created.workspace)
+        assert Path(env["VIRTUAL_ENV"]) == installs[0]
+        assert Path(env["PATH"].split(os.pathsep)[0]).parent == installs[0]
+    checkout = dataclasses.replace(first.workspace, session_root=None)
+    assert workspaces.workspace_env(checkout, session_root="session")["VIRTUAL_ENV"] == str(installs[0])
+    assert "VIRTUAL_ENV" not in workspaces.workspace_env(checkout, session_root="other")
+
+
+def test_setup_deps_off_by_default(db, repo, monkeypatch):
+    (repo / "requirements.txt").write_text("packaging\n")
+    sh("git add requirements.txt && git commit -qm deps", repo)
+    monkeypatch.setattr(workspaces, "run_commands", lambda *args: pytest.fail("unexpected install"))
+    created = workspaces.create(db, str(repo), "first", session_root="session")
+    assert created.setup is None
+    assert "VIRTUAL_ENV" not in workspaces.workspace_env(created.workspace)
+
+
+def test_setup_deps_failed_install_is_reported_and_environment_is_hidden(db, repo, monkeypatch):
+    (repo / "requirements-test.txt").write_text("pytest\n")
+    sh("git add requirements-test.txt && git commit -qm deps", repo)
+    write_config(repo, setup_deps=True)
+
+    def install(commands, cwd, env):
+        create, _ = commands
+        Path(create[-1]).mkdir()
+        return workspaces.SetupResult(False, "installer output")
+
+    monkeypatch.setattr(workspaces, "run_commands", install)
+    created = workspaces.create(db, str(repo), "broken", session_root="session")
+    assert created.setup and not created.setup.ok
+    assert "installer output" in created.setup.log
+    assert "VIRTUAL_ENV" not in workspaces.workspace_env(created.workspace)
+
+
 @pytest.mark.parametrize("configured", [
     pytest.param(None, marks=pytest.mark.variant("A worktree inside the repo must stay ignored and trusted without trusting the main checkout")),
     "../elsewhere",
