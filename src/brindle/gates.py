@@ -712,7 +712,7 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
                 autopilot.check_before_session_pr(db, root_id, ws, sha)
             except BlockingIOError as e:
                 raise workspaces.WorkspaceError(str(e)) from e
-        env = workspaces.workspace_env(ws)
+        env = workspaces.workspace_env(ws, cfg, session_root=root_id)
         diff = None if cfg.pre_pr_full else check_scope.pr_diff(ws)   # None: in full
         with queue_place(time.time()):
             reuse = set(passed[1]) if passed and passed[0] == sha else set()
