@@ -44,6 +44,7 @@ import html as html_lib
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
 from contextlib import closing, nullcontext, suppress
@@ -128,7 +129,7 @@ OFFER_NO = ("The person chose not to plan this goal first. The tasks you assigne
 log = logging.getLogger(__name__)
 
 _HEADING = re.compile(r"^##\s+(.*?)\s*#*\s*$")
-_TOP = re.compile(r"^#\s+(.*?)\s*#*\s*$")
+_TOP = re.compile(r"^ {0,3}#\s+(.*?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
 
@@ -882,7 +883,18 @@ def _page(title: str, markdown: str) -> str:
     return (f"<!doctype html><html><head><meta charset=\"utf-8\"><title>{html_lib.escape(title)}</title>"
             "<style>body{font:14px/1.6 system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 16px}"
             "pre{white-space:pre-wrap;font:inherit}</style></head>"
-            f"<body><h1>{html_lib.escape(title)}</h1><pre>{html_lib.escape(markdown)}</pre></body></html>")
+            f"<body><h1>{html_lib.escape(title)}</h1><pre>{_as_text(markdown)}</pre></body></html>")
+
+
+# What HTML would read as markup in text: a ``<`` opening a tag, comment or end tag, an ``&``
+# opening a character reference. Escaping only these keeps the page within a visual's size for
+# any plan within MAX_MARKDOWN (at most three times its size), where escaping every ``<``, ``&``
+# and quote could make it six.
+_MARKUP = re.compile(r"<(?=[A-Za-z/!?])|&(?=[A-Za-z0-9#])")
+
+
+def _as_text(markdown: str) -> str:
+    return _MARKUP.sub(lambda m: "&lt;" if m.group() == "<" else "&amp;", markdown)
 
 
 # -- the supervisor proposes ------------------------------------------------------------
@@ -936,16 +948,23 @@ def _revised_from(db: DB, p: dict, base: Any) -> int:
     return p["rev"] if last is None else last
 
 
-def _refuse_overwrite(c, p: dict, cur: dict, revised_from: int) -> None:
+def _refuse_overwrite(c, p: dict, cur: dict, revised_from: int, *, any_author: bool = False) -> None:
     """In the revision's transaction: refuse it (``stale``) when the person
     (or a teammate) made revisions since ``revised_from``, which it would
-    silently overwrite. Names the sections they changed."""
+    silently overwrite. Names the sections they changed. ``any_author``
+    (:func:`edit`, which passes on every section it read): a revision the
+    supervisor published since refuses it too."""
     from brindle import plan_docs
 
-    rows = c.execute("SELECT rev, changed FROM plan_revisions WHERE plan_id=? AND rev>? AND author!=? ORDER BY rev",
-                     (p["id"], revised_from, plan_docs.SUPERVISOR)).fetchall()
+    rows = c.execute("SELECT rev, author, changed FROM plan_revisions WHERE plan_id=? AND rev>? ORDER BY rev",
+                     (p["id"], revised_from)).fetchall()
+    rows = [r for r in rows if any_author or r["author"] != plan_docs.SUPERVISOR]
     if not rows:
         return
+    if any(r["author"] == plan_docs.SUPERVISOR for r in rows):
+        raise ServiceError("stale", f"plan {p['id']} was revised since r{revised_from}, the revision this edit "
+                           f"was read from, and the edit would overwrite that revision: send the edit again", 409,
+                           rev=rows[-1]["rev"])
     ids = list(dict.fromkeys(s for r in rows for s in json.loads(r["changed"])))
     titles = [plan_docs._title(p, cur, {"kind": "text", "section": s}) for s in ids]
     revs = ", ".join(f"r{r['rev']}" for r in rows)
@@ -1050,7 +1069,9 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         markdown = plan_docs.render(lede, parts)
     if len(markdown.encode("utf-8")) > MAX_MARKDOWN:
         raise ServiceError("too_big", f"a plan may be at most {MAX_MARKDOWN // 1024} KB of markdown", 400)
-    given = [name for name, raw in (("decisions", decisions), ("split", split), ("ask", ask)) if raw]
+    # With keep, None is what wasn't passed: an empty list or ask clears the plan's, and is named on a live draft.
+    given = [name for name, raw in (("decisions", decisions), ("split", split), ("ask", ask))
+             if (raw is not None if keep else raw)]
     kept_title = None
     if keep and plan_id is not None:
         # What the caller left out is the plan's own, put through the same rules as any revision's
@@ -1148,7 +1169,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
                 (OFFER_PLANNED, root.id, OFFER_OPEN + "%", OFFER_ACCEPTED)).rowcount)
         else:
             if revised_from is not None:
-                _refuse_overwrite(c, current, replaced, revised_from)
+                _refuse_overwrite(c, current, replaced, revised_from, any_author=keep)
             # Only a plan still waiting on the person takes a revision: one
             # approved since the check above stays approved.
             changed = c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=?,"
@@ -1165,7 +1186,15 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     try:
         if replica is not None:
             theirs = [s for s in parts if s["id"] != plan_docs.OPEN_QUESTIONS] if own_target else parts
-            draft_change = plan_docs.supervise(db, current, replica, base, replaced, lede, theirs, off_draft)
+            draft_lede = lede
+            if keep and sent_lede is not None:
+                # An edit passes on every section as it read it: text it only trimmed goes back
+                # as the draft has it, so what the edit didn't touch isn't rewritten.
+                raw = {s["id"]: s["markdown"] for s in sent}
+                theirs = [{**s, "markdown": raw[s["id"]]} if s["id"] in raw and raw[s["id"]].strip() == s["markdown"]
+                          else s for s in theirs]
+                draft_lede = sent_lede if sent_lede.strip() == lede else lede
+            draft_change = plan_docs.supervise(db, current, replica, base, replaced, draft_lede, theirs, off_draft)
         with plan_docs.revision_guard(db, plan_id) if plan_id else nullcontext():
             v = visuals.publish(db, caller, title, _page(title, markdown),
                                 visual_id=draft_row["id"] if fill else plan_id, kind="plan",
@@ -1286,6 +1315,10 @@ def read_draft(db: DB, caller: Agent | None, plan_id: str, *, hand_over: bool = 
 
 
 _EDIT_OPS = ("replace", "add", "remove", "lede")
+# Edits in this process (an MCP server runs tool calls in threads) read and write one at a time,
+# so each applies to the plan as the one before left it. Across processes, propose refuses an
+# edit whose base a revision has followed since (_refuse_overwrite).
+_EDITING = threading.RLock()
 
 
 def _check_edits(edits: Any) -> None:
@@ -1354,12 +1387,13 @@ def edit(db: DB, caller: Agent | None, plan_id: str, edits: Any, decisions: Any 
     looked at (plan_docs.look), never handed over: an edit, refused or not,
     leaves the bases :func:`read_draft` handed the supervisor as they were."""
     _check_edits(edits)
-    cur = read_draft(db, caller, plan_id, hand_over=False)
-    lede, sections = _apply_edits(plan_id, edits, cur["lede"], cur["sections"])
-    if not title and any(e["op"] == "lede" for e in edits):
-        title = _title(lede)
-    return propose(db, caller, lede, decisions, split, title, plan_id, ask or None,
-                   sections=sections, base=cur["base"], keep=True)
+    with _EDITING:
+        cur = read_draft(db, caller, plan_id, hand_over=False)
+        lede, sections = _apply_edits(plan_id, edits, cur["lede"], cur["sections"])
+        if not title and any(e["op"] == "lede" for e in edits):
+            title = _title(lede)
+        return propose(db, caller, lede, decisions, split, title, plan_id, ask,
+                       sections=sections, base=cur["base"], keep=True)
 
 
 def reply(db: DB, caller: Agent | None, plan_id: str, thread_id: Any, text: Any, *, resolve: bool = False) -> int:

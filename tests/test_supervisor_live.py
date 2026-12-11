@@ -128,6 +128,29 @@ def test_an_edit_that_clears_a_live_drafts_lede_keeps_the_plans_title(db, sessio
     assert visuals.get(db, pid)["title"] == title
 
 
+def test_an_edit_leaves_draft_text_it_did_not_touch_as_it_is(db, session, sent_back):
+    pid, lib, net, _ = sent_back
+    lib.draft.insert("summary", 0, "  ")     # a teammate indents the summary: text an edit of the lede never touches
+    sd.sync(db, pid, **net)
+
+    plans.edit(db, session[0], pid, [{"op": "lede", "markdown": "# Cloud workers\n\nWhere they run."}])
+
+    assert DraftReplica.open(db, DOC).text("summary") == "  " + SUMMARY
+
+
+@pytest.mark.variant("an empty list of decisions was taken as none passed, so a draft dropped it unsaid")
+def test_an_edit_that_clears_the_decisions_of_a_live_draft_says_it_wasnt_applied(db, session, sent_back):
+    pid = sent_back[0]
+    held = plans.get(db, pid)["decisions"]
+    assert held
+
+    p = plans.edit(db, session[0], pid, [{"op": "replace", "id": "summary", "markdown": HOSTS[0]["markdown"]}],
+                   decisions=[])
+
+    assert "decisions" in p["draft_write"]["not_applied"]
+    assert plans.get(db, pid)["decisions"] == held
+
+
 @pytest.fixture
 def doc_template(request, monkeypatch):
     """The plan's doc template, set before the plan is made: None for the default, else its section titles."""

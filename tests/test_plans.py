@@ -724,7 +724,10 @@ def test_an_edit_missing_what_its_op_needs_is_refused_and_the_plan_stays(db, ses
                      "a title passed, not written as a heading, was lost on an edit that never touched the lede")),
     pytest.param("# Org presets", "Presets plan", {"op": "lede", "markdown": "# Team presets"}, "Team presets",
                  marks=pytest.mark.variant("keeping the title must not stop a new lede heading renaming the plan")),
-], ids=["its lede is cleared", "its title was passed, not a heading", "its lede gets a new heading"])
+    pytest.param("# Org presets", None, {"op": "lede", "markdown": "  # Team presets"}, "Team presets",
+                 marks=pytest.mark.variant("a heading indented by up to three spaces is still the lede's heading")),
+], ids=["its lede is cleared", "its title was passed, not a heading", "its lede gets a new heading",
+        "its lede gets an indented heading"])
 def test_an_edit_keeps_the_plans_title_unless_it_gives_one(db, session, lede, title, edit, renamed):
     from brindle import plan_docs, visuals
 
@@ -736,6 +739,81 @@ def test_an_edit_keeps_the_plans_title_unless_it_gives_one(db, session, lede, ti
     plans.edit(db, boss, pid, [edit])
 
     assert (visuals.get(db, pid)["title"], plan_docs.revision(db, pid)["title"]) == (renamed, renamed)
+
+
+def test_a_section_edit_never_overwrites_a_revision_published_after_its_read(db, session, monkeypatch):
+    from brindle import plan_docs
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    sections = [{"id": "goals", "title": "Goals", "markdown": "Presets per org."},
+                {"id": "risks", "title": "Risks", "markdown": "Few."}]
+    pid = plans.propose(db, boss, "# Org presets", sections=sections)["id"]
+    apply = plans._apply_edits
+
+    def another_edit_lands(*args):
+        # Between this edit's read of the plan and its write, another edit of another section publishes.
+        monkeypatch.setattr(plans, "_apply_edits", apply)
+        plans.edit(db, boss, pid, [{"op": "replace", "id": "risks", "markdown": "Many."}])
+        return apply(*args)
+
+    monkeypatch.setattr(plans, "_apply_edits", another_edit_lands)
+    with pytest.raises(ServiceError) as refused:
+        plans.edit(db, boss, pid, [{"op": "replace", "id": "goals", "markdown": "Presets for every org."}])
+
+    assert refused.value.code == "stale"
+    now = {s["id"]: s["markdown"] for s in plan_docs.revision(db, pid)["sections"]}
+    assert (now["goals"], now["risks"]) == ("Presets per org.", "Many.")
+
+
+@pytest.mark.variant("an ask passed empty was taken as not passed, and the old ask stayed")
+def test_an_edit_with_an_empty_ask_clears_the_plans_ask(db, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "# Org presets", ask="Admins set presets once.",
+                        sections=[{"id": "goals", "title": "Goals", "markdown": "Presets per org."}])["id"]
+
+    plans.edit(db, boss, pid, [{"op": "replace", "id": "goals", "markdown": "Presets for every org."}], ask="")
+
+    assert plans.get(db, pid)["ask"] is None
+
+
+@pytest.mark.variant("text that escapes to several times its size made a plan within the limit too big to publish")
+def test_a_plan_within_the_markdown_limit_is_published_however_much_its_page_escapes_it(db, session):
+    from html.parser import HTMLParser
+
+    from brindle import plan_docs
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    # Quotes and ampersands are what escaping every character HTML could read grows most.
+    body = ('"&' * plan_docs.MAX_SECTION)[:plan_docs.MAX_SECTION - 1]
+    count = plans.MAX_MARKDOWN // plan_docs.MAX_SECTION - 1
+    sections = [{"id": f"s{n}", "title": f"Part {n}", "markdown": body} for n in range(count)]
+
+    p = plans.propose(db, boss, "# Org presets", title="Presets", sections=sections)
+
+    assert [s["markdown"] for s in plan_docs.revision(db, p["id"])["sections"]][:count] == [body] * count
+
+    # The page still shows the text as text, whatever markup it holds.
+    text = "a <b>tag</b> &amp; </pre> & < 1 &#60; <!-- x --> \"q\""
+
+    class Pre(HTMLParser):
+        got, inside = "", False
+
+        def handle_starttag(self, tag, attrs):
+            self.inside = self.inside or tag == "pre"
+
+        def handle_endtag(self, tag):
+            self.inside = self.inside and tag != "pre"
+
+        def handle_data(self, data):
+            self.got += data if self.inside else ""
+
+    parser = Pre(convert_charrefs=True)
+    parser.feed(plans._page("Presets", text))
+    parser.close()
+    assert parser.got == text
 
 
 def asked(db, pid, client=None, store=None):
