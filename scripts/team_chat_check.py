@@ -198,7 +198,8 @@ CARDS: dict[str, dict] = {
         "files": ["app/src/screens/Settings/Integrations.tsx", "app/src/screens/Settings/Integrations.test.tsx",
                   "app/src/screens/Chat/Slack.test.tsx", "app/src/screens/Chat/ChannelHeader.tsx",
                   "app/src/screens/Chat/MessageRow.tsx", "app/src/api/client.ts", "src/brindle/daemon/routes_chat.py",
-                  "src/brindle/service/dto.py", "src/brindle/pro/chat_link.py", E2E],
+                  "src/brindle/service/dto.py", "src/brindle/pro/chat_link.py", E2E, "src/brindle/chat_cache.py",
+                  "app/src/store/chat.ts", "tests/test_chat_link.py", "tests/test_routes_chat.py"],
         "test": "app/src/screens/Chat/Slack.test.tsx::b2 linking a channel marks its header and a message from Slack "
                 "shows under the person's name tagged via Slack",
         "also": ["app/src/screens/Settings/Integrations.test.tsx::b2 the Slack card connects and disconnects",

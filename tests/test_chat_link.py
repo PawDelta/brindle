@@ -42,6 +42,7 @@ class FakeApi:
         self.person: list[dict] = []                # the person log
         self.refused: dict[str, str] = {}           # conversation -> the code its fetch is refused with
         self.current: dict[tuple[str, int], dict] = {}   # a message as it stands now, after an edit
+        self.convs: dict[str, dict] = {}            # a conversation's own fields now (its Conv), beyond its type
 
     def device_id(self) -> str:
         return "d" * 32
@@ -73,6 +74,10 @@ class FakeApi:
         self.calls.append(("around", conv, seq))
         found = self.current.get((conv, seq)) or next((e for e in self.log.get(conv, []) if e["seq"] == seq), None)
         return {"messages": [found] if found else []}
+
+    def conversation(self, conv: str) -> dict:
+        self.calls.append(("conversation", conv))
+        return {"conversation": {"conv": conv, "type": self.types.get(conv, "channel"), **self.convs.get(conv, {})}}
 
 
 class FakeConnection:
@@ -188,6 +193,21 @@ def test_c1_an_edit_event_reads_its_message_again_and_the_cache_takes_the_new_te
 
     assert chat_cache.messages(db, ORG, "c_general")[0]["message"]["text"] == "the cache is warm"
     assert [c for c in api.calls if c[0] == "around"] == [("around", "c_general", 1)]
+
+
+def test_b2_a_conv_event_reads_the_conversation_again_and_the_cache_takes_its_slack_link():
+    # Linking a channel to Slack appends a conv event that names what changed, never the new value.
+    linked = {"t": "conv", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_admin"}, "changed": ["slack"]}
+    api = FakeApi(convs={"c_general": [message("c_general", 1, "hello"), linked]})
+    api.convs["c_general"] = {"name": "general", "slack": True, "slack_channel": {"id": "C0123ABCD", "name": "eng"},
+                              "version": 3}
+    db = DB()
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    row = json.loads(chat_cache.conv_row(db, ORG, "c_general")["row"])
+    assert row["slack"] is True and row["slack_channel"] == {"id": "C0123ABCD", "name": "eng"}
+    assert [c for c in api.calls if c[0] == "conversation"] == [("conversation", "c_general")]
 
 
 def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_feed(monkeypatch):

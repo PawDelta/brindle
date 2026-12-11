@@ -467,3 +467,34 @@ The daemon applies a `read` event whose count changed at the same marker (`chat_
 on `inbox`, reads the Inbox feed at once (`inbox_team.poll`) instead of waiting for the 30-second poll.
 Rejected: the daemon counting fetched messages that mention the person, which would be a second rule
 beside the server's.
+
+## Card b2 (Slack in the app; 2026-12-10)
+
+**D-66. b2: the Slack connection read (the supervisor's decision).** b2 found three gaps against the
+server at session-4: no read of the organization's Slack connection, no name for a linked Slack user's
+message, and no event when a channel is linked. Without them the card can't say whether Slack is
+connected, a message can't show "under the person's name" (UC-63), and other devices miss the mark. The
+supervisor sent all three to the server (`team-chat/b1-slack-gaps`), with a fake Slack workspace in its
+local backend for J5. What b2 builds against:
+- `GET /orgs/{org}/chat/slack`, readable by any member: `{"connected", "team": {"id", "name"},
+  "connected_by", "connected_at", "user_linked"}`. The daemon serves it as `GET /v1/chat/slack`
+  (`ChatSlackDTO`; spec.md 5.6).
+- A `ConvRow` and a `Conv` carry `slack_channel: {"id", "name"}` beside `slack`. `PUT` and `DELETE …/slack`
+  answer `{"conversation": Conv}`, as every other change to a conversation does.
+- Linking and unlinking append the `conv` event (`changed: ["slack"]`). On any `conv` event the link
+  reads the conversation again (`ChatApi.conversation`) and keeps it on the cached row
+  (`chat_cache.keep_conv`, which a rename also uses). That adds `chat_cache.py` to b2's list: it alone
+  writes the cache's tables.
+- A Slack message's `by` carries the member's `name` and `handle` when the Slack user is linked.
+
+**D-67. The Slack mark is the header's own, not a slot.** `ChannelHeader` shows it from `conv.slack`, so
+every channel header has it without `ChannelView.tsx` (not in b2's list) passing anything. Linking and
+unlinking happen in Settings › Integrations (the Slack card), as section 2 says; the mark's pop-up
+points there.
+
+**D-68. The Slack card shows only while Team chat and the `slack` setting are on.** Connecting, the
+channel links and disconnecting are an admin's. Linking one's own Slack user is anyone's, so a member
+sees the Slack card alone in Integrations. Connecting and linking a Slack user are Slack's sign-ins in
+the browser, so the card offers "Check again" instead of polling. A channel is linked by the Slack
+channel's id (`C0123ABCD`), which is what the server takes. Rejected: a name typed as in the mock-up
+(`#eng-billing`), which the server can't resolve without a Slack call on the request thread.
