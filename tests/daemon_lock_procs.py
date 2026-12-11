@@ -9,7 +9,7 @@ def _binder() -> str:
     """The name of the binder a start calls: Windows has TCP alone (no Unix socket)."""
     from brindle import pidctl
 
-    return "bind_tcp" if pidctl.WINDOWS else "bind_unix"
+    return "bind_tcp" if pidctl.WINDOWS else "_bind_unix_with_identity"
 
 
 def prepare_paused_bind(path, bound, proceed, done, result):
@@ -20,12 +20,13 @@ def prepare_paused_bind(path, bound, proceed, done, result):
     bind = getattr(lifecycle, name)
 
     def bind_then_wait(*args):
-        sock = bind(*args)
+        bound_result = bind(*args)
+        sock = bound_result[0] if name == "_bind_unix_with_identity" else bound_result
         bound.set()
         if not proceed.wait(30):
             sock.close()
             raise TimeoutError("test did not release paused daemon startup")
-        return sock
+        return bound_result
 
     setattr(lifecycle, name, bind_then_wait)
     socks = []
