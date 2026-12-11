@@ -113,3 +113,56 @@ def test_c1_a_change_from_a_stale_version_is_refused_with_the_conversation_as_it
     shown = client.get("/v1/chat").json()["conversations"][0]["version"]       # the version the app now shows
     done = client.patch("/v1/chat/conversations/c_general", json={"topic": "mine", "if_version": shown})
     assert done.status_code == 200 and done.json()["topic"] == "mine"
+
+
+class MarksApi(FakeApi):
+    """The server's read marker, preferences and profile (card c2), sent through the real outbox dispatch."""
+
+    outbox_send = chat_link.ChatApi.outbox_send
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.taken = {"jon"}
+
+    def set_read(self, conv: str, read_seq: int, root: int | None = None) -> dict:
+        self.calls.append(("read", conv, read_seq, root))
+        return {"read_seq": read_seq, "mentions": 0}
+
+    def set_prefs(self, conv: str, body: dict) -> dict:
+        self.calls.append(("prefs", conv, body))
+        return {"prefs": {"muted": bool(body.get("muted"))}}
+
+    def set_me(self, body: dict) -> dict:
+        if body.get("handle") in self.taken:
+            raise chat_link.ChatError(409, "handle_taken", "taken", {"suggest": "jon-2"})
+        self.calls.append(("me", body))
+        return {"me": {"sub": "usr_me", "handle": body.get("handle", "me"), "notify": body.get("notify", "all"),
+                       "pause_until": body.get("pause_until")}}
+
+
+def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_taken_handle_waits(monkeypatch):
+    message = {"t": "message", "seq": 3, "id": "c_general:3", "at": 1, "by": {"kind": "person", "sub": "usr_jon"},
+               "text": "hi"}
+    api = MarksApi(convs={"c_general": [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": 1,
+                                         "by": message["by"], "text": "hi"} for s in (1, 2)] + [message]})
+    link = signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    assert client.get("/v1/chat").json()["conversations"][0]["unread"] is True
+
+    read = client.put("/v1/chat/conversations/c_general/read", json={"seq": 9})    # never past the head
+    assert (read.status_code, read.json()["read_seq"], read.json()["unread"]) == (200, 3, False)
+    assert client.put("/v1/chat/conversations/c_general/read", json={"seq": 2}).json()["read_seq"] == 3   # nor back
+    muted = client.put("/v1/chat/conversations/c_general/prefs", json={"muted": True})
+    assert muted.json()["muted"] is True
+    assert not [c for c in api.calls if c[0] in ("read", "prefs")]       # nothing has reached the server yet
+
+    asyncio.run(link.deliver("c_general"))
+    # One read row (the one that moved the marker back was never queued), then the mute, without the key.
+    assert [c for c in api.calls if c[0] in ("read", "prefs")] == [("read", "c_general", 3, None),
+                                                                  ("prefs", "c_general", {"muted": True})]
+
+    taken = client.put("/v1/chat/me", json={"handle": "jon"})
+    assert (taken.status_code, taken.json()["error"]["code"], taken.json()["error"]["suggest"]) == (409, "handle_taken", "jon-2")
+    me = client.put("/v1/chat/me", json={"handle": "dave", "pause_until": 2000})
+    assert (me.json()["handle"], me.json()["pause_until"]) == ("dave", 2000)
+    assert client.get("/v1/chat").json()["me"]["handle"] == "dave"

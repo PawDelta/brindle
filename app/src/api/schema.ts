@@ -28,7 +28,9 @@ export interface ApiSchema {
   ChatCreateConvDTO: ChatCreateConvDTO;
   ChatEditDTO: ChatEditDTO;
   ChatFileDTO: ChatFileDTO;
+  ChatFollowDTO: ChatFollowDTO;
   ChatHitDTO: ChatHitDTO;
+  ChatInboxDTO: ChatInboxDTO;
   ChatLibraryLinkDTO: ChatLibraryLinkDTO;
   ChatLinksDTO: ChatLinksDTO;
   ChatMeDTO: ChatMeDTO;
@@ -39,9 +41,13 @@ export interface ApiSchema {
   ChatPatchConvDTO: ChatPatchConvDTO;
   ChatPendingDTO: ChatPendingDTO;
   ChatPostDTO: ChatPostDTO;
+  ChatPrefsDTO: ChatPrefsDTO;
   ChatPrincipalDTO: ChatPrincipalDTO;
+  ChatReadDTO: ChatReadDTO;
   ChatResultDTO: ChatResultDTO;
   ChatSendDTO: ChatSendDTO;
+  ChatSenderDTO: ChatSenderDTO;
+  ChatSetMeDTO: ChatSetMeDTO;
   ChatStateDTO: ChatStateDTO;
   ChatWhoDTO: ChatWhoDTO;
   CloudLoginDTO: CloudLoginDTO;
@@ -617,6 +623,14 @@ export interface ChatFileDTO {
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatFollowDTO".
+ */
+export interface ChatFollowDTO {
+  on: boolean;
+  root: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatHitDTO".
  */
 export interface ChatHitDTO {
@@ -626,6 +640,40 @@ export interface ChatHitDTO {
   root?: number | null;
   seq: number;
   snippet?: string;
+}
+/**
+ * A chat Inbox row's own fields (docs/design/team-chat/spec.md 5.9): the server's chat Inbox item,
+ * its ``from`` as ``sender``. ``waiting``: an open question, work request or permission.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatInboxDTO".
+ */
+export interface ChatInboxDTO {
+  conv: string;
+  conv_name?: string | null;
+  count?: number;
+  id?: string | null;
+  key: string;
+  org: string;
+  request?: string | null;
+  root?: number | null;
+  sender?: ChatSenderDTO | null;
+  sender_kind?: string | null;
+  seq?: number | null;
+  session?: string | null;
+  waiting?: boolean;
+}
+/**
+ * A chat Inbox row's sender (the server's ``from``; Team chat card c2).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSenderDTO".
+ */
+export interface ChatSenderDTO {
+  handle?: string | null;
+  kind?: string;
+  sub?: string | null;
+  tag?: string | null;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -777,6 +825,16 @@ export interface ChatPatchConvDTO {
   topic?: string | null;
 }
 /**
+ * ``PUT /v1/chat/conversations/{conv}/prefs``: mute the conversation, or follow a thread in it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPrefsDTO".
+ */
+export interface ChatPrefsDTO {
+  follow?: ChatFollowDTO | null;
+  muted?: boolean | null;
+}
+/**
  * A row of the picker or of Members. ``member``: whether in the conversation named by
  * ``conv``; ``owner``: a session's owner handle.
  *
@@ -792,6 +850,16 @@ export interface ChatPrincipalDTO {
   owner?: string | null;
   sub?: string | null;
   tag?: string | null;
+}
+/**
+ * ``PUT /v1/chat/conversations/{conv}/read``: the newest message read (``root``: a thread's).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatReadDTO".
+ */
+export interface ChatReadDTO {
+  root?: number | null;
+  seq: number;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -819,6 +887,19 @@ export interface ChatSendDTO {
   mentions?: ChatMentionDTO[];
   root?: number | null;
   text: string;
+}
+/**
+ * ``PUT /v1/chat/me``: the person's handle and notification settings. ``pause_until`` (epoch
+ * seconds) 0 or null ends a pause.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSetMeDTO".
+ */
+export interface ChatSetMeDTO {
+  handle?: string | null;
+  notify?: ("all" | "mentions" | "nothing") | null;
+  pause_until?: number | null;
+  told_notify?: ("always" | "asked") | null;
 }
 /**
  * ``GET /v1/chat``. ``why_off`` while ``on`` is false: ``signed_out``, or the server's
@@ -1086,6 +1167,7 @@ export interface InboxItemDTO {
   access_role?: ("comment" | "edit") | null;
   action?: InboxActionDTO | null;
   agent_id?: string | null;
+  chat?: ChatInboxDTO | null;
   checks_state?: ("passed" | "failed" | "running") | null;
   choices?: InboxChoiceDTO[] | null;
   decision_count?: number | null;

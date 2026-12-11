@@ -14,6 +14,7 @@ import { LIVE_RELOAD } from "./liveProtocol";
 import type {
   ChatConvDTO,
   ChatHitDTO,
+  ChatMeDTO,
   ChatMemberDTO,
   ChatPageDTO,
   ChatPendingDTO,
@@ -2325,6 +2326,21 @@ export class DaemonClient {
 
   chatSendAgain(clientId: string) {
     return this.post<ChatPendingDTO>(`/chat/outbox/${encodeURIComponent(clientId)}/send`, {});
+  }
+
+  /* c2: the read marker (never moves back; `root`: a followed thread's) and the conversation's preferences
+     show at once and leave through the outbox; the profile waits on the server (a taken handle is refused
+     with `handle_taken` and a `suggest`). */
+  chatRead(conv: string, seq: number, root?: number) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/read`, { seq, ...(root ? { root } : {}) });
+  }
+
+  chatPrefs(conv: string, prefs: { muted?: boolean; follow?: { root: number; on: boolean } }) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/prefs`, prefs);
+  }
+
+  chatMe(change: { handle?: string; notify?: "all" | "mentions" | "nothing"; pause_until?: number | null; told_notify?: "always" | "asked" }) {
+    return this.put<ChatMeDTO>("/chat/me", change);
   }
 
   /* The bus events this client's sync hears (store/sync.ts hands each one over), for a chat screen shown

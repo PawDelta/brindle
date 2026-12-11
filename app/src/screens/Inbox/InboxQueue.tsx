@@ -35,6 +35,22 @@ import {
 } from "./queue";
 import { OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
+import { chatPrefs } from "../../store/appUpdates";
+import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
+import { useAppState } from "../../store/useStore";
+import { ChatRows } from "./ChatRows";
+
+/* Who an item is from, for the filter row (Team chat card c2, UC-26): a person; one of the person's own
+   supervisors or agents; or another agent, an outside one or brindle. */
+export function fromOf(item: InboxItemDTO): Exclude<InboxFilter, "all"> {
+  if (item.chat) return item.chat.sender_kind === "own_supervisor" ? "yours" : item.chat.sender_kind === "agent" || item.chat.sender_kind === "brindle" ? "agents" : "people";
+  if (item.agent_id || item.root_id) return "yours";
+  return item.from_person ? "people" : "agents";
+}
+const FILTERS: { key: InboxFilter; label: string }[] = [
+  { key: "all", label: "All" }, { key: "people", label: "From people" },
+  { key: "yours", label: "From your supervisors" }, { key: "agents", label: "From other agents and brindle" },
+];
 
 /* What the queue reads about an item's agent, session and repo, and where it can go from a row. */
 export interface QueueContext {
@@ -289,9 +305,20 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   /* A grey line stands in for its row only while the row reads as it did when acted on: a new question from the
      same agent, a thread with new comments, is a row again (a line set aside defers to Later's own clock). */
   const settledRows = useMemo(() => new Map(lines.filter((l) => l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
-  const shown = (row: Row) => !kinds || kinds.includes(row.kind);
-  const waitRows = activeRows(items, "wait", settledRows).filter(shown).map(withNames);
-  const teamRows = activeRows(items, "team", settledRows).filter(shown).map(withNames);
+  const prefs = useAppState(chatPrefs);
+  const [from, setFrom] = useState<InboxFilter>(inboxFilter);
+  const [hint, setHint] = useState(() => !chatHintDismissed());
+  const byKind = (row: Row) => !kinds || kinds.includes(row.kind);
+  const allWait = activeRows(items, "wait", settledRows, prefs).filter(byKind);
+  const allTeam = activeRows(items, "team", settledRows, prefs).filter(byKind);
+  const anyChat = [...allWait, ...allTeam].some((r) => r.items.some((i) => i.chat));
+  const shown = (row: Row) => from === "all" || fromOf(row.items[0]) === from;
+  const waitRows = allWait.filter(shown).map(withNames);
+  const teamRows = allTeam.filter(shown).map(withNames);
+  const pickFrom = (next: InboxFilter) => {
+    setFrom(next);
+    saveInboxFilter(next);
+  };
   const order = [...waitRows, ...teamRows];
   const extraHere = !kinds || kinds.includes("permission");
   // A row that is back drops its line.
@@ -436,7 +463,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       else out.splice(at, 0, { line: l });
     }
     return out.map((x) => ("row" in x
-      ? <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
+      ? x.row.items[0].chat
+        ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
+        : <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
           onLater={() => setMenu((m) => (m === x.row.key ? null : x.row.key))} onLaterAt={(at, sig) => later(x.row, at, sig)} settle={(entry, meta) => settle(x.row, entry, meta)} markRead={() => markRead(x.row)} />
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
@@ -478,6 +507,21 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         </div>
       )}
       <div className="iq" ref={container} data-testid="inbox-queue">
+        {anyChat && (
+          <div className="iq-tabs" role="group" aria-label="From" data-testid="inbox-filter">
+            {FILTERS.map((f) => (
+              <button key={f.key} type="button" aria-pressed={from === f.key} data-filter={f.key} onClick={() => pickFrom(f.key)}>
+                {f.label} <i data-testid="filter-count">{[...allWait, ...allTeam].filter((r) => f.key === "all" || fromOf(r.items[0]) === f.key).length}</i>
+              </button>
+            ))}
+          </div>
+        )}
+        {anyChat && hint && (
+          <p className="iq-calm" role="note" data-testid="chat-hint">
+            Messages from people (mentions, direct messages, replies) arrive here, people first.
+            <button type="button" className="aside" onClick={() => { dismissChatHint(); setHint(false); }}>Got it</button>
+          </p>
+        )}
         {clear ? (
           <>
             <div className="iq-clear" data-testid="all-clear">
@@ -503,11 +547,20 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             </section>
             {(teamRows.length > 0 || teamLines) && (
               <section aria-label="From the team" data-testid="inbox-team">
-                <h2 className="iq-sec-h"><i className="iq-dot" />From the team {newTeam.length > 0 && <span className="n">{newTeam.length} new</span>}
+                <h2 className="iq-sec-h"><i className="iq-dot" />From the team {newTeam.length > 0 && <span className="n" data-testid="team-count">{newTeam.length} new</span>}
                   {unreadTeam.length > 0 && waitCount === 0
                     ? <button type="button" className="aside" data-testid="mark-all-read" onClick={() => void markRowsRead(unreadTeam)}>Mark all read</button>
                     : <span className="aside">nothing here is waiting on you</span>}</h2>
-                {withLines(teamRows, "team")}
+                {withLines(teamRows.filter((r) => r.kind !== "chat_thread_reply"), "team")}
+                {/* Replies in threads the person posted in or was mentioned in (c2, UC-14), each with Unfollow. */}
+                {teamRows.some((r) => r.kind === "chat_thread_reply") && (
+                  <div role="group" aria-label="Threads you follow" data-testid="inbox-threads">
+                    <h3 className="iq-sec-h text-[12.5px]">Threads you follow</h3>
+                    {teamRows.filter((r) => r.kind === "chat_thread_reply").map((r) => (
+                      <ChatRows key={r.key} row={r} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(r)} />
+                    ))}
+                  </div>
+                )}
               </section>
             )}
           </>

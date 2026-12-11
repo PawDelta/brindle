@@ -127,6 +127,13 @@ class ChatApi:
             if body.get("delete"):
                 return self.delete_message(conv, seq, root)
             return self.edit(conv, seq, str(body.get("text") or ""), root)
+        # c2: a read marker ({"read_seq", "root"?}) and preferences ({"muted"?, "follow"?}); a repeat of
+        # either changes nothing more (the marker never moves back).
+        if tail == "/read":
+            return self.set_read(conv, int(body.get("read_seq") or 0), body.get("root"))
+        if tail == "/prefs":
+            # The route takes no key (it refuses fields it does not know).
+            return self.set_prefs(conv, {k: body[k] for k in ("muted", "follow") if k in body})
         raise ValueError(f"the chat outbox has no route for {tail!r}")
 
     # c1
@@ -187,13 +194,17 @@ class ChatApi:
 
     # c2
     def set_read(self, conv: str, read_seq: int, root: int | None = None) -> dict:
-        raise NotBuilt("c2", "chat_link.ChatApi.set_read")
+        """Move the read marker forward (never back): ``{"read_seq", "mentions"}``."""
+        body: dict = {"read_seq": int(read_seq), **({"root": int(root)} if root else {})}
+        return self._call("PUT", f"/conversations/{conv}/read", body)
 
     def set_prefs(self, conv: str, body: dict) -> dict:
-        raise NotBuilt("c2", "chat_link.ChatApi.set_prefs")
+        """Mute a conversation, or follow a thread in it: ``{"prefs": {"muted", "follow"?}}``."""
+        return self._call("PUT", f"/conversations/{conv}/prefs", body)
 
     def set_me(self, body: dict) -> dict:
-        raise NotBuilt("c2", "chat_link.ChatApi.set_me")
+        """The person's handle and notification settings: ``{"me": Me}``."""
+        return self._call("PUT", "/me", body)
 
     # s2
     def session_status(self, session: str, body: dict) -> dict:
@@ -776,6 +787,18 @@ class ChatLink:
             if not (page.get("more") and events) and not self._person_again:
                 return
 
+    def _read_inbox(self) -> None:
+        """inbox_team.poll, which publishes inbox.changed when the feed changed; when it read nothing
+        new (or couldn't read), inbox.changed all the same, so the app reads its Inbox again."""
+        from brindle import bus, inbox_team
+
+        db = self._db_factory()
+        try:
+            if not inbox_team.poll(db):
+                bus.publish(db, inbox_team.CHANGED)
+        finally:
+            db.conn.close()
+
     async def on_person_event(self, event: dict) -> None:
         """One event of the person log: a membership, another device's read marker, the Inbox, a work
         request or the profile."""
@@ -793,9 +816,9 @@ class ChatLink:
 
             await self._db(read)
         elif kind == "inbox":
-            from brindle import bus, inbox_team
-
-            await self._db(lambda db: bus.publish(db, inbox_team.CHANGED))
+            # A chat Inbox row (c2, spec.md 5.9): the feed is read now, not at the next poll, on a
+            # thread of its own so the cache's thread never waits on the server.
+            await asyncio.to_thread(self._read_inbox)
         elif kind in ("request", "profile"):
             await self._db(self._publish, "request" if kind == "request" else "state")
 

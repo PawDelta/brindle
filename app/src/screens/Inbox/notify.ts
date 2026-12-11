@@ -6,10 +6,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, onAction, registerActionTypes, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
-import { subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
+import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
 import type { AppStore } from "../../store/store";
 import { OWNERSHIP_KINDS, describeItem, itemKey, kindLabel, prDecision } from "./items";
-import { activeRows } from "./queue";
+import { activeRows, chatNotifies, chatPaused } from "./queue";
 
 export interface InboxSink {
   /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action.
@@ -66,15 +66,24 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   const seenDecisions = savedPrDecisions();
   let last: InboxItemDTO[] | null = null;
   let counted: number | null = null;
+  // Team chat's pause (card c2): the chat rows that arrived while paused, by key, raised when it ends.
+  const held = new Set<string>();
+  let wake: ReturnType<typeof setTimeout> | undefined;
+  let wakeFor = 0;
+
+  const raise = (item: InboxItemDTO) =>
+    sink.notify(kindLabel(item), describe(item), item.kind === "pr_opened" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
 
   const check = () => {
     const state = store.getState();
     const { inbox, synced } = state;
     if (!synced) return;
+    const prefs = chatPrefs(state);
+    const paused = chatPaused(prefs);
     if (inbox !== last) {
       last = inbox;
       const keys = new Set(inbox.map(itemKey));
-      const active = new Set([...activeRows(inbox, "wait"), ...activeRows(inbox, "team")].flatMap((row) => row.items));
+      const active = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
       let prsChanged = false;
       let decisionsChanged = false;
       for (const item of inbox) {
@@ -95,8 +104,9 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
         const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
-        if (seen && isNew && !alreadyAnnounced && active.has(item)) {
-          sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);
+        if (seen && isNew && !alreadyAnnounced && active.has(item) && chatNotifies(item, prefs)) {
+          if (item.chat && paused) held.add(itemKey(item));
+          else sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);
         }
         // A failure card also establishes that the PR is already open.
         // Seed both histories on initial sync without announcing old items.
@@ -114,6 +124,19 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
       if (decisionsChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenDecisions]);
       seen = keys;
     }
+    // The pause over: what arrived meanwhile and still shows, unread, is raised now. While it lasts, the
+    // badge and the Inbox still update, and a wake is set for its end.
+    if (held.size && !paused) {
+      const shown = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
+      for (const item of inbox) if (held.has(itemKey(item)) && shown.has(item) && item.read !== true && chatNotifies(item, prefs)) raise(item);
+      held.clear();
+    }
+    const until = held.size && paused ? (prefs.pauseUntil ?? 0) * 1000 : 0;
+    if (until !== wakeFor) {
+      clearTimeout(wake);
+      wakeFor = until;
+      wake = until ? setTimeout(check, Math.max(0, until - Date.now())) : undefined;
+    }
     // The badge counts the app's own update item too (store/appUpdates.ts).
     const count = waitingCount(state);
     if (count !== counted) {
@@ -123,10 +146,21 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   };
 
   check();
-  return subscribeInboxAttention(store, check);
+  const stop = subscribeInboxAttention(store, check);
+  return () => {
+    stop();
+    clearTimeout(wake);
+  };
 }
 
 function describe(item: InboxItemDTO): string {
+  // A Team chat row: who, where, and the message's words.
+  if (item.chat) {
+    const c = item.chat;
+    const who = c.sender?.handle ? `@${c.sender.handle}` : c.sender?.tag ?? "";
+    const where = c.conv_name ? `#${c.conv_name}` : "";
+    return [[who, where].filter(Boolean).join(" in "), item.excerpt || item.reason].filter(Boolean).join(": ");
+  }
   const who = item.agent_id ? `${item.agent_id}: ` : "";
   // An opened PR says which one, and where (the notification's "Open on GitHub" is its link).
   if (item.kind === "pr_opened") return `${who}${item.reason}${item.detail ? `: ${item.detail}` : ""}${item.url ? ` · ${item.url}` : ""}`;

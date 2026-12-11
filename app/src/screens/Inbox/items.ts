@@ -66,6 +66,14 @@ export const KIND_LABEL: Record<string, string> = {
   provider_switch: "Provider switch",
   provider_switch_back: "Provider switch",
   handover: "Provider ran out",
+  // Team chat (card c2)
+  chat_mention: "Mention",
+  chat_direct: "Direct message",
+  chat_thread_reply: "Thread reply",
+  chat_question: "Question",
+  chat_answer: "Answer",
+  chat_told: "Told your session",
+  chat_work_request: "Work request",
 };
 
 /* What the app can repair itself for a `setup` item, by its `fix` (engine
@@ -131,6 +139,8 @@ export const opensVisual = (item: InboxItemDTO): boolean => item.kind === "visua
 
 /* What is being asked, in a line the person can decide on. */
 export function describeItem(item: InboxItemDTO): string {
+  // A Team chat row (card c2): the message's words, else what happened.
+  if (item.chat) return item.excerpt?.trim() || item.reason;
   switch (item.kind) {
     case "waiting":
       return "Waiting on your input in its terminal";
@@ -264,7 +274,7 @@ export const itemKey = (item: InboxItemDTO) => {
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
-  } else if (TEAM_ROW_KINDS.includes(item.kind) && item.item_key) {
+  } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }

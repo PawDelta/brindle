@@ -83,8 +83,10 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const askGroups = useMemo(() => asks.groups
     .map((g) => ({ ...g, items: g.items.filter((a) => !pastWorkers.includes(a.agent_id) && (session === null || a.root_id === session)) }))
     .filter((g) => g.items.length > 0), [asks.groups, session, pastWorkers]);
-  const permissions = here.filter((i) => i.kind === "permission");
-  const queued = here.filter((i) => i.kind !== "permission");
+  // A Team chat permission row (c2) mirrors a hold on the session's own machine: it is a chat row here,
+  // answered where the hold is, not a local permission card.
+  const permissions = here.filter((i) => i.kind === "permission" && !i.chat);
+  const queued = here.filter((i) => i.kind !== "permission" || !!i.chat);
 
   /* What this page showed before it opened is not new; the rest is marked "new" until the person leaves,
      and what leaves the inbox meanwhile is forgotten, so it is new again if it returns. Only what this

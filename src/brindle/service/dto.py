@@ -303,9 +303,36 @@ class SignoffDTO(_DTO):
     waiting: list[PersonDTO] = []
 
 
+class ChatSenderDTO(_DTO):
+    """A chat Inbox row's sender (the server's ``from``; Team chat card c2)."""
+    kind: str = "person"
+    sub: str | None = None
+    handle: str | None = None
+    tag: str | None = None
+
+
+class ChatInboxDTO(_DTO):
+    """A chat Inbox row's own fields (docs/design/team-chat/spec.md 5.9): the server's chat Inbox item,
+    its ``from`` as ``sender``. ``waiting``: an open question, work request or permission."""
+    key: str
+    org: str
+    conv: str
+    conv_name: str | None = None
+    seq: int | None = None
+    root: int | None = None
+    sender: ChatSenderDTO | None = None
+    sender_kind: str | None = None
+    count: int = 1
+    waiting: bool = False
+    request: str | None = None   # a work_request row's request
+    session: str | None = None   # a permission row's session
+    id: str | None = None        # a permission row's request id in that session's hold
+
+
 class InboxItemDTO(_DTO):
     kind: str
     reason: str
+    chat: ChatInboxDTO | None = None   # a Team chat row (c2): kind chat_* or permission
     # Which part of the Inbox the row belongs in: "needs_you" or "from_team".
     # Unrelated to ``section``, a document request's heading.
     inbox_group: str | None = None
@@ -1916,3 +1943,32 @@ class ChatHitDTO(_DTO):
     snippet: str = ""
     at: float | None = None
     by: ChatByDTO | None = None
+
+
+# -- c2
+
+
+class ChatReadDTO(_DTO):
+    """``PUT /v1/chat/conversations/{conv}/read``: the newest message read (``root``: a thread's)."""
+    seq: int = Field(ge=0)
+    root: int | None = Field(None, ge=1)
+
+
+class ChatFollowDTO(_DTO):
+    root: int = Field(ge=1)
+    on: bool
+
+
+class ChatPrefsDTO(_DTO):
+    """``PUT /v1/chat/conversations/{conv}/prefs``: mute the conversation, or follow a thread in it."""
+    muted: bool | None = None
+    follow: ChatFollowDTO | None = None
+
+
+class ChatSetMeDTO(_DTO):
+    """``PUT /v1/chat/me``: the person's handle and notification settings. ``pause_until`` (epoch
+    seconds) 0 or null ends a pause."""
+    handle: str | None = None
+    notify: Literal["all", "mentions", "nothing"] | None = None
+    pause_until: int | None = Field(None, ge=0)
+    told_notify: Literal["always", "asked"] | None = None

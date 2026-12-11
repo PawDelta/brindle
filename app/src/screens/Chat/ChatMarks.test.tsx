@@ -1,35 +1,116 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
-import type { DaemonClient } from "../../api/client";
-import type { ChatConvDTO } from "../../store/chat";
-import { teamChat } from "../../test/teamChat";
-import { ChatRows } from "../Inbox/ChatRows";
-import type { Row } from "../Inbox/queue";
-import { ChannelHeader } from "./ChannelHeader";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DaemonClient } from "../../api/client";
+import type { InboxItemDTO } from "../../api/schema";
+import type { AppUpdates } from "../../api/tauri";
+import { AppUpdateProvider } from "../../components/AppUpdateBanner";
+import { Sidebar } from "../../components/Sidebar";
+import type { ChatConvDTO, ChatPostDTO, ChatStateDTO } from "../../store/chat";
+import { SessionsProvider } from "../../store/sessions";
+import { UsageProvider } from "../../store/usage";
+import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
+import { REPO } from "../../test/fixtures";
+import { connectDaemon, inTestContext } from "../../test/harness";
+import { watchInbox } from "../Inbox/notify";
+import { ChannelView } from "./ChannelView";
 
+beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
-const conv = (fields: Partial<ChatConvDTO>): ChatConvDTO =>
-  ({ conv: "c_general", type: "channel", name: "general", head: 4, read_seq: 3, mentions: 0, muted: false, ...fields });
+const channel = (conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
+  ({ conv, type: "channel", name: conv.slice(2), visibility: "open", state: "active", head: 3, read_seq: 3, mentions: 0, version: 1, links: [], ...fields });
+const mention = (conv: string, seq: number): InboxItemDTO => ({
+  kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: `chat:${conv}:${seq}`, excerpt: "@me can you look?",
+  chat: { key: `chat:${conv}:${seq}`, org: "o_acme", conv, conv_name: conv.slice(2), seq, sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" },
+});
+const post = (seq: number, fields: Partial<ChatPostDTO> = {}): ChatPostDTO =>
+  ({ id: `m${seq}`, seq, at: 1765238400 + seq, by: { kind: "person", sub: "u_jon", handle: "jon" }, text: `message ${seq}`, kind: "message", ...fields });
 
-teamChat("c2")("chat marks", () => {
+function mount() {
+  const state: ChatStateDTO = { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me", notify: "all" },
+    conversations: [channel("c_general"), channel("c_dev"), channel("c_random", { muted: true })] };
+  const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], chat: {
+    state, threads: {}, pending: [], members: {}, people: [],
+    messages: { c_general: [post(1), post(2), post(3), post(4, { text: "@me @ana can you look?",
+      notices: [{ type: "not_member", sub: "u_ana", handle: "ana", offer: "add", sees_history: true }] })] } } });
+  const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
+  const { store, sync } = connectDaemon(daemon, client);
+  store.dispatch({ type: "chat_state", state });
+  const notify = vi.fn();
+  const count = vi.fn();
+  const stop = watchInbox(store, { notify, count });
+  render(inTestContext(
+    <AppUpdateProvider updates={{} as AppUpdates}><SessionsProvider client={client}><UsageProvider client={client}>
+      <Sidebar route={{ screen: "new" }} navigate={vi.fn()} refresh={sync.refresh} />
+    </UsageProvider></SessionsProvider></AppUpdateProvider>, { client, store }, { daemon: true, providers: true }));
+  // What the server sends: the conversation's new head (and mention count), and any Inbox row.
+  const arrive = async (conv: string, fields: Partial<ChatConvDTO>, ...inbox: InboxItemDTO[]) => {
+    daemon.data.inbox = [...(daemon.data.inbox ?? []), ...inbox];
+    store.dispatch({ type: "chat_conv", conv, row: { ...store.getState().chat.convs[conv], ...fields } });
+    await act(async () => { await sync.refresh(); });
+  };
+  const side = (conv: string) => document.querySelector<HTMLElement>(`button[data-conv="${conv}"]`)!;
+  return { daemon, client, store, sync, notify, count, stop, arrive, side };
+}
+
+describe("chat marks", () => {
   it("c2 a mention raises the Inbox number, marks the channel and notifies; an ordinary message, a muted channel, a non-member mention and pause each behave as specified", async () => {
-    const notify = vi.fn();
-    const client = { chatNotify: notify } as unknown as DaemonClient;
-    const cases: { name: string; row: ChatConvDTO; mark: string; notifies: boolean }[] = [
-      { name: "mention", row: conv({ mentions: 1, unread: true }), mark: "mention", notifies: true },
-      { name: "ordinary", row: conv({ unread: true }), mark: "unread", notifies: false },
-      { name: "muted", row: conv({ mentions: 1, unread: true, muted: true }), mark: "muted", notifies: false },
-      { name: "not a member", row: conv({ mentions: 0, unread: false }), mark: "none", notifies: false },
-    ];
-    for (const c of cases) {
-      render(<ChannelHeader conv={c.row} onMembers={vi.fn()} onSearch={vi.fn()} />);
-      expect(screen.getByTestId("channel-mark").dataset.state, c.name).toBe(c.mark);
-      cleanup();
-    }
-    const row = { kind: "chat_mention", key: "chat:c_general:4", conv: "c_general", seq: 4 } as unknown as Row;
-    render(<ChatRows row={row} client={client} navigate={vi.fn()} onRead={vi.fn()} />);
-    expect(screen.getByTestId("chat-row").dataset.kind).toBe("chat_mention");
+    const { daemon, client, store, sync, notify, count, stop, arrive, side } = mount();
+    await waitFor(() => expect(side("c_general")).toBeTruthy());
+    await act(async () => { await sync.refresh(); });
+    expect(side("c_general").dataset.mark).toBe("none");
+
+    // A mention: the Inbox number goes up, the channel is marked with a count, and it notifies.
+    await arrive("c_general", { head: 4, unread: true, mentions: 1 }, mention("c_general", 4));
+    expect(count).toHaveBeenLastCalledWith(1);
     expect(notify).toHaveBeenCalledTimes(1);
+    expect(side("c_general").dataset.mark).toBe("mention");
+    expect(side("c_general").querySelector("[data-testid=conv-count]")?.textContent).toBe("1");
+
+    // An ordinary message: the name goes bold, no number, no notification, the Inbox number stays.
+    await arrive("c_dev", { head: 4, unread: true });
+    expect(side("c_dev").dataset.mark).toBe("unread");
+    expect(side("c_dev").querySelector("[data-testid=conv-count]")).toBeNull();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(count).toHaveBeenLastCalledWith(1);
+
+    // A muted channel: an ordinary message leaves no mark; a mention of the person still marks and notifies.
+    await arrive("c_random", { head: 4, unread: true });
+    expect(side("c_random").dataset.mark).toBe("none");
+    await arrive("c_random", { head: 5, unread: true, mentions: 1 }, mention("c_random", 5));
+    expect(side("c_random").dataset.mark).toBe("mention");
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(count).toHaveBeenLastCalledWith(2);
+
+    // Opening the channel at its end clears its mark (the read marker), and a mention of someone outside it
+    // offers to add them, told of that message.
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);       // the app's window is in front
+    render(inTestContext(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />, { client, store }, { daemon: true }));
+    await waitFor(() => expect(daemon.chatReads).toContainEqual({ conv: "c_general", seq: 4 }));
+    await waitFor(() => expect(side("c_general").dataset.mark).toBe("none"));
+    const notice = await screen.findByRole("status");
+    expect(notice.dataset.notice).toBe("not_member");
+    fireEvent.click(screen.getByTestId("notice-add"));
+    await waitFor(() => expect(notice.dataset.state).toBe("added"));
+    expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations/c_general/members").map((r) => r.body))
+      .toEqual([{ add: [{ kind: "person", id: "u_ana" }], notify_seq: 4 }]);
+
+    // A pause: a mention still moves the Inbox number but notifies only when the pause ends.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(1_800_000_000_000);                         // on a whole second: the pause ends in exactly 60s
+    try {
+      store.dispatch({ type: "chat_me", me: { sub: "u_me", handle: "me", notify: "all", pause_until: 1_800_000_000 + 60 } });
+      const before = count.mock.lastCall![0] as number;
+      await arrive("c_dev", { head: 5, unread: true, mentions: 1 }, mention("c_dev", 5));
+      expect(count).toHaveBeenLastCalledWith(before + 1);
+      expect(side("c_dev").dataset.mark).toBe("mention");
+      expect(notify).toHaveBeenCalledTimes(2);
+      act(() => { vi.advanceTimersByTime(60_000); });
+      expect(notify).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+      stop();
+      sync.stop();
+    }
   });
 });

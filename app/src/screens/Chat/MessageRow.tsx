@@ -23,7 +23,8 @@ export interface MessageRowProps {
   onReply?(): void;
   onEdit?(text: string): unknown;
   onDelete?(): unknown;
-  onNotice?(notice: ChatNotice): void;
+  /* A notice's Add (c2): resolves once the person is added. */
+  onNotice?(notice: ChatNotice): unknown;
   client: DaemonClient;
   navigate(route: Route): void;
   /* Under the message: its reply box. */
@@ -46,6 +47,39 @@ const avatarKind = (kind?: string): PersonAvatarProps["kind"] =>
   kind && AVATAR_KINDS.has(kind) ? (kind as PersonAvatarProps["kind"]) : "person";
 
 export const when = (at?: number) => (at ? ageOf(Date.now() - at * 1000) : "");
+
+/* Under the sender's own message (c2, UC-22): someone it mentioned is not in the conversation, so the
+   server notified nobody; Add puts them in (or, for a supervisor whose owner is not in it, the owner) and
+   notifies them of this message. In a private channel the line says they will see its history. */
+function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd(): unknown }) {
+  const [state, setState] = useState<"offered" | "adding" | "added" | "failed">("offered");
+  const [error, setError] = useState<string | null>(null);
+  const who = n.type === "owner_not_member" ? `@${n.owner?.handle ?? "the session's owner"}` : `@${n.handle ?? n.session ?? "someone"}`;
+  const add = () => {
+    setState("adding");
+    setError(null);
+    Promise.resolve().then(onAdd).then(() => setState("added"), (e: unknown) => {
+      setState("failed");
+      setError(e instanceof Error ? e.message : String(e));
+    });
+  };
+  return (
+    <li role="status" data-notice={n.type} data-state={state} className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
+      {state === "added" ? <span>{who} was added and told about this message.</span> : (
+        <>
+          <span>{n.type === "owner_not_member" ? `That session's owner, ${who}, isn't in this conversation, so it wasn't told.` : `${who} isn't in this conversation and wasn't notified.`}</span>
+          {n.offer && (
+            <button type="button" data-testid="notice-add" className={`${button} px-2 py-0.5 text-xs`} disabled={state === "adding"} onClick={add}>
+              {n.type === "owner_not_member" ? `Add ${who}` : "Add them"}
+            </button>
+          )}
+          {n.offer && n.sees_history && <span className="text-ink-3" data-field="history">They will see this channel's history.</span>}
+        </>
+      )}
+      {error && <span role="alert" className="text-sap">{error}</span>}
+    </li>
+  );
+}
 
 export function MessageRow({ message, me, compact = false, onReply, onEdit, onDelete, onNotice, footer }: MessageRowProps): ReactElement {
   const kind = message.kind ?? "message";
@@ -115,12 +149,7 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
 
   const notices = (message.notices ?? []).length > 0 && onNotice && (
     <ul className="mt-1 grid gap-1">
-      {message.notices!.map((n, i) => (
-        <li key={i} role="status" data-notice={n.type} className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
-          <span>{n.type === "owner_not_member" ? `@${n.owner?.handle ?? "the owner"} isn't in this conversation.` : `@${n.handle ?? n.session ?? "someone"} isn't in this conversation.`}</span>
-          {n.offer && <button type="button" className={`${button} px-2 py-0.5 text-xs`} onClick={() => onNotice(n)}>Add</button>}
-        </li>
-      ))}
+      {message.notices!.map((n, i) => <NoticeLine key={i} notice={n} onAdd={() => onNotice(n)} />)}
     </ul>
   );
 

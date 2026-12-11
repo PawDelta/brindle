@@ -299,6 +299,18 @@ def chat_row(db, owner, prefix, client_id):
             "state": row["state"], "code": row["code"], "body": json.loads(row["payload"])}
 
 
+def chat_notices(db, owner, doc, client_ids):
+    """The notices the server answered to each sent message of ``client_ids`` that had any (card c2)."""
+    if not client_ids:
+        return {}
+    marks = ",".join("?" * len(client_ids))
+    rows = db.conn.execute(f"SELECT client_id, payload FROM plan_outbox WHERE owner=? AND doc=? AND kind='chat' "
+                           f"AND state='sent' AND tail='/messages' AND client_id IN ({marks})",
+                           (owner, doc, *client_ids)).fetchall()
+    found = {r["client_id"]: json.loads(r["payload"] or "{}").get("notices") for r in rows}
+    return {k: v for k, v in found.items() if isinstance(v, list) and v}
+
+
 def discard_chat(db, owner, doc, client_id):
     """The person discards a refused row: it is never sent. Whether one was removed."""
     return db.conn.execute("DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' "
@@ -375,8 +387,11 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 if row["kind"] == "file":
                     files[row["client_id"]] = ("refused", None)
                 continue
-            # The text now lives in the cache; a file row keeps the id the server gave it.
+            # The text now lives in the cache; a file row keeps the id the server gave it, and a message the
+            # notices the server answered (a mentioned person who is not in the conversation: card c2).
             kept = {"id": reply["id"]} if row["kind"] == "file" and isinstance(reply.get("id"), str) else {}
+            if row["tail"] == "/messages" and isinstance(reply.get("notices"), list) and reply["notices"]:
+                kept = {"notices": reply["notices"]}
             conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=? WHERE seq=?",
                          (time.time(), json.dumps(kept), row["seq"]))
             if row["kind"] == "file":

@@ -55,6 +55,7 @@ SERVER_REPO = Path("/Users/davidlerner/Github/pawdelta-web/.brindle/worktrees/br
 LOCAL = "127.0.0.1"
 PATIENCE = 60.0         # seconds a step waits for what it expects
 STEP = 0.2              # between looks
+SERVER_STEP = 3.0       # between looks that ask the server itself (it rate-limits one address)
 USERS = ("owner", "member")
 
 
@@ -62,8 +63,9 @@ class Failed(AssertionError):
     pass
 
 
-def look(what: str, check: Callable[[], object], within: float = PATIENCE):
-    """``check()`` until it returns something true, or ``Failed`` after ``within`` seconds."""
+def look(what: str, check: Callable[[], object], within: float = PATIENCE, step: float = STEP):
+    """``check()`` every ``step`` seconds until it returns something true, or ``Failed`` after ``within``
+    seconds. A check that asks the server itself takes SERVER_STEP, under its rate limit."""
     end = time.monotonic() + within
     last: Exception | None = None
     pace = threading.Event()
@@ -76,7 +78,7 @@ def look(what: str, check: Callable[[], object], within: float = PATIENCE):
             return got
         if time.monotonic() > end:
             raise Failed(f"{what}: not within {within:.0f}s" + (f" ({last})" if last else ""))
-        pace.wait(STEP)
+        pace.wait(step)
 
 
 def free_port() -> int:
@@ -91,10 +93,12 @@ def listening(port: int) -> bool:
         return s.connect_ex((LOCAL, port)) == 0
 
 
-def http(method: str, url: str, token: str, body: dict | None = None) -> tuple[int, dict]:
+def http(method: str, url: str, token: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, dict]:
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Authorization", f"Bearer {token}")
+    for name, value in (headers or {}).items():
+        req.add_header(name, value)
     if data is not None:
         req.add_header("Content-Type", "application/json")
     try:
@@ -373,34 +377,38 @@ class Run:
     def check(self, card: str, name: str, fn: Callable[[], str]) -> bool:
         try:
             detail = fn()
-        except (Failed, NotBuilt) as e:
+        except (Failed, NotBuilt, OSError) as e:      # OSError: a daemon or the server went away
             self.results.append(("FAIL", f"{card}: {name}", str(e)))
             return False
         self.results.append(("PASS", f"{card}: {name}", detail or ""))
         return True
 
 
+def link_state(d: Daemon) -> dict:
+    return d.api("GET", "/team-chat-slice/state")
+
+
+def link_settled(d: Daemon):
+    """Live, subscribed, caught up to the seed channel's head, and no server call in flight."""
+    s = link_state(d)
+    row = s["row"] or {}
+    quiet = not s["calls"] and not s["in_calls"]
+    return s if s["live"] and s["subscribed"] and row.get("have", -1) >= row.get("head", 0) and quiet else None
+
+
+def wait_link_settled(d: Daemon, what: str) -> dict:
+    try:
+        return look(f"{d.name}'s chat link to {what}", lambda: link_settled(d))
+    except Failed as e:
+        s = link_state(d)
+        raise Failed(f"{e}; its link: live={s['live']} off={s['off']} subscribed={s['subscribed']} "
+                     f"row={s['row']} calls={s['calls']} in_calls={s['in_calls']}") from None
+
+
 def section_f3(run: Run) -> None:
     """J1 foundation: a message from one device reaches a second once, as a thin event plus a fetch."""
     owner, member = run.daemons["owner"], run.daemons["member"]
-
-    def state(d: Daemon) -> dict:
-        return d.api("GET", "/team-chat-slice/state")
-
-    def settled(d: Daemon):
-        """Live, subscribed, caught up to the head, and no server call in flight."""
-        s = state(d)
-        row = s["row"] or {}
-        quiet = not s["calls"] and not s["in_calls"]
-        return s if s["live"] and s["subscribed"] and row.get("have", -1) >= row.get("head", 0) and quiet else None
-
-    def wait_settled(d: Daemon, what: str) -> dict:
-        try:
-            return look(f"{d.name}'s chat link to {what}", lambda: settled(d))
-        except Failed as e:
-            s = state(d)
-            raise Failed(f"{e}; its link: live={s['live']} off={s['off']} subscribed={s['subscribed']} "
-                         f"row={s['row']} calls={s['calls']} in_calls={s['in_calls']}") from None
+    state, wait_settled = link_state, wait_link_settled
 
     def both_follow() -> str:
         for d in (owner, member):
@@ -466,7 +474,158 @@ def section_f3(run: Run) -> None:
 
 
 def section_c2(run: Run) -> None:
-    raise NotBuilt("c2", "team_chat_e2e.section_c2")
+    """J1, c2: a mention reaches the person's Inbox through the existing feed with its message's place;
+    reading the conversation clears its mark on the server; a mute is kept there; a mention of someone
+    outside the conversation comes back with an offer to add them, and adding them tells them; the
+    person's level and pause are kept on the server. Every step goes through the daemons' own chat
+    routes (routes_chat.py) and the server code; the server's own view is read with the member's token."""
+    owner, member = run.daemons["owner"], run.daemons["member"]
+    seed = run.server.seed
+    org, conv = seed["chat"]["org"], seed["chat"]["conv"]
+    found: dict = {}
+
+    def me(d: Daemon) -> dict:
+        state = look(f"{d.name}'s chat to be on with a profile",
+                     lambda: (lambda s: s if s.get("on") and (s.get("me") or {}).get("handle") else None)(d.api("GET", "/chat")))
+        return state["me"]
+
+    def server(user: str, method: str, path: str, body: dict | None = None) -> dict:
+        """The server's own answer, as this driver's device of ``user`` (not the daemon's)."""
+        status, got = http(method, f"{seed['base']}/orgs/{org}/chat{path}", seed["users"][user]["access_token"], body,
+                           {"X-Brindle-Device-Id": f"team-chat-e2e-{user}"})
+        if status != 200:
+            raise Failed(f"the server's {method} {path} for {user}: HTTP {status} {got}")
+        return got
+
+    def send(text: str, at: str, *mentioned: dict) -> None:
+        """Into the owner's outbox (202: queued), which sends it on."""
+        status, got = http("POST", f"http://{LOCAL}:{owner.port}/v1/chat/conversations/{at}/messages", owner.token,
+                           {"text": text, "client_id": uuid.uuid4().hex,
+                            "mentions": [{"handle": m["handle"], "sub": m["sub"]} for m in mentioned]})
+        if status not in (200, 202):
+            raise Failed(f"owner's send to {at}: HTTP {status} {got}")
+
+    seen: dict = {}
+
+    def mine_on_server(user: str, at: str) -> dict:
+        """The person's side of a conversation (read_seq, mentions, muted) as the server's bootstrap has it."""
+        rows = server(user, "GET", "")["conversations"]
+        seen["server"] = next((c for c in rows if c["conv"] == at), {})
+        return seen["server"]
+
+    def inbox_row(d: Daemon, kind: str, at: str, after: int = 0):
+        rows = [i for i in d.api("GET", "/inbox") if i.get("kind") == kind and (i.get("chat") or {}).get("conv") == at
+                and int((i.get("chat") or {}).get("seq") or 0) > after]
+        return rows[0] if rows else None
+
+    def conv_row(d: Daemon, at: str) -> dict:
+        return next((c for c in d.api("GET", "/chat").get("conversations") or [] if c["conv"] == at), {})
+
+    def mention_reaches_inbox() -> str:
+        for d in (owner, member):
+            wait_link_settled(d, "connect, subscribe and catch up")
+        found["owner"], found["member"] = me(owner), me(member)
+        send(f"@{found['member']['handle']} c2 can you look at the warm-up?", conv, found["member"])
+        row = look("the mention to reach the member's Inbox", lambda: inbox_row(member, "chat_mention", conv))
+        chat = row["chat"]
+        if chat.get("org") != org or not chat.get("seq") or row.get("design") or row.get("doc"):
+            raise Failed(f"the member's chat_mention row is not the message's place: {row}")
+        if (chat.get("sender") or {}).get("sub") != found["owner"]["sub"] or row.get("inbox_group") != "from_team":
+            raise Failed(f"the member's chat_mention row has the wrong sender or group: {row}")
+        found["seq"] = int(chat["seq"])
+        return f"chat_mention for seq {found['seq']} in the member's Inbox, with org and conv, from the owner"
+
+    if not run.check("c2", "a mention reaches the person's Inbox with its message's place (UC-26, UC-29)", mention_reaches_inbox):
+        return
+
+    def device_counts() -> str:
+        # The sidebar's mark reads the device's cached count; spec.md 5.7/5.9 has it arrive as a person event
+        # (a `read` with the new count), promptly: well inside the minute a reconnect's bootstrap could take.
+        got = look("the member's device to count the mention", lambda: conv_row(member, conv).get("mentions"), within=20.0)
+        return f"the member's cached conversation counts {got} mention(s)"
+
+    run.check("c2", "the person's device counts the mention for the sidebar's mark (UC-60)", device_counts)
+
+    def read_clears() -> str:
+        # The app reads only what it shows: the message is in the member's cache first.
+        look("the message to reach the member's cache", lambda: int(conv_row(member, conv).get("head") or 0) >= found["seq"])
+        member.api("PUT", f"/chat/conversations/{conv}/read", {"seq": found["seq"]})
+        row = conv_row(member, conv)
+        if row.get("mentions") or int(row.get("read_seq") or 0) < found["seq"]:
+            raise Failed(f"the member's cache still marks the conversation after the read: {row}")
+        try:
+            on_server = look("the server to take the member's read marker",
+                             lambda: (lambda c: c if int(c.get("read_seq") or 0) >= found["seq"] and not c.get("mentions") else None)(
+                                 mine_on_server("member", conv)), step=SERVER_STEP)
+        except Failed as e:
+            raise Failed(f"{e}; the server last said {seen.get('server')}") from None
+        return f"read_seq {on_server['read_seq']} and no mentions on the server; the cache cleared at once"
+
+    run.check("c2", "reading the conversation clears its mark on the server (UC-60)", read_clears)
+
+    def mute_kept() -> str:
+        member.api("PUT", f"/chat/conversations/{conv}/prefs", {"muted": True})
+        if not conv_row(member, conv).get("muted"):
+            raise Failed("the member's cache does not show the mute")
+        try:
+            look("the server to keep the member's mute", lambda: mine_on_server("member", conv).get("muted"), step=SERVER_STEP)
+            member.api("PUT", f"/chat/conversations/{conv}/prefs", {"muted": False})
+            look("the server to take the unmute", lambda: mine_on_server("member", conv).get("muted") is False, step=SERVER_STEP)
+        except Failed as e:
+            raise Failed(f"{e}; the server last said {seen.get('server')}") from None
+        return "muted and unmuted: the cache at once, the server after the outbox sent it"
+
+    run.check("c2", "a mute is kept on the server (UC-61)", mute_kept)
+
+    def non_member_offer() -> str:
+        made = owner.api("POST", "/chat/conversations", {"type": "channel", "name": f"c2-{uuid.uuid4().hex[:6]}", "visibility": "open"})
+        side = made["conv"]
+        look("the new channel to reach the owner's cache", lambda: conv_row(owner, side).get("type") == "channel")
+        send(f"@{found['member']['handle']} come and see this", side, found["member"])
+
+        def noticed():
+            page = owner.api("GET", f"/chat/conversations/{side}/messages")
+            rows = [m for m in page.get("messages") or [] if any(n.get("type") == "not_member" for n in m.get("notices") or [])]
+            return rows[0] if rows else None
+
+        message = look("the owner's message to come back with a not_member notice", noticed)
+        notice = next(n for n in message["notices"] if n["type"] == "not_member")
+        if notice.get("sub") != found["member"]["sub"] or notice.get("offer") != "add":
+            raise Failed(f"the notice does not offer to add the member: {notice}")
+        if inbox_row(member, "chat_mention", side):
+            raise Failed("the member was notified of a mention in a conversation they are not in")
+        owner.api("POST", f"/chat/conversations/{side}/members",
+                  {"add": [{"kind": "person", "id": found["member"]["sub"]}], "notify_seq": message["seq"]})
+        try:
+            row = look("the added member to be told of the message", lambda: inbox_row(member, "chat_mention", side))
+        except Failed as e:
+            _status, feed = http("GET", f"{seed['base']}/me/inbox", seed["users"]["member"]["access_token"])
+            rows = [i for i in (feed.get("items") or []) if side in json.dumps(i)]
+            members = [m.get("sub") for m in server("owner", "GET", f"/conversations/{side}/members").get("members") or []]
+            stored = [{k: m.get(k) for k in ("seq", "by", "mentions")}
+                      for m in server("owner", "GET", f"/conversations/{side}/messages").get("messages") or []]
+            raise Failed(f"{e}; on the server the member's Inbox has {rows}, the channel's members are {members} "
+                         f"(member {found['member']['sub']}), its messages {stored}") from None
+        if int(row["chat"]["seq"]) != message["seq"]:
+            raise Failed(f"the added member was told of another message: {row}")
+        return f"not_member notice offering add; added with notify_seq {message['seq']}, the member's Inbox got its mention"
+
+    run.check("c2", "a mention of someone outside offers to add them, and adding tells them (UC-22)", non_member_offer)
+
+    def level_and_pause() -> str:
+        until = int(time.time()) + 3600
+        got = member.api("PUT", "/chat/me", {"notify": "mentions", "pause_until": until})
+        if got.get("notify") != "mentions" or got.get("pause_until") != until:
+            raise Failed(f"the daemon's answer does not carry the level and pause: {got}")
+        state = member.api("GET", "/chat")["me"]
+        if state.get("notify") != "mentions" or state.get("pause_until") != until:
+            raise Failed(f"GET /v1/chat does not show the level and pause: {state}")
+        back = member.api("PUT", "/chat/me", {"notify": "all", "pause_until": None})
+        if back.get("notify") != "all" or back.get("pause_until"):
+            raise Failed(f"ending the pause did not reach the server: {back}")
+        return "level 'mentions' and a pause kept on the server, then ended"
+
+    run.check("c2", "the person's level and pause are kept on the server (UC-33, UC-62)", level_and_pause)
 
 
 def section_s3(run: Run) -> None:

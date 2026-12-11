@@ -98,6 +98,8 @@ export type Route =
 
 /* Settings' tabs, in order: everything the person sets, behind the sidebar's account entry. */
 export const SETTINGS_TABS = [
+  // Team chat's notifications (card c2): first, shown while chat is on (SettingsRail).
+  { id: "notifications", label: "Notifications" },
   { id: "account", label: "Account" },
   { id: "usage", label: "Usage" },
   { id: "general", label: "General" },

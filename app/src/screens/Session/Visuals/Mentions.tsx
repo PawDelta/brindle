@@ -14,6 +14,9 @@ export interface MentionPerson {
   /* Who they are to the plan (an account id), for the list's key and avatar colour. */
   key: string;
   name: string;
+  /* Team chat (c2): the picker's group. `member`: in the conversation; `outside`: in the organization but
+     not in it, so a mention notifies nobody and the sender is offered to add them. */
+  group?: "member" | "outside";
 }
 
 /* What the boxes on screen offer: the people on the plan, a tooltip for where @brindle goes,
@@ -23,6 +26,8 @@ export interface MentionScope {
   people: MentionPerson[];
   hint?: string;
   repliesReach: boolean;
+  /* Team chat (c2): `@here` is offered (a channel's composer). */
+  here?: boolean;
 }
 
 export const Mentions = createContext<MentionScope>({ people: [], repliesReach: false });
@@ -208,4 +213,105 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
       )}
     </div>
   );
+}
+
+/* ---- The chat composer's mention picker (Team chat card c2; spec.md UC-20, UC-22) ----
+   Typing "@" at the start of a word opens the list above the box: `@here` (everyone in a channel), the
+   conversation's members, then, under their own heading, people in the organization who are not in it
+   (a mention of one notifies nobody, and the sent message offers to add them). Typing narrows it by handle;
+   Enter, Tab or a click picks; Esc leaves a plain "@". s3 adds the supervisors' rows. */
+
+type PickRow = { key: string; name: string; group: "here" | "member" | "outside" };
+
+const GROUP_HEADING: Record<PickRow["group"], string> = { here: "", member: "In this conversation", outside: "Not in this conversation" };
+
+export interface ChatMentions {
+  /* The list, to render beside the box (it opens upward), or null while closed. */
+  list: ReactNode;
+  /* The box's keydown, first: true when the picker took the key. */
+  onKeyDown(e: KeyboardEvent): boolean;
+  /* The caret moved (a key, a click, a change): open, narrow or close the list. */
+  onCaret(el: HTMLTextAreaElement | HTMLInputElement): void;
+  close(): void;
+}
+
+export function useChatMentions({ people, here, value, onText, box }: {
+  people?: MentionPerson[];
+  here?: boolean;
+  value: string;
+  onText(text: string): void;
+  box: { current: HTMLTextAreaElement | HTMLInputElement | null };
+}): ChatMentions {
+  const [token, setToken] = useState<{ start: number; query: string } | null>(null);
+  const dismissed = useRef<number | null>(null);
+  const [active, setActive] = useState(0);
+  const caret = useRef<number | null>(null);
+
+  const onCaret = (el: HTMLInputElement | HTMLTextAreaElement) => {
+    if (!people) return;
+    const end = el.selectionStart ?? el.value.length;
+    const typed = /(^|\s)@([^\s@]*)$/.exec(el.value.slice(0, end));
+    const start = typed ? end - typed[2].length - 1 : null;
+    if (start === null || dismissed.current !== start) dismissed.current = null;
+    const next = start === null || dismissed.current === start ? null : { start, query: typed![2] };
+    if (!next || !token || token.start !== next.start) setActive(0);
+    setToken(next);
+  };
+
+  const q = token?.query.toLowerCase() ?? "";
+  const matches = (name: string) => !q || name.toLowerCase().startsWith(q) || name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q));
+  const rows: PickRow[] = token && people ? [
+    ...(here && "here".startsWith(q) ? [{ key: "@here", name: "here", group: "here" as const }] : []),
+    ...people.filter((p) => p.group !== "outside" && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "member" as const })),
+    ...people.filter((p) => p.group === "outside" && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "outside" as const })),
+  ] : [];
+  const open = rows.length > 0;
+  const chosen = Math.min(active, rows.length - 1);
+
+  useLayoutEffect(() => {
+    if (caret.current === null || !box.current) return;
+    box.current.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  }, [value, box]);
+
+  const pick = (row: PickRow) => {
+    if (!token) return;
+    const rest = value.slice(token.start + 1 + token.query.length).replace(/^[\w.-]+/, "");
+    const word = `@${row.name}${rest ? "" : " "}`;
+    caret.current = token.start + word.length;
+    setToken(null);
+    onText(value.slice(0, token.start) + word + rest);
+    box.current?.focus();
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!open) return false;
+    const handled = () => { e.preventDefault(); e.stopPropagation(); return true; };
+    if (e.key === "ArrowDown") { setActive((chosen + 1) % rows.length); return handled(); }
+    if (e.key === "ArrowUp") { setActive((chosen - 1 + rows.length) % rows.length); return handled(); }
+    if ((e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey) || e.key === "Tab") { pick(rows[chosen]); return handled(); }
+    if (e.key === "Escape") { dismissed.current = token!.start; setToken(null); return handled(); }
+    return false;
+  };
+
+  const list = open && (
+    <ul role="listbox" aria-label="Mention" data-testid="mention-list"
+      className="absolute bottom-full left-3 z-20 m-0 mb-1 grid max-h-72 w-[280px] list-none overflow-y-auto rounded-[6px] border border-line-strong bg-canvas p-1 font-sans text-[12.5px] leading-[1.2] shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)]"
+      onMouseDown={(e) => e.preventDefault()}>
+      {rows.map((row, i) => {
+        const heading = row.group !== "here" && rows[i - 1]?.group !== row.group ? GROUP_HEADING[row.group] : "";
+        return [
+          heading && <li key={`h:${row.group}`} role="presentation" className="px-[7px] pb-0.5 pt-1.5 text-[11px] font-medium text-ink-3" data-group-heading={row.group}>{heading}</li>,
+          <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.group} data-key={row.key}
+            className={`flex h-7 cursor-pointer items-center gap-2 rounded-[4px] px-[7px] text-ink ${i === chosen ? "bg-surface-2" : ""}`}
+            onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
+            {row.group === "here" ? <span className="inline-flex size-[18px] items-center justify-center font-mono text-ink-3">@</span> : <Avatar who={row.name} small />}
+            <span className="min-w-0 flex-1 truncate font-medium">@{row.name}</span>
+            {row.group === "here" && <span className="shrink-0 text-[11px] text-ink-3">everyone here</span>}
+            {row.group === "outside" && <span className="shrink-0 text-[11px] text-ink-3">won't be notified</span>}
+          </li>,
+        ];
+      })}
+    </ul>
+  );
+  return { list: list || null, onKeyDown, onCaret, close: () => setToken(null) };
 }

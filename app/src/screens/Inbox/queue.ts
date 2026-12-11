@@ -29,10 +29,50 @@ const WAIT_ORDER = [
   "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
   "proposed_checks", "plan_paused", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
 ];
-const rank = (kind: string) => {
-  const at = WAIT_ORDER.indexOf(kind);
+const rank = (item: InboxItemDTO) => {
+  // A message from a person comes first within Waiting on you (UC-29).
+  if (item.chat && (item.chat.sender_kind ?? "person") === "person") return -1;
+  const at = WAIT_ORDER.indexOf(item.kind);
   return at < 0 ? WAIT_ORDER.length : at;
 };
+
+/* ---- Team chat rows (card c2; docs/design/team-chat/spec.md 5.9) ---- */
+
+/* The Inbox kinds a Team chat row has (inbox_team.CHAT_KINDS); a chat permission keeps `permission`. */
+export const CHAT_KINDS = ["chat_mention", "chat_direct", "chat_thread_reply", "chat_question", "chat_answer", "chat_told", "chat_work_request"];
+export const isChat = (item: InboxItemDTO) => !!item.chat;
+
+/* What the person set for Team chat: their default level (ChatMeDTO.notify), the conversations they muted,
+   and a pause (epoch seconds). */
+export interface ChatPrefs {
+  notify?: string | null;
+  muted?: ReadonlySet<string>;
+  pauseUntil?: number | null;
+}
+
+/* Whether a chat row shows in the Inbox. A row someone is stopped on (an open question, work request or
+   permission) always shows. A muted conversation keeps only a mention of the person; the level "mentions"
+   (direct messages, mentions and @here) and "nothing" leave out replies in followed threads. Every other
+   row is not a chat row and shows. */
+export function chatShown(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean {
+  const chat = item.chat;
+  if (!chat || !prefs || chat.waiting) return true;
+  if (prefs.muted?.has(chat.conv)) return item.kind === "chat_mention";
+  if (prefs.notify === "mentions" || prefs.notify === "nothing") return item.kind !== "chat_thread_reply";
+  return true;
+}
+
+/* Whether a new row raises a system notification: a non-chat row always; a chat row that shows (in a muted
+   conversation, only a mention of the person does), unless the level is "nothing". The pause is applied by
+   watchInbox, which holds it. */
+export function chatNotifies(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean {
+  if (!item.chat || !prefs) return true;
+  return chatShown(item, prefs) && prefs.notify !== "nothing";
+}
+
+/* Whether notifications for chat rows are paused at `now` (ms). */
+export const chatPaused = (prefs: ChatPrefs | null | undefined, now = Date.now()) =>
+  !!prefs?.pauseUntil && prefs.pauseUntil * 1000 > now;
 
 /* One row of the queue: one item, or several that are one decision (a teammate's review requests, a
    design's comment threads, an admin's notices). `key` is the first item's itemKey, or the group's. */
@@ -47,9 +87,9 @@ const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_per
 
 /* The rows of one part, in order. Comment threads on one design are one row (its threads inside);
    two or more review requests from one person, or notices from the org, are one row as well. */
-export function rowsOf(items: InboxItemDTO[], part: Part): Row[] {
-  const mine = items.filter((i) => partOf(i) === part);
-  const ordered = part === "wait" ? mine.map((item, at) => ({ item, at })).sort((a, b) => rank(a.item.kind) - rank(b.item.kind) || a.at - b.at).map((x) => x.item) : mine;
+export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | null): Row[] {
+  const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
+  const ordered = part === "wait" ? mine.map((item, at) => ({ item, at })).sort((a, b) => rank(a.item) - rank(b.item) || a.at - b.at).map((x) => x.item) : mine;
   const rows: Row[] = [];
   const byGroup = new Map<string, Row>();
   for (const item of ordered) {
@@ -225,14 +265,14 @@ export function hiddenByTriage(row: Row, now = Date.now()): boolean {
   return t.cleared[row.key] !== undefined && t.cleared[row.key] === rowSig(row);
 }
 
-export function activeRows(items: InboxItemDTO[], part: Part, settled?: ReadonlyMap<string, string> | null): Row[] {
+export function activeRows(items: InboxItemDTO[], part: Part, settled?: ReadonlyMap<string, string> | null, prefs?: ChatPrefs | null): Row[] {
   const now = Date.now();
   const { later } = triageState();
   const ready = items.filter((item) => {
     const entry = later[itemKey(item)];
     return !entry || entry.sig !== undefined || now >= entry.until;
   });
-  return rowsOf(ready, part).filter((row) => {
+  return rowsOf(ready, part, prefs).filter((row) => {
     const sig = settled?.get(row.key);
     return !hiddenByTriage(row, now) && (sig === undefined || sig !== rowSig(row));
   });

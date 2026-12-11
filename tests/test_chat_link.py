@@ -190,6 +190,30 @@ def test_c1_an_edit_event_reads_its_message_again_and_the_cache_takes_the_new_te
     assert [c for c in api.calls if c[0] == "around"] == [("around", "c_general", 1)]
 
 
+def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_feed(monkeypatch):
+    # The server's word on a mention (spec.md 5.7, 5.9): a `read` event with the new count at the same
+    # marker, and an `inbox` event, which has the Inbox feed read at once rather than at the next poll.
+    from brindle import inbox_team
+
+    polls: list[bool] = []
+    monkeypatch.setattr(inbox_team, "poll", lambda db, **_: polls.append(True) or True)
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", n, f"m{n}") for n in (1, 2, 3)], head=3)
+    chat_cache.set_read(db, ORG, "c_general", 2, 0)
+    link = ChatLink(FakeApi(), FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        await link.on_person_event({"seq": 1, "t": "read", "conv": "c_general", "read_seq": 2, "mentions": 1})
+        await link.on_person_event({"seq": 2, "t": "inbox", "conv": "c_general"})
+        await link.on_person_event({"seq": 3, "t": "read", "conv": "c_general", "read_seq": 1, "mentions": 0})
+        await link.stop()
+
+    asyncio.run(scenario())
+    row = chat_cache.conv_row(db, ORG, "c_general")
+    assert (row["read_seq"], row["mentions"]) == (2, 1)        # an older marker moves nothing back
+    assert polls == [True]
+
+
 @pytest.mark.variant("a session conversation must be cached in the same tables: a schema change for it is the bug")
 def test_f3_a_session_type_conversation_is_cached_with_no_schema_change():
     log = [message("s_root1", n, f"step {n}") for n in range(1, 4)]

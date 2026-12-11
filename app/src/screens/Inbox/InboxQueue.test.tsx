@@ -16,6 +16,8 @@ import { resetTriage } from "./queue";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  // The Inbox remembers its filter and hint on this machine: each test starts from none.
+  localStorage.clear();
 });
 beforeEach(() => resetTriage());
 
@@ -523,6 +525,48 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(within(row("review_requested")).getByRole("alert").textContent).toContain("refused by the engine"));
     expect(row("review_requested").textContent).toContain("Audit log retention");
     expect(document.querySelector("[data-testid=inbox-line]")).toBeNull();
+  });
+
+  it("c2 each chat Inbox kind renders from its shape", async () => {
+    const chat = (kind: string, key: string, fields: Partial<NonNullable<InboxItemDTO["chat"]>> = {}, group = "from_team"): InboxItemDTO => ({
+      kind, reason: "said", inbox_group: group, item_key: key, read: false, excerpt: "the cache is warm",
+      chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person", ...fields },
+    });
+    const items = [
+      chat("chat_mention", "chat:c_general:4"),
+      chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null }),
+      chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2 }),
+      chat("chat_answer", "chat:c_general:6", { seq: 6 }),
+      chat("chat_told", "chat:c_general:7", { seq: 7 }),
+      chat("chat_question", "chat:c_general:8", { seq: 8, waiting: true }, "needs_you"),
+      chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
+      chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me", tag: "migrate" }, sender_kind: "own_supervisor" }, "needs_you"),
+    ];
+    const { daemon, onNavigate } = mount(items);
+    await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(items.length));
+    const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
+    // Each kind is its own row; what someone is stopped on waits, under Waiting on you, the person's first.
+    for (const item of items) expect(chatRow(item.kind), item.kind).toBeTruthy();
+    const waiting = within(screen.getByTestId("inbox-waiting")).getAllByTestId("chat-row");
+    expect(waiting.map((r) => [r.dataset.kind, r.dataset.state])).toEqual([
+      ["chat_question", "waiting"], ["chat_work_request", "waiting"], ["permission", "waiting"]]);
+    expect(chatRow("chat_mention").dataset.state).toBe("unread");
+
+    // Each opens what it is about: the message, the direct conversation, the thread; and is read on opening.
+    fireEvent.click(within(chatRow("chat_mention")).getByTestId("row-go"));
+    fireEvent.click(within(chatRow("chat_direct")).getByTestId("row-go"));
+    fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-go"));
+    expect(onNavigate.mock.calls.map(([r]) => r)).toEqual([
+      { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2 }]);
+    await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"] }));
+
+    // One line until Show; the filter by who it is from, remembered.
+    expect(within(chatRow("chat_answer")).queryByText("the cache is warm", { selector: "[data-field=body]" })).toBeNull();
+    fireEvent.click(within(chatRow("chat_answer")).getByTestId("chat-row-show"));
+    expect(within(chatRow("chat_answer")).getByText("the cache is warm", { selector: "[data-field=body]" })).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId("inbox-filter")).getByRole("button", { pressed: false, name: /supervisors/ }));
+    expect([...document.querySelectorAll<HTMLElement>("[data-testid=chat-row]")].map((r) => r.dataset.kind)).toEqual(["permission"]);
+    expect(localStorage.getItem("brindle.inbox.filter")).toBe("yours");
   });
 
 });
