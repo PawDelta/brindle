@@ -5,6 +5,7 @@
 
 import { useEffect, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
+import { ReasonForm } from "../../components/ReasonForm";
 import { main, quiet, field, alert, notice } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
@@ -32,16 +33,24 @@ const STATES: Record<string, string> = {
   canceled: "Withdrawn by its sender", rejected: "Rejected",
 };
 
+/* What an exchange entry is, in a word (server.md's exchange types). */
+const SAID: Record<string, string> = {
+  question: "asks", answer: "answers", rejected: "rejected it:", accepted: "accepted it", deleted: "withdrew it",
+  summary: "reports",
+};
+
 export function WorkRequest({ request, client, repos, onDone, compact = false, onStarted }: WorkRequestProps): ReactElement {
   const [repo, setRepo] = useState(repos[0] ?? "");
   const [rejecting, setRejecting] = useState(false);
-  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   useEffect(() => { if (!repo && repos[0]) setRepo(repos[0]); }, [repos, repo]);
   const state = request.state ?? "submitted";
   const actions = request.actions ?? [];
+  /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
+     starts no session, so there is no checkout to pick and no preset to explain. */
+  const plan = typeof request.about?.plan === "string" ? request.about.plan : null;
 
   const act = (body: { action: "accept" | "reject"; reason?: string; repo?: string }) => {
     setBusy(true);
@@ -56,23 +65,26 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   return (
     <article className={compact ? "grid gap-2" : "grid gap-3"} data-testid="work-request" data-request={request.request} data-state={state}>
       <header className="grid gap-0.5">
-        <div className="text-xs text-ink-3"><b className="font-semibold text-ink-2">{senderName(request.from)}</b> asks for work · <span data-request-state={state}>{STATES[state] ?? state}</span></div>
+        <div className="text-xs text-ink-3"><b className="font-semibold text-ink-2">{senderName(request.from)}</b> {plan ? "asks you to take a plan" : "asks for work"} · <span data-request-state={state}>{STATES[state] ?? state}</span></div>
         <h3 className="text-[15px] font-semibold text-ink">{request.title || "A work request"}</h3>
       </header>
       {request.text && (
         <blockquote className="whitespace-pre-wrap border-l-2 border-line pl-3 text-[13.5px] text-ink-2" data-remote="request-text">{request.text}</blockquote>
       )}
-      {!compact && (
+      {!compact && !plan && (
         <p className="text-xs text-ink-3">
           Accepting starts a session under the restricted preset: its own worktree, local git and tests{request.allow?.write_files ? ", and writing files there" : ""}. It never pushes, merges, deploys, installs or fetches from the network; anything else asks you once.
         </p>
       )}
+      {!compact && plan && <p className="text-xs text-ink-3">Accepting sends your answer. The plan's owner does not change.</p>}
+      {request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
       {!compact && !!request.exchange?.length && (
         <ol className="grid gap-1.5" data-testid="request-exchange">
           {request.exchange.map((e, i) => (
             <li key={i} className="text-[13px]" data-exchange={e.type}>
-              <b className="font-semibold text-ink-2">{senderName(e.by)}</b> <span className="text-ink-3">{e.type}</span>
-              {e.text && <span className="whitespace-pre-wrap text-ink"> {e.text}</span>}
+              <b className="font-semibold text-ink-2">{senderName(e.by)}</b> <span className="text-ink-3">{SAID[e.type] ?? e.type}</span>
+              {/* The sender's words are theirs, shown as data (as the request's text is). */}
+              {e.text && <span className="whitespace-pre-wrap text-ink" data-remote={e.by?.kind === "agent" ? "exchange-text" : undefined}> {e.text}</span>}
             </li>
           ))}
         </ol>
@@ -82,25 +94,23 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       {error && <p className={alert} role="alert">{error}</p>}
       {actions.includes("accept") && !rejecting && (
         <div className="flex flex-wrap items-center gap-2">
-          {repos.length > 1 && (
+          {!plan && repos.length > 1 && (
             <select className={field} aria-label="Checkout to work in" value={repo} onChange={(e) => setRepo(e.target.value)}>
               {repos.map((r) => <option key={r} value={r}>{r}</option>)}
             </select>
           )}
-          <button type="button" className={main} disabled={busy || !repo} onClick={() => act({ action: "accept", repo })}>Accept</button>
+          <button type="button" className={main} disabled={busy || (!plan && !repo)}
+            onClick={() => act(plan ? { action: "accept" } : { action: "accept", repo })}>Accept</button>
           {actions.includes("reject") && <button type="button" className={quiet} disabled={busy} onClick={() => setRejecting(true)}>Reject</button>}
         </div>
       )}
       {rejecting && (
-        <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); if (reason.trim()) act({ action: "reject", reason: reason.trim() }); }}>
-          <label className="grid gap-1 text-[13px] text-ink-2">Why are you rejecting it?
-            <input className={field} value={reason} maxLength={2000} autoFocus onChange={(e) => setReason(e.target.value)} />
-          </label>
-          <div className="flex gap-2">
-            <button type="submit" className={main} disabled={busy || !reason.trim()}>Reject</button>
-            <button type="button" className={quiet} onClick={() => setRejecting(false)}>Cancel</button>
-          </div>
-        </form>
+        <div className="grid gap-1 text-[13px] text-ink-2" data-testid="request-reject">
+          Why are you rejecting it?
+          <ReasonForm label="Why are you rejecting it?" placeholder="Your reason goes back to the sender" required max={2000}
+            submit="Reject" field="request-reject-form" action="request-reject-confirm" disabled={busy} busy={busy}
+            onSubmit={(reason) => act({ action: "reject", reason })} onCancel={() => setRejecting(false)} />
+        </div>
       )}
     </article>
   );

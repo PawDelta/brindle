@@ -141,6 +141,30 @@ export interface ChatRuleSuggestion {
   repo?: string;
   branches?: number;
   people?: number;
+  /* An outside agent's proposal (server.md, "The propose body per area"): the request id that decides it, its
+     area, the agent's name, and for a rule its scope, for a Library item what it is and its title. The text is
+     the agent's own words. */
+  proposal?: string;
+  area?: "library" | "rules" | "learnings";
+  proposed_by?: string;
+  scope?: "repo" | "channel" | "org";
+  what?: "document" | "decision" | "backlog_item";
+  title?: string;
+  why?: string;
+  untrusted?: boolean;
+}
+
+/* An outside agent's Library proposal still waiting on a person (UC-84): a Drafting card on the board. */
+export interface ChatProposalDTO {
+  proposal: string;
+  conv: string;
+  seq?: number;
+  at?: number | null;
+  area?: string;
+  what?: string | null;
+  title?: string;
+  text?: string;
+  proposed_by?: string | null;
 }
 
 export interface ChatPendingDTO {

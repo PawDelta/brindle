@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 import urllib.parse
@@ -311,12 +312,16 @@ class ChatApi:
     def share_decision(self, body: dict) -> dict:
         """A decision recorded on this machine, stored in the organization's Library (outbox kind
         ``decision``) so a teammate's search finds it: ``{"id": doc id}``. The row's key goes as the
-        create's ``idempotency_key``, so a repeat whose answer was lost is answered with the first doc."""
+        create's ``idempotency_key``, so a repeat whose answer was lost is answered with the first doc.
+        An outside agent's Library proposal a person accepted (UC-84) is created the same way, named by
+        its ``name`` (``document.md``, ``backlog_item.md``)."""
         from brindle.pro import auth
 
+        name = str(body.get("name") or "decision.md")
         made = self._request("POST", "/analysis-docs", auth.JSONBody({
             "scope": {"kind": "org", "id": self.org}, "title": str(body.get("title") or "Decision")[:120],
-            "files": [{"name": "decision.md", "md": str(body.get("text") or body.get("title") or "")}],
+            "files": [{"name": name if re.fullmatch(r"[a-z_]{1,32}\.md", name) else "decision.md",
+                       "md": str(body.get("text") or body.get("title") or "")}],
             "source": {"kind": "request", "ref": str(body.get("ref") or "decision")[:120]},
             **({"idempotency_key": body["idempotency_key"]} if body.get("idempotency_key") else {})}))
         return {"id": made.get("id") or made.get("doc_id")}
@@ -369,9 +374,10 @@ class ChatApi:
         return self._call("GET", f"/requests/{urllib.parse.quote(request, safe='')}")
 
     def act(self, request: str, body: dict) -> dict:
-        """Called only by the outbox (kind "request"): accept, reject, cancel, ... with ``expect``,
-        the state the person saw. The route takes no key (it refuses fields it does not know): a
-        repeat answers ``request_settled``."""
+        """Called by the outbox (kind "request"): accept, reject, cancel, ... with ``expect``, the state
+        the person saw; and, waited on, by a person's decision on an outside agent's proposal (r2's
+        decide route). The route takes no key (it refuses fields it does not know): a repeat answers
+        ``request_settled``."""
         fields = ("action", "expect", "reason", "text", "as", "summary")
         return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
                           {k: body[k] for k in fields if k in body})

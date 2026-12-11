@@ -4,6 +4,7 @@ docs/design/team-chat/spec.md, sections 5.6, 5.12 and 5.19)."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from starlette.applications import Starlette
@@ -100,6 +101,17 @@ def test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting
     assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'sent'").fetchone()[0] == 2
 
 
+def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_starts_nothing(accepting):
+    """UC-49: a request about a Library plan (Ask a teammate, D-88) is the message only: Accept needs no
+    checkout and starts no session; the server holds the answer."""
+    api, launched, client, _repo = accepting
+    api.requests["req_1"].update(about={"plan": "doc_tokenizer"}, **{"from": {"kind": "person", "sub": "usr_maya"}})
+    accepted = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted"})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["request"]["state"] == "working" and accepted.json().get("session") is None
+    assert launched == [] and api.acts == [("req_1", {"action": "accept", "expect": "submitted"})]
+
+
 def test_a3_a_second_accept_starts_nothing(accepting):
     api, launched, client, repo = accepting
     first = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
@@ -126,3 +138,106 @@ def test_a3_a_missing_preset_entry_stops_the_session(accepting):
     assert root not in permissions.load_store().session_presets         # nothing is written back
     fail = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()
     assert json.loads(fail[0]) == {"action": "fail", "expect": "working", "reason": session_log.PRESET_MISSING}
+
+
+class ProposalsApi(FakeApi):
+    """The server's proposals (chat_requests.decide_proposal): accepting hands back what the person's own
+    brindle makes, a learning for a repository or a Library item; nothing is written on the server."""
+
+    act = chat_link.ChatApi.act
+
+    def __init__(self) -> None:
+        super().__init__(convs={CONV: []})
+        self.states = {"wr_learn": "submitted", "wr_doc": "submitted", "wr_done": "accepted"}
+        self.acts: list[tuple[str, dict]] = []
+
+    def request(self, request: str) -> dict:
+        return {"request": {"request": request, "kind": "proposal", "state": self.states[request], "conv": CONV}}
+
+    def _call(self, method: str, tail: str, body: dict | None = None) -> dict:
+        request = tail.split("/")[2]
+        self.acts.append((request, body))
+        self.states[request] = "accepted" if body["action"] == "accept" else "rejected"
+        reply = {"request": {"request": request, "kind": "proposal", "state": self.states[request]}}
+        if body["action"] == "accept" and request == "wr_learn":
+            reply["apply_in_repo"] = {"kind": "learning", "repo": "github.com/acme/search", "text": "Pin the parser."}
+        if body["action"] == "accept" and request == "wr_doc":
+            reply["create_in_library"] = {"what": "backlog_item", "title": "Nightly fuzzing", "text": "Fuzz it nightly."}
+        return reply
+
+    def decide(self, suggestion: str, body: dict) -> dict:
+        """A pooled finding's suggestion added with scope ``repo``: the text, for the person's checkout."""
+        return {"decided": "added", "apply_in_repo": {"kind": "rule", "repo": "github.com/acme/search", "text": body["text"]}}
+
+
+def _checkout(db, tmp_path) -> Path:
+    """A checkout of github.com/acme/search on this machine."""
+    import subprocess
+
+    from brindle.db import Workspace
+
+    root = tmp_path / "search"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/acme/search.git"], cwd=root, check=True)
+    db.add_workspace(Workspace("search", str(root), "search", "main", "main", None, str(root), None, "", 0))
+    return root
+
+
+def _proposal_card(seq: int, proposal: str, area: str, **rule) -> dict:
+    """The card the server posts where a proposal lands (body.kind ``suggestion``, ``rule.proposal``)."""
+    return {"t": "message", "seq": seq, "id": f"{CONV}:{seq}", "at": seq, "kind": "suggestion", "text": "proposal",
+            "by": {"kind": "agent", "agent": "ag_1"},
+            "rule": {"proposal": proposal, "area": area, "proposed_by": "planner-bot", "untrusted": True, **rule}}
+
+
+def test_r2_an_outside_agents_proposal_changes_nothing_until_a_person_accepts_it(db, tmp_path, monkeypatch):
+    """UC-84 and UC-85: the board lists the agent's open Library proposal with its name; a learning for a
+    repository this machine has no checkout of is refused before the server decides anything; accepted,
+    the learning is written in the checkout and the Library item is queued as the person's own."""
+    from brindle import chat_cache
+    from test_chat_link import ORG
+
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    chat_cache.apply_events(db, ORG, CONV, [
+        _proposal_card(1, "wr_learn", "learnings", repo="github.com/acme/search", text="Pin the parser."),
+        _proposal_card(2, "wr_doc", "library", what="backlog_item", title="Nightly fuzzing", text="Fuzz it nightly."),
+        _proposal_card(3, "wr_done", "library", what="document", title="Decided already", text="x")])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    board = client.get("/v1/chat/proposals", params={"conv": CONV}).json()["proposals"]
+    assert [(p["proposal"], p["proposed_by"], p["title"]) for p in board] == [("wr_doc", "planner-bot", "Nightly fuzzing")]
+
+    refused = client.post("/v1/chat/suggestions/wr_learn/decide", json={"action": "add", "conv": CONV})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "no_checkout"
+    assert api.acts == []                                                   # the server decided nothing
+
+    _checkout(db, tmp_path)
+    learned = client.post("/v1/chat/suggestions/wr_learn/decide", json={"action": "add", "conv": CONV})
+    assert learned.status_code == 200, learned.text
+    assert learned.json()["decided"] == "accepted" and "Pin the parser." in Path(learned.json()["committed"]).read_text()
+
+    made = client.post("/v1/chat/suggestions/wr_doc/decide", json={"action": "add", "conv": CONV})
+    assert made.status_code == 200, made.text
+    queued = db.conn.execute("SELECT tail, payload FROM plan_outbox WHERE kind = 'decision'").fetchall()
+    assert [(t, json.loads(p)["name"]) for t, p in queued] == [("/library", "backlog_item.md")]
+    assert client.get("/v1/chat/proposals", params={"conv": CONV}).json()["proposals"] == []
+
+
+def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db, tmp_path, monkeypatch):
+    """UC-54, scope repo: the rule is written as a learned rule in this machine's checkout and the route
+    answers where (it answered 400: its reply was changed after it was made, and the DTO is frozen)."""
+    from brindle import chat_cache
+    from test_chat_link import ORG
+
+    signed_in(monkeypatch, ProposalsApi())
+    chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "suggestion",
+                                             "text": "Pin the parser.", "by": {"kind": "brindle"},
+                                             "rule": {"suggestion": "sg_1", "repo": "github.com/acme/search"}}])
+    _checkout(db, tmp_path)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    added = client.post("/v1/chat/suggestions/sg_1/decide",
+                        json={"action": "add", "scope": "repo", "text": "Pin the parser.", "conv": CONV})
+    assert added.status_code == 200, added.text
+    assert "Pin the parser." in Path(added.json()["committed"]).read_text()

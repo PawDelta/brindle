@@ -2247,6 +2247,28 @@ class ChatDecidedDTO(_DTO):
     decided: str | None = None
     rule: dict[str, Any] | None = None
     committed: str | None = None
+    # An accepted Library proposal (UC-84): the title of the item queued for the organization's Library.
+    library: str | None = None
+
+
+class ChatProposalDTO(_DTO):
+    """An outside agent's Library proposal still waiting on a person (UC-84), from its card in ``conv``:
+    the board shows it as a Drafting card marked with ``proposed_by``. ``title`` and ``text`` are the
+    agent's words."""
+    proposal: str
+    conv: str
+    seq: int = 0
+    at: float | None = None
+    area: str = "library"
+    what: str | None = None
+    title: str = ""
+    text: str = ""
+    proposed_by: str | None = None
+
+
+class ChatProposalsDTO(_DTO):
+    """``GET /v1/chat/proposals?conv=``: the open Library proposals, newest first."""
+    proposals: list[ChatProposalDTO] = []
 
 
 class ChatTeamRuleDTO(_DTO):

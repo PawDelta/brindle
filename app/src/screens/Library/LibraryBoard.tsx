@@ -9,11 +9,12 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
-import type { ChatOrderDTO } from "../../store/chat";
+import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { asksTeammate, BOARD_STAGES, builderRoute, buildersOf, changedAgo, isPlanDoc, latestRows, moveCard, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type Builder, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
+import { ProposalCard } from "./ProposalCard";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
 const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
@@ -180,6 +181,22 @@ function useBoardOrder(order?: BoardOrderProps | null) {
   return { order: conv ? current : null, save, note, setNote, builders };
 }
 
+/* Team chat UC-84: the outside agents' Library proposals waiting on a person, in the board's channel (all of the
+   person's without one). A decided card stays where it was, saying what was decided, until the board is read again. */
+export type BoardProposalsProps = { conv?: string | null; client: Pick<DaemonClient, "chatProposals" | "chatDecide"> };
+
+function useProposals(props?: BoardProposalsProps | null): ChatProposalDTO[] {
+  const [got, setGot] = useState<{ conv: string; list: ChatProposalDTO[] } | null>(null);
+  const conv = props?.conv ?? "", client = props?.client;
+  useEffect(() => {
+    if (!client) return;
+    let live = true;
+    client.chatProposals(conv || undefined).then((r) => live && setGot({ conv, list: r.proposals ?? [] }), () => undefined);
+    return () => { live = false; };
+  }, [client, conv]);
+  return got && got.conv === conv ? got.list : [];
+}
+
 /* The arrows (the keyboard path) and the drag handle's label for a card in an ordered column. */
 function OrderArrows({ title, first, last, onMove }: { title: string; first: boolean; last: boolean; onMove(by: -1 | 1): void }) {
   return (
@@ -190,7 +207,9 @@ function OrderArrows({ title, first, last, onMove }: { title: string; first: boo
   );
 }
 
-export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, builders, navigate, card: focus }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, builders, navigate, card: focus, proposals: proposing }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+  /* UC-84: outside agents' proposals, Drafting cards marked with the agent's name (absent while Team chat is off). */
+  proposals?: BoardProposalsProps | null;
   /* Plan ownership on approved shared plans (DocsView's useOwnership): absent on a daemon without its routes. */
   ownership?: Ownership | null;
   /* l2: Ask a teammate in the footer, beside the ownership controls: absent while Team chat is off. */
@@ -200,6 +219,7 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
   order?: BoardOrderProps | null; builders?: Map<string, Builder>; navigate?(route: Route): void; card?: string }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(ordering);
+  const proposed = useProposals(proposing);
   const [dragging, setDragging] = useState<{ id: string; column: string } | null>(null);
   useEffect(() => {
     if (focus) document.querySelector(`[data-doc="${CSS.escape(focus)}"]`)?.scrollIntoView?.({ block: "nearest" });
@@ -253,6 +273,7 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
           const key = ORDER_COLUMNS[column.id];
           const cards = key && board.order ? orderedColumn(inColumn, board.order.columns?.[key] ?? []) : inColumn;
           const ids = cards.map((d) => d.id);
+          const proposals = column.id === "drafting" && proposing ? proposed : [];
           const drop = (index: number) => (e: DragEvent) => {
             e.preventDefault();
             const from = dragging;
@@ -270,8 +291,9 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
               <h5 className="mx-0.5 mb-0.5 flex items-center gap-[7px] text-[11px] font-medium uppercase tracking-[0.07em] text-ink-3">
                 <i className="h-2 w-2 rounded-full" style={{ background: DOT[column.id] }} />
                 {column.label}
-                <small className="ml-auto font-mono text-[11px] tracking-normal">{cards.length}</small>
+                <small className="ml-auto font-mono text-[11px] tracking-normal">{cards.length + proposals.length}</small>
               </h5>
+              {proposing && proposals.map((p) => <ProposalCard key={p.proposal} proposal={p} client={proposing.client} />)}
               {cards.map((d, i) => {
                 const arrows = key && board.order
                   ? <OrderArrows key="order" title={d.title || d.id} first={i === 0} last={i === cards.length - 1} onMove={(by) => move(key, ids, d.id, i + by)} /> : null;
