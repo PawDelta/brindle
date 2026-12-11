@@ -5,6 +5,8 @@ and a running report whose answer was lost before a body the Library refuses."""
 import json
 from pathlib import Path
 
+import pytest
+
 from brindle import plan_progress, plans
 from brindle import plan_ownership as po
 from brindle.pro import analysis_docs as ad
@@ -46,6 +48,8 @@ def test_rebuild_after_release_publishes_once(db, board, monkeypatch):
     assert [b["session"] for b in sent] == [second["session"]]
 
 
+@pytest.mark.variant("fails on base: a stale block dated in the release's own second ties its stamp; every other "
+                     "test runs the stale guard's lines with the times apart, so none sees the tie")
 def test_a_sync_read_in_the_second_a_release_landed_leaves_the_build_released(db, session, library):
     boss, _ = session
     pid = built_here(db, boss)
