@@ -384,7 +384,12 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
         return found
     pool = worker_pool(cfg, repo_root, tier, ceiling)
     own = set(autopilot.tier_order(cfg, tier))
+    lead = autopilot.sol_build_preference(cfg, tier, design_heavy)
+    if lead in pool:
+        pool.remove(lead)
+        pool.insert(0, lead)
     found = run(tier, pool, why_not, repo_root=repo_root, kind=kind, after=after, weights=weights,
+                lead=lead,
                 pinned=bool(cfg.routing_locked.get(tier)),
                 beyond=None if full else sum(1 for n in pool if n in own))
     found.policy_refused = refused

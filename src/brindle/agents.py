@@ -24,7 +24,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -2412,12 +2412,13 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     with _launch_step("window_env_s"):
         chrome_chosen = (providers.claude_chrome_chosen(_window_environment(agent, ws, m)[0])
                          if provider.name == "claude" else None)
+        dependency_env = workspaces.setup_deps_env(ws) if provider.name == "codex" else None
     try:
         with _launch_step("command_s"):
             argv = provider.command(LaunchContext(agent.id, profile, prompt, resume=resume, cwd=ws.path,
                                                   mode=agent.mode, plan_first=bool(agent.plan_first),
                                                   mcp_recovery=mcp_recovery, chrome_chosen=chrome_chosen,
-                                                  resolved_model=model))
+                                                  resolved_model=model, dependency_env=dependency_env))
     except (providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
         raise AgentError(str(e)) from e
     from brindle import wake
@@ -5731,6 +5732,8 @@ def delegate(
         busy = fair_share.start_reason(db, caller.id if caller else None, caller_ws.repo_root, profile)
     if busy:
         raise NoRoom(busy)
+    session_root = pilot.root_of(db, caller.id) if caller else None
+
     def start_worker(ws: Workspace) -> Agent:
         # Startup dialogs are handled by the detached _after-launch helper, so
         # handoff/assign return as soon as the window exists instead of polling
@@ -5772,7 +5775,7 @@ def delegate(
             created = workspaces.create(
                 db, caller_ws.path, branch, base, fetch=False, start=start,
                 apply_prefix=False, reuse_registered=True,
-                session_root=pilot.root_of(db, caller.id) if caller else None,
+                session_root=session_root,
                 # Admission (low disk included) was just looked at, or a supervisor forced the start.
                 setup_anyway=not admit,
             )
@@ -5782,6 +5785,11 @@ def delegate(
             agent = start_worker(ws)
     else:
         ws = caller_ws
+        if session_root and (cfg := workspaces.config_for(db, ws)).setup_deps:
+            ws = replace(ws, session_root=session_root)
+            setup = workspaces.run_dependency_setup(ws, cfg, anyway=not admit)
+            if not setup.ok:
+                raise AgentError(f"workspace setup failed:\n{setup.log}")
         agent = start_worker(ws)
     from brindle import events
 

@@ -68,6 +68,7 @@ from brindle import (
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
 from brindle.db import DB, Agent, Review, Workspace
+from brindle.worker_models import SOL_BUILD_PROFILE
 
 log = logging.getLogger(__name__)
 
@@ -232,9 +233,7 @@ def on_checks_failed(db: DB, ws: Workspace, sha: str, since: float | None, summa
             cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
         except (git.GitError, ValueError):
             return
-        _send_back(db, ws, worker, cfg, summary, False,
-                   subject="The repo's checks on your branch", verb="failed", what="checks",
-                   sender_id=None)
+        _send_back_checks(db, ws, worker, cfg, summary)
 
 
 def reviewer_of(db: DB, review: Review) -> Agent:
@@ -1632,6 +1631,9 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
             return True, False
         db.update_agent(worker.id, pipeline="ready")
         return True, True
+    needs_sup = has_supervisor_action(summary)
+    if not needs_sup and _escalate_sol_after_repair(db, worker, ws, cfg, "review", summary):
+        return True, False
     if cfg.review_stall_stop and worker.pipeline == "reviewing" \
             and (worker.pipeline_rounds or 0) + 1 > cfg.review_rounds \
             and _review_stalled(db, ws, reviewer):
@@ -1645,10 +1647,16 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
                       "choose whether to ship with the known findings, defer, or redesign the approach.",
                       f"Latest review ({reviewer.id}):\n{summary}"), worker.id)
         return True, False
-    _send_back(db, ws, worker, cfg, summary, has_supervisor_action(summary),
+    _send_back(db, ws, worker, cfg, summary, needs_sup,
                subject="Review of your branch", verb="requested changes", what="review",
                sender_id=reviewer.id)
     return True, False
+
+
+def _send_back_checks(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: str) -> None:
+    if not _escalate_sol_after_repair(db, worker, ws, cfg, "checks", summary):
+        _send_back(db, ws, worker, cfg, summary, False, subject="The repo's checks on your branch",
+                   verb="failed", what="checks", sender_id=None)
 
 
 def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: str,
@@ -1697,10 +1705,10 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
         current = db.get_agent(worker.id) or worker
         if not agents.is_alive(current) and agents.reopen_worker(db, current, ws, fix):
             return
-    if not needs_sup and _retry_on_heavy(db, worker, ws, cfg,
-                       f"the {what} still asked for changes after {rounds - 1} fix round(s): "
-                       f"{summary}", report):
-        return
+    if not needs_sup and not _sol_build_worker(db, worker, ws, cfg):
+        why = f"the {what} still asked for changes after {rounds - 1} fix round(s): {summary}"
+        if _escalate_heavy(db, worker, ws, cfg, why, report):
+            return
     db.update_agent(worker.id, pipeline=None)
     _escalate(db, ws, worker)
     reason = ("needs supervisor action" if needs_sup else
@@ -1878,8 +1886,13 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None)
             # ready again when the resolver merges; this is no failed merge.
             db.update_agent(worker.id, pipeline="sync_wait", merge_failed=None)
             return text
-        if text.startswith("Not merged. ") and _retry_on_heavy(db, worker, ws, cfg, text, report):
-            return text   # the checks failed: a stronger model gets one go at it
+        if text.startswith("Not merged. "):
+            sol_build = _sol_build_worker(db, worker, ws, cfg)
+            if sol_build and text.startswith(f"Not merged. {gates.CHECK_FAILED}"):
+                _send_back_checks(db, ws, worker, cfg, text)
+                return text
+            if not sol_build and _escalate_heavy(db, worker, ws, cfg, text, report):
+                return text   # the checks failed: a stronger model gets one go at it
         db.update_agent(worker.id, pipeline=None, merge_failed=text)
         _escalate(db, ws, worker)
         # The supervisor sees the first line: it carries the action, and the
@@ -1964,14 +1977,39 @@ def _queue_for_room(db: DB, parent: Agent | None, ws: Workspace, profile: str, t
                   waiting=busy, pipeline=state)
 
 
-def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: str,
-                    report: str) -> bool:
-    """A heavy task's worker failed (it cannot resume fixing the review's
-    findings, or the checks fail): start ``developer-heavy`` on the same
-    branch, once, instead of handing the branch to a person. False when the
-    task isn't heavy, Fable isn't enabled, this was already the retry, or no
-    worker could start; the caller then escalates as before."""
-    if worker.profile == ESCALATION_PROFILE or not fable_enabled(cfg, worker, ws):
+def _task_weight(db: DB, worker: Agent, ws: Workspace) -> str | None:
+    return next((t.weight for t in db.list_tasks(ws.repo_root) if t.agent_id == worker.id), None)
+
+
+def _sol_build_worker(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig) -> bool:
+    return cfg.sol_builds and worker.profile == SOL_BUILD_PROFILE and (
+        worker.weight or _task_weight(db, worker, ws)) == "heavy"
+
+
+def _escalate_sol_after_repair(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,
+                              what: str, summary: str) -> bool:
+    if worker.pipeline not in ("reviewing", "ready", "sync_wait") or worker.reviewing_since is None \
+            or not _sol_build_worker(db, worker, ws, cfg):
+        return False
+    # Multiple verdicts or check runs can belong to one report. Only a
+    # failure after Sol has reported again spends its repair round.
+    kind = f"sol-build-{what}-failed"
+    report = str(worker.reviewing_since)
+    first = db.mark(worker.id, kind)
+    if first is None:
+        db.set_mark(worker.id, kind, report)
+    elif first != report and not agents.session_paused(db, worker) and worker.status != "paused":
+        return _escalate_heavy(db, worker, ws, cfg,
+                               f"The {what} failed again after a repair round:\n{summary}",
+                               worker.result or "")
+    return False
+
+
+def _escalate_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: str,
+                   report: str) -> bool:
+    """Hand a failed heavy branch to Opus in the same worktree, or return False."""
+    sol_build = _sol_build_worker(db, worker, ws, cfg)
+    if worker.profile == ESCALATION_PROFILE or (not sol_build and not fable_enabled(cfg, worker, ws)):
         return False
     if why.startswith(f"Not merged. {gates.CHECKS_TIMED_OUT}"):
         return False   # checks that timed out say nothing about the code: nothing to fix
@@ -1979,8 +2017,9 @@ def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: 
         return False
     if ESCALATION_PROFILE not in cfg.routing.get("heavy", []):
         return False
-    weight = next((t.weight for t in db.list_tasks(ws.repo_root) if t.agent_id == worker.id), None)
-    if weight != "heavy":
+    if not sol_build and _task_weight(db, worker, ws) != "heavy":
+        return False
+    if cfg.sol_builds and db.heavy_escalated(ws.id):
         return False
     parent = db.get_agent(worker.parent_id) if worker.parent_id else None
     task = (f"{worker.task or ''}\n\nA first attempt by {worker.profile} did not get through: "
@@ -2001,6 +2040,8 @@ def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: 
                                      isolate=False, done_when=worker.done_when, plan_first=False)
     except agents.NoRoom as e:
         _queue_for_room(db, parent, ws, ESCALATION_PROFILE, task, worker.done_when, "fixing", str(e))
+        if cfg.sol_builds:
+            db.record_heavy_escalation(ws.id)
         db.update_agent(worker.id, pipeline=None)
         _tell(db, worker.parent_id,
               agents.condense(
@@ -2012,6 +2053,8 @@ def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: 
         return True
     except agents.AgentError:
         return False
+    if cfg.sol_builds:
+        db.record_heavy_escalation(ws.id)
     db.update_agent(worker.id, pipeline=None)
     db.update_agent(retry.id, pipeline="fixing", pipeline_rounds=0)
     _tell(db, worker.parent_id,

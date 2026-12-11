@@ -580,6 +580,7 @@ MAX_FAILURE_CHARS = 4_000
 
 TIMEOUT_VERDICT = "timed out, not a failure"
 CHECKS_TIMED_OUT = "Checks timed out, not a failure"   # opens the merge gate's reply for one
+CHECK_FAILED = "Check failed in "
 
 
 def timed_out(out: str) -> bool:
@@ -711,7 +712,7 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
                 autopilot.check_before_session_pr(db, root_id, ws, sha)
             except BlockingIOError as e:
                 raise workspaces.WorkspaceError(str(e)) from e
-        env = workspaces.workspace_env(ws)
+        env = workspaces.workspace_env(ws, cfg, session_root=root_id)
         diff = None if cfg.pre_pr_full else check_scope.pr_diff(ws)   # None: in full
         with queue_place(time.time()):
             reuse = set(passed[1]) if passed and passed[0] == sha else set()
@@ -768,7 +769,7 @@ def run(db: DB, ws: Workspace, cfg: RepoConfig, *, review_required: bool) -> Rep
                 return r.fail(f"{CHECKS_TIMED_OUT}, in {ws.branch}:\n{out}\n"
                               "Nothing is merged; merge again once the machine is quieter.")
             if not ok:
-                return r.fail(f"Check failed in {ws.branch}:\n{out}\nSend this to the worker to fix.")
+                return r.fail(f"{CHECK_FAILED}{ws.branch}:\n{out}\nSend this to the worker to fix.")
             r.passed.append(f"`{cmd}` passed")
     # A verdict recorded while the checks ran (a second reviewer's, #216)
     # counts as much as one recorded before them.

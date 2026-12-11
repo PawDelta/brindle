@@ -133,6 +133,7 @@ class LaunchContext:
     mcp_recovery: bool = False  # a fresh reviewer after a failed MCP connection
     chrome_chosen: bool | None = None  # claude_chrome_chosen of the pane's environment, where it's known
     resolved_model: str | None = None  # Claude model already checked in the launch context
+    dependency_env: dict[str, str] | None = None
 
 
 def _uv_cache_env(ctx: LaunchContext) -> dict[str, str]:
@@ -440,6 +441,8 @@ def _venv_path_env(ctx: LaunchContext) -> dict[str, str]:
     """The worktree's .venv/bin first on PATH, so `python -m pytest` and
     `pytest` run the project's venv without `uv run`: under Codex's macOS
     sandbox uv panics reading the system configuration (proxy lookup)."""
+    if ctx.dependency_env:
+        return ctx.dependency_env
     venv_bin = os.path.join(ctx.cwd or "", ".venv", "bin")
     if not ctx.cwd or not os.path.isdir(venv_bin):
         return {}

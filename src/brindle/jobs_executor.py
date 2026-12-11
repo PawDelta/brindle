@@ -250,7 +250,8 @@ def build_job_environment(
             ):
                 clean_env[k] = str(v)
 
-    for k, v in workspaces.workspace_env(workspace, cfg).items():
+    workspace_env = workspaces.workspace_env(workspace, cfg)
+    for k, v in workspace_env.items():
         if not _is_forbidden_job_env(k, provider_creds):
             clean_env[k] = str(v)
     if workspace.repo_root and os.path.isdir(workspace.repo_root):
@@ -268,7 +269,7 @@ def build_job_environment(
     clean_env.setdefault("PYTEST_XDIST_AUTO_NUM_WORKERS", os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "2"))
 
     base_path = clean_env.get("PATH") or os.environ.get("PATH") or "/usr/bin:/bin"
-    venv_bin = providers.worktree_venv_bin(workspace.path)
+    venv_bin = None if "VIRTUAL_ENV" in workspace_env else providers.worktree_venv_bin(workspace.path)
     if venv_bin:
         path_parts = [venv_bin, *[p for p in base_path.split(os.pathsep) if p and p != venv_bin]]
         clean_env["PATH"] = os.pathsep.join(path_parts)
