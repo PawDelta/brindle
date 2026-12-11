@@ -51,7 +51,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from brindle import bus, filelock, textdiff, visuals
 from brindle.db import DB
@@ -1051,6 +1051,21 @@ def hand_over(db: DB, p: dict, replica) -> tuple[str, dict]:
     return base, cur
 
 
+class Look(NamedTuple):
+    """A live draft's text as one call looked at it (:func:`look`): a base
+    held only in that call, which writes against it (:func:`supervise`).
+    Nothing is stored, so the bases handed over stay as they are."""
+    doc_id: str
+    texts: dict
+
+
+def look(db: DB, p: dict, replica) -> tuple[Look, dict]:
+    """The live draft as :func:`hand_over` gives it, without keeping a base:
+    for a caller that reads and writes in one call (plans.edit)."""
+    cur = current(db, p, replica)
+    return Look(replica.doc_id, replica.sections()), cur
+
+
 def supervise(db: DB, p: dict, replica, base: Any, was: dict, lede: str, sections: list[dict],
               changed: list[str]) -> Callable[[sqlite3.Connection], dict]:
     """Rebase the supervisor's edits against a snapshot of the live draft.
@@ -1070,17 +1085,19 @@ def supervise(db: DB, p: dict, replica, base: Any, was: dict, lede: str, section
     def stale_draft() -> ServiceError:
         return ServiceError("stale", "the live draft changed meanwhile; read it again with read_plan", 409)
 
-    base_key = (base, p["id"], replica.doc_id)
+    # A look is the text this very call read: it names no stored base, and needs none.
+    looked = base if isinstance(base, Look) else None
+    base_key = (None if looked else base, p["id"], replica.doc_id)
     with db.snapshot() as c:
         row = c.execute("SELECT texts FROM plan_draft_bases WHERE id=? AND plan_id=? AND doc_id=?",
                         base_key).fetchone() if isinstance(base, str) else None
-        if row is None:
+        if row is None and (looked is None or looked.doc_id != replica.doc_id):
             raise stale_base()
         try:
             seq, present = replica.supervisor_snapshot(c)
         except DraftGone:
             raise stale_draft() from None
-    texts = json.loads(row["texts"])
+    texts = looked.texts if looked else json.loads(row["texts"])
     old = {s["id"]: s for s in was["sections"]}
     mine = {LEDE: lede, **{s["id"]: s["markdown"] for s in sections}}
     missed = [f"added {s['title']}" for s in sections if s["id"] not in old]
@@ -1116,7 +1133,8 @@ def supervise(db: DB, p: dict, replica, base: Any, was: dict, lede: str, section
             doc.replace(sid, h.start, h.end - h.start, h.text)
 
     def write(c: sqlite3.Connection) -> dict:
-        if not c.execute("SELECT 1 FROM plan_draft_bases WHERE id=? AND plan_id=? AND doc_id=?", base_key).fetchone():
+        if looked is None and not c.execute(
+                "SELECT 1 FROM plan_draft_bases WHERE id=? AND plan_id=? AND doc_id=?", base_key).fetchone():
             raise stale_base()
         try:
             replica.supervise(c, change, expected_seq=seq)
