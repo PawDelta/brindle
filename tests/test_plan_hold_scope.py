@@ -219,6 +219,7 @@ def test_alongside_work_is_separate_from_a_plan_opened_after_it_was_assigned(db,
     assert db.get_task(fix.id).state == "started" and not tasks.plan_holds(db, db.get_task(fix.id))
 
 
+@pytest.mark.variant("a requeue that drops the outside-plan record: the requeued task is held by the open plan; fails on base")
 def test_a_requeued_alongside_fix_stays_separate_from_the_open_plan(db, session, monkeypatch):
     boss, _ = session
     pid = _open_plan(db, boss)
@@ -232,6 +233,7 @@ def test_a_requeued_alongside_fix_stays_separate_from_the_open_plan(db, session,
     assert not tasks.plan_holds(db, new)
 
 
+@pytest.mark.variant("a Cancel landing before the alongside row is written: it holds the fix; fails on base")
 def test_a_cancel_landing_while_an_alongside_task_is_queued_holds_nothing(db, session, monkeypatch, tmp_path):
     from brindle import bus
 
