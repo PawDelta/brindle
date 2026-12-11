@@ -183,13 +183,29 @@ def _checks_and_setup_run_at_normal_priority(monkeypatch, tmp_path):
     assert started == ([line, line] if WINDOWS else [command, ["/bin/sh", "-c", command]])
 
 
-def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo):
+def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo, monkeypatch):
     # A request's own read starts at once however busy the machine is: on a
     # machine above its core count, 0.5.8 made these wait and starved every request.
-    t0 = time.monotonic()
-    with spawn.deadline(0.3):
-        git.run(["status"], repo)
-    assert time.monotonic() - t0 < 0.3
+    process_states = []
+
+    class CompletedRead:
+        returncode = 0
+
+        def __init__(self, text):
+            self.output = "" if text else b""
+
+        def communicate(self, input=None, timeout=None):
+            return self.output, self.output
+
+    def popen(*args, **kwargs):
+        process_states.append((spawn.running(), spawn._gated))
+        return CompletedRead(kwargs["text"])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(spawn.subprocess, "Popen", popen)
+        with spawn.deadline(0.3):
+            git.run(["status"], repo)
+    assert process_states == [(2, True)]
     # ...at normal priority: at background priority macOS starved the caller
     # check's `ps` on a busy machine and every request waited on it (0.5.9).
     assert spawn._background(["ps"]) == ["ps"]

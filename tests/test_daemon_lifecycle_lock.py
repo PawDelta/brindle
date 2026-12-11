@@ -134,6 +134,7 @@ def test_socket_cleanup_never_deletes_regular_file(tmp_path):
     assert path.read_text() == "keep"
 
 
+@pytest.mark.skipif(pidctl.WINDOWS, reason="Unix sockets do not exist on Windows")
 @pytest.mark.parametrize("failure", ["bind", "chmod"])
 def test_bind_unix_closes_descriptor_on_failure(monkeypatch, tmp_path, failure):
     path = tmp_path / "daemon.sock"
@@ -166,6 +167,7 @@ def test_bind_unix_closes_descriptor_on_failure(monkeypatch, tmp_path, failure):
     assert fake.closed
 
 
+@pytest.mark.skipif(pidctl.WINDOWS, reason="Unix sockets do not exist on Windows")
 def test_bind_unix_identity_capture_failure_preserves_exception(monkeypatch, tmp_path):
     path = tmp_path / "daemon.sock"
 
@@ -193,6 +195,7 @@ def test_bind_unix_identity_capture_failure_preserves_exception(monkeypatch, tmp
     assert any("close failed" in note for note in caught.value.__notes__)
 
 
+@pytest.mark.skipif(pidctl.WINDOWS, reason="Unix sockets do not exist on Windows")
 @pytest.mark.parametrize("identity", [None])
 def test_bind_unix_missing_identity_closes_and_never_returns(monkeypatch, tmp_path, identity):
     path = tmp_path / "daemon.sock"
@@ -273,20 +276,24 @@ def test_write_private_preserves_original_when_cleanup_fails(monkeypatch, tmp_pa
     assert any("temporary unlink failed" in note for note in caught.value.__notes__)
 
 
-def test_prepare_rolls_back_socket_and_closes_sockets(monkeypatch, brindle_home, tmp_path):
-    path = tmp_path / "daemon.sock"
-    monkeypatch.setattr(lifecycle, "running", lambda: None)
+def test_prepare_rolls_back_socket_and_closes_sockets(monkeypatch, brindle_home):
+    socket_dir = tempfile.TemporaryDirectory(prefix="br-", dir=SOCKET_FOLDER)
+    try:
+        path = Path(socket_dir.name) / "daemon.sock"
+        monkeypatch.setattr(lifecycle, "running", lambda: None)
 
-    class StartupError(Exception):
-        pass
+        class StartupError(Exception):
+            pass
 
-    def write_failed(*args, **kwargs):
-        raise StartupError("daemon.json failed")
+        def write_failed(*args, **kwargs):
+            raise StartupError("daemon.json failed")
 
-    monkeypatch.setattr(lifecycle, "_write_private", write_failed)
-    with pytest.raises(StartupError, match="daemon.json failed"):
-        lifecycle.prepare("token", unix=True, tcp=False, sock_path=path)
-    assert not path.exists()
+        monkeypatch.setattr(lifecycle, "_write_private", write_failed)
+        with pytest.raises(StartupError, match="daemon.json failed"):
+            lifecycle.prepare("token", unix=True, tcp=False, sock_path=path)
+        assert not path.exists()
+    finally:
+        socket_dir.cleanup()
 
 
 def test_prepare_closes_every_socket_and_preserves_startup_exception(monkeypatch, brindle_home):
@@ -322,6 +329,7 @@ def test_prepare_closes_every_socket_and_preserves_startup_exception(monkeypatch
         raise StartupError("write failed")
 
     monkeypatch.setattr(lifecycle, "_write_private", write_failed)
+    monkeypatch.setattr(lifecycle.peer, "TCP_ONLY", False)
     with pytest.raises(StartupError, match="write failed") as caught:
         lifecycle.prepare("token", unix=True, tcp=True)
     assert unix_sock.closed
@@ -330,44 +338,48 @@ def test_prepare_closes_every_socket_and_preserves_startup_exception(monkeypatch
 
 
 @pytest.mark.skipif(pidctl.WINDOWS, reason="Unix sockets do not exist on Windows")
-def test_prepare_roll_back_does_not_delete_replacement_after_bind(monkeypatch, brindle_home, tmp_path):
-    path = tmp_path / "daemon.sock"
-    monkeypatch.setattr(lifecycle, "running", lambda: None)
+def test_prepare_roll_back_does_not_delete_replacement_after_bind(monkeypatch, brindle_home):
+    socket_dir = tempfile.TemporaryDirectory(prefix="br-", dir=SOCKET_FOLDER)
     replacement = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    real_bind_with_identity = lifecycle._bind_unix_with_identity
-    real_socket_identity = lifecycle._socket_identity
-    identity_calls = []
-
-    def capture_identity(sock_path):
-        identity = real_socket_identity(sock_path)
-        identity_calls.append(identity)
-        return identity
-
-    def bind_and_capture(sock_path):
-        return real_bind_with_identity(sock_path)
-
-    monkeypatch.setattr(lifecycle, "_socket_identity", capture_identity)
-    monkeypatch.setattr(lifecycle, "_bind_unix_with_identity", bind_and_capture)
-
-    class StartupError(Exception):
-        pass
-
-    def replace_socket(*args, **kwargs):
-        path.unlink(missing_ok=True)
-        replacement.bind(str(path))
-        raise StartupError("write failed")
-
-    monkeypatch.setattr(lifecycle, "_write_private", replace_socket)
     try:
-        with pytest.raises(StartupError, match="write failed"):
-            lifecycle.prepare("token", unix=True, tcp=False, sock_path=path)
-        assert stat.S_ISSOCK(path.stat().st_mode)
-        assert len(identity_calls) == 1
-        assert identity_calls[0] is not None
-        current = path.stat(follow_symlinks=False)
-        assert (current.st_dev, current.st_ino) != identity_calls[0]
+        path = Path(socket_dir.name) / "daemon.sock"
+        monkeypatch.setattr(lifecycle, "running", lambda: None)
+        real_bind_with_identity = lifecycle._bind_unix_with_identity
+        real_socket_identity = lifecycle._socket_identity
+        identity_calls = []
+
+        def capture_identity(sock_path):
+            identity = real_socket_identity(sock_path)
+            identity_calls.append(identity)
+            return identity
+
+        def bind_and_capture(sock_path):
+            return real_bind_with_identity(sock_path)
+
+        monkeypatch.setattr(lifecycle, "_socket_identity", capture_identity)
+        monkeypatch.setattr(lifecycle, "_bind_unix_with_identity", bind_and_capture)
+
+        class StartupError(Exception):
+            pass
+
+        def replace_socket(*args, **kwargs):
+            path.unlink(missing_ok=True)
+            replacement.bind(str(path))
+            raise StartupError("write failed")
+
+        monkeypatch.setattr(lifecycle, "_write_private", replace_socket)
+        try:
+            with pytest.raises(StartupError, match="write failed"):
+                lifecycle.prepare("token", unix=True, tcp=False, sock_path=path)
+            assert stat.S_ISSOCK(path.stat().st_mode)
+            assert len(identity_calls) == 1
+            assert identity_calls[0] is not None
+            current = path.stat(follow_symlinks=False)
+            assert (current.st_dev, current.st_ino) != identity_calls[0]
+        finally:
+            replacement.close()
     finally:
-        replacement.close()
+        socket_dir.cleanup()
 
 
 @pytest.mark.slow("spawns cleanup and replacement processes around a held ownership check")
