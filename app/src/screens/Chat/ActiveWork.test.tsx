@@ -26,6 +26,16 @@ describe("Active work", () => {
     expect((await screen.findByTestId("work-row")).textContent).toContain("maya.cache");
   });
 
+  it("s3 a channel whose repository has no sessions shows Active work's empty line", async () => {
+    // # billing: the person is listed, with no session in the channel's repository.
+    const none = { chatWork: vi.fn(async (): Promise<ChatWorkDTO> => ({ people: [{ sub: "usr_me", handle: "me", sessions: [] }], finished: [] })) } as unknown as DaemonClient;
+    render(<ActiveWork client={none} conv="c_billing" onTell={vi.fn()} onStatus={vi.fn()} onOpenLog={vi.fn()} navigate={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("active-work").dataset.state).toBe("loaded"));
+    expect(screen.getByTestId("work-empty")).toBeTruthy();
+    expect(screen.queryByTestId("work-person")).toBeNull();
+    expect(screen.queryByTestId("work-row")).toBeNull();
+  });
+
   it("s3 Tell and Check status work from a row", async () => {
     const onTell = vi.fn();
     const onStatus = vi.fn();
