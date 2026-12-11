@@ -128,6 +128,7 @@ def test_an_edit_that_clears_a_live_drafts_lede_keeps_the_plans_title(db, sessio
     assert visuals.get(db, pid)["title"] == title
 
 
+@pytest.mark.variant("a live edit that re-normalises sections it did not touch: their Markdown changes; fails on base")
 def test_an_edit_leaves_draft_text_it_did_not_touch_as_it_is(db, session, sent_back):
     pid, lib, net, _ = sent_back
     lib.draft.insert("summary", 0, "  ")     # a teammate indents the summary: text an edit of the lede never touches
