@@ -97,8 +97,9 @@ describe("chat marks", () => {
 
     // A pause: a mention still moves the Inbox number but notifies only when the pause ends.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(1_800_000_000_000);                         // on a whole second: the pause ends in exactly 60s
     try {
-      store.dispatch({ type: "chat_me", me: { sub: "u_me", handle: "me", notify: "all", pause_until: Math.round(Date.now() / 1000) + 60 } });
+      store.dispatch({ type: "chat_me", me: { sub: "u_me", handle: "me", notify: "all", pause_until: 1_800_000_000 + 60 } });
       const before = count.mock.lastCall![0] as number;
       await arrive("c_dev", { head: 5, unread: true, mentions: 1 }, mention("c_dev", 5));
       expect(count).toHaveBeenLastCalledWith(before + 1);
