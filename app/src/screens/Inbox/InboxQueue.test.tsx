@@ -569,6 +569,35 @@ describe("the Inbox queue", () => {
     expect(localStorage.getItem("brindle.inbox.filter")).toBe("yours");
   });
 
+  it("c2 the Inbox remembers the filter last chosen, per person on this device", async () => {
+    const mention: InboxItemDTO = { kind: "chat_mention", reason: "said", inbox_group: "from_team", item_key: "chat:c_general:4", read: false,
+      excerpt: "the cache is warm", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4,
+        sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" } };
+    // The Inbox of the person signed in to Team chat on this device.
+    const signedIn = async (sub: string) => {
+      const state = { on: true, link: "live" as const, org: "o_acme", me: { sub, handle: sub }, conversations: [] };
+      const got = mount([mention], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+      act(() => { got.store.dispatch({ type: "chat_state", state }); });
+      await waitFor(() => expect(screen.getByTestId("inbox-filter")).toBeTruthy());
+      return got;
+    };
+    const pressed = () => within(screen.getByTestId("inbox-filter")).getByRole("button", { pressed: true }).dataset.filter;
+    const first = await signedIn("u_maya");
+    expect(pressed()).toBe("all");
+    fireEvent.click(within(screen.getByTestId("inbox-filter")).getByRole("button", { name: /From people/ }));
+    expect(pressed()).toBe("people");
+    first.unmount();
+
+    // The same person opens the Inbox again: the filter they chose.
+    const again = await signedIn("u_maya");
+    expect(pressed()).toBe("people");
+    again.unmount();
+
+    // Another person on this device starts from their own.
+    await signedIn("u_david");
+    expect(pressed()).toBe("all");
+  });
+
   it("a3 a work request's row opens it with Accept and Reject, and Reject sends the reason", async () => {
     const item: InboxItemDTO = {
       kind: "chat_work_request", reason: "asks for work", inbox_group: "needs_you", item_key: "chat-req:wr_1", read: false, excerpt: "Add a changelog entry",

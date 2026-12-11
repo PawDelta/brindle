@@ -1,10 +1,22 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DaemonClient } from "../../api/client";
-import type { ChatPostDTO, ChatPageDTO } from "../../store/chat";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DaemonClient } from "../../api/client";
+import type { AppUpdates } from "../../api/tauri";
+import { AppUpdateProvider } from "../../components/AppUpdateBanner";
+import { Sidebar } from "../../components/Sidebar";
+import type { Route } from "../../routes";
+import type { ChatConvDTO, ChatPostDTO, ChatPageDTO, ChatPrincipalDTO, ChatStateDTO } from "../../store/chat";
+import { SessionsProvider } from "../../store/sessions";
+import { UsageProvider } from "../../store/usage";
+import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
+import { REPO } from "../../test/fixtures";
+import { connectDaemon, inTestContext } from "../../test/harness";
 import { ChannelView } from "./ChannelView";
 
 afterEach(cleanup);
+// The sidebar remembers a suggestion turned down on this machine: each test starts from none.
+beforeEach(() => localStorage.clear());
 
 const message = (seq: number, text: string, extra: Partial<ChatPostDTO> = {}): ChatPostDTO =>
   ({ id: `m${seq}`, seq, at: 1765238400 + seq, by: { kind: "person", sub: "usr_maya", handle: "maya" }, text, kind: "message", ...extra });
@@ -23,6 +35,8 @@ function fakeChat(messages: ChatPostDTO[]) {
     },
     chatThread: async (_conv: string, root: number): Promise<ChatPageDTO> =>
       ({ messages: messages.filter((m) => m.root === root), pending: [], more: false }),
+    // The read marker, sent when the channel is in front (a test before this one may have left focus here).
+    chatRead: async (conv: string, seq: number) => ({ conv, read_seq: seq, mentions: 0 }),
     onBus: (fn: typeof listener) => { listener = fn; return () => { listener = null; }; },
   };
   const emit = (payload: Record<string, unknown>) => listener?.({ kind: "chat.changed", payload });
@@ -49,5 +63,146 @@ describe("Chat", () => {
     fireEvent.click(await screen.findByTestId("reply-box"));
     const panel = await screen.findByTestId("thread-panel");
     expect(panel.textContent).toContain("the answer");
+  });
+});
+
+const PEOPLE: ChatPrincipalDTO[] = [
+  { kind: "person", sub: "u_maya", handle: "maya", name: "Maya" },
+  { kind: "person", sub: "u_jon", handle: "jon", name: "Jon" },
+];
+const channelRow = (conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
+  ({ conv, type: "channel", name: conv.slice(2), visibility: "open", state: "active", head: 0, read_seq: 0, version: 1, links: [], ...fields });
+
+/** The sidebar and the conversation it opens, over the fake daemon (its chat routes as routes_chat.py answers). */
+function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorParameters<typeof FakeDaemon>[0]> = {}) {
+  const state: ChatStateDTO = { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations };
+  const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], ...extra,
+    chat: { state, messages: Object.fromEntries(conversations.map((c) => [c.conv, []])), threads: {}, pending: [], members: {}, people: PEOPLE } });
+  const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
+  const { store, sync } = connectDaemon(daemon, client);
+  store.dispatch({ type: "chat_state", state });
+  function Shell() {
+    const [route, setRoute] = useState<Route>({ screen: "new" });
+    return (
+      <>
+        <Sidebar route={route} navigate={setRoute} refresh={sync.refresh} />
+        {route.screen === "chat" && <ChannelView client={client} conv={route.conv} navigate={setRoute} />}
+      </>
+    );
+  }
+  render(inTestContext(
+    <AppUpdateProvider updates={{} as AppUpdates}><SessionsProvider client={client}><UsageProvider client={client}>
+      <Shell />
+    </UsageProvider></SessionsProvider></AppUpdateProvider>, { client, store }, { daemon: true, providers: true }));
+  const created = () => daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations").map((r) => r.body);
+  return { daemon, store, created };
+}
+
+const sidebarRow = (conv: string) => waitFor(() => {
+  const row = document.querySelector<HTMLElement>(`[data-testid="chat-groups"] button[data-conv="${conv}"]`);
+  expect(row).toBeTruthy();
+  return row!;
+});
+
+/* Choose someone in a PrincipalPicker (search, pick, Add). */
+async function choose(picker: HTMLElement, sub: string) {
+  const list = within(picker).getByRole("combobox");
+  await waitFor(() => expect(within(list).queryByRole("option", { name: PEOPLE.find((p) => p.sub === sub)!.name })).toBeTruthy());
+  fireEvent.change(list, { target: { value: `person:${sub}` } });
+  fireEvent.click(within(picker).getByRole("button", { name: "Add" }));
+}
+
+describe("Chat screens", () => {
+  it("c1 a channel opened from the sidebar shows the root address and its linked repositories in its header", async () => {
+    chatApp([channelRow("c_search", { name: "search", links: [
+      { address: "github.com/acme-search/search" }, { address: "github.com/acme-search/search-ui" }] })]);
+    fireEvent.click(await sidebarRow("c_search"));
+    const header = await screen.findByTestId("channel-header");
+    expect(header.textContent).toContain("github.com/acme-search · search, search-ui");
+  });
+
+  it("c1 the create control makes a channel with its name, visibility and members, and Members adds a person to it", async () => {
+    const { daemon, created } = chatApp();
+    fireEvent.click(await screen.findByRole("button", { name: "Create a channel" }));
+    const form = await screen.findByTestId("create-channel");
+    fireEvent.change(within(form).getByPlaceholderText("e.g. search"), { target: { value: "Search Infra" } });
+    fireEvent.click(within(form).getByRole("radio", { name: /Private/ }));
+    await choose(within(form).getByTestId("principal-picker"), "u_maya");
+    fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+    await screen.findByTestId("channel-header");
+    expect(created()).toEqual([{ type: "channel", name: "search-infra", visibility: "private", members: [{ kind: "person", id: "u_maya" }] }]);
+
+    // Any member adds a person from Members in the header; the list shows them.
+    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: "Members" }));
+    const sheet = await screen.findByTestId("members");
+    await choose(within(sheet).getByTestId("principal-picker"), "u_jon");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Add 1 to the channel" }));
+    await waitFor(() => expect(within(within(sheet).getByRole("list", { name: "Members" })).getByText("Jon")).toBeTruthy());
+    expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations/c_search-infra/members").map((r) => r.body))
+      .toEqual([{ add: [{ kind: "person", id: "u_jon" }] }]);
+  });
+
+  it("c1 a direct conversation becomes a group conversation when a third person is added from Members", async () => {
+    const { created } = chatApp();
+    fireEvent.click(await screen.findByRole("button", { name: "New message" }));
+    const form = await screen.findByTestId("create-channel");
+    await choose(within(form).getByTestId("principal-picker"), "u_maya");
+    fireEvent.click(within(form).getByRole("button", { name: "Start" }));
+    const header = await screen.findByTestId("channel-header");
+    const direct = screen.getByTestId("channel-view").querySelector("section")!.getAttribute("aria-label");
+
+    // Its people are fixed: adding Jon starts the conversation of all three, which opens.
+    fireEvent.click(within(header).getByRole("button", { name: "Members" }));
+    const sheet = await screen.findByTestId("members");
+    await choose(within(sheet).getByTestId("principal-picker"), "u_jon");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Start a group with them" }));
+    await waitFor(() => expect(screen.queryByTestId("members")).toBeNull());
+    expect(created().at(-1)).toEqual({ type: "dm", members: [
+      { kind: "person", id: "u_me" }, { kind: "person", id: "u_maya" }, { kind: "person", id: "u_jon" }] });
+    const rows = within(screen.getByRole("list", { name: "Direct messages" })).getAllByRole("button");
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r.getAttribute("aria-current") === "page")?.dataset.conv).not.toBe(direct);
+  });
+
+  it("c1 the suggested channel is created only when accepted, and links the project", async () => {
+    const { created } = chatApp();
+    const card = await screen.findByTestId("suggested-channel");
+    expect(created()).toEqual([]);
+    fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
+    const form = await screen.findByTestId("create-channel");
+    expect(created()).toEqual([]);                                    // the form opens; nothing is made yet
+    fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+    const header = await screen.findByTestId("channel-header");
+    expect(created()).toEqual([{ type: "channel", name: "proj", visibility: "open", members: [] }]);
+    expect(header.textContent).toContain("github.com/acme · proj");
+    expect(screen.queryByTestId("suggested-channel")).toBeNull();     // its project has a channel now
+  });
+
+  it("c1 Not now on the suggested channel creates nothing and is remembered on this machine", async () => {
+    const first = chatApp();
+    fireEvent.click(within(await screen.findByTestId("suggested-channel")).getByRole("button", { name: "Not now" }));
+    expect(screen.queryByTestId("suggested-channel")).toBeNull();
+    cleanup();
+    const again = chatApp();
+    await screen.findByTestId("chat-groups");
+    expect(screen.queryByTestId("suggested-channel")).toBeNull();
+    expect([...first.created(), ...again.created()]).toEqual([]);
+  });
+
+  it("l2 the composer's add control links a Library document into the message", async () => {
+    const { daemon } = chatApp([channelRow("c_search", { name: "search" })],
+      { libraryDocs: [{ doc_id: "doc_plan", title: "Cache plan", kind: "plan" }] });
+    fireEvent.click(await sidebarRow("c_search"));
+    await screen.findByTestId("channel-header");
+    fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+    const pick = await screen.findByRole("combobox", { name: "Library document to link" });
+    await waitFor(() => expect(within(pick).queryByRole("option", { name: "Cache plan" })).toBeTruthy());
+    fireEvent.change(pick, { target: { value: "doc_plan" } });
+    expect(screen.getByTestId("library-linked").dataset.doc).toBe("doc_plan");
+    const box = screen.getByTestId("composer").querySelector("textarea")!;
+    fireEvent.change(box, { target: { value: "the plan for the cache" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(daemon.chatSent).toEqual([{ conv: "c_search", text: "the plan for the cache", mentions: [], library: "doc_plan" }]));
+    expect(screen.queryByTestId("library-linked")).toBeNull();        // the next message links nothing
   });
 });

@@ -19,12 +19,16 @@ export interface MembersProps {
   client: DaemonClient;
   conv: ChatConvDTO;
   onClose(): void;
+  /* A direct conversation's people are fixed (UC-35): adding someone starts the group conversation of
+     everyone in it and them, which opens here. */
+  onGroup?(conv: ChatConvDTO): void;
 }
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const KNOWN = new Set(["person", "team", "session"]);
 
-export function Members({ client, conv, onClose }: MembersProps): ReactElement {
+export function Members({ client, conv, onClose, onGroup }: MembersProps): ReactElement {
+  const channel = conv.type === "channel";
   const [members, setMembers] = useState<ChatMemberDTO[] | null>(null);
   const [adding, setAdding] = useState<Who[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -47,15 +51,30 @@ export function Members({ client, conv, onClose }: MembersProps): ReactElement {
   };
 
   const current = (members ?? []).filter((m) => m.member !== false);
+  // A group from a direct conversation: everyone in it and the people added, as one new conversation (the
+  // server answers the one that exists for that set of people).
+  const group = () => {
+    const people = [...current.filter((m) => (m.kind ?? "person") === "person" && m.sub).map((m) => ({ kind: "person" as const, id: m.sub! })), ...adding];
+    setBusy(true);
+    setError(null);
+    client.chatCreate({ type: "dm", members: people }).then((made) => { setAdding([]); onGroup?.(made); }, (e: unknown) => setError(said(e)))
+      .finally(() => setBusy(false));
+  };
   return (
-    <Sheet label="Members" title="Members" subtitle={conv.type === "channel" ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
+    <Sheet label="Members" title="Members" subtitle={channel ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
       <div className="grid gap-5">
         <section className="grid gap-2">
-          <PrincipalPicker label="Add people or teams" value={adding} onChange={setAdding} load={load} kinds={["person", "team"]} />
+          <PrincipalPicker label={channel ? "Add people or teams" : "Add people"} value={adding} onChange={setAdding} load={load} kinds={channel ? ["person", "team"] : ["person"]} />
           {adding.length > 0 && (
-            <div><button type="button" className={button} disabled={busy} onClick={() => change(() => client.chatAddMembers(conv.conv, adding), () => setAdding([]))}>
-              Add {adding.length === 1 ? "1" : adding.length} to {conv.type === "channel" ? "the channel" : "the conversation"}
-            </button></div>
+            <div>{channel ? (
+              <button type="button" className={button} disabled={busy} onClick={() => change(() => client.chatAddMembers(conv.conv, adding), () => setAdding([]))}>
+                Add {adding.length === 1 ? "1" : adding.length} to the channel
+              </button>
+            ) : (
+              <button type="button" className={button} disabled={busy || members === null} data-action="start-group" onClick={group}>
+                Start a group with {adding.length === 1 ? "them" : `these ${adding.length}`}
+              </button>
+            )}</div>
           )}
         </section>
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
@@ -80,7 +99,7 @@ export function Members({ client, conv, onClose }: MembersProps): ReactElement {
             })}
           </ul>
         )}
-        {conv.type === "channel" && <Links client={client} conv={conv} />}
+        {channel && <Links client={client} conv={conv} />}
       </div>
     </Sheet>
   );

@@ -3416,7 +3416,7 @@ export class FakeDaemon {
   chatReads: { conv: string; seq: number }[] = [];
   chatFollows: { conv: string; root: number; on: boolean }[] = [];
   /* s3: the messages the app posted, with their mentions (a Tell is one that mentions a session). */
-  chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]> }[] = [];
+  chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]>; library?: string | null }[] = [];
 
   /* Team chat's routes (routes_chat.py, c1): reads from `data.chat`, writes into its outbox. */
   private chatRoute(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
@@ -3448,6 +3448,10 @@ export class FakeDaemon {
         visibility: (body.visibility as "open" | "private") ?? "open", state: "active", head: 0, read_seq: 0, version: 1, links: [] };
       convs.push(row);
       chat.messages[conv] = [];
+      // Its members: the person and the people or teams named (the server's own members list).
+      const named = ((body.members as { kind: string; id: string }[]) ?? []).filter((w) => w.id !== chat.state.me?.sub);
+      chat.members[conv] = [...(chat.state.me?.sub ? [{ kind: "person", sub: chat.state.me.sub, handle: chat.state.me.handle, member: true }] : []),
+        ...named.map((w) => ({ kind: "person", sub: w.id, member: true, ...chat.people.find((p) => p.sub === w.id) }))];
       return asConv(row);
     }
     // c2: the person's profile (waits on the server, so a taken handle is refused before it shows).
@@ -3534,7 +3538,8 @@ export class FakeDaemon {
     }
     if (part === "work" && method === "GET") return json(chat.work?.[conv] ?? { people: [], finished: [] });
     if (part === "messages" && !item && method === "POST") {
-      this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [] });
+      this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [],
+        ...(body.library ? { library: body.library as string } : {}) });
       return queued({ client_id: body.client_id as string, conv, root: (body.root as number) || null,
         text: body.text as string, state: "waiting", code: null });
     }
@@ -3546,6 +3551,7 @@ export class FakeDaemon {
       const list = chat.members[conv] ?? (chat.members[conv] = []);
       if (method === "GET" && !item) return json({ members: list });
       if (method === "POST" && !item) {
+        if (row.type !== "channel") return error("invalid_request", "a direct conversation has a fixed set of people", 422);
         for (const w of (body.add as { kind: string; id: string }[]) ?? []) {
           if (!list.some((p) => p.sub === w.id)) list.push({ kind: "person", sub: w.id, member: true,
             ...chat.people.find((p) => p.sub === w.id), });

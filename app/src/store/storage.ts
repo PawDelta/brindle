@@ -125,11 +125,15 @@ function writeKey(key: string, value: string): void {
   }
 }
 
-export function inboxFilter(): InboxFilter {
-  const saved = readKey(FILTER_KEY);
+/* The filter is the person's (UC-83: per person on this device): kept under their account when it is known,
+   and under the device's own key while no one is signed in to Team chat. */
+const filterKey = (person?: string | null) => (person ? `${FILTER_KEY}:${person}` : FILTER_KEY);
+
+export function inboxFilter(person?: string | null): InboxFilter {
+  const saved = readKey(filterKey(person));
   return FILTERS.includes(saved as InboxFilter) ? (saved as InboxFilter) : "all";
 }
-export const saveInboxFilter = (filter: InboxFilter) => writeKey(FILTER_KEY, filter);
+export const saveInboxFilter = (filter: InboxFilter, person?: string | null) => writeKey(filterKey(person), filter);
 
 export const lastConv = (): string | null => readKey(LAST_CONV_KEY) || null;
 export const saveLastConv = (conv: string) => writeKey(LAST_CONV_KEY, conv);

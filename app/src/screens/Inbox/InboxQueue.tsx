@@ -307,7 +307,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
      same agent, a thread with new comments, is a row again (a line set aside defers to Later's own clock). */
   const settledRows = useMemo(() => new Map(lines.filter((l) => l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
   const prefs = useAppState(chatPrefs);
-  const [from, setFrom] = useState<InboxFilter>(inboxFilter);
+  // UC-83: the filter last chosen, the signed-in person's own; another person on this device starts from theirs.
+  const person = useAppState((s) => s.chat.me?.sub ?? null);
+  const [picked, setPicked] = useState(() => ({ person, from: inboxFilter(person) }));
+  const from = picked.person === person ? picked.from : inboxFilter(person);
   const [hint, setHint] = useState(() => !chatHintDismissed());
   const byKind = (row: Row) => !kinds || kinds.includes(row.kind);
   const allWait = activeRows(items, "wait", settledRows, prefs).filter(byKind);
@@ -317,8 +320,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const waitRows = allWait.filter(shown).map(withNames);
   const teamRows = allTeam.filter(shown).map(withNames);
   const pickFrom = (next: InboxFilter) => {
-    setFrom(next);
-    saveInboxFilter(next);
+    setPicked({ person, from: next });
+    saveInboxFilter(next, person);
   };
   const order = [...waitRows, ...teamRows];
   const extraHere = !kinds || kinds.includes("permission");
