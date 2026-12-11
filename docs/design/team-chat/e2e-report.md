@@ -2,9 +2,9 @@
 
 Every use case of `spec.md` section 1, the steps that cover it, and their results from one run. Written by `scripts/team_chat_e2e.py --all --write-report`, which runs what z1's one test runs (`scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): the journey runs two brindle daemons from this checkout against the server repository's code, run locally with its in-memory store, one server per section; the tests outside the journey run beside it, the browser journey (`app/e2e/chat.e2e.ts`) in WebKit and Chromium over the fake daemon.
 
-- Run on 2026-12-11; brindle at `733cff8a` (with this branch's changes), the server at `a856833`.
-- 92 of 92 steps passed: 40 journey steps and 52 tests outside it.
-- 69 of 77 use cases are covered by at least one step; 8 are not (listed at the end).
+- Run on 2026-12-11; brindle at `2a3f697f` (with this branch's changes), the server at `a856833`.
+- 96 of 96 steps passed: 41 journey steps and 55 tests outside it.
+- 72 of 77 use cases are covered by at least one step; 5 are not (listed at the end).
 - Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_e2e.py --all --write-report`.
 
 ## What the run found
@@ -78,7 +78,7 @@ Every use case of `spec.md` section 1, the steps that cover it, and their result
 | UC-64 | The Slack card in Settings::Integrations connects and disconnects; a link per channel | journey: b2: the Slack card connects the workspace (PASS)<br>journey: b2: a linked channel is marked on every device (PASS)<br>journey: b2: the Slack card disconnects the workspace (PASS)<br>test: `app/src/screens/Settings/Integrations.test.tsx::b2 the Slack card connects and disconnects` (PASS) | PASS |
 | UC-65 | In a native session's drawn view, a teammate's note is a card "Told by @member" that stays in view when its turn folds; the folded line notes what the… | test: `app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds and a teammate reading sees no answer buttons` (PASS)<br>test: `app/src/screens/Session/Native/turns.test.ts::s3 a told card is not folded with its turn` (PASS) | PASS |
 | UC-66 | In a Claude Code session (the terminal form), a teammate's note arrives as one delivered line tagged with the sender | test: `tests/test_session_log.py::test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame` (PASS) | PASS |
-| UC-67 | A channel whose linked repository has no sessions of Owner's (`# billing`) shows Active work's empty line | none | not covered |
+| UC-67 | A channel whose linked repository has no sessions of Owner's (`# billing`) shows Active work's empty line | journey: s3: a channel whose linked repository has no sessions of the owner's answers Active work with no one working (PASS)<br>test: `app/src/screens/Chat/ActiveWork.test.tsx::s3 a channel whose repository has no sessions shows Active work's empty line` (PASS) | PASS |
 | UC-68 | Under Outside agents in Settings::Organization, each agent's row shows its grants for chat, Library, rules and learnings (none, read, or read and propose) | journey: a3: an admin registers an outside agent with its grants (PASS)<br>journey: a3: revoking an outside agent stops its token (PASS) | PASS |
 | UC-69 | A session switched to private uploads nothing and does not show in Active work | test: `tests/test_native_supervisor.py::test_s2_a_teammates_message_is_a_data_notice_that_unblocks_nothing_and_a_private_session_uploads_nothing` (PASS) | PASS |
 | UC-70 | The first time people work under one root Git address, a card suggests a channel; it is created only when someone accepts | journey: c1: a suggested channel exists only once accepted, and links its project (PASS)<br>test: `app/src/screens/Chat/Chat.test.tsx::c1 the suggested channel is created only when accepted, and links the project` (PASS)<br>test: `app/src/screens/Chat/Chat.test.tsx::c1 Not now on the suggested channel creates nothing and is remembered on this machine` (PASS) | PASS |
@@ -90,9 +90,9 @@ Every use case of `spec.md` section 1, the steps that cover it, and their result
 | UC-84 | An outside agent's proposal on the board is a Drafting card marked with the agent's name; it changes nothing until a person approves it | none | not covered |
 | UC-85 | An outside agent's proposed rule or learning is the existing rule suggestion, marked with the agent's name | none | not covered |
 | UC-86 | Active work rows are labelled by repository | journey: s3: Active work lists a teammate's session by repository, with tag, goal and state (PASS)<br>test: `app/src/screens/Chat/ActiveWork.test.tsx::s3 Active work lists a teammate's session` (PASS)<br>browser: `app/e2e/chat.e2e.ts::s3 Active work: Tell a teammate's session, check its status, and read its transcript with no answer buttons` (PASS) | PASS |
-| UC-87 | The Library opens from the Library button at the foot of the sidebar, where the app keeps it today (the mock-up shows a row near the top) | none | not covered |
+| UC-87 | The Library opens from the Library button at the foot of the sidebar, where the app keeps it today (the mock-up shows a row near the top) | test: `app/src/screens/Chat/Chat.test.tsx::c1 the Library opens from the Library button at the foot of the sidebar` (PASS) | PASS |
 | UC-88 | Team rules is an entry in the Library's rail beside Decisions, opened from the board and from a suggestion in chat | test: `app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggestion card adds a team rule with a scope` (PASS) | PASS |
-| UC-89 | Channel messages use the type scale of PR 610's `Prose` and the app's house style: a growing text area, ages like "4 min", confirms in place, an inline… | none | not covered |
+| UC-89 | Channel messages use the type scale of PR 610's `Prose` and the app's house style: a growing text area, ages like "4 min", confirms in place, an inline… | test: `app/src/screens/Chat/Chat.test.tsx::c1 channel messages keep the house style: Prose's type scale, ages in minutes, a growing text area, confirms in place, an inline status line and the settings rail` (PASS) | PASS |
 | UC-90 | A permission request is published as an event in the session's log; the path for an answer arriving from off the machine is reserved and refuses for now, so… | test: `tests/test_session_log.py::test_s2_permission_request_is_published_and_the_answer_path_is_reserved` (PASS) | PASS |
 | UC-91 | With the org's work-requests setting off (the default), an agent's work request is refused and nothing reaches the Inbox; switched on in… | journey: a3: with the work-requests setting off, an agent's request is refused (PASS)<br>journey: a3: an outside agent's work request reaches the member with Accept and Reject (PASS) | PASS |
 | UC-92 | With Team chat switched off for the org, the sidebar's Channels and Direct messages groups are gone and the daemon's chat routes refuse | test: `tests/test_routes_chat.py::test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable` (PASS)<br>browser: `app/e2e/chat.e2e.ts::r2 with Team chat switched off for the organization, the Channels and Direct messages groups are gone` (PASS) | PASS |
@@ -103,7 +103,7 @@ Every use case of `spec.md` section 1, the steps that cover it, and their result
 |---|---|---|
 | PASS | f3: the chat links follow the channel | both daemons' own links connected, subscribed to the channel and caught up |
 | PASS | f3: a sent message reaches the second device once (UC-01) | seq 1 cached once on the member's device after 1 thin event and 1 fetch |
-| PASS | f3: the message carries the sender and their device id (UC-05) | by owner from device be5ee36c… |
+| PASS | f3: the message carries the sender and their device id (UC-05) | by owner from device 7379529d… |
 | PASS | f3: a repeated send is applied once (UC-03) | the repeated key was one row and one message; the server answered it as a duplicate |
 | PASS | f3: the daemons' worker threads return (real transport) | no daemon thread is left inside a chat server call once the links settle |
 | PASS | c2: a mention reaches the person's Inbox with its message's place (UC-26, UC-29) | chat_mention for seq 1 in the member's Inbox, with org and conv, from the owner |
@@ -113,35 +113,36 @@ Every use case of `spec.md` section 1, the steps that cover it, and their result
 | PASS | c2: a mention of someone outside offers to add them, and adding tells them (UC-22) | not_member notice offering add; added with notify_seq 1, the member's Inbox got its mention |
 | PASS | c2: the person's level and pause are kept on the server (UC-33, UC-62) | level 'mentions' and a pause kept on the server, then ended |
 | PASS | s3: Active work lists a teammate's session by repository, with tag, goal and state (UC-16, UC-86) | owner.cache working on feat/cache in github.com/acme/search, not the member's own |
+| PASS | s3: a channel whose linked repository has no sessions of the owner's answers Active work with no one working (UC-67) | #billing-408c4d links github.com/acme/billing: no one working; #general lists the owner's session to the same daemon |
 | PASS | s3: Tell from a row is a message the server keeps as a tell to that session (UC-19) | seq 3 kept as a tell to owner.cache |
-| PASS | s3: Check status answers from records: state, milestone and the last turn, read-only (UC-18, UC-25, UC-32) | milestone 'cache warmed'; the log read through #d0b4f9… gives the last turn, read_only |
+| PASS | s3: Check status answers from records: state, milestone and the last turn, read-only (UC-18, UC-25, UC-32) | milestone 'cache warmed'; the log read through #dc75e8… gives the last turn, read_only |
 | PASS | s3: the picker finds a teammate's session by its goal (UC-21) | the picker finds owner.cache by 'search' |
 | PASS | s3: a tag rename leaves earlier messages unchanged (UC-30) | renamed to index; the earlier tell still reads @owner.cache |
-| PASS | l2: a decision recorded on one machine is found in the Library from another (UC-45) | 'Decision: l2 cache store 2b7f0776' (ad_f7fa325d5a4e8f10fdd813b2) listed in the member's Library |
-| PASS | l2: a text attachment is masked before it is uploaded, and downloads as sent (UC-37) | df21d95583029169de9a4d9d28e86bb0 downloaded on the owner's machine as 'deploy with [redacted]' |
-| PASS | l2: an upload resent with its idempotency key is one file on the server (UC-37) | both sends answered with 8e4fcb83f79ea60e59767161a9beb7a9 |
-| PASS | l2: a message's Library card shows title, kind and whether the reader may open it (UC-36) | 'Decision: l2 cache store 2b7f0776' (other), access True |
+| PASS | l2: a decision recorded on one machine is found in the Library from another (UC-45) | 'Decision: l2 cache store 9473d0ab' (ad_815dd2f8f4a2b4e8d5c3d796) listed in the member's Library |
+| PASS | l2: a text attachment is masked before it is uploaded, and downloads as sent (UC-37) | 66ccee6f92e34be61c692081ff79d35f downloaded on the owner's machine as 'deploy with [redacted]' |
+| PASS | l2: an upload resent with its idempotency key is one file on the server (UC-37) | both sends answered with d49c61455802b9c5c3a1fa943d8be585 |
+| PASS | l2: a message's Library card shows title, kind and whether the reader may open it (UC-36) | 'Decision: l2 cache store 9473d0ab' (other), access True |
 | PASS | r2: a board order saved on one machine is read on another, and a stale save is refused (UC-46) | order v1 read by the member, changed by owner; a stale save got 409 |
-| PASS | r2: a team rule written on one machine reaches another through the org library (UC-55) | team rule r2-rule-49d410 listed on the member's machine |
-| PASS | a3: an admin registers an outside agent with its grants (UC-68, UC-81) | agent ag_149cb97e77551b328a6c708ac0dfc1f0 registered through the owner's daemon; its token shown once |
+| PASS | r2: a team rule written on one machine reaches another through the org library (UC-55) | team rule r2-rule-cd090a listed on the member's machine |
+| PASS | a3: an admin registers an outside agent with its grants (UC-68, UC-81) | agent ag_2455664f1ae066dd8cebda7c0be54e76 registered through the owner's daemon; its token shown once |
 | PASS | a3: with the work-requests setting off, an agent's request is refused (UC-91) | refused with HTTP 403 (agent_work_requests_off); then switched on |
-| PASS | a3: an outside agent's work request reaches the member with Accept and Reject (UC-31, UC-91) | request wr_c91daab4c0986d936f3d63a8153f189f listed for the member with accept and reject; Inbox row chat-req:wr_c91daab4c0986d936f3d63a8153f189f |
+| PASS | a3: an outside agent's work request reaches the member with Accept and Reject (UC-31, UC-91) | request wr_9402383ab835e56328134c3bd6308ebc listed for the member with accept and reject; Inbox row chat-req:wr_9402383ab835e56328134c3bd6308ebc |
 | PASS | a3: rejecting a work request sends the reason (UC-42) | rejected through the member's daemon; the server holds the state and the reason |
 | PASS | a3: revoking an outside agent stops its token (UC-68) | revoked; the agent's token answers HTTP 401 |
 | PASS | b2: the Slack card connects the workspace (UC-64) | connected to the fake workspace T0LOCAL (local-slack) |
-| PASS | b2: a linked channel is marked on every device (UC-63, UC-64) | 82bf68a81cf268a177152e92ed54530b linked to Slack C0E2ESLACK; both devices show the mark |
+| PASS | b2: a linked channel is marked on every device (UC-63, UC-64) | 3816d46df0d5332cca7c72d637208396 linked to Slack C0E2ESLACK; both devices show the mark |
 | PASS | b2: a member links their own Slack user | the member's Slack user U0LOCAL is linked |
 | PASS | b2: a message from Slack shows under the person's name, via Slack (UC-63) | seq 2 on the member's device, by member, via Slack |
 | PASS | b2: unlinking a channel clears its mark (UC-63) | unlinked; the mark is gone on both devices |
 | PASS | b2: the Slack card disconnects the workspace (UC-64) | disconnected; the daemon's Slack read says so |
 | PASS | c1: a third person joins the organization, outside every conversation | outsider joined the organization; #general answers them HTTP 403 |
 | PASS | c1: a channel's header links a root address and its repositories, and members read every message in full (UC-10) | the member's #general links ['github.com/acme-search/search', 'github.com/acme-search/search-ui'] (header: 'github.com/acme-search · search, search-ui'); a 573-character message arrived whole |
-| PASS | c1: the create control makes a private channel with its name and members (UC-11) | #c1-e4a6a5 (private) with ['member', 'owner']; on the member's device; 404 to the organization's third person |
-| PASS | c1: any member adds a person or a team from Members, and they read the channel (UC-12) | the member added a person to #0ec7d6… and team t_67a763fe6f937340 to #993282…; each reads it |
-| PASS | c1: direct and group conversations are read only by their people, an admin included (UC-35) | direct c59fa0… for 2 (adding to it answered HTTP 422), group 2edc5a… for ['member', 'outsider', 'owner']; the admin gets 404 on one they are not in |
+| PASS | c1: the create control makes a private channel with its name and members (UC-11) | #c1-0c7370 (private) with ['member', 'owner']; on the member's device; 404 to the organization's third person |
+| PASS | c1: any member adds a person or a team from Members, and they read the channel (UC-12) | the member added a person to #f8b97c… and team t_9e2ce01ea3b7c02a to #8b2e3b…; each reads it |
+| PASS | c1: direct and group conversations are read only by their people, an admin included (UC-35) | direct 879508… for 2 (adding to it answered HTTP 422), group 204007… for ['member', 'outsider', 'owner']; the admin gets 404 on one they are not in |
 | PASS | c1: a suggested channel exists only once accepted, and links its project (UC-70) | no channel linked github.com/acme-search/search-infra until accepted; then #search-infra links it |
-| PASS | c1: the composer's add control links a Library document into a message (UC-38) | the owner's device shows the message linking 'Decision: c1 cache plan 8ffcd319' (other) |
+| PASS | c1: the composer's add control links a Library document into a message (UC-38) | the owner's device shows the message linking 'Decision: c1 cache plan 19a50be0' (other) |
 
 ## Not covered by any step
 
-UC-43, UC-44, UC-49, UC-67, UC-84, UC-85, UC-87, UC-89
+UC-43, UC-44, UC-49, UC-84, UC-85
