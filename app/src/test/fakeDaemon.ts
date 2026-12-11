@@ -229,6 +229,15 @@ export interface FakeChat {
   /* s3: each channel's Active work (GET …/work), and teammates' session logs by `${owner}/${device}/${session}`. */
   work?: Record<string, ChatWorkDTO>;
   logs?: Record<string, Record<string, unknown>[]>;
+  /* c1: a checkout's chat address by its root (null: no remote); by default github.com/acme/<folder>. */
+  addresses?: Record<string, string | null>;
+  /* c1: each team's people by the team's id (a team row is in `people` with kind "team"). */
+  teams?: Record<string, string[]>;
+}
+
+/* A checkout's chat address, as GET /chat/repos and the links route answer it. */
+function chatAddress(chat: FakeChat, root: string): string | null {
+  return chat.addresses && root in chat.addresses ? chat.addresses[root] : root.replace(/^.*\//, "github.com/acme/");
 }
 
 /* permissions.PRESETS, a few rules each (the engine's are longer): the
@@ -3416,7 +3425,7 @@ export class FakeDaemon {
   chatReads: { conv: string; seq: number }[] = [];
   chatFollows: { conv: string; root: number; on: boolean }[] = [];
   /* s3: the messages the app posted, with their mentions (a Tell is one that mentions a session). */
-  chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]> }[] = [];
+  chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]>; library?: string | null }[] = [];
 
   /* Team chat's routes (routes_chat.py, c1): reads from `data.chat`, writes into its outbox. */
   private chatRoute(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
@@ -3448,6 +3457,10 @@ export class FakeDaemon {
         visibility: (body.visibility as "open" | "private") ?? "open", state: "active", head: 0, read_seq: 0, version: 1, links: [] };
       convs.push(row);
       chat.messages[conv] = [];
+      // Its members: the person and the people or teams named (the server's own members list).
+      const named = ((body.members as { kind: string; id: string }[]) ?? []).filter((w) => w.id !== chat.state.me?.sub);
+      chat.members[conv] = [...(chat.state.me?.sub ? [{ kind: "person" as const, sub: chat.state.me.sub, handle: chat.state.me.handle, member: true }] : []),
+        ...named.map((w) => ({ kind: "person" as const, sub: w.id, member: true, ...chat.people.find((p) => p.sub === w.id) }))];
       return asConv(row);
     }
     // c2: the person's profile (waits on the server, so a taken handle is refused before it shows).
@@ -3461,6 +3474,12 @@ export class FakeDaemon {
     if (path === "/chat/people" && method === "GET") {
       const q = (query.q ?? "").toLowerCase();
       return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q)) });
+    }
+    if (path === "/chat/repos" && method === "GET") {
+      return json({ repos: (this.data.repos ?? []).flatMap((r) => {
+        const address = chatAddress(chat, r.repo_root);
+        return address ? [{ repo_root: r.repo_root, address }] : [];
+      }) });
     }
     if (path === "/chat/search" && method === "GET") {
       // The cache alone: what was synced, never the outbox.
@@ -3534,7 +3553,8 @@ export class FakeDaemon {
     }
     if (part === "work" && method === "GET") return json(chat.work?.[conv] ?? { people: [], finished: [] });
     if (part === "messages" && !item && method === "POST") {
-      this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [] });
+      this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [],
+        ...(body.library ? { library: body.library as string } : {}) });
       return queued({ client_id: body.client_id as string, conv, root: (body.root as number) || null,
         text: body.text as string, state: "waiting", code: null });
     }
@@ -3546,9 +3566,13 @@ export class FakeDaemon {
       const list = chat.members[conv] ?? (chat.members[conv] = []);
       if (method === "GET" && !item) return json({ members: list });
       if (method === "POST" && !item) {
-        for (const w of (body.add as { kind: string; id: string }[]) ?? []) {
-          if (!list.some((p) => p.sub === w.id)) list.push({ kind: "person", sub: w.id, member: true,
-            ...chat.people.find((p) => p.sub === w.id), });
+        if (row.type !== "channel") return error("invalid_request", "a direct conversation has a fixed set of people", 422);
+        // A team is added as its people (the server's require_named_teams), each a member of their own.
+        const subs = ((body.add as { kind: string; id: string }[]) ?? [])
+          .flatMap((w) => (w.kind === "team" ? chat.teams?.[w.id] ?? [] : [w.id]));
+        for (const sub of subs) {
+          if (!list.some((p) => p.sub === sub)) list.push({ kind: "person", sub, member: true,
+            ...chat.people.find((p) => p.sub === sub), });
         }
         return json({ members: list });
       }
@@ -3565,7 +3589,7 @@ export class FakeDaemon {
       if (body.if_version !== undefined && body.if_version !== row.version) {
         return json({ error: { code: "conflict", message: "the conversation changed; read it again", conversation: row } }, 409);
       }
-      row.links = ((body.repos as string[]) ?? []).map((r) => ({ address: r.replace(/^.*\//, "github.com/acme/"), repo_root: r }));
+      row.links = ((body.repos as string[]) ?? []).map((r) => ({ address: chatAddress(chat, r) ?? r, repo_root: r }));
       row.version = (row.version ?? 1) + 1;
       return asConv(row);
     }

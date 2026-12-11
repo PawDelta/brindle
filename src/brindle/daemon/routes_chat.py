@@ -43,6 +43,7 @@ from brindle.service.dto import (
     ChatPostDTO,
     ChatPrefsDTO,
     ChatPrincipalDTO,
+    ChatRepoDTO,
     ChatReadDTO,
     ChatRequestDTO,
     ChatRequestsDTO,
@@ -379,6 +380,7 @@ def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
         request = {"type": "channel", "name": want.name, "visibility": want.visibility or "open",
                    "members": [{"kind": w.kind, "id": w.id} for w in want.members], "idempotency_key": uuid.uuid4().hex}
     conv = _server(link.api.create_conv, request).get("conversation") or {}
+    chat_cache.keep_created(db, org, conv)      # the creator acts on it now, not once the member event arrives
     _keep_version(db, org, conv)
     return _conv_dto(chat_cache.conv_row(db, org, conv.get("conv") or ""), conv)
 
@@ -439,17 +441,29 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_people(db: DB, params: Params, body: Body) -> dict:
-    """The picker's rows, from the server and not cached: people, then supervisor sessions."""
+    """The picker's rows, from the server and not cached: people, the organization's teams (UC-12: any
+    member may add one), then supervisor sessions."""
     org, _sub, link = _account(db)
     conv = params.get("conv") or None
     got = _server(link.api.people, params.get("q", ""), conv)
     people = [ChatPrincipalDTO(kind="person", sub=p.get("sub"), handle=p.get("handle"), name=p.get("name"),
                                member=p.get("member")).to_json()
               for p in got.get("people") or [] if isinstance(p, dict)]
+    teams = [ChatPrincipalDTO(kind="team", sub=t["id"], name=t.get("name"),
+                              size=t["members"] if isinstance(t.get("members"), int) else None).to_json()
+             for t in got.get("teams") or [] if isinstance(t, dict) and isinstance(t.get("id"), str)]
     sessions = [ChatPrincipalDTO(kind="session", sub=s.get("session"), handle=s.get("handle"), tag=s.get("tag"),
                                  goal=s.get("goal"), owner=s.get("handle")).to_json()
                 for s in got.get("sessions") or [] if isinstance(s, dict)]
-    return {"people": people + sessions}
+    return {"people": people + teams + sessions}
+
+
+def chat_repos(db: DB, params: Params, body: Body) -> dict:
+    """This machine's checkouts that have a chat address, each with it (UC-70): asked by the sidebar
+    while chat is on, never by the project list, so no git runs on that path."""
+    _account(db)
+    rows = [(root, chat_cache.repo_address(root)) for root in db.repo_activity()]
+    return {"repos": [ChatRepoDTO(repo_root=root, address=address).to_json() for root, address in rows if address]}
 
 
 def chat_search(db: DB, params: Params, body: Body) -> dict:
@@ -1363,6 +1377,7 @@ CHAT_ROUTES = [
     _r(f"{CONV}/members/{{sub}}", chat_remove_member, "DELETE"),
     _r(f"{CONV}/links", chat_links, "PUT"),
     _r("/people", chat_people, "GET"),
+    _r("/repos", chat_repos, "GET"),
     _r("/search", chat_search, "GET"),
     _r("/outbox/{client_id}", chat_outbox_discard, "DELETE"),
     _r("/outbox/{client_id}/send", chat_outbox_send, "POST"),

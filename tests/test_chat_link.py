@@ -12,7 +12,7 @@ import pytest
 
 from brindle import chat_cache
 from brindle.db import DB
-from brindle.pro.chat_link import ChatError, ChatLink
+from brindle.pro.chat_link import ChatError, ChatLink, channel
 
 ORG = "org_a"
 
@@ -129,6 +129,45 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     asyncio.run(link.on_thin_event(thin["event"]))
     assert cached(db, "c_general") == [1, 2, 3, 4, 5]
     assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
+
+
+class JoiningApi(FakeApi):
+    """The person is added to ``c_new`` once the link reads the person log (its bootstrap before that
+    does not list it). A message is posted there after the bootstrap that lists it and before its
+    subscription is confirmed, so the socket reports it to nobody here."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.person = [{"seq": 1, "t": "member", "conv": "c_new", "change": "added"}]
+
+    def person_events(self, after: int) -> dict:
+        self.log.setdefault("c_new", [])
+        self.members["c_new"] = True
+        return super().person_events(after)
+
+
+class GapConnection(FakeConnection):
+    """Posts the message into ``c_new`` as its subscription is sent, then confirms the subscription."""
+
+    def __init__(self, api: FakeApi) -> None:
+        super().__init__([])
+        self.api = api
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe" and frame["channel"] == channel(ORG, "c_new"):
+            self.api.log["c_new"].append(message("c_new", 1, "posted in the gap"))
+            self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
+
+
+def test_f3_a_message_posted_before_a_new_conversations_subscription_is_confirmed_is_fetched():
+    api = JoiningApi(convs={"c_general": []})
+    db = DB()
+    link = ChatLink(api, FakeTransport(GapConnection(api)), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert cached(db, "c_new") == [1]
 
 
 class BlockingApi(FakeApi):

@@ -1183,6 +1183,246 @@ SECTIONS: dict[str, Callable[[Run], None]] = {
 }
 
 
+# -- c1: the chat screens' server half (UC-10, UC-11, UC-12, UC-35, UC-70) and l2's add control (UC-38) -------
+
+
+class C1:
+    """What section c1's steps share: the run, the seed's org, and the server's own answers for a person."""
+
+    def __init__(self, run: Run) -> None:
+        self.run, self.seed = run, run.server.seed
+        self.owner, self.member = run.daemons["owner"], run.daemons["member"]
+        self.org, self.general = self.seed["chat"]["org"], self.seed["chat"]["conv"]
+        self.found: dict = {}
+
+    def call(self, user: str, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        """The server's answer to ``user`` (this driver's device of theirs) at ``path`` under the API base."""
+        return http(method, f"{self.seed['base']}{path}", self.seed["users"][user]["access_token"], body,
+                    {"X-Brindle-Device-Id": f"team-chat-e2e-{user}"})
+
+    def server(self, user: str, method: str, path: str, body: dict | None = None) -> dict:
+        status, got = self.call(user, method, path, body)
+        if status != 200:
+            raise Failed(f"the server's {method} {path} for {user}: HTTP {status} {got}")
+        return got
+
+    def reads(self, user: str, conv: str) -> tuple[int, list[str]]:
+        """Whether ``user`` may read ``conv`` on the server, and the texts they get."""
+        status, got = self.call(user, "GET", f"/orgs/{self.org}/chat/conversations/{conv}/messages")
+        return status, [m.get("text") or "" for m in got.get("messages") or []] if status == 200 else []
+
+    def checkout(self, name: str, address: str) -> Path:
+        """A local repository whose origin is ``https://<address>.git``, as a project of this machine."""
+        path = self.run.work / f"c1-{name}"
+        path.mkdir()
+        for args in (["init", "-q"], ["remote", "add", "origin", f"https://{address}.git"]):
+            subprocess.run(["git", *args], cwd=str(path), check=True, capture_output=True)
+        return path
+
+    def row(self, d: Daemon, conv: str) -> dict:
+        return next((c for c in d.api("GET", "/chat").get("conversations") or [] if c["conv"] == conv), {})
+
+    def joined(self, d: Daemon, conv: dict) -> dict:
+        """``conv`` (a create's answer) once ``d``, a member who did not create it, has it: such a daemon caches
+        a conversation when the server's member event arrives (its creator's caches it from the create reply)."""
+        return look(f"{d.name}'s device to have {conv.get('name') or conv['conv']}",
+                    lambda: self.row(d, conv["conv"]), step=SERVER_STEP)
+
+    def send(self, d: Daemon, conv: str, text: str, **extra) -> None:
+        """Into ``d``'s outbox (202: queued), which sends it on."""
+        status, got = http("POST", f"http://{LOCAL}:{d.port}/v1/chat/conversations/{conv}/messages", d.token,
+                           {"text": text, "client_id": uuid.uuid4().hex, **extra})
+        if status not in (200, 202):
+            raise Failed(f"{d.name}'s send to {conv}: HTTP {status} {got}")
+
+    def cached(self, d: Daemon, conv: str, text: str):
+        page = d.api("GET", f"/chat/conversations/{conv}/messages")
+        return next((m for m in page.get("messages") or [] if m.get("text") == text), None)
+
+
+def c1_third_person(c: C1) -> str:
+    """The seed's third person (`outsider`) joins the organization through the server's own invite: someone in
+    it and in none of its conversations, as the spec's Jon is."""
+    for d in (c.owner, c.member):
+        wait_link_settled(d, "connect, subscribe and catch up")
+    invite = c.server("owner", "POST", f"/orgs/{c.org}/invites", {"email": "outsider@example.com"})
+    c.server("outsider", "POST", "/invites/accept", {"invite_code": invite["invite_code"]})
+    status, texts = c.reads("outsider", c.general)
+    if status == 200:
+        raise Failed(f"the new member reads #general without being added to it: {texts}")
+    return f"outsider joined the organization; #general answers them HTTP {status}"
+
+
+def c1_header_links(c: C1) -> str:
+    """UC-10: the channel's links are a root address and its repositories, on every member's device; a message
+    reaches every member in full."""
+    roots = [str(c.checkout(n, f"github.com/acme-search/{n}")) for n in ("search", "search-ui")]
+    linked = c.owner.api("PUT", f"/chat/conversations/{c.general}/links", {"repos": roots})
+    want = {"github.com/acme-search/search", "github.com/acme-search/search-ui"}
+    if {link["address"] for link in linked.get("links") or []} != want:
+        raise Failed(f"the owner's links answer is not the two repositories: {linked.get('links')}")
+    got = look("the member's device to show the channel's links",
+               lambda: (lambda r: r if {link["address"] for link in r.get("links") or []} == want else None)(c.row(c.member, c.general)),
+               step=SERVER_STEP)
+    owners = {a.rpartition("/")[0] for a in want}
+    header = f"{owners.pop()} · " + ", ".join(sorted(a.rpartition("/")[2] for a in want))
+    text = "c1 " + "the whole of a long message, every word of it, " * 12 + uuid.uuid4().hex[:6]
+    c.send(c.owner, c.general, text)
+    look("the member's device to hold the owner's message in full", lambda: c.cached(c.member, c.general, text))
+    return f"the member's #{got.get('name')} links {sorted(want)} (header: {header!r}); a {len(text)}-character message arrived whole"
+
+
+def c1_create_channel(c: C1) -> str:
+    """UC-11: a private channel with a name and a first member, created through the owner's daemon; its member
+    has it, the organization's other people cannot read it."""
+    name = f"c1-{uuid.uuid4().hex[:6]}"
+    made = c.owner.api("POST", "/chat/conversations", {"type": "channel", "name": name, "visibility": "private",
+                                                        "members": [{"kind": "person", "id": "member"}]})
+    if made.get("type") != "channel" or made.get("visibility") != "private" or made.get("name") != name:
+        raise Failed(f"the owner's daemon answered another conversation: {made}")
+    c.found["private"] = made["conv"]
+    c.joined(c.member, made)
+    members = sorted(m["sub"] for m in c.owner.api("GET", f"/chat/conversations/{made['conv']}/members")["members"])
+    if members != ["member", "owner"]:
+        raise Failed(f"the channel's members are {members}, not the creator and the member named")
+    status, _ = c.reads("outsider", made["conv"])
+    if status != 404:
+        raise Failed(f"someone not in the private channel got HTTP {status} reading it")
+    return f"#{name} (private) with {members}; on the member's device; 404 to the organization's third person"
+
+
+def c1_members_add(c: C1) -> str:
+    """UC-12: from Members, a member who did not create the channel adds a person, then a team; each person
+    added reads the channel."""
+    conv = c.found["private"]
+    text = f"c1 before anyone was added {uuid.uuid4().hex[:6]}"
+    c.send(c.owner, conv, text)
+    look("the owner's message to reach the member's device", lambda: c.cached(c.member, conv, text))
+    added = c.member.api("POST", f"/chat/conversations/{conv}/members", {"add": [{"kind": "person", "id": "outsider"}]})
+    if "outsider" not in [m["sub"] for m in added["members"]]:
+        raise Failed(f"the member's add does not list the person added: {added}")
+    status, texts = c.reads("outsider", conv)
+    if status != 200 or text not in texts:
+        raise Failed(f"the person added reads HTTP {status} {texts}")
+    # A team: the organization's grouping, with the third person in it (set up by the admin), found by the
+    # member in their own picker (the daemon's people route) and added to a channel the person is not in.
+    name = f"c1 search {uuid.uuid4().hex[:4]}"
+    team = c.server("owner", "POST", f"/orgs/{c.org}/teams", {"name": name})
+    c.server("owner", "PUT", f"/orgs/{c.org}/members/outsider/team",
+             {"team": team.get("team_id") or team.get("id") or (team.get("team") or {}).get("id")})
+    offered = [p for p in c.member.api("GET", f"/chat/people?q={urllib.parse.quote(name)}&conv={conv}")["people"]
+               if p.get("kind") == "team"]
+    if [(p.get("name"), p.get("size")) for p in offered] != [(name, 1)]:
+        raise Failed(f"the member's picker does not offer the team with its one person: {offered}")
+    team_id = offered[0]["sub"]
+    other = c.owner.api("POST", "/chat/conversations", {"type": "channel", "name": f"c1-team-{uuid.uuid4().hex[:4]}",
+                                                         "visibility": "private", "members": [{"kind": "person", "id": "member"}]})
+    if c.reads("outsider", other["conv"])[0] != 404:
+        raise Failed("the third person reads a private channel before their team is added")
+    c.joined(c.member, other)
+    added = c.member.api("POST", f"/chat/conversations/{other['conv']}/members", {"add": [{"kind": "team", "id": team_id}]})
+    if "outsider" not in [m["sub"] for m in added["members"]]:
+        raise Failed(f"adding the team did not add its member: {added}")
+    status, _ = c.reads("outsider", other["conv"])
+    if status != 200:
+        raise Failed(f"the team's member reads HTTP {status} after the team was added")
+    return f"the member added a person to #{conv[:6]}… and team {team_id} to #{other['conv'][:6]}…; each reads it"
+
+
+def c1_direct(c: C1) -> str:
+    """UC-35: a direct conversation and a group one: only their people read them, an organization admin included;
+    a direct conversation's people are fixed, so a third person makes a new group conversation."""
+    dm = c.owner.api("POST", "/chat/conversations", {"type": "dm", "members": [{"kind": "person", "id": "member"}]})
+    if dm.get("type") != "dm":
+        raise Failed(f"the owner's daemon answered another conversation: {dm}")
+    text = f"c1 just us {uuid.uuid4().hex[:6]}"
+    c.send(c.owner, dm["conv"], text)              # at once: the owner's daemon cached the conversation it made
+    c.joined(c.member, dm)
+    look("the direct message to reach the member's device", lambda: c.cached(c.member, dm["conv"], text))
+    if c.reads("outsider", dm["conv"])[0] != 404:
+        raise Failed("someone outside the direct conversation reads it")
+    refused, got = http("POST", f"http://{LOCAL}:{c.owner.port}/v1/chat/conversations/{dm['conv']}/members", c.owner.token,
+                        {"add": [{"kind": "person", "id": "outsider"}]})
+    if refused == 200:
+        raise Failed(f"a direct conversation took a third person in place: {got}")
+    group = c.owner.api("POST", "/chat/conversations", {"type": "dm", "members": [
+        {"kind": "person", "id": "member"}, {"kind": "person", "id": "outsider"}]})
+    if group.get("conv") == dm["conv"] or group.get("type") != "dm":
+        raise Failed(f"adding a third person did not make a group conversation of its own: {group}")
+    people = sorted(m["sub"] for m in c.owner.api("GET", f"/chat/conversations/{group['conv']}/members")["members"])
+    if people != ["member", "outsider", "owner"] or c.reads("outsider", group["conv"])[0] != 200:
+        raise Failed(f"the group conversation's people are {people}")
+    # The owner is the organization's admin: a direct conversation between two others is closed to them too.
+    theirs = c.member.api("POST", "/chat/conversations", {"type": "dm", "members": [{"kind": "person", "id": "outsider"}]})
+    status, _ = c.reads("owner", theirs["conv"])
+    if status != 404:
+        raise Failed(f"the organization's admin reads a direct conversation they are not in: HTTP {status}")
+    return (f"direct {dm['conv'][:6]}… for 2 (adding to it answered HTTP {refused}), "
+            f"group {group['conv'][:6]}… for {people}; the admin gets 404 on one they are not in")
+
+
+def c1_suggested(c: C1) -> str:
+    """UC-70: a project under a root address no channel links has no channel until someone accepts the card;
+    accepting is the app's create then link (CreateChannel with `suggested`), and every member then has it."""
+    address = "github.com/acme-search/search-infra"
+    root = c.checkout("search-infra", address)
+
+    def linking():
+        rows = c.owner.api("GET", "/chat").get("conversations") or []
+        return [r["conv"] for r in rows if address in [link["address"] for link in r.get("links") or []]]
+
+    if linking():
+        raise Failed(f"a channel links {address} before anyone accepted: {linking()}")
+    made = c.owner.api("POST", "/chat/conversations", {"type": "channel", "name": "search-infra", "visibility": "open", "members": []})
+    linked = c.owner.api("PUT", f"/chat/conversations/{made['conv']}/links", {"repos": [str(root)], "if_version": made.get("version")})
+    if [link["address"] for link in linked.get("links") or []] != [address]:
+        raise Failed(f"the accepted channel does not link the project: {linked.get('links')}")
+    look(f"the accepted channel, and only it, to link {address} on the owner's device",
+         lambda: linking() == [made["conv"]], step=SERVER_STEP)
+    return f"no channel linked {address} until accepted; then #search-infra links it"
+
+
+def c1_library_link(c: C1) -> str:
+    """UC-38: a message the composer's add control linked to a Library document carries it, with its title, to
+    every member's device."""
+    topic = f"c1 cache plan {uuid.uuid4().hex[:8]}"
+    root = c.checkout("library", "github.com/acme-search/search-lib")
+    c.owner.api("POST", "/decisions", {"repo": str(root), "topic": topic, "decision": "Keep the cache in Redis",
+                                       "rationale": "it is deployed"})
+    doc = look("the owner's decision to reach the Library from the member's daemon",
+               lambda: next((x for x in c.member.api("GET", "/analysis-docs").get("docs") or []
+                             if topic in str(x.get("title") or "")), None), step=SERVER_STEP)
+    text = f"c1 the plan for the cache {uuid.uuid4().hex[:6]}"
+    c.send(c.member, c.general, text, library=doc["doc_id"])
+    message = look("the member's message to reach the owner's device with its Library link",
+                   lambda: (lambda m: m if m and m.get("library") else None)(c.cached(c.owner, c.general, text)))
+    (link,) = message["library"]
+    if link.get("doc") != doc["doc_id"] or topic not in str(link.get("title") or ""):
+        raise Failed(f"the message's Library link is not the document linked: {link}")
+    return f"the owner's device shows the message linking '{link.get('title')}' ({link.get('kind')})"
+
+
+def section_c1(run: Run) -> None:
+    """J1, c1 (and l2's add control): creating a channel, Members, direct and group conversations, the channel
+    header's links and the suggested channel, through the daemons' own chat routes (routes_chat.py) and the
+    server code; the server's own answer is read as each person to say who may read what."""
+    c = C1(run)
+    if not run.check("c1", "a third person joins the organization, outside every conversation", lambda: c1_third_person(c)):
+        return
+    run.check("c1", "a channel's header links a root address and its repositories, and members read every message in full (UC-10)",
+              lambda: c1_header_links(c))
+    if run.check("c1", "the create control makes a private channel with its name and members (UC-11)", lambda: c1_create_channel(c)):
+        run.check("c1", "any member adds a person or a team from Members, and they read the channel (UC-12)",
+                  lambda: c1_members_add(c))
+    run.check("c1", "direct and group conversations are read only by their people, an admin included (UC-35)",
+              lambda: c1_direct(c))
+    run.check("c1", "a suggested channel exists only once accepted, and links its project (UC-70)", lambda: c1_suggested(c))
+    run.check("c1", "the composer's add control links a Library document into a message (UC-38)", lambda: c1_library_link(c))
+
+
+SECTIONS["c1"] = section_c1
+
+
 def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, str]]:
     """Each card's section in a run of its own: its own server, store and daemons. The server limits each
     address's signed-in calls a minute (``bearer_ip``), and in a local run both daemons and this driver
@@ -1303,7 +1543,7 @@ ELSEWHERE: dict[str, list[str]] = {
 
 # What this run found that the report states beside the tables (spec section 1: every difference, and why).
 NOTES = [
-    "**Server.** No difference from the spec was found in the server's answers. One property of a local run: "
+    "**Server.** Apart from what c1 found (below), no difference from the spec was found in the server's answers. One property of a local run: "
     "the server allows each address 120 signed-in calls a minute (`bearer_ip`), and here both daemons and the "
     "driver are one address, so the sections run together got HTTP 429 in a3 and b2. Separate devices never share "
     "an address, so this is not a spec difference; each section now runs against a server of its own.",
@@ -1321,6 +1561,37 @@ NOTES = [
     "**Not reached by any test** (the gaps table below): these use cases have no journey step and no test of "
     "their own. Their screens and routes are built, but nothing in this run exercises them.",
 ]
+
+# c1's screens (and the Inbox filter, UC-83), in the app's own tests beside section c1's steps.
+SCREENS = f"{CHAT}/Chat.test.tsx::"
+SUGGESTED = [SCREENS + "c1 the suggested channel is created only when accepted, and links the project",
+             SCREENS + "c1 Not now on the suggested channel creates nothing and is remembered on this machine"]
+CREATE = SCREENS + "c1 the create control makes a channel with its name, visibility and members, and Members adds a person to it"
+ELSEWHERE.update({
+    "UC-10": [SCREENS + "c1 a channel opened from the sidebar shows the root address and its linked repositories in its header"],
+    "UC-11": [CREATE],
+    "UC-12": [CREATE],
+    "UC-35": [SCREENS + "c1 a direct conversation becomes a group conversation when a third person is added from Members"],
+    "UC-38": [SCREENS + "l2 the composer's add control links a Library document into the message"],
+    "UC-70": SUGGESTED,
+    "UC-83": ["app/src/screens/Inbox/InboxQueue.test.tsx::c2 the Inbox remembers the filter last chosen, per person on "
+              "this device"],
+})
+NOTES.insert(-1,
+    "**c1, found and built.** UC-35: a direct conversation's people are fixed on the server (adding to one answers "
+    "422), so adding a third person from Members now starts the group conversation of all of them and opens it; the "
+    "app used to call the members route the server refuses. UC-83: the Inbox filter was one setting for the device; "
+    "it is now kept per person on the device (D-13, D-95). UC-70: the sidebar suggested a channel per local "
+    "checkout; it now suggests one per root Git address, from `GET /v1/chat/repos` (D-93). A daemon cached a "
+    "conversation it created only when the server's member event arrived, so its creator's first send was refused "
+    "for a moment (`not_a_member`); it now caches the create reply (D-92). With that, UC-35's step found that a "
+    "message posted between another member's bootstrap and their new subscription reached their device only with "
+    "the next message; the link now reads a newly joined conversation once its subscription is confirmed (D-94). "
+    "**Server difference, fixed.** UC-12: the server added a team to a channel, but its people route listed "
+    "people and sessions only, and no route listed teams to a chat member (`/orgs/{org}/teams` needs the "
+    "budgets permission), so the app's Members picker could not offer a team. The server's people route now "
+    "lists the organization's teams (pawdelta-web `team-chat/fix-chat-teams-list`), the daemon passes them on "
+    "with their size, and the journey's member finds the team in their own picker (D-96).")
 
 PERSONAS = {"david": "owner", "maya": "member", "jon": "teammate"}     # the mock-up's names, as the run's roles
 

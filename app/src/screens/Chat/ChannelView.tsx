@@ -164,7 +164,12 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
       </section>
       {working && row.type === "channel" && <ActiveWorkPanel client={client} conv={conv} navigate={navigate} onClose={() => setWorking(false)} />}
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} onClose={closeThread} folded={folded} />}
-      {members && <Members client={client} conv={row} onClose={() => setMembers(false)} />}
+      {members && <Members client={client} conv={row} onClose={() => setMembers(false)}
+        onGroup={(made) => {
+          setMembers(false);
+          store.dispatch({ type: "chat_conv", conv: made.conv, row: made });
+          navigate({ screen: "chat", conv: made.conv });
+        }} />}
     </>
   );
 }

@@ -651,3 +651,47 @@ outbox held the upload, and the message behind it, as waiting. `blob_store.chat_
 - members cannot propose to the Library (D-85);
 - uploads and the Library create had no idempotency key (since fixed, D-87);
 - the local backend has no files folder (D-90).
+
+## The chat screens' coverage (UC-10, 11, 12, 35, 38, 70, 83; 2026-12-11)
+
+**D-91. Adding a person to a direct conversation starts a group conversation.** The server fixes a
+direct conversation's people: adding to one answers 422 "a direct conversation has a fixed set of
+people", and creating one for a set of people that already has one returns it. So, in a direct
+conversation, Members offers people only. Its button, "Start a group", creates the direct conversation
+of everyone already in it plus the people added, then opens it; the first conversation is unchanged.
+Before this, the app called the members route, which the server refuses. (Supervisor's decision.)
+
+**D-92. A conversation is cached as soon as its creator's daemon creates it.** The create reply carries
+the server's `Conv`, so `chat_cache.keep_created` writes it to the cache at once. The creator's first
+send or links call then works without waiting for the server's member event, which used to be refused
+`not_a_member` for a moment. The event's refresh then replaces the row with the bootstrap's.
+(Supervisor's decision.)
+
+**D-93. One suggested channel per root Git address (UC-70).** `GET /v1/chat/repos` gives each local
+checkout's address, by the server's own rule (`chat_cache.repo_address`, as `normalise_repo` does). The
+sidebar suggests the first address that no channel links and that was not turned down, however many
+checkouts share it. A checkout with no remote is not suggested, since a channel could not link it.
+"Not now" is remembered per address. The sidebar asks this route only while chat is on, so the project
+list (`GET /v1/repos`) runs no git. Spec 5.8's `SuggestedChannel` props change to match.
+(Supervisor's decision.)
+
+**D-94. A conversation joined while connected is read once when its subscription is confirmed.** The
+link's refresh reads the bootstrap, then subscribes. A message posted between the two reached no socket
+here, and the bootstrap's head said there was nothing to fetch. So the first message of a conversation
+someone else had just made could stay missing until the next one. Now, when the socket confirms a
+subscription that a refresh made while connected, the link reads the events after `have` once
+(`ChatLink._since_joined`). The usual catch-up takes any further pages. Subscriptions made at connect
+are unchanged, so a connect costs no extra calls. Found once the journey stopped waiting before the
+creator's first send (D-92).
+
+**D-95. The Inbox filter is kept per person on the device (UC-83, D-13).** Its key is
+`brindle.inbox.filter:<sub>` for the signed-in person. With nobody signed in to chat, the device-wide key
+is used as before.
+
+**D-96. The picker lists the organization's teams (UC-12).** The server's people route gave people and
+sessions only, and `/orgs/{org}/teams` needs the budgets permission, so a chat member could not find a team
+to add. The server's people route now also returns `teams` (id, name, member count; pawdelta-web
+`team-chat/fix-chat-teams-list`). `GET /v1/chat/people` passes each on as a `ChatPrincipalDTO` of kind
+`team`: `sub` is the team's id, and the new field `size` is its people. The picker shows a team with its
+size in Members and in the create form, but never for a direct conversation. (Reported to the
+supervisor; the server fix was the supervisor's decision.)

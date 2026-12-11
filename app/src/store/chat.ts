@@ -185,9 +185,16 @@ export interface ChatPrincipalDTO {
   goal?: string;
   member?: boolean;
   owner?: string;
+  size?: number;          // a team's people
 }
 
 export type ChatMemberDTO = ChatPrincipalDTO;
+
+/* A checkout on this machine and its chat address (host/owner/name), from GET /chat/repos (UC-70). */
+export interface ChatRepoDTO {
+  repo_root: string;
+  address: string;
+}
 
 export interface ChatHitDTO {
   conv?: string;
