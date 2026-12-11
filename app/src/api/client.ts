@@ -28,6 +28,8 @@ import type {
   Who,
 } from "../store/chat";
 import type { ChatLogDTO, ChatSessionDTO, ChatWorkDTO } from "../store/chat";   // s3
+import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
+import type { ChatAttachmentDTO } from "./schema";                                // l2
 import type {
   AccountDTO,
   AgentDTO,
@@ -2288,6 +2290,38 @@ export class DaemonClient {
 
   chatPost(conv: string, send: ChatSendDTO) {
     return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/messages`, send);
+  }
+
+  /* Team chat l2: a file's bytes ({name, data_base64}, never a path) into the outbox; a message names it by the
+     returned `file` key in `files`, and it is uploaded (masked, if text) before that message. */
+  chatUpload(conv: string, attachment: ChatAttachmentDTO) {
+    return this.post<ChatFileDTO>(`${chatConvPath(conv)}/files`, attachment);
+  }
+
+  /* A file a message carries, by its server id, as bytes (kept on this machine once fetched). */
+  async chatFileBytes(file: string): Promise<Blob> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.url(`/chat/files/${encodeURIComponent(file)}`), {
+        headers: { Authorization: `Bearer ${this.token}` } });
+    } catch (e) {
+      throw new DaemonError("unreachable", e instanceof Error ? e.message : String(e), 0);
+    }
+    if (!response.ok) {
+      const got = (await response.json().catch(() => undefined)) as { error?: { code?: string; message?: string } } | undefined;
+      throw new DaemonError(got?.error?.code ?? "http", got?.error?.message ?? response.statusText, response.status);
+    }
+    return response.blob();
+  }
+
+  /* Ask a teammate (UC-48): a request to take Library plan `doc`, sent to `to` (a sub) in conversation `conv`. */
+  chatAskTeammate(conv: string, ask: { to: string; doc: string; title: string; text?: string; client_id: string }) {
+    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/ask-teammate`, ask);
+  }
+
+  /* A Library document as a chat message shows it: title and kind, its stage, and whether this person may open it. */
+  chatLibraryLinks(doc: string) {
+    return this.get<{ links: ChatLibraryLinkDTO[] }>(`/chat/library/${encodeURIComponent(doc)}/links`);
   }
 
   chatEdit(conv: string, seq: number, text: string, root?: number) {

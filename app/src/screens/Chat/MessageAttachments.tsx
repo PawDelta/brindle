@@ -1,0 +1,93 @@
+/* What a message carries beside its text (Team chat card l2; docs/design/team-chat/spec.md, section 5.8):
+   its files, each a download through this machine's daemon (kept here once fetched), and its Library
+   document as a LibraryCard. The card's stage and access are read once from the daemon
+   (client.chatLibraryLinks); until then, and when that read fails, the message's own snapshot (title and
+   kind) is shown and Open is offered, since the Library itself still decides what the person may read. */
+
+import { useEffect, useState, type ReactElement } from "react";
+import type { DaemonClient } from "../../api/client";
+import { FileIcon } from "../../components/icons";
+import type { Route } from "../../routes";
+import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
+import { LibraryCard } from "./LibraryCard";
+
+export interface MessageAttachmentsProps {
+  message: ChatPostDTO;
+  client: DaemonClient;
+  navigate(route: Route): void;
+}
+
+const size = (bytes?: number) => bytes == null ? "" : bytes < 1024 ? `${bytes} B`
+  : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient }): ReactElement {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const download = () => {
+    setBusy(true);
+    setError(null);
+    client.chatFileBytes(file.file).then((blob) => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.name || file.file;
+      a.click();
+      URL.revokeObjectURL(url);
+    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+  };
+  return (
+    <li className="flex items-center gap-2 text-[12.5px]" data-testid="chat-file" data-file={file.file}>
+      <button type="button" data-action="file-download" data-busy={busy || undefined} disabled={busy}
+        className="inline-flex max-w-[360px] items-center gap-1.5 rounded-md border border-line px-2 py-1 text-ink hover:bg-surface-2"
+        onClick={download}>
+        <FileIcon className="flex-none text-ink-3" />
+        <span className="truncate">{file.name || "file"}</span>
+        <span className="text-ink-3">{size(file.size)}</span>
+      </button>
+      {file.masked && <span className="text-ink-3" data-field="masked">secrets masked</span>}
+      {error && <span role="alert" className="text-sap">{error}</span>}
+    </li>
+  );
+}
+
+function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; client: DaemonClient; navigate(route: Route): void }) {
+  const [link, setLink] = useState<ChatLibraryLinkDTO>(shown);
+  const [asked, setAsked] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    setLink(shown);
+    client.chatLibraryLinks(shown.doc).then((got) => {
+      const found = got.links.find((l) => l.doc === shown.doc);
+      if (live && found) setLink({ ...shown, ...found });
+    }, () => undefined);
+    return () => { live = false; };
+  }, [client, shown]);
+  const ask = () => {
+    setAsked(true);
+    setError(null);
+    client.writeSharedDesign(link.doc, "access-requests", { role: "comment" }).catch((e: unknown) => {
+      setAsked(false);
+      setError(e instanceof Error ? e.message : String(e));
+    });
+  };
+  return (
+    <>
+      <LibraryCard link={link} asked={asked} onAsk={ask}
+        onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
+      {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+    </>
+  );
+}
+
+export function MessageAttachments({ message, client, navigate }: MessageAttachmentsProps): ReactElement | null {
+  const files = message.files ?? [];
+  const library = message.library ?? [];
+  if (!files.length && !library.length) return null;
+  return (
+    <div data-testid="message-attachments">
+      {files.length > 0 && <ul className="mt-1.5 grid gap-1">{files.map((f) => <FileChip key={f.file} file={f} client={client} />)}</ul>}
+      {library.map((l) => <Library key={l.doc} shown={l} client={client} navigate={navigate} />)}
+    </div>
+  );
+}

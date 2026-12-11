@@ -309,7 +309,39 @@ def record_decision(db: DB, repo_key: str, topic: str, body: str, rationale: str
                actor=session, session=session)
     bus.publish(db, "decision.recorded", root_id=session, repo_key=repo_key,
                 decision_id=decision_id, topic=topic, supersedes=old["id"] if old else None)
-    return get_decision(db, decision_id), None
+    made = get_decision(db, decision_id)
+    share_decision(db, made, session)
+    return made, None
+
+
+def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
+    """With Team chat on (brindle Pro): ``decision`` queued for the organization's Library (outbox kind
+    ``decision``, doc ``<org>/library``), so a teammate's ``team_search`` of the Library finds it from
+    their machine (Team chat card l2). Never for a private session's decision, and a repository is
+    named only by its address, never a local path. Whether it was queued."""
+    from brindle import chat_cache, plan_outbox
+    from brindle.pro import chat_link, session_log
+
+    link = chat_link.active()
+    if link is None or link.off:
+        return False
+    if session and (session_log.row(db, session) or {}).get("private"):
+        return False
+    sub = (link.me or {}).get("sub") or (chat_cache.person(db, link.org, "me") or {}).get("sub")
+    if not sub:
+        return False
+    lines = [f"# {decision['topic']}", "", decision["body"], ""]
+    if decision.get("rationale"):
+        lines += [f"Why: {decision['rationale']}", ""]
+    if decision.get("scope"):
+        lines += [f"Applies to: {', '.join(decision['scope'])}", ""]
+    if not str(decision.get("repo_key") or "").startswith(("/", "\\")) and ":" not in str(decision.get("repo_key") or ""):
+        lines += [f"Repository: {decision['repo_key']}", ""]
+    queued = plan_outbox.queue_chat(db, str(sub), f"{link.org}/library", (decision["id"], "/library", {
+        "title": f"Decision: {decision['topic']}", "text": "\n".join(lines),
+        "ref": f"decision {decision['id'][:8]}"}), kind="decision")
+    link.wake("library")
+    return queued
 
 
 def propose_decision(db: DB, repo_key: str, topic: str, body: str, rationale: str = "",

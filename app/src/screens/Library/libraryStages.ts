@@ -355,6 +355,12 @@ export function repoName(root: string, repos?: Pick<RepoDTO, "name" | "repo_root
 const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
 export const newestFirst = (docs: AnalysisDoc[]) => [...docs].sort((a, b) => changed(b) - changed(a));
 
+/* Team chat l2 (UC-48): whether a board card offers Ask a teammate, a request to take the plan. Only a shared
+   plan with no build yet: before approval there is nothing to take, and once building someone has it; a draft
+   kept on this Mac is one a teammate could never open. */
+export const asksTeammate = (doc: AnalysisDoc, stage: DesignStage, record?: DesignRecord | null): boolean =>
+  stage === "approved" && !doc.draft && !doc.local_only && isPlanDoc(doc, record);
+
 /* The sidebar's folders, grouped by repo: each repo with its folders, newest first (a folder by the
    last change to a design in it, else when it was made; a repo by its newest folder). Folders
    whose repo this machine doesn't know are grouped under their scope's name. */

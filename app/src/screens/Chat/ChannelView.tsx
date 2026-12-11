@@ -4,16 +4,17 @@
    shows without a reload, once. A thread opens in the rail beside it (or under it, in a narrow window). */
 
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import type { DaemonClient } from "../../api/client";
+import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import type { ChatConvDTO, ChatHitDTO, ChatNotice } from "../../store/chat";
 import { useAppState, useStore } from "../../store/useStore";
-import { Composer, useDraftText } from "../Session/Chat/Composer";
+import { Composer, useDraftText, type ComposerSend } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { ActiveWorkPanel, sessionHandle } from "./ActiveWork";
 import { ActiveWorkToggle, ChannelHeader, MuteToggle, convTitle } from "./ChannelHeader";
 import { ConflictNote, conflictOf } from "./conflict";
+import { LibraryLink } from "./LibraryLink";   // l2
 import { Members } from "./Members";
 import { MessageList } from "./MessageList";
 import { MessageRow } from "./MessageRow";
@@ -63,7 +64,9 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
   const hold = useChatWindow(client, conv);
   const w = hold.window;
   const [text, setText] = useDraftText(`chat:${conv}`);
-  const send = useChatSend(client, conv);
+  const [linked, setLinked] = useState<AnalysisDoc | null>(null);   // l2: the Library document the next message links
+  const post = useChatSend(client, conv, undefined, () => linked?.id ?? null);
+  const send = async (s: ComposerSend) => { await post(s); setLinked(null); };
   const [members, setMembers] = useState(false);
   const [searching, setSearching] = useState(false);
   const [working, setWorking] = useState(false);   // s3: Active work open beside the messages
@@ -155,7 +158,8 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
         />
         <div className="shrink-0 px-4 pb-4">
           <Composer value={text} onText={setText} onSend={send} placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}`}
-            draftKey={`chat:${conv}`} attach={false} busy={row.state === "archived"} people={people} />
+            draftKey={`chat:${conv}`} busy={row.state === "archived"} people={people}
+            addSlot={<LibraryLink client={client} linked={linked} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
       </section>
       {working && row.type === "channel" && <ActiveWorkPanel client={client} conv={conv} navigate={navigate} onClose={() => setWorking(false)} />}

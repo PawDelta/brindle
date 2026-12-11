@@ -14,6 +14,7 @@ import { UNOWNED, type AnalysisDocDetail, type DaemonClient, type Job, type Plan
 import { DaemonError } from "../../api/errors";
 import { speaksOwnership } from "../../api/engine";
 import type { DesignTaskDTO, PlanLastReleaseDTO, PlanOwnershipDTO, PlanOwnershipReplyDTO, SharePersonDTO } from "../../api/schema";
+import { ReasonForm } from "../../components/ReasonForm";
 import { button, field, main, quiet } from "../../components/ui";
 import { libraryChanged, useLibraryChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
@@ -323,7 +324,6 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   const [form, setForm] = useState<"assign" | "admin" | null>(null);
   const [people, setPeople] = useState<SharePersonDTO[] | "loading" | "failed" | null>(null);
   const [to, setTo] = useState("");
-  const [reason, setReason] = useState("");
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -374,7 +374,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
     : (Array.isArray(people) && people.find((p) => p.id === refusedTo)?.display_name) || "a teammate");
   const verb = refusedTo ? `assign to ${refusedName}` : "release";
   const without = `${refusedTo ? `Assign to ${refusedName}` : "Release"} without ${refused?.workers.length === 1 ? "it" : "them"}`;
-  const adminRelease = () => { if (reason.trim()) run("admin_release", () => client.adminReleasePlan(docId, reason.trim(), shown)); };
+  const adminRelease = (reason: string) => { if (reason) run("admin_release", () => client.adminReleasePlan(docId, reason, shown)); };
   const loadPeople = () => {
     setPeople("loading");
     client.designPeople(docId, {}, repo).then((got) => live.current && setPeople(got.people ?? []), () => live.current && setPeople("failed"));
@@ -467,7 +467,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
       {can.build && buildRev != null && btn("build", "Build", build, mine || !can.take)}
       {can.release && btn("release", "Release", () => release())}
       {can.assign && form !== "assign" && btn("assign", "Assign…", openAssign)}
-      {can.admin_release && form !== "admin" && btn("admin_release", "Release as admin…", () => { setForm("admin"); setReason(""); })}
+      {can.admin_release && form !== "admin" && btn("admin_release", "Release as admin…", () => setForm("admin"))}
       {can.assign && form === "assign" && (
         <span className="flex basis-full flex-wrap items-center gap-1.5" data-field="assign-picker">
           {people === "failed" ? (
@@ -486,11 +486,9 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
         </span>
       )}
       {can.admin_release && form === "admin" && (
-        <span className="flex basis-full flex-wrap items-center gap-1.5" data-field="admin-release-form">
-          <input type="text" aria-label="Reason for the admin release" placeholder="Reason (required, audited)" className={`${field} min-w-0 flex-1`} value={reason} disabled={disabled} onChange={(e) => setReason(e.target.value)} />
-          <button type="button" data-action="admin-release-confirm" data-busy={busy === "admin_release" || undefined} disabled={disabled || !reason.trim()} className={main} onClick={adminRelease}>Release</button>
-          <button type="button" className={quiet} disabled={disabled} onClick={() => setForm(null)}>Cancel</button>
-        </span>
+        <ReasonForm label="Reason for the admin release" placeholder="Reason (required, audited)" required
+          submit="Release" field="admin-release-form" action="admin-release-confirm" disabled={disabled}
+          busy={busy === "admin_release"} onSubmit={adminRelease} onCancel={() => setForm(null)} />
       )}
     </div>
   );

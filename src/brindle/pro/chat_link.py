@@ -22,6 +22,7 @@ import time
 import urllib.parse
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 from brindle import chat_cache
@@ -67,12 +68,16 @@ class ChatApi:
 
     def _call(self, method: str, tail: str, body: dict | None = None) -> dict:
         """``/orgs/<org>/chat<tail>`` as the signed-in account, with the device id."""
+        from brindle.pro import auth
+
+        return self._request(method, f"/orgs/{self.org}/chat{tail}", auth.JSONBody(body) if body is not None else None)
+
+    def _request(self, method: str, path: str, form: dict | None) -> dict:
+        """``path`` as the signed-in account, with the device id; a refusal raises ``ChatError``."""
         from brindle.pro import analysis_docs, auth
 
         client, store = (self._session or analysis_docs._session)()
-        form = auth.JSONBody(body) if body is not None else None
-        status, reply = auth.authed(client, store, method, f"/orgs/{self.org}/chat{tail}", form,
-                                    headers={"X-Brindle-Device-Id": self._device()})
+        status, reply = auth.authed(client, store, method, path, form, headers={"X-Brindle-Device-Id": self._device()})
         if status >= 400:
             code = reply.get("error") if isinstance(reply.get("error"), str) else f"http_{status}"
             raise ChatError(status, code, str(reply.get("error_description") or ""), reply)
@@ -145,7 +150,35 @@ class ChatApi:
             return self.send_request(conv, body)
         if tail.startswith("/act/") and tail[len("/act/"):]:
             return self.act(tail[len("/act/"):], {k: v for k, v in body.items() if k != "idempotency_key"})
+        # l2: a file (kind "file"), sent before the message that names it, from the masked copy in the
+        # conversation's folder; and a decision shared to the Library (kind "decision", doc <org>/library).
+        if tail == "/files":
+            return self.send_file(conv, body)
+        if tail == "/library":
+            return self.share_decision(body)
         raise ValueError(f"the chat outbox has no route for {tail!r}")
+
+    def send_file(self, conv: str, body: dict) -> dict:
+        """A ``file`` row's upload: ``{"id": the server's file id}``, which the row keeps and the message
+        that names it is sent with. The bytes stay in the folder, kept under that id for downloads."""
+        path = Path(str(body.get("path") or ""))
+        try:
+            data = path.read_bytes()
+        except OSError:     # the copy is gone: the row is refused (and so the message that names it)
+            raise ChatError(400, "file_missing", "the file's copy is no longer on this machine", {}) from None
+        made = self.upload_file(conv, str(body.get("name") or path.name), data,
+                                str(body.get("type") or "application/octet-stream"),
+                                body.get("idempotency_key")).get("file") or {}
+        file = made.get("id")
+        if not isinstance(file, str) or not file:
+            raise ChatError(502, "bad_reply", "the server did not answer with a file id", made)
+        db = DB()
+        try:
+            chat_cache.keep_file(db, self.org, conv, file, str(path), name=str(made.get("name") or ""),
+                                 type=str(made.get("type") or ""), size=len(data), sha256=str(body.get("sha256") or ""))
+        finally:
+            db.conn.close()
+        return {"id": file}
 
     # c1
     def page(self, conv: str, before: int | None = None, limit: int = 50) -> dict:
@@ -248,14 +281,46 @@ class ChatApi:
         return self._call("POST", f"/conversations/{conv}/requests", body)
 
     # l2
-    def upload_file(self, conv: str, name: str, data: bytes, type: str) -> dict:
-        raise NotBuilt("l2", "chat_link.ChatApi.upload_file")
+    def upload_file(self, conv: str, name: str, data: bytes, type: str, key: str | None = None) -> dict:
+        """The file's bytes (already masked), attached later by naming its id in a ``Send``:
+        ``{"file": {"id", "name", "size", "type"}}``. ``key``: the outbox row's, so an upload whose answer
+        was lost and is sent again is answered with the first file."""
+        import hashlib
 
-    def file(self, file: str) -> bytes:
-        raise NotBuilt("l2", "chat_link.ChatApi.file")
+        from brindle.pro import auth
+
+        query = urllib.parse.urlencode({"name": name, "type": type, "sha256": hashlib.sha256(data).hexdigest(),
+                                        **({"idempotency_key": key} if key else {})})
+        return self._request("POST", f"/orgs/{self.org}/chat/conversations/{conv}/files?{query}",
+                             auth.RawBody(data, "application/octet-stream"))
+
+    def file(self, conv: str, file: str) -> bytes:
+        """A file's bytes; the server checks membership on every call."""
+        from brindle.pro import auth
+
+        reply = self._call("GET", f"/conversations/{conv}/files/{urllib.parse.quote(file, safe='')}")
+        data = reply.get(auth.BINARY_KEY)
+        if not isinstance(data, bytes):
+            raise ChatError(502, "bad_reply", "the server did not answer with the file's bytes", reply)
+        return data
 
     def library_links(self, doc: str) -> dict:
-        raise NotBuilt("l2", "chat_link.ChatApi.library_links")
+        """The messages that link a Library item, in conversations the person is in:
+        ``{"links": [{"conv", "name", "seq", "root", "at", "by"}]}``."""
+        return self._call("GET", f"/library/{urllib.parse.quote(doc, safe='')}/links")
+
+    def share_decision(self, body: dict) -> dict:
+        """A decision recorded on this machine, stored in the organization's Library (outbox kind
+        ``decision``) so a teammate's search finds it: ``{"id": doc id}``. The row's key goes as the
+        create's ``idempotency_key``, so a repeat whose answer was lost is answered with the first doc."""
+        from brindle.pro import auth
+
+        made = self._request("POST", "/analysis-docs", auth.JSONBody({
+            "scope": {"kind": "org", "id": self.org}, "title": str(body.get("title") or "Decision")[:120],
+            "files": [{"name": "decision.md", "md": str(body.get("text") or body.get("title") or "")}],
+            "source": {"kind": "request", "ref": str(body.get("ref") or "decision")[:120]},
+            **({"idempotency_key": body["idempotency_key"]} if body.get("idempotency_key") else {})}))
+        return {"id": made.get("id") or made.get("doc_id")}
 
     # r2
     def settings(self) -> dict:

@@ -15,6 +15,7 @@ import type { ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
 import { Prose } from "../Session/Native/Prose";
 import { ReportCard } from "../Session/Native/ReportCard";
+import { MessageAttachments } from "./MessageAttachments";   // l2
 import { SupervisorChip } from "./SupervisorChip";
 import { WorkRequestCard } from "./WorkRequest";
 
@@ -181,6 +182,7 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
           <div><SupervisorChip tag={message.session.tag} owner={message.by.handle ?? ""} goal={message.session.goal ?? undefined} /></div>
         )}
         {body}
+        {!message.deleted && editing === null && <MessageAttachments message={message} client={client} navigate={navigate} />}
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
         {notices}
         {footer}
