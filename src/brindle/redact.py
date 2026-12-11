@@ -190,6 +190,19 @@ def mask(text: str) -> str:
     return _LABELLED.sub(lambda m: m.group(1) + REDACTED if _secret_like(m.group(2)) else m.group(0), text)
 
 
+def mask_file(data: bytes) -> tuple[bytes, bool]:
+    """A file attached in Team chat, before it is uploaded (spec.md 5.16): a text file (UTF-8, no NUL
+    byte) with :func:`mask` applied, and whether that changed it. Any other file is passed on as it is."""
+    if b"\0" in data:
+        return data, False
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data, False
+    masked = mask(text)
+    return (masked.encode("utf-8"), True) if masked != text else (data, False)
+
+
 def _mask_field(key: Any, value: str) -> str:
     """A dict's string value masked as ``key: value`` would be, so its key
     labels it (``{"API_KEY": ...}``, ``{"Authorization": "Bearer ..."}``)."""

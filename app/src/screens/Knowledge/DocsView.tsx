@@ -28,9 +28,11 @@ import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecord
 import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 import { useOwnership } from "../Library/PlanOwnership";
+import { useAskTeammate } from "../Library/AskTeammate";   // l2
 
 export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient
-  & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>;
+  & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>
+  & Partial<Pick<DaemonClient, "chatMembers" | "chatAskTeammate">>;   // l2: Ask a teammate
 
 const ReaderMarkdown = memo(Markdown);
 
@@ -599,6 +601,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   // Who owns each approved shared plan, and the board's actions on it, from a daemon that has the routes.
   // Its requests and replies are kept here, by document, so a card changing column or a re-listed board keeps them.
   const ownership = useOwnership(client, repo, (id) => records.get(id)?.design?.ownership);
+  const ask = useAskTeammate(client);
   const placed = useMemo(() => placedFolders(folderGroups), [folderGroups]);
   const placements = useMemo(() => {
     const place = folderPlacement(placed);
@@ -792,7 +795,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
         />
       )}
       {shown.length > 0 && layout === "board" && (
-        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} onOpen={openListed} folderOf={(id) => {
+        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
           const draft = drafts.get(id);

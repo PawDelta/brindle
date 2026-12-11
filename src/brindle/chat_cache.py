@@ -82,6 +82,39 @@ def _unlink(paths: list[str]) -> None:
             Path(path).unlink(missing_ok=True)
 
 
+# -- files (card l2) ---------------------------------------------------------------------------------
+
+
+def keep_file(db: DB, org: str, conv: str, file: str, path: str, *, seq: int = 0, name: str = "",
+              type: str = "", size: int = 0, sha256: str = "") -> None:
+    """A file whose bytes are in the conversation's folder at ``path``, under its server id."""
+    db.conn.execute("INSERT INTO chat_files(org, conv, file, seq, name, type, size, sha256, path) "
+                    "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(org, file) DO UPDATE SET path=excluded.path, "
+                    "seq=MAX(seq, excluded.seq)", (org, conv, file, int(seq), name, type, int(size), sha256, path))
+
+
+def cached_file(db: DB, org: str, file: str) -> dict[str, Any] | None:
+    """The cached file with this server id, while its bytes are still in the folder."""
+    row = db.conn.execute("SELECT * FROM chat_files WHERE org=? AND file=?", (org, file)).fetchone()
+    return dict(row) if row and row["path"] and Path(row["path"]).is_file() else None
+
+
+def file_message(db: DB, org: str, file: str) -> dict[str, Any] | None:
+    """The cached message that carries the file with this server id: its ``conv``, ``seq`` and the
+    file's own entry (``{"id", "name", "size", "type"}``), or None."""
+    rows = db.conn.execute("SELECT conv, seq, message FROM chat_messages WHERE org=? AND deleted=0 AND instr(message, ?)>0",
+                           (org, file)).fetchall()
+    for row in rows:
+        try:
+            message = json.loads(row["message"] or "{}")
+        except ValueError:
+            continue
+        for f in message.get("files") or []:
+            if isinstance(f, dict) and file in (f.get("id"), f.get("file")):
+                return {"conv": row["conv"], "seq": int(row["seq"]), "file": f}
+    return None
+
+
 # -- the tables --------------------------------------------------------------------------------------
 
 

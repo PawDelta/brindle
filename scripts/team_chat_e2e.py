@@ -147,8 +147,10 @@ class Server:
             raise Failed(f"the server repository has no {script.relative_to(self.repo)}: "
                          f"BRINDLE_SERVER_REPO={self.repo}")
         log = open(self.work / "server.log", "w")
+        # l2: Team chat's files go to a folder of this run (blob_store.chat_files_from_env), as a local run may set.
+        env = {**os.environ, "BRINDLE_CHAT_FILES_DIR": str(self.work / "server-files")}
         self.proc = subprocess.Popen([str(server_python(self.repo)), str(script), "--port", str(self.port),
-                                      "--out", str(self.seed_path)],
+                                      "--out", str(self.seed_path)], env=env,
                                      cwd=str(self.repo), stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
     def ready(self) -> None:
@@ -757,8 +759,126 @@ def section_s3(run: Run) -> None:
     run.check("s3", "a tag rename leaves earlier messages unchanged (UC-30)", rename)
 
 
+def _raw(method: str, url: str, token: str, data: bytes | None = None,
+         headers: dict | None = None) -> tuple[int, bytes, dict]:
+    """``http`` for bytes: a file's upload (application/octet-stream) and its download."""
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", f"Bearer {token}")
+    for name, value in (headers or {}).items():
+        req.add_header(name, value)
+    try:
+        with urllib.request.urlopen(req, None, PATIENCE) as resp:
+            return resp.status, resp.read(), dict(resp.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), dict(e.headers)
+
+
 def section_l2(run: Run) -> None:
-    raise NotBuilt("l2", "team_chat_e2e.section_l2")
+    """J3, l2: a decision recorded on the owner's machine is queued for the Library and found there from the
+    member's; a text file the member attaches is masked before it leaves their machine and reaches the
+    owner's as masked bytes; an upload resent with its key is one file on the server; a message linking a
+    Library document shows the member its title, kind and access. Every step goes through the daemons' own
+    routes (routes_actions.py's /decisions, routes_chat.py) and the server code."""
+    owner, member = run.daemons["owner"], run.daemons["member"]
+    seed = run.server.seed
+    org, conv = seed["chat"]["org"], seed["chat"]["conv"]
+    topic = f"l2 cache store {uuid.uuid4().hex[:8]}"
+    secret = "ghp_" + "Z9y8X7w6V5" * 4          # built at run time, so no scanner takes the driver for a leak
+    found: dict = {}
+
+    def library_doc(d: Daemon):
+        docs = d.api("GET", "/analysis-docs").get("docs") or []
+        return next((x for x in docs if topic in str(x.get("title") or "")), None)
+
+    def decision_reaches_library() -> str:
+        for d in (owner, member):
+            wait_link_settled(d, "connect, subscribe and catch up")
+        checkout = run.work / "l2-search"
+        checkout.mkdir()
+        for args in (["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/search.git"]):
+            subprocess.run(["git", *args], cwd=str(checkout), check=True, capture_output=True)
+        owner.api("POST", "/decisions", {"repo": str(checkout), "topic": topic, "decision": "Use Redis for the cache",
+                                         "rationale": "it is already deployed"})
+        doc = look("the owner's decision to reach the Library and the member's daemon to list it",
+                   lambda: library_doc(member), step=SERVER_STEP)
+        found["doc"] = doc["doc_id"]
+        return f"'{doc.get('title')}' ({doc['doc_id']}) listed in the member's Library"
+
+    if not run.check("l2", "a decision recorded on one machine is found in the Library from another (UC-47)",
+                     decision_reaches_library):
+        return
+
+    def attachment_masked() -> str:
+        import base64
+
+        text = f"deploy with {secret}\n".encode()
+        status, staged = http("POST", f"http://{LOCAL}:{member.port}/v1/chat/conversations/{conv}/files", member.token,
+                              {"name": "notes.txt", "data_base64": base64.b64encode(text).decode()})
+        if status != 200 or not staged.get("masked"):
+            raise Failed(f"the member's upload was not staged as masked: HTTP {status} {staged}")
+        words = f"l2 notes {uuid.uuid4().hex[:6]}"
+        status, got = http("POST", f"http://{LOCAL}:{member.port}/v1/chat/conversations/{conv}/messages", member.token,
+                           {"text": words, "client_id": uuid.uuid4().hex, "files": [staged["file"]],
+                            "library": found["doc"]})
+        if status not in (200, 202):
+            raise Failed(f"the member's message with the file: HTTP {status} {got}")
+
+        def carried():
+            page = owner.api("GET", f"/chat/conversations/{conv}/messages")
+            return next((m for m in page.get("messages") or [] if m.get("text") == words and m.get("files")), None)
+
+        try:
+            message = look("the member's message to reach the owner's daemon with its file", carried)
+        except Failed as e:
+            pending = member.api("GET", f"/chat/conversations/{conv}/messages").get("pending")
+            last = (owner.api("GET", f"/chat/conversations/{conv}/messages").get("messages") or [])[-2:]
+            raise Failed(f"{e}; the member's outbox: {pending}; the owner's last messages: {last}") from None
+        found["message"] = message
+        file = message["files"][0]["file"]
+        status, body, _ = _raw("GET", f"http://{LOCAL}:{owner.port}/v1/chat/files/{file}", owner.token)
+        if status != 200:
+            raise Failed(f"the owner's download of {file}: HTTP {status} {body[:300]!r}")
+        if secret.encode() in body or b"deploy with" not in body:
+            raise Failed(f"the downloaded file is not the masked text: {body[:200]!r}")
+        return f"{file} downloaded on the owner's machine as {body.decode().strip()!r}"
+
+    if not run.check("l2", "a text attachment is masked before it is uploaded, and downloads as sent (UC-44)",
+                     attachment_masked):
+        return
+
+    def resend_is_one_file() -> str:
+        import hashlib
+
+        data = b"the same upload, sent twice\n"
+        key = uuid.uuid4().hex
+        query = urllib.parse.urlencode({"name": "twice.txt", "type": "text/plain",
+                                        "sha256": hashlib.sha256(data).hexdigest(), "idempotency_key": key})
+        ids = []
+        for _ in range(2):
+            status, body, _ = _raw("POST", f"{seed['base']}/orgs/{org}/chat/conversations/{conv}/files?{query}",
+                                   seed["users"]["member"]["access_token"], data,
+                                   {"Content-Type": "application/octet-stream",
+                                    "X-Brindle-Device-Id": "team-chat-e2e-member"})
+            if status != 200:
+                raise Failed(f"the server's upload: HTTP {status} {body[:300]!r}")
+            ids.append(json.loads(body)["file"]["id"])
+        if ids[0] != ids[1]:
+            raise Failed(f"an upload resent with its key made a second file: {ids}")
+        return f"both sends answered with {ids[0]}"
+
+    run.check("l2", "an upload resent with its idempotency key is one file on the server", resend_is_one_file)
+
+    def library_card() -> str:
+        got = member.api("GET", f"/chat/library/{found['doc']}/links")
+        (link,) = got.get("links") or [None]
+        if not link or link.get("doc") != found["doc"] or topic not in str(link.get("title") or ""):
+            raise Failed(f"the member's Library card is not the linked document: {got}")
+        if link.get("access") is not True:
+            raise Failed(f"the member may read an organization document, but the card says otherwise: {link}")
+        return f"'{link['title']}' ({link.get('kind')}), access {link['access']}"
+
+    run.check("l2", "a message's Library card shows title, kind and whether the reader may open it (UC-45)",
+              library_card)
 
 
 def section_r2(run: Run) -> None:

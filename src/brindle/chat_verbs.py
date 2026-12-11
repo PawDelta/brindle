@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import uuid
 from typing import Any
 
@@ -103,7 +104,8 @@ DESCRIPTIONS = {
     "team_propose": "Propose a Library item, a team rule or a learning (a person decides).",
     "team_post_message": "Post to a Team chat channel as this session, typed by kind: update, question or answer. "
                          "The only way to a channel, a person or another person's supervisor; send_message "
-                         "never leaves this machine.",
+                         "never leaves this machine. files: paths in your worktree to attach; your owner (or "
+                         "the organization's policy) allows them first, and the message waits until then.",
     "team_send_work_request": "Send a work request to a teammate (to: their handle) in a channel.",
     "team_request_status": "A work request's state; with action (question, answer, complete, fail or reject) "
                            "act on one this session works on.",
@@ -121,7 +123,8 @@ SCHEMAS: dict[str, dict] = {
                      "body": {"type": "object"}, "idempotency_key": _STR},
     "team_post_message": {"channel": _STR, "text": _STR, "kind": {"type": "string", "enum": list(KINDS)},
                           "thread": _STR, "expects_answer": {"type": "boolean"},
-                          "to": {"type": "array", "items": _STR}, "idempotency_key": _STR},
+                          "to": {"type": "array", "items": _STR}, "idempotency_key": _STR,
+                          "files": {"type": "array", "items": _STR}},
     "team_send_work_request": {"to": _STR, "channel": _STR, "title": _STR, "text": _STR, "repo": _STR,
                                "branch": _STR, "may_write_files": {"type": "boolean"}, "idempotency_key": _STR},
     "team_request_status": {"id": _STR, "action": {"type": "string", "enum": list(ACTIONS)}, "text": _STR,
@@ -160,7 +163,7 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
     from brindle.daemon.routes_chat import _account
     from brindle.service.errors import ServiceError
 
-    if verb not in VERBS or verb == "team_propose":
+    if verb not in VERBS or (verb == "team_propose" and args.get("area") != "library"):
         raise VerbError(f"no Team chat verb {verb!r} runs here")
     root_id = allowed(db, agent_id)
     if root_id is None:
@@ -323,8 +326,6 @@ def _post(ctx: _Ctx, args: Args) -> str:
     kind = args.get("kind")
     if kind not in KINDS:
         raise VerbError("kind is update, question or answer: a supervisor never posts an untyped message")
-    if args.get("files"):
-        post_files(args)
     text = str(args.get("text") or "").strip()
     if not text:
         raise VerbError("text is empty")
@@ -343,6 +344,8 @@ def _post(ctx: _Ctx, args: Args) -> str:
     if to:
         payload["mentions"] = [_person(ctx, str(h), row["conv"]) for h in to][:50]
     key = _key(args)
+    if args.get("files"):
+        return post_files(ctx, row, key, payload, args["files"])
     _queue(ctx, row["conv"], key, "/messages", payload, "chat")
     return f"Queued for #{row['name']} as this session (key {key}); it is sent in order with this machine's other writes."
 
@@ -396,20 +399,165 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
     return f"{action} on request:{ident} queued as this session."
 
 
+def _propose(ctx: _Ctx, args: Args) -> str:
+    return _propose_library(ctx, args)
+
+
 _DAEMON = {"team_search": _search, "team_read": _read, "team_list": _list, "team_post_message": _post,
-           "team_send_work_request": _send_request, "team_request_status": _request_status}
+           "team_send_work_request": _send_request, "team_request_status": _request_status,
+           "team_propose": _propose}
 
 
 # -- l2 ---------------------------------------------------------------------------------------------
 
+ALLOWED = ("allow_once", "allow_always")
+_asking: dict[tuple[str, str, frozenset], bool] = {}     # the attachment asks still open, by session, conv, names
+_asking_lock = threading.Lock()
 
-def post_files(args: Args) -> list[str]:
-    """The ``files`` of ``team_post_message``: each asked for first (section 5.16), masked, queued."""
-    raise NotBuilt("l2", "chat_verbs.post_files")
+
+def _background(work: Any) -> None:
+    """Run ``work`` off the verb's call (whose own HTTP call is bounded by CALL_SECONDS): the owner's
+    answer can take far longer."""
+    threading.Thread(target=work, name="team-chat-attach", daemon=True).start()
+
+
+def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[Any]]:
+    """The session's workspace and each named file inside its worktree, refused without asking when a
+    path is outside it, a protected path, not a regular file, or over the server's size limit."""
+    from pathlib import Path
+
+    from brindle import attachments
+    from brindle.daemon.routes_chat import FILE_MAX
+
+    agent = ctx.db.get_agent(ctx.root_id)
+    ws = ctx.db.get_workspace(agent.workspace_id) if agent else None
+    if ws is None:
+        raise VerbError("this session's worktree isn't known, so no file can be attached")
+    root = Path(ws.path).resolve()
+    names = [files] if isinstance(files, str) else files if isinstance(files, list) else []
+    if not names or len(names) > 10:
+        raise VerbError("files is a list of 1 to 10 paths inside this session's worktree")
+    found = []
+    for name in names:
+        given = Path(str(name)).expanduser()
+        path = (given if given.is_absolute() else root / given).resolve()
+        if not path.is_relative_to(root) or ".git" in path.relative_to(root).parts \
+                or attachments._denied(path, root):
+            raise VerbError(f"{name} is not attached: only files inside this session's worktree, and no "
+                            "protected path, can be attached")
+        if not path.is_file():
+            raise VerbError(f"{name} is not attached: it is not a file in this session's worktree")
+        if path.stat().st_size > FILE_MAX:
+            raise VerbError(f"{name} is not attached: Team chat takes files of at most {FILE_MAX:,} bytes")
+        found.append(path)
+    return ws, found
+
+
+def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str:
+    """The ``files`` of ``team_post_message`` (section 5.16): each file asked for through the one
+    permission decision (kind ``other``, ``chat/attach-file:<conv>:<name>``). A deny refuses at once; a
+    saved Allow posts now; otherwise the owner is asked on the existing permission card, and nothing is
+    uploaded or queued until they allow every file. A second call for the same files while that ask is
+    open joins it."""
+    from brindle import permissions
+    from brindle.config import load_repo_config
+
+    ws, paths = _session_files(ctx, files)
+    conv = row["conv"]
+    cfg = load_repo_config(ws.repo_root)
+    reqs = [permissions.attach_file(conv, p.name, str(p), ws.path, ws.repo_root, ctx.root_id) for p in paths]
+    rules = permissions.all_rules(ws.repo_root)
+    decisions = [permissions.decide(r, checks=cfg.checks, rules=rules) for r in reqs]
+    for p, d in zip(paths, decisions, strict=True):
+        if d.decision == "deny":
+            raise VerbError(f"{p.name} is not attached: {d.reason}")
+    names = ", ".join(p.name for p in paths)
+    def saved(d) -> bool:       # a saved action, or the exact rule an earlier "Allow always" wrote
+        return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.match_type == "exact"
+                                 and d.rule.match.startswith(permissions.ATTACH_FILE + ":"))
+    if all(d.decision == "allow" and saved(d) for d in decisions):    # only a saved Allow settles it unasked
+        return _attach(ctx, row, key, payload, paths)
+    asked = (ctx.root_id, conv, frozenset(str(p) for p in paths))
+    with _asking_lock:
+        if asked in _asking:
+            return f"Still waiting for your owner to allow {names}; this call joined that ask."
+        _asking[asked] = True
+    reasons = [d.reason if d.rule is not None else "a supervisor's file leaves this machine in a Team chat message"
+               for d in decisions]
+
+    def ask() -> None:
+        from brindle import agents
+        from brindle.db import DB
+
+        db = DB()
+        try:
+            agent = db.get_agent(ctx.root_id)
+            always = []
+            for req, reason in zip(reqs, reasons, strict=True):
+                answer = agents._hold_for_app(db, agent, req, reason, None, keep=False,
+                                              hold=cfg.permission_hold_seconds) if agent else None
+                if answer not in ALLOWED:
+                    return
+                if answer == "allow_always":
+                    always.append(req)
+            for req in always:          # as the Inbox's allow-always does: brindle's exact rule, once allowed
+                permissions.add_rule(*permissions.learnable_pattern(req), "allow")
+            _attach(_Ctx(db, ctx.org, ctx.sub, ctx.link, ctx.root_id), row, key, payload, paths)
+        finally:
+            with _asking_lock:
+                _asking.pop(asked, None)
+            db.conn.close()
+
+    _background(ask)
+    return (f"Waiting for your owner to allow {names} (or for your organization's policy); the message is "
+            f"posted to #{row['name']} once they do. Nothing is uploaded before that.")
+
+
+def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, paths: list[Any]) -> str:
+    """Allowed: each file masked and queued as a ``file`` row, then the message naming them."""
+    from brindle.daemon.routes_chat import stage_file
+
+    staged = [stage_file(ctx.db, ctx.org, ctx.sub, row["conv"], p.name, p.read_bytes()) for p in paths]
+    masked = [s["name"] for s in staged if s["masked"]]
+    text = payload["text"]
+    if masked:
+        text += f"\n\n({', '.join(masked)}: secrets were masked before upload)"
+    _queue(ctx, row["conv"], key, "/messages", {**payload, "text": text, "files": [s["file"] for s in staged]}, "chat")
+    said = f" {', '.join(masked)} had secrets masked." if masked else ""
+    return f"Queued for #{row['name']} with {len(staged)} file(s) as this session (key {key}).{said}"
 
 
 def propose_library(args: Args) -> str:
-    raise NotBuilt("l2", "chat_verbs.propose_library")
+    """The Library area of ``team_propose``, run by the daemon (:func:`_propose_library`)."""
+    return _ask("team_propose", args)
+
+
+def _propose_library(ctx: _Ctx, args: Args) -> str:
+    """A Library item a person decides on, as brindle already keeps one: a decision is proposed
+    (``knowledge.propose_decision``) until someone records it; a document or backlog item is written to
+    the branch's docs folder, which goes to the person's Library only when the branch merges."""
+    from brindle import knowledge
+    from brindle.pro import analysis_brief
+
+    body = args.get("body") if isinstance(args.get("body"), dict) else {}
+    what, title, text = body.get("what"), str(body.get("title") or "").strip()[:120], str(body.get("text") or "")
+    if what not in ("document", "decision", "backlog_item"):
+        raise VerbError("body.what is document, decision or backlog_item")
+    if not title or not text.strip() or len(text) > 64 * 1024:
+        raise VerbError("body needs a title (at most 120) and text (markdown, at most 64 KiB)")
+    agent = ctx.db.get_agent(ctx.root_id)
+    ws = ctx.db.get_workspace(agent.workspace_id) if agent else None
+    if ws is None:
+        raise VerbError("this session's repository isn't known")
+    if what == "decision":
+        made = knowledge.propose_decision(ctx.db, knowledge.repo_key(ws.repo_root), title, text, actor=ctx.root_id)
+        return f"Proposed decision {made['id'][:8]}: it counts once a person records it."
+    folder = analysis_brief.docs_dir(ws.repo_root, ws.branch)
+    folder.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60] or "proposal"
+    path = folder / f"{'backlog-' if what == 'backlog_item' else ''}{slug}.md"
+    path.write_text(f"# {title}\n\n{text}\n", encoding="utf-8")
+    return f"Written to {path.name} in this branch's docs; it reaches the Library when a person merges the branch."
 
 
 # -- r2 ---------------------------------------------------------------------------------------------

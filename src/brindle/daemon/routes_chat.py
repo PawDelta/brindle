@@ -9,14 +9,17 @@ Request and reply bodies are the ``Chat*DTO`` classes each card adds to ``servic
 from __future__ import annotations
 
 import json
+import os
+import re
 import threading
 import uuid
+from pathlib import Path
 from typing import Any
 
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brindle import chat_cache, plan_outbox
+from brindle import chat_cache, plan_outbox, private_file
 from brindle.chat_stub import NotBuilt
 from brindle.daemon.routes_actions import _endpoint
 from brindle.db import DB
@@ -56,6 +59,7 @@ from brindle.service.dto import (  # s2
     ChatTellDTO,
     ChatWorkDTO,
 )
+from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO  # l2
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
 from brindle.service.errors import ServiceError
 
@@ -663,16 +667,211 @@ def chat_session_log_delete(db: DB, params: Params, body: Body) -> dict:
 # -- l2: files and the Library -------------------------------------------------------------------------
 
 
+# A file is masked (a text file, redact.mask_file), copied into the conversation's folder and queued as a
+# `file` row, which the outbox sends before the message that names it by the row's key (spec.md 5.5).
+# A download answers from the folder, and asks the server only the first time.
+
+FILE_MAX = 8 * 1024 * 1024      # the server's limit on one file (server.md, "Routes: files and Library links")
+_FILE_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+class _FileReply(JSONResponse):
+    """A file's bytes, through ``_endpoint`` (which passes a ``JSONResponse`` on as it is)."""
+    media_type = "application/octet-stream"
+
+    def render(self, content: Any) -> bytes:
+        return content
+
+
+def _attachment(body: Body) -> tuple[str, bytes]:
+    """An ``Attachment`` (``{path}`` or ``{name, data_base64}``): its safe name and its bytes."""
+    from brindle import attachments
+
+    local = set(body) == {"path"} and isinstance(body.get("path"), str) and bool(body["path"])
+    clipboard = (set(body) == {"name", "data_base64"} and isinstance(body.get("name"), str)
+                 and isinstance(body.get("data_base64"), str))
+    if not local and not clipboard:
+        raise ServiceError("invalid", "give path, or name and data_base64")
+    name = attachments._safe_name(body["path"] if local else body["name"])
+    if local:
+        source = Path(os.path.abspath(os.path.expanduser(body["path"])))
+        rewritten = attachments._system_path(source)
+        if attachments._denied(source, Path.home()) or attachments._denied(rewritten, Path.home()):
+            raise ServiceError("forbidden", f"{name} is a credential file and cannot be attached.", 403)
+        data = attachments._read_file(rewritten, name)
+    else:
+        data = attachments.decode_clipboard(name, body["data_base64"])
+    return name, data
+
+
+def stage_file(db: DB, org: str, sub: str, conv: str, name: str, data: bytes) -> dict:
+    """``data`` masked, kept in the conversation's folder and queued as a ``file`` row: its
+    ``ChatFileDTO``, whose ``file`` (the row's key) a message names in ``files``. Refused over the
+    server's size limit, before anything is written."""
+    import hashlib
+    import mimetypes
+
+    from brindle import redact
+
+    if len(data) > FILE_MAX:
+        raise ServiceError("too_large", f"{name} is {len(data):,} bytes; Team chat takes files of at most "
+                           f"{FILE_MAX:,} bytes", 413)
+    if not data:
+        raise ServiceError("invalid", f"{name} is empty")
+    folder = chat_cache.files_dir(org, conv)
+    if folder is None:
+        raise ServiceError("invalid", "that conversation id can't hold files")
+    data, masked = redact.mask_file(data)
+    key = uuid.uuid4().hex
+    private_file.make_dir(folder)
+    path = folder / f"{key}-{name}"
+    with os.fdopen(private_file.create(path), "wb") as out:      # a teammate's file: private to this user
+        out.write(data)
+    type_ = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
+        "name": name, "type": type_, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        "path": str(path), "masked": masked}), kind="file")
+    return ChatFileDTO(file=key, name=name, type=type_, size=len(data), state="queued", masked=masked).to_json()
+
+
 def chat_upload(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("l2", "routes_chat.chat_upload")
+    org, sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    name, data = _attachment(body)
+    staged = stage_file(db, org, sub, conv, name, data)
+    _publish(db, org, "pending", conv=conv, client_id=staged["file"])
+    link.wake(conv)
+    return staged
+
+
+def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
+    """Ask a teammate (UC-48): a work request to take a Library plan, sent to ``to`` in this conversation
+    (server.md's ``CreateRequest``, ``about.plan``). Only the message: the plan's owner does not change; their
+    Accept, or Reject with a reason, comes back on the request's card."""
+    org, sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    to, doc = str(body.get("to") or ""), str(body.get("doc") or "")
+    title = str(body.get("title") or "").strip()[:200]
+    client_id = str(body.get("client_id") or "")
+    if not to or not doc or len(doc) > 128 or not title:
+        raise ServiceError("invalid", "to, doc and title are required")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", client_id):
+        raise ServiceError("invalid", "client_id is 8 to 64 letters, digits, _ or -")
+    payload = {"to": {"sub": to}, "title": title, "text": str(body.get("text") or "")[:16384], "about": {"plan": doc}}
+    plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (client_id, "/requests", payload), kind="request")
+    _publish(db, org, "pending", conv=conv, client_id=client_id)
+    link.wake(conv)
+    return JSONResponse({"client_id": client_id, "conv": conv, "state": "waiting"}, 202)
+
+
+def _file_reply(data: bytes, name: str) -> _FileReply:
+    from urllib.parse import quote
+
+    return _FileReply(data, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name or 'file')}",
+                                     "X-Content-Type-Options": "nosniff"})
 
 
 def chat_file(db: DB, params: Params, body: Body) -> Any:
-    raise NotBuilt("l2", "routes_chat.chat_file")
+    """A file a message carries, by its server id: from the folder, or fetched once into it."""
+    org, _sub, link = _account(db)
+    file = params.get("file", "")
+    if not _FILE_ID.match(file):
+        raise ServiceError("invalid", "that is not a file id")
+    cached = chat_cache.cached_file(db, org, file)
+    if cached is not None:
+        _conv(db, org, {"conv": cached["conv"]})        # a conversation the person left is deleted, files too
+        return _file_reply(Path(cached["path"]).read_bytes(), cached["name"])
+    found = chat_cache.file_message(db, org, file)
+    if found is None:
+        raise ServiceError("not_found", "no message in your conversations carries that file", 404)
+    conv = _conv(db, org, {"conv": found["conv"]})["conv"]
+    data = _server(link.api.file, conv, file)
+    entry = found["file"]
+    folder = chat_cache.files_dir(org, conv)
+    if folder is not None:
+        import hashlib
+
+        private_file.make_dir(folder)
+        path = folder / file
+        fd, tmp = private_file.create_temp(folder, f".{file}.")       # written whole, then put in place
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(data)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        chat_cache.keep_file(db, org, conv, file, str(path), seq=found["seq"], name=str(entry.get("name") or ""),
+                             type=str(entry.get("type") or ""), size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    return _file_reply(data, str(entry.get("name") or ""))
+
+
+def _library_snapshot(db: DB, org: str, link: Any, back: dict) -> dict | None:
+    """The Library item as the message a back-link names carries it (``{doc, title, kind}``)."""
+    conv, seq, root = back.get("conv"), back.get("seq"), back.get("root")
+    if not isinstance(conv, str) or not isinstance(seq, int):
+        return None
+    thread = int(root) if isinstance(root, int) and root else 0
+    rows, _ = chat_cache.window(db, org, conv, after=seq - 1, limit=1, thread=thread)
+    message = next((r["message"] for r in rows if r["seq"] == seq and r["message"]), None)
+    if message is None and not thread:
+        page = _server(link.api.around, conv, seq, 0)
+        message = next((m for m in page.get("messages") or [] if isinstance(m, dict) and m.get("seq") == seq), None)
+    library = (message or {}).get("library")
+    return library if isinstance(library, dict) and library.get("doc") else None
+
+
+def _stage(design: dict | None) -> str:
+    """The board's column for a Library item (``stageOf`` in app/src/screens/Library/libraryStages.ts),
+    from the Library's design view; an item with no design is a draft, as the board shows it."""
+    design = design or {}
+    build = (design.get("ownership") or {}).get("build") if isinstance(design.get("ownership"), dict) else None
+    if isinstance(build, dict):
+        return "shipped" if build.get("state") == "shipped" else "building"
+    rev = design.get("rev")
+    signed = [s for s in design.get("sign_offs") or [] if isinstance(s, dict)]
+    if design.get("ready") and rev is not None and any(s.get("rev") == rev for s in signed):
+        return "approved"
+    if any(design.get(k) for k in ("reviewers", "pending_reviewers", "pending_policies", "shared_with")):
+        return "in-review"
+    return "drafting"
+
+
+def _library_access(doc: str) -> dict | None:
+    """The Library item as the person may read it (``{title, kind, stage}``), or None when the Library
+    refuses them: the content may be opened only then (server.md, "Settle 5")."""
+    from brindle.pro import analysis_docs, shared_docs
+
+    def ask(path: str, refused: tuple[int, ...]) -> dict | None:
+        try:
+            return analysis_docs.api("GET", path)
+        except analysis_docs.Refused as e:
+            if e.status in refused:
+                return None
+            raise ServiceError(e.code or "library_unavailable", str(e), 502) from None
+
+    got = ask(analysis_docs._doc_path(doc), (403, 404))
+    if got is None:
+        return None
+    design = ask(shared_docs._path(doc), tuple(range(400, 500)))      # a document that is not a design has none
+    return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design)}
 
 
 def chat_library_links(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("l2", "routes_chat.chat_library_links")
+    """The Library item as linked into the person's conversations: its title and kind (the snapshot a
+    linking message carries, so a member without access still sees them) and whether the content may be
+    opened. Empty when no conversation the person is in links it."""
+    org, _sub, link = _account(db)
+    doc = params.get("doc", "")
+    backs = [b for b in _server(link.api.library_links, doc).get("links") or [] if isinstance(b, dict)]
+    if not backs:
+        return {"links": []}
+    snapshot = next((s for s in (_library_snapshot(db, org, link, b) for b in backs) if s), None) or {}
+    readable = _library_access(doc)
+    shown = {**snapshot, **{k: v for k, v in (readable or {}).items() if v}}
+    item = ChatLibraryLinkDTO(doc=doc, title=shown.get("title"), kind=shown.get("kind"), stage=shown.get("stage"),
+                              access=readable is not None)
+    return {"links": [item.to_json()]}
 
 
 # Ask for access is not a chat route: the app calls the existing
@@ -1056,6 +1255,7 @@ CHAT_ROUTES = [
     _r(f"{SESSION}/log", chat_session_log_delete, "DELETE"),
     # l2
     _r(f"{CONV}/files", chat_upload, "POST"),
+    _r(f"{CONV}/ask-teammate", chat_ask_teammate, "POST"),
     _r("/files/{file}", chat_file, "GET"),
     _r("/library/{doc}/links", chat_library_links, "GET"),
     # r2

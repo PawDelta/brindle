@@ -8,7 +8,8 @@
 import { useMemo, type ReactNode } from "react";
 import type { AnalysisDoc } from "../../api/client";
 import { CommentIcon, LockIcon } from "../../components/icons";
-import { BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
+import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
+import { asksTeammate, BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
 import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
@@ -132,11 +133,13 @@ function withApplied(records: Map<string, DesignRecord>, means?: Ownership | nul
   return out;
 }
 
-export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
   /* Plan ownership on approved shared plans (DocsView's useOwnership): absent on a daemon without its routes. */
-  ownership?: Ownership | null }) {
+  ownership?: Ownership | null;
+  /* l2: Ask a teammate in the footer, beside the ownership controls: absent while Team chat is off. */
+  ask?: Omit<AskTeammateProps, "docId" | "title"> | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
-  const parts = (d: AnalysisDoc) => {
+  const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const ownership = record?.design?.ownership;
     if (!means || !ownership) return {};
@@ -149,6 +152,12 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
       footer: needsFooter(ownership, stage, means.request(d.id))
         ? <OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} tasks={record?.tasks} /> : undefined,
     };
+  };
+  const parts = (d: AnalysisDoc) => {
+    const got: { owner?: ReactNode; mine?: boolean; footer?: ReactNode } = owned(d);
+    if (!ask || !asksTeammate(d, stageOf(d.id, queue, records.get(d.id)), records.get(d.id))) return got;
+    const asking = <AskTeammate key={`ask-${d.id}`} {...ask} docId={d.id} title={d.title || "Untitled"} />;
+    return { ...got, footer: got.footer ? <div className="flex flex-wrap items-center gap-1.5">{got.footer}{asking}</div> : asking };
   };
   const sorted = newestFirst(latestRows(docs, records));
   return (

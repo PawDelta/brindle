@@ -108,6 +108,9 @@ from brindle import paths as pathkeys
 from brindle.config import CONFIG_DIR, config_root, brindle_home
 
 KINDS = ("read", "write", "edit", "bash", "fetch", "mcp", "other")
+# A supervisor's attachment in Team chat (spec.md 5.16): a request of kind "other" whose tool is
+# "chat/attach-file:<conv>:<name>", and the org grouping that covers every one of them.
+ATTACH_FILE = "chat/attach-file"
 PATH_KINDS = ("read", "write", "edit")
 DECISIONS = ("allow", "deny", "ask")
 MATCH_TYPES = ("exact", "prefix", "glob")
@@ -736,6 +739,13 @@ CLAUDE_KINDS = {
 }
 # An MCP tool's name (mcp__<server>__<tool>), as a Claude Code hook matcher regex.
 MCP_TOOL_PATTERN = "mcp__.*"
+
+
+def attach_file(conv: str, name: str, path: str, worktree: str, repo_root: str, agent: str) -> Request:
+    """The request a supervisor's attachment asks (spec.md 5.16): kind ``other``, its tool the pattern
+    ``chat/attach-file:<conv>:<name>``, decided by :func:`decide` like every other request."""
+    return Request("team-chat", "other", f"{ATTACH_FILE}:{conv}:{name}", cwd=worktree, worktree=worktree,
+                   repo_root=repo_root, path=path, agent=agent)
 
 
 def from_claude(payload: dict, worktree: str = "", repo_root: str = "", agent: str = "") -> Request | None:

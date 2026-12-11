@@ -17,11 +17,17 @@ export function newClientId(): string {
 }
 
 /* A composer's send, posted to `conv` (or, with `root`, its thread); its pending row goes in the window. */
-export function useChatSend(client: DaemonClient, conv: string, root?: number) {
+/* l2: each file goes into the outbox first (its key names it in the message), and `library` (a Library doc id)
+   rides with the message; the daemon uploads the files before the message that names them. */
+export function useChatSend(client: DaemonClient, conv: string, root?: number, library?: () => string | null) {
   const store = useStore();
-  return async ({ text, mentions, here }: ComposerSend) => {
+  return async ({ text, mentions, here, files }: ComposerSend) => {
+    const keys: string[] = [];
+    for (const f of files ?? []) keys.push((await client.chatUpload(conv, f)).file);
+    const doc = library?.() ?? null;
     const pending = await client.chatPost(conv, { text, client_id: newClientId(), ...(root ? { root } : {}),
-      ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}) });
+      ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}),
+      ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) });
     store.dispatch({ type: "chat_pending", pending: { ...pending, conv: pending.conv ?? conv, root: pending.root ?? root ?? null } });
   };
 }
