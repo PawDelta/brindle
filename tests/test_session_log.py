@@ -4,6 +4,7 @@ docs/design/team-chat/spec.md, sections 5.11 and 5.13)."""
 from __future__ import annotations
 
 import json
+import threading
 
 from brindle import chat_cache, plan_outbox, wake
 from brindle.db import DB, Agent, Workspace
@@ -83,3 +84,45 @@ def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
     first = framed.split("\n", 1)[0]
     assert "jon (remote" in first                       # named as a remote teammate, by its recorded sender
     assert "agent" not in first                         # never as one of this session's agents
+
+
+def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_asked(tmp_path):
+    # F-inbox-supervisors-9 (spec.md UC-40; mock.html's "Generation numbers" thread): the session's question
+    # is a reply in the thread of its own update, and the member's answer in that thread is passed to it.
+    from test_chat_link import FakeApi, FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    me = {"kind": "person", "sub": "usr_me", "session": "root_1", "tag": "index"}
+    jon = {"kind": "person", "sub": "usr_jon", "handle": "jon"}
+    log = [{"t": "message", "id": "m1", "seq": 1, "root": None, "at": 1, "by": me, "kind": "update",
+            "text": "Update: every segment swap now publishes a generation number."},
+           {"t": "thread", "seq": 2, "at": 2, "by": me, "root": 1, "thread_seq": 1},
+           {"t": "thread", "seq": 3, "at": 3, "by": jon, "root": 1, "thread_seq": 2}]
+    replies = [{"seq": 1, "root": 1, "id": "r1", "at": 2, "by": me, "kind": "question", "expects_answer": True,
+                "text": "@jon does the billing export read segment files directly?"},
+               {"seq": 2, "root": 1, "id": "r2", "at": 3, "by": jon, "text": "Only through the reader."}]
+
+    class Api(FakeApi):
+        def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
+            self.calls.append(("thread", conv, root, after))
+            return {"replies": [r for r in replies if r["seq"] > after], "more": False}
+
+    db = DB()
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    chat_cache.apply_events(db, "org_1", CONV, log, head=3)
+
+    link = ChatLink(Api(org="org_1"), FakeTransport())
+    link.me = {"sub": "usr_me"}
+    link._mail(db, CONV, log[2:])
+    for running in [t for t in threading.enumerate() if t.name == "brindle-chat-mail"]:
+        running.join()
+
+    mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id='root_1'").fetchall()
+    assert [row["sender_id"] for row in mail] == ["remote:person:jon"]
+    assert "answered your question" in mail[0]["body"]

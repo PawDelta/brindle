@@ -375,14 +375,46 @@ def _cached_message(db: DB, org: str, conv: str, seq: int) -> dict | None:
         return None
 
 
-def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None) -> int:
+def asks_in(db: DB, org: str, conv: str, root: int, me: str) -> bool:
+    """Whether thread ``root`` may hold a question of one of the person's sessions: its root is the
+    person's, or the cache holds a ``thread`` pointer of the person's into it (a reply they or a session
+    of theirs posted there). A channel's log holds only pointers, so only then is the thread read."""
+    by = (_cached_message(db, org, conv, root) or {}).get("by")
+    if isinstance(by, dict) and by.get("sub") == me:
+        return True
+    return db.conn.execute("SELECT 1 FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND kind='thread' "
+                           "AND by_sub=? AND json_extract(message, '$.root')=? LIMIT 1",
+                           (org, conv, me, int(root))).fetchone() is not None
+
+
+def _question_before(db: DB, org: str, conv: str, root: int, thread_seq: int) -> dict:
+    """The question a reply at ``thread_seq`` of thread ``root`` answers: the newest message of kind
+    ``question`` before it, the root or a cached reply (mock.html's "Generation numbers": a question
+    asked as a reply in another message's thread). {} for none."""
+    row = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq<? "
+                          "AND message!='' AND json_extract(message, '$.kind')='question' ORDER BY seq DESC LIMIT 1",
+                          (org, conv, int(root), int(thread_seq))).fetchone()
+    if row is not None:
+        try:
+            return json.loads(row[0])
+        except ValueError:
+            return {}
+    asked = _cached_message(db, org, conv, root) or {}
+    return asked if asked.get("kind") == "question" else {}
+
+
+def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None,
+                 fill: Callable[[int], Any] | None = None) -> int:
     """Newly applied events of a conversation: a message that mentions one of the person's own offered
-    sessions is queued for that session's lead, and a reply in the thread of a question a session asked is
-    a notice to it; both through ``gates.tell_remote``, as a teammate's information. How many were queued."""
+    sessions is queued for that session's lead, and a reply in a thread answering a question a session
+    asked there (its root, or a reply before it) is a notice to it; both through ``gates.tell_remote``, as a
+    teammate's information. ``fill(root)`` first reads a thread's replies into the cache, where a reply
+    pointer may answer a question of the person's sessions. How many were queued."""
     from brindle import gates
 
     if not me:
         return 0
+    filled: set[int] = set()
     try:
         name = json.loads((chat_cache.conv_row(db, org, conv) or {}).get("row") or "{}").get("name") or None
     except (ValueError, AttributeError):
@@ -400,10 +432,13 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
                 gates.tell_remote(db, root_id, e["text"], kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
                 queued += 1
         elif e.get("t") == "thread" and isinstance(e.get("root"), int):
-            asked = _cached_message(db, org, conv, e["root"]) or {}
+            if fill is not None and e["root"] not in filled and asks_in(db, org, conv, e["root"], me):
+                filled.add(e["root"])
+                fill(e["root"])
+            asked = _question_before(db, org, conv, e["root"], int(e.get("thread_seq") or 0))
             asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
             root_id = asker.get("session")
-            if (asker.get("sub") == me and isinstance(root_id, str) and asked.get("kind") == "question"
+            if (asker.get("sub") == me and isinstance(root_id, str)
                     and not (by.get("sub") == me and by.get("session") == root_id) and offered(db, root_id)):
                 kind, handle, tag = _who(by)
                 gates.tell_remote(db, root_id, f"{handle} answered your question in its thread.", kind=kind,

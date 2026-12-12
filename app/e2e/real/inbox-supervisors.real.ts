@@ -692,7 +692,7 @@ step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has De
   await member.getByRole("button", { name: "Close Active work" }).click();
 });
 
-step(5, "UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member (F-inbox-supervisors-8)", async () => {
+step(5, "UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member", async () => {
   const { conv, agent } = await migration();
   // Past its held command (the step before answers it on screen; here only if that did not).
   await drive("allow", { agent });
@@ -713,7 +713,7 @@ step(5, "UC-66 [session] the member's note to the owner's Claude Code session ar
   await expect(owner.getByTestId("terminal")).toBeVisible();
 });
 
-step(5, "UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches that supervisor as information and shows in the owner's thread (F-inbox-supervisors-9)", questionInThread);
+step(5, "UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches that supervisor as information and shows in the owner's thread", questionInThread);
 
 /* A session waiting on its owner's yes for a command: its log, as a native lead records the request. */
 const ASKS = (command: string) => [

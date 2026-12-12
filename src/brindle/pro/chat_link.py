@@ -969,8 +969,7 @@ class ChatLink:
 
         def for_me(e: dict) -> bool:
             if e.get("t") == "thread" and isinstance(e.get("root"), int):    # a reply: to a session's question?
-                by = (session_log._cached_message(db, self.org, conv, e["root"]) or {}).get("by") or {}
-                return isinstance(by, dict) and by.get("sub") == me and bool(by.get("session"))
+                return session_log.asks_in(db, self.org, conv, e["root"], str(me))
             return e.get("t") == "message" and any(isinstance(m, dict) and m.get("sub") == me and m.get("session")
                                                    for m in e.get("mentions") or [])
 
@@ -979,8 +978,18 @@ class ChatLink:
 
         def deliver() -> None:
             mail_db = self._db_factory()
+
+            def fill(root: int) -> None:
+                # The channel's log holds only the reply's pointer: the thread is read for the question it
+                # answers. Unread (offline), the cached replies are all there is to go by.
+                try:
+                    page = self.api.thread(conv, root, chat_cache.thread_head(mail_db, self.org, conv, root), PAGE)
+                    chat_cache.apply_thread(mail_db, self.org, conv, root, page)
+                except Exception:  # noqa: BLE001 - the server could not be asked
+                    log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
+
             try:
-                session_log.deliver_mail(mail_db, self.org, conv, events, str(me))
+                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill)
             except Exception:  # noqa: BLE001 - a delivery that fails is never retried as the person's word
                 log.debug("brindle: couldn't deliver a teammate's message", exc_info=True)
             finally:

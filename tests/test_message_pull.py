@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from brindle import agents, launch_health, tmux, workspaces
+from brindle import agents, gates, launch_health, tmux, workspaces
 from brindle.db import Agent
 
 REAL_PULLS = agents.pulls_messages  # conftest patches it off for the other tests
@@ -52,6 +52,14 @@ def test_notices_never_read_the_same(db, boss, pushed, monkeypatch):
                       "brindle (16:27:04): 2 new messages (from w1). Call read_messages."]
 
 
+def test_a_teammates_note_reaches_a_pull_mode_lead_as_its_own_line(db, boss, pushed):
+    # F-inbox-supervisors-8 (spec.md UC-66): a teammate's note is the line itself, tagged with the
+    # teammate, never only a "Call read_messages." notice.
+    gates.tell_remote(db, "boss", "Use MySQL instead.\nIt is what billing runs.", kind="person", handle="jon",
+                      channel="search")
+    [line] = pushed
+    assert "Use MySQL instead." in line and "@jon (remote" in line
+    assert "read_messages(message_id=" in line          # the rest of the note stays one call away
 
 
 def test_codex_delivery_waits_for_typed_input_to_clear(db, boss, monkeypatch):

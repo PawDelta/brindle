@@ -228,7 +228,7 @@ def remote_parts(body: str) -> tuple[str | None, str | None, str]:
 
 def remote_who(sender_id: str) -> str:
     """How a remote sender is named wherever brindle names a sender: never as one of the session's agents."""
-    return f"{remote_name(sender_id)} (remote teammate, information only)"
+    return f"@{remote_name(sender_id)} (remote teammate, information only)"
 
 
 def remote_notice(sender_id: str, body: str, more: str | None = None) -> str:

@@ -235,7 +235,11 @@ The owner daemon's log has no error for the policy save (HTTP 200).
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--3e2ff-line-tagged-with-the-member-chromium/pane.txt (the session's terminal: brindle's own notices, no line from the member); the owner daemon's inbox table: the note queued as `held` (for read_messages), `noticed_at` empty
 - suspected cause: an interactive Claude Code lead takes its mail in pull mode (`agents.pulls_messages`): a teammate's note is queued for read_messages (`DB.enqueue_held`, `message.queued` with `held: true`) and the terminal gets at most a notice, "N new messages (from …). Call read_messages.", never the note's own line; spec.md asks for the note itself as one delivered line tagged with the teammate. (In this run not even the notice came: the scripted stand-in never calls read_messages, so an earlier notice stayed outstanding and held the next one back; that part is the stand-in's)
 - repo: brindle
-- state: open
+- state: fixed
+- fix: agents.send_message no longer holds a teammate's note (a `remote:` sender) for read_messages in
+  pull mode: it is delivered as its own line, `[@member (remote teammate, information only)] <note>`
+  (wake.remote_who now tags the sender with `@`); tests/test_message_pull.py
+  test_a_teammates_note_reaches_a_pull_mode_lead_as_its_own_line
 
 ### Steps to reproduce
 
@@ -264,7 +268,11 @@ The owner daemon's events: `message.queued` for the session, `sender_id` `remote
 - evidence: the owner daemon's queued mail for the session (the driver's `/mail`): nothing from the member after the answer; the owner daemon's inbox table has no row for it
 - suspected cause: src/brindle/pro/session_log.py `deliver_mail` passes a thread reply to a session only when the thread's root message is itself the session's `question`; here, as in mock.html's "Generation numbers" thread, the question is a reply in the thread of the session's update, so the answer is not passed on
 - repo: brindle
-- state: open
+- state: fixed
+- fix: session_log.deliver_mail passes a reply on to the session whose question it answers, the newest
+  question before it in the thread, root or reply; the chat link reads the thread first (`fill`) when its
+  root or a reply in it is the person's (`asks_in`), as a channel's log holds only the reply pointers;
+  tests/test_session_log.py test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_asked
 
 ### Steps to reproduce
 
