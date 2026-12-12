@@ -170,9 +170,9 @@ Nothing in the logs: the board is given no builders.
 - repo: brindle
 - state: fixed
 - fix: the board shows a channel's order: the one it was opened from (the header, Active work), else the last
-  channel opened on this device that links a repository, else the first in the sidebar that does
-  (libraryStages.boardChannel); it names the channel, with a switcher of those channels, and has no order
-  with none
+  channel opened on this device that links the Library's repository, else the first in the sidebar that does
+  (libraryStages.boardChannels/boardChannel); it names the channel, with a switcher of those channels, and has
+  no order with none (nor with no repository)
 
 ### Steps to reproduce
 

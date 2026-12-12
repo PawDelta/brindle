@@ -113,6 +113,18 @@ async function board(who: Who): Promise<Locator> {
   return p.getByTestId("library-board");
 }
 
+/* A channel's board, from its header's Library entry: the channel's order and builders. The member has no
+   checkout of the channel's repository, so the Library from the sidebar has no repository of theirs and shows
+   no channel's order (UC-46: only a channel that links this Library's repository orders its board). */
+async function channelBoard(who: Who): Promise<Locator> {
+  const p = page(who);
+  await openConv(who, made.conv!);
+  await p.getByTestId("channel-header").getByRole("button", { name: "Library" }).click();
+  await expect(p.getByTestId("docs")).toHaveAttribute("data-layout", "board");
+  await expect(p.getByTestId("board-channel")).toHaveAttribute("data-conv", made.conv!);
+  return p.getByTestId("library-board");
+}
+
 const column = (boardOf: Locator, id: string) => boardOf.locator(`section[data-column="${id}"]`);
 const card = (boardOf: Locator, id: string, title: string) => column(boardOf, id).locator("[data-card]").filter({ hasText: title });
 
@@ -368,7 +380,7 @@ step(2, "UC-17 [active-work, backlog] a row whose session builds a plan names th
 
 step(4, "UC-51 [backlog, active-work] a card in Building names the session building it, and the name opens its row in Active work", async () => {
   const built = await plan("building", "Shard the index");
-  const theirs = await board("member");
+  const theirs = await channelBoard("member");
   const building = card(theirs, "building", built.title);
   await expect(building).toHaveCount(1);
   await expect(building.getByTestId("card-builder")).toBeVisible();
@@ -583,7 +595,7 @@ step(4, "UC-46, UC-52 [backlog] a card's arrows move it to the top of Approved; 
   expect((await titles(reloaded))[0]).toContain(moved.title);
   await expect(mine.getByTestId("board-order-note")).toContainText("owner");
 
-  const theirs = await board("member");
+  const theirs = await channelBoard("member");
   await expect(theirs.getByTestId("board-channel")).toContainText(made.channel!);
   await expect(card(theirs, "approved", moved.title)).toHaveCount(1);
   expect((await titles(theirs))[0]).toContain(moved.title);

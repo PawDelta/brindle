@@ -393,12 +393,14 @@ export const builderRoute = (b: Builder): Route => ({ screen: "chat", conv: b.co
 
 /* r2 (UC-46): the board's order is a channel's. The channels a board can show the order of: the person's live
    channels that link this Library's repository (`repo`, its root on this machine), in the sidebar's order. With
-   no repository (the person has none here), any channel that links one. */
+   no repository, none: a channel linking some other repository's work has no claim on this board (a channel
+   the board was opened from, its header or Active work, still shows its order). */
 export type BoardChannel = { conv: string; name: string };
 export function boardChannels(convs: Record<string, ChatConvDTO>, order: string[], repo?: string | null): BoardChannel[] {
-  const links = (c: ChatConvDTO) => repo ? (c.links ?? []).some((l) => l.repo_root === repo) : (c.links?.length ?? 0) > 0;
+  if (!repo) return [];
   return order.map((id) => convs[id]).filter((c): c is ChatConvDTO => !!c && c.type === "channel" && !c.ended_at
-    && c.state !== "archived" && links(c)).map((c) => ({ conv: c.conv, name: c.name || c.conv }));
+    && c.state !== "archived" && (c.links ?? []).some((l) => l.repo_root === repo))
+    .map((c) => ({ conv: c.conv, name: c.name || c.conv }));
 }
 
 /* Which channel's order the board shows: the one asked for (the person's pick, or the channel it was opened

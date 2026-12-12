@@ -246,4 +246,12 @@ describe("board order", () => {
     // A repository no channel links: no order at all.
     expect(boardChannel(null, "c-billing", boardChannels(convs, order, "/src/docs"))).toBeNull();
   });
+
+  it("r2 a Library with no repository shows no channel's order, unless opened from that channel", () => {
+    const convs: Record<string, ChatConvDTO> = {
+      "c-billing": { conv: "c-billing", type: "channel", name: "billing", links: [{ address: "github.com/acme/billing", repo_root: "/src/billing" }] },
+    };
+    expect(boardChannel(null, "c-billing", boardChannels(convs, ["c-billing"], undefined))).toBeNull();
+    expect(boardChannel("c-billing", null, boardChannels(convs, ["c-billing"], undefined))).toBe("c-billing");
+  });
 });
