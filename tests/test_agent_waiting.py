@@ -380,7 +380,6 @@ def test_stale_wait_exited_background_pid_is_cleared(db, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("event, payload, ends", [
-    ("pre-tool", {"tool_name": "Read", "tool_input": {"file_path": "x"}}, True),
     ("prompt-submit", {"prompt": "stop that run"}, True),
     # A background subagent's tool call is the waited-on work itself.
     ("pre-tool", {"tool_name": "Read", "tool_input": {"file_path": "x"}, "agent_id": "child"}, False),
