@@ -1,0 +1,51 @@
+{
+ "method": "POST",
+ "path": "/chat/suggestions/{suggestion}/decide",
+ "route": "chatDecide",
+ "shape": {
+  "fields": {
+   "committed": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "decided": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "library": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "rule": {
+    "fields": {
+     "name": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "version": {
+      "optional": false,
+      "types": [
+       "number"
+      ]
+     }
+    },
+    "optional": false,
+    "types": [
+     "object"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

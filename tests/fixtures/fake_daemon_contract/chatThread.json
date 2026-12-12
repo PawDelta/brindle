@@ -1,0 +1,239 @@
+{
+ "method": "GET",
+ "path": "/chat/conversations/{conv}/threads/{root}",
+ "route": "chatThread",
+ "shape": {
+  "fields": {
+   "floor": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "have": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "head": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "messages": {
+    "items": {
+     "fields": {
+      "at": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "by": {
+       "fields": {
+        "device": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "session": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        }
+       },
+       "optional": false,
+       "types": [
+        "object"
+       ]
+      },
+      "client_id": {
+       "optional": false,
+       "types": [
+        "null",
+        "string"
+       ]
+      },
+      "deleted": {
+       "optional": false,
+       "types": [
+        "boolean"
+       ]
+      },
+      "edited_at": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "files": {
+       "items": null,
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
+      "id": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "kind": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "last_reply_at": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "library": {
+       "items": null,
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
+      "mentions": {
+       "items": null,
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
+      "mine": {
+       "optional": false,
+       "types": [
+        "boolean"
+       ]
+      },
+      "notices": {
+       "items": null,
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
+      "replies": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "request": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "root": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "rule": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "seq": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "session": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "text": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "to": {
+       "items": null,
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
+      "via": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
+   "more": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "pending": {
+    "items": null,
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
+   "stale": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

@@ -1,0 +1,238 @@
+{
+ "method": "GET",
+ "path": "/chat/conversations/{conv}/work",
+ "route": "chatWork",
+ "shape": {
+  "fields": {
+   "finished": {
+    "items": {
+     "fields": {
+      "blocked_on": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "branch": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "device": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "goal": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "milestone": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "mine": {
+       "optional": false,
+       "types": [
+        "boolean"
+       ]
+      },
+      "plan": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "repo": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "root_id": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "session": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "since": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "state": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "sub": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "tag": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
+   "people": {
+    "items": {
+     "fields": {
+      "handle": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "name": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "sessions": {
+       "items": {
+        "fields": {
+         "blocked_on": {
+          "optional": false,
+          "types": [
+           "null"
+          ]
+         },
+         "branch": {
+          "optional": false,
+          "types": [
+           "string"
+          ]
+         },
+         "device": {
+          "optional": false,
+          "types": [
+           "string"
+          ]
+         },
+         "goal": {
+          "optional": false,
+          "types": [
+           "string"
+          ]
+         },
+         "milestone": {
+          "optional": false,
+          "types": [
+           "null"
+          ]
+         },
+         "mine": {
+          "optional": false,
+          "types": [
+           "boolean"
+          ]
+         },
+         "plan": {
+          "optional": false,
+          "types": [
+           "null"
+          ]
+         },
+         "repo": {
+          "optional": false,
+          "types": [
+           "string"
+          ]
+         },
+         "root_id": {
+          "optional": false,
+          "types": [
+           "null"
+          ]
+         },
+         "session": {
+          "optional": false,
+          "types": [
+           "string"
+          ]
+         },
+         "since": {
+          "optional": false,
+          "types": [
+           "number"
+          ]
+         },
+         "state": {
+          "optional": false,
+          "types": [
+           "string"
+          ]
+         },
+         "sub": {
+          "optional": false,
+          "types": [
+           "string"
+          ]
+         },
+         "tag": {
+          "optional": false,
+          "types": [
+           "string"
+          ]
+         }
+        },
+        "types": [
+         "object"
+        ]
+       },
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
+      "sub": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}
