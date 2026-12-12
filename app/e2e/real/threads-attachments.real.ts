@@ -377,7 +377,7 @@ test.describe("threads and the Inbox", () => {
 
   test("UC-14 [notifications, inbox, thread] with replies in followed threads chosen in Notifications, the thread's starter follows it: the member's reply is under the owner's Threads you follow, and Open opens the thread", async () => {
     const owner = page("owner");
-    // The default level leaves these rows out (F-threads-attachments-3): both choose all new messages.
+    // Both choose all new messages, so every reply notifies.
     await level("member", "all");
     await level("owner", "all");
     const row = followedRow(owner, first);
@@ -464,7 +464,7 @@ test.describe("threads and the Inbox", () => {
 test.describe("followed threads at the default level", () => {
   test.describe.configure({ mode: "serial" });
 
-  test("UC-14 [inbox, thread] at the default level (direct messages, mentions and @here), a reply in a thread the owner started is under their Threads you follow, as the mock-up's Inbox shows (F-threads-attachments-3)", async () => {
+  test("UC-14 [inbox, thread] at the default level (direct messages, mentions and @here), a reply in a thread the owner started is under their Threads you follow, as the mock-up's Inbox shows", async () => {
     await level("owner", "mentions");
     const conv = await channel("default");
     const first = `the reader owns it ${tag()}`;
