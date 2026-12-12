@@ -46,6 +46,7 @@ import uuid
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import team_chat_e2e as tc  # noqa: E402
@@ -60,6 +61,13 @@ SPEC = ROOT / "docs" / "design" / "team-chat" / "spec.md"
 FINDINGS = ROOT / "docs" / "design" / "team-chat" / "findings"
 ENGINES = ("chromium", "webkit")
 NOT_IN_BROWSER = ("UC-80",)                 # a system notification and the dock's number: not a page's
+# A spec's server settings beyond the run's own, by the spec's file name, and one part's by "<name>#<part>"
+# on top: the board's Take it (UC-50) needs the server's plan ownership, off unless set (pawdelta-web's
+# config.plan_ownership_on). Each Library open costs a person 70 to 90 of their 120 Library reads a minute
+# (F-library-rules-6), so library-rules' parts 1-4 and 6 run with five times the server's limits, and part
+# 5, which proves that, with the server's own.
+SERVER_ENV = {"library-rules.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1"},
+              **{f"library-rules.real.ts#{n}": {"BRINDLE_E2E_RATE_LIMIT_SCALE": "5"} for n in "12346"}}
 LOG_LINES = 30                              # of the server's and each daemon's log, in a draft finding
 SECTION = "## Browser journey (real daemons)"
 # A step's title: "<UC ids> [<mock-up screens>] <what is checked>" (spec.md section 1 names both).
@@ -191,10 +199,267 @@ class Driver:
                                                               "members": [{"kind": "person", "id": "member"}]})
         return {"conv": made["conv"]}
 
+    # -- library-rules journey's stand-ins --
+    # app/e2e/real/library-rules.real.ts asks for what none of its screens does, at /library-rules/<action>:
+    # - channel: the run's channel ``name`` (the owner's, the member in it), linked to the default address; made
+    #   once, and the same for a failure's new worker, so a rerun of the spec's beforeAll adds no calls.
+    # - link: a checkout of the owner's, origin https://<address>.git, linked to the channel ``conv`` (once).
+    # - local-session: a supervisor session on the owner's machine in that checkout: its root agent in the
+    #   owner's brindle database (a provider that runs no process). The owner's own daemon offers it to the
+    #   channel, or not, as it decides (session_log.Uploader); nothing is sent for it here. ``private`` makes it
+    #   private before the daemon first sees it.
+    # - session-private: the owner's daemon's private switch for it, the route the app's client has and no
+    #   screen calls; session-end: its root agent done, as when the person stops it.
+    # - plan: a plan that session proposed, shared with the organization and taken to ``stage``: drafting,
+    #   review (the member a required reviewer of version 1), approved (the author's sign-off of its revision)
+    #   or building (approved, its build claimed by the owner on the server), read so by the member's daemon
+    #   (``access``: the organization's role on it, edit for Take it, which the owner's app then syncs, as
+    #   opening the plan does, so it may change hands, and the owner releases, as a plan with an owner can't
+    #   be taken; the Library's default is comment);
+    #   unshare: the owner stops sharing it, so the member may no longer read it.
+    # - findings: the owner's machine uploads one review finding seen on three branches of the linked
+    #   repository, as learned_rules.refresh does: the server posts its rule suggestion in the channel.
+    # - agent, propose: an outside agent the owner registers for the channel that may propose to the Library
+    #   and the rules, and its proposal.
+    LIBRARY_RULES_SEED = r'''
+import json, subprocess, sys, time
+from brindle import plans, visual_offers
+from brindle.db import DB, Agent, Workspace
+from brindle.pro import session_log
+
+args = json.loads(sys.argv[1])
+db = DB()
+root = args["root"]
+# A worktree of its own on its branch: the daemon reads a workspace's branch from git. The checkout is a
+# fresh `git init`, so it gets a first (empty) commit to branch from.
+git = ["git", "-C", args["repo"], "-c", "user.name=journey", "-c", "user.email=journey@example.invalid"]
+if subprocess.run([*git, "rev-parse", "-q", "--verify", "HEAD"], capture_output=True).returncode != 0:
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "start"], check=True, capture_output=True)
+path = args["repo"] + "-" + root
+subprocess.run([*git, "worktree", "add", "-q", "-b", args["branch"], path], check=True, capture_output=True)
+ws = Workspace("ws_" + root, args["repo"], root, "worktree", args["branch"], "main", path, None,
+               "brindle-ws_" + root, time.time())
+db.add_workspace(ws)
+if args.get("private"):
+    session_log.set_private(db, root, True)
+db.add_agent(Agent(root, ws.id, "supervisor", "subagent", None, "interactive", "idle", "", None, time.time(),
+                   headless=1, task=args.get("goal") or None))
+out = {"root": root}
+if args.get("plan"):
+    boss = db.get_agent(root)
+    visual_offers.person_spoke(db, boss, "Make a planning doc for this.")
+    out["plan"] = plans.propose(db, boss, "# " + args["plan"] + "\n\nWhy we do it.",
+                                sections=[{"title": "Overview", "markdown": "What it changes."}])["id"]
+print(json.dumps(out))
+'''
+    LIBRARY_RULES_END = "import sys\nfrom brindle.db import DB\nDB().set_status(sys.argv[1], 'done')\n"
+
+    def library_rules_actions(self) -> dict:
+        return {f"/library-rules/{name}": action for name, action in (
+            ("channel", self.lr_channel), ("link", self.lr_link), ("local-session", self.lr_local_session),
+            ("session-private", self.lr_session_private), ("session-end", self.lr_session_end),
+            ("plan", self.lr_plan), ("unshare", self.lr_unshare), ("findings", self.lr_findings),
+            ("agent", self.lr_agent), ("propose", self.lr_propose), ("rules", self.lr_rules),
+            ("rules-at-once", self.lr_rules_at_once))}
+
+    def _lr_in_owner(self, code: str, *args: str) -> str:
+        """``code`` run in the owner's brindle home: its last line of output."""
+        got = subprocess.run([sys.executable, "-c", code, *args], env=self.owner.env(), capture_output=True,
+                             text=True, cwd=str(self.owner.home), check=False)
+        if got.returncode != 0:
+            raise tc.Failed(f"in the owner's brindle home: {got.stderr[-2000:]}")
+        lines = got.stdout.strip().splitlines()
+        return lines[-1] if lines else ""
+
+    @staticmethod
+    def _lr_daemon(d: tc.Daemon, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        return tc.http(method, f"http://{tc.LOCAL}:{d.port}/v1{path}", d.token, body)
+
+    def _lr_doc(self, d: tc.Daemon, plan: str) -> dict | None:
+        return next((x for x in d.api("GET", "/analysis-docs").get("docs") or []
+                     if (x.get("source") or {}).get("ref") == plan), None)
+
+    def lr_channel(self, body: dict) -> dict:
+        made = self.__dict__.get("lr_made")
+        if made is None:
+            conv = self.channel(body)["conv"]
+            self.lr_link({"conv": conv})
+            made = self.__dict__["lr_made"] = {"channel": body["name"], "conv": conv}
+        return made
+
+    def lr_link(self, body: dict) -> dict:
+        address = body.get("address") or "github.com/acme/search"
+        root = checkout(self.run.work, f"journey-{address.replace('/', '-')}", address)
+        # A channel is linked once: each later ask (a session, a plan) reuses it, to keep the owner's calls
+        # under the server's limit.
+        done = self.__dict__.setdefault("lr_linked", set())
+        if (body["conv"], address) in done:
+            return {"address": address, "repo": str(root)}
+        linked = self.owner.api("PUT", f"/chat/conversations/{body['conv']}/links", {"repos": [str(root)]})
+        if address not in json.dumps(linked.get("links")):
+            raise tc.Failed(f"the channel does not link {address}: {linked.get('links')}")
+        done.add((body["conv"], address))
+        return {"address": address, "repo": str(root)}
+
+    def lr_local_session(self, body: dict) -> dict:
+        linked = self.lr_link(body)
+        if not self.__dict__.get("lr_transcripts"):   # once: each turn costs the server's limit two calls
+            self.settings(transcripts=True)
+            self.__dict__["lr_transcripts"] = True
+        got = json.loads(self._lr_in_owner(self.LIBRARY_RULES_SEED, json.dumps({
+            "root": f"journey_{uuid.uuid4().hex[:10]}", "repo": linked["repo"],
+            "branch": body.get("branch") or f"feat/cache-{uuid.uuid4().hex[:6]}", "goal": body.get("goal"),
+            "private": bool(body.get("private")), "plan": body.get("plan")})))
+        return {**got, "address": linked["address"]}
+
+    def lr_session_private(self, body: dict) -> dict:
+        status, got = self._lr_daemon(self.owner, "PUT", f"/chat/sessions/{body['root']}/private", {"private": True})
+        return {"status": status, "answer": got}
+
+    def lr_session_end(self, body: dict) -> dict:
+        self._lr_in_owner(self.LIBRARY_RULES_END, body["root"])
+        return {"root": body["root"]}
+
+    def lr_plan(self, body: dict) -> dict:
+        stage = body.get("stage") or "approved"
+        title = f"{body.get('title') or 'Retire the v1 reader'} {uuid.uuid4().hex[:4]}"
+        made = self.lr_local_session({**body, "plan": title, "branch": body.get("branch") or f"plan/{uuid.uuid4().hex[:6]}"})
+        plan, owner, member = made["plan"], self.owner, self.member
+        share = {"scope": {"kind": "org", "id": self.org}, **({"access": body["access"]} if body.get("access") else {})}
+        status, got = self._lr_daemon(owner, "POST", f"/plans/{plan}/share", share)
+        if status != 200:
+            raise tc.Failed(f"sharing the plan: HTTP {status} {got}")
+        # The share answers with the plan's link, doc included: listing the owner's Library to find it would
+        # cost the server's limit a call for each scope, every look.
+        doc = (got or {}).get("doc_id") or tc.look("the shared plan to be in the owner's Library",
+                                                   lambda: self._lr_doc(owner, plan), step=tc.SERVER_STEP)["doc_id"]
+        steps = {"review": [("PUT", f"/plans/{plan}/reviewers/member", {"required": True}),
+                            ("POST", f"/plans/{plan}/versions/ask", {"rev": 1})],
+                 "approved": [("POST", f"/plans/{plan}/sign-off", {"rev": 1})],
+                 "building": [("POST", f"/plans/{plan}/sign-off", {"rev": 1})]}.get(stage, [])
+        for method, path, ask in steps:
+            status, got = self._lr_daemon(owner, method, path, ask)
+            if status != 200:
+                raise tc.Failed(f"{method} {path}: HTTP {status} {got}")
+        if stage == "building":
+            def claimed() -> dict | None:
+                status, got = tc.http("POST", f"{self.seed['base']}/analysis-docs/{doc}/design/ownership/build",
+                                      self.seed["users"]["owner"]["access_token"], {"rev": 1},
+                                      {"X-Brindle-Device-Id": "team-chat-journey-owner"})
+                return got if status == 200 else None
+            tc.look("the owner's build claim on the server", claimed, step=tc.SERVER_STEP)
+        if body.get("access") == "edit" and stage == "approved":
+            # The owner's app syncs the approved plan (as opening it does), so it may change hands (UC-50).
+            status, got = self._lr_daemon(owner, "POST", f"/plans/{plan}/sync", {})
+            if status != 200:
+                raise tc.Failed(f"syncing the plan: HTTP {status} {got}")
+            # A plan with an owner can't be taken: its author releases it, leaving it to whoever takes it.
+            status, got = self._lr_daemon(owner, "POST", f"/library/designs/{doc}/ownership/release",
+                                          {"note": "free for whoever has room", "expected_owner": "owner"})
+            if status != 200:
+                raise tc.Failed(f"releasing the plan: HTTP {status} {got}")
+
+        def read() -> dict | None:
+            status, got = self._lr_daemon(member, "GET", f"/analysis-docs/{doc}")
+            design = (got or {}).get("design") or {}
+            if status != 200:
+                return None
+            if stage == "review" and not (design.get("reviewers") or design.get("pending_reviewers")):
+                return None
+            if stage in ("approved", "building") and not any(s.get("rev") == design.get("rev")
+                                                               for s in design.get("sign_offs") or []):
+                return None
+            if stage == "building" and not (design.get("ownership") or {}).get("build"):
+                return None
+            mine = design.get("ownership") or {}
+            if body.get("access") == "edit" and stage == "approved" and (
+                    mine.get("awaiting_owner_sync") or mine.get("owner") or not (mine.get("can") or {}).get("take")):
+                return None
+            return got
+
+        tc.look(f"the member's daemon to read the plan at {stage}", read, step=tc.SERVER_STEP)
+        return {"doc": doc, "plan": plan, "title": title, "root": made["root"], "address": made["address"]}
+
+    def lr_rules(self, body: dict) -> dict:
+        who = self.owner if body["who"] == "owner" else self.member
+        other = self.member if who is self.owner else self.owner
+
+        def read() -> dict | None:
+            status, got = self._lr_daemon(who, "GET", "/chat/rules")
+            if status != 200:
+                return None
+            texts = [r.get("text") or "" for r in got.get("rules") or []]
+            if body.get("has") and not any(body["has"] in t for t in texts):
+                return None
+            if body.get("gone") and any(body["gone"] in t for t in texts):
+                return None
+            if body.get("caught_up") and int(got.get("version") or 0) < int(
+                    self._lr_daemon(other, "GET", "/chat/rules")[1].get("version") or 0):
+                return None
+            return got
+
+        # The daemon's read asks the server for the org's library: one call a look, at the server's pace.
+        return tc.look(f"the {body['who']}'s daemon to hold the team rules asked for", read, step=tc.SERVER_STEP)
+
+    def lr_rules_at_once(self, body: dict) -> dict:
+        """``n`` reads of the owner's team rules let go together, as from that many of the owner's windows
+        (a browser sends at most six to one host at a time): each read's HTTP status."""
+        n = int(body.get("n") or 20)
+        go, statuses = threading.Barrier(n), [0] * n
+
+        def one(i: int) -> None:
+            go.wait()
+            statuses[i] = self._lr_daemon(self.owner, "GET", "/chat/rules")[0]
+
+        readers = [threading.Thread(target=one, args=(i,)) for i in range(n)]
+        for t in readers:
+            t.start()
+        for t in readers:
+            t.join()
+        return {"statuses": statuses}
+
+    def lr_unshare(self, body: dict) -> dict:
+        status, got = self._lr_daemon(self.owner, "DELETE", f"/plans/{body['plan']}/scopes/org/{self.org}")
+        if status != 200:
+            raise tc.Failed(f"unsharing the plan: HTTP {status} {got}")
+        tc.look("the member's daemon to lose the plan",
+                lambda: self._lr_daemon(self.member, "GET", f"/analysis-docs/{body['doc']}")[0] == 404,
+                step=tc.SERVER_STEP)
+        return {"doc": body["doc"]}
+
+    def lr_findings(self, body: dict) -> dict:
+        address = self.lr_link(body)["address"]
+        key, now = uuid.uuid4().hex, int(time.time())
+        got = self.server("owner", "POST", "/findings", {"repo": address, "findings": [
+            {"key": key, "branch": f"journey/{n}-{key[:6]}", "summary": body["summary"], "seen_at": now}
+            for n in range(3)]})
+        if not got.get("suggested"):
+            raise tc.Failed(f"three branches posted no suggestion: {got}")
+        return {"suggestion": got["suggested"][0], "address": address}
+
+    def lr_agent(self, body: dict) -> dict:
+        """The channel's agent, registered once a channel: a second ask uses it again."""
+        agents = self.__dict__.setdefault("lr_agents", {})
+        if body["conv"] not in agents:
+            self.settings(outside_agents=True)
+            agents[body["conv"]] = self.owner.api("POST", "/chat/agents", {"name": "planner-bot", "grants": {
+                "channels": [body["conv"]], "chat": True, "work_requests": False, "library": "propose",
+                "rules": "propose", "learnings": "none"}})
+        self.lr_agent_token = agents[body["conv"]]["token"]
+        return {"agent": agents[body["conv"]]["agent"]}
+
+    def lr_propose(self, body: dict) -> dict:
+        status, got = tc.http("POST", f"{self.seed['base']}/chat/agent/propose", self.lr_agent_token, {
+            "area": body["area"], "body": body["body"], "idempotency_key": uuid.uuid4().hex})
+        if status != 200:
+            raise tc.Failed(f"the agent's propose: HTTP {status} {got}")
+        return {"proposal": got["proposal"]["id"].removeprefix("request:")}
+
     def serve(self) -> ThreadingHTTPServer:
         """A local address the journey posts to: ``/<action>`` with a JSON body, answered with JSON."""
         actions = {"/session": self.session, "/decision": self.decision, "/work-request": self.work_request,
                    "/channel": self.channel}
+        actions.update(self.library_rules_actions())
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:      # noqa: N802 (http.server's name)
@@ -273,7 +538,8 @@ def _part(engine: str, spec: Path, part: str, keep: bool) -> list[dict]:
     """One part of ``spec`` (its E2E_PART; "" for a spec that runs whole) in ``engine``, against a run of its
     own: its steps as the Playwright report gives them. A step that failed with no finding mark keeps the
     run's folder, and carries the folder and its logs' last lines for its draft finding."""
-    with tc.Run(keep, per_caller=True) as run:
+    env = {**SERVER_ENV.get(spec.name, {}), **SERVER_ENV.get(f"{spec.name}#{part}", {})}
+    with mock.patch.dict(os.environ, env), tc.Run(keep, per_caller=True) as run:
         for d in run.daemons.values():
             tc.wait_link_settled(d, "connect, subscribe and catch up")
         httpd = Driver(run).serve()

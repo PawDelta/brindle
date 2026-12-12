@@ -1,3 +1,339 @@
 # Findings: library-rules
 
 The library-rules journey's findings (`app/e2e/real/library-rules.real.ts`), in the format of README.md.
+
+## F-library-rules-1: The Library opens in its list, not on its board
+
+- UC: UC-45
+- journey: library-rules
+- browser: chromium, webkit
+- step: UC-45 [sidebar, backlog] the Library opens on its board
+- evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-1/library-rules.real.ts-UC-4-5ace1-ts-board-F-library-rules-1--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-1/library-rules.real.ts-UC-4-5ace1-ts-board-F-library-rules-1--webkit/trace.zip
+- suspected cause: app/src/screens/Knowledge/DocsView.tsx readLayout: the layout comes from localStorage and defaults to "list", so a person who never picked Board gets the list
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. `uv run python scripts/team_chat_browser_journey.py --journey library-rules --browser chromium --keep`, part 1.
+2. As the member, with a fresh browser profile, press **Library** at the foot of the sidebar.
+
+### Expected
+
+spec.md UC-45: "**Library** from the sidebar or the channel header opens the board". mock.html's
+`backlog` screen is the board: five columns, Drafting to Shipped.
+
+### Actual
+
+The Library opens with `data-layout="list"` on `docs`: the list of plans, not the board. The board shows
+only after the person picks **Board** in the View switch.
+
+```text
+Error: expect(locator).toHaveAttribute(expected) failed
+Locator: getByTestId('docs')
+Expected: "board"
+Received: "list"
+```
+
+### Log
+
+Nothing in the server's or the daemons' logs: the layout is the app's own choice.
+
+## F-library-rules-2: The channel header has no Library entry
+
+- UC: UC-45
+- journey: library-rules
+- browser: chromium, webkit
+- step: UC-45 [channel, backlog] the channel header's Library entry opens the board
+- evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-1/library-rules.real.ts-UC-4-f89a0-he-board-F-library-rules-2--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-1/library-rules.real.ts-UC-4-f89a0-he-board-F-library-rules-2--webkit/trace.zip
+- suspected cause: app/src/screens/Chat/ChannelHeader.tsx: the header renders no Library entry (only the sidebar foot's Library button opens it)
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The journey's part 1: the owner's channel, linked to github.com/acme/search, the member in it.
+2. As the member, open the channel.
+
+### Expected
+
+spec.md UC-45: "**Library** from the sidebar or the channel header opens the board"; mock.html's channel
+header carries the Library entry.
+
+### Actual
+
+`channel-header` has no button or link named Library.
+
+```text
+Error: expect(locator).toBeVisible() failed
+Locator: getByTestId('channel-header').getByRole('button', { name: /Library/ })
+Error: element(s) not found
+```
+
+### Log
+
+Nothing in the logs: a missing control.
+
+## F-library-rules-3: An Active work row never names the plan its session builds
+
+- UC: UC-17
+- journey: library-rules
+- browser: chromium, webkit
+- step: UC-17 [active-work, backlog] a row whose session builds a plan names the plan, and the name opens its card on the board
+- evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-2/library-rules.real.ts-UC-1-d296d-he-board-F-library-rules-3--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-2/library-rules.real.ts-UC-1-d296d-he-board-F-library-rules-3--webkit/trace.zip
+- suspected cause: src/brindle/pro/session_log.py status_body never sends `plan`, so no row has one to name; and app/src/screens/Chat/ActiveWork.tsx's plan link navigates to the Library's Building stage with no card and no channel
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The journey's part 2: the owner's supervisor session in github.com/acme/search, which proposed a plan
+   that is shared and approved (the driver's `library-rules/plan`).
+2. As the member, open the channel's Active work.
+
+### Expected
+
+spec.md UC-17: "A row whose session builds a plan names the plan, and the name opens its card on the
+Library board". mock.html's `active-work` row shows "· builds <plan>".
+
+### Actual
+
+The session's row shows its repository, tag, branch and state, but no `work-plan` part: the status the
+owner's daemon uploads names no plan.
+
+```text
+Error: expect(locator).toContainText(expected) failed
+Locator: getByTestId('active-work').locator('[data-testid="work-row"][data-session="journey_…"]').getByTestId('work-plan')
+Expected substring: "Cache the index …"
+Error: element(s) not found
+```
+
+### Log
+
+The owner's daemon uploads the session's status without error; the status has no `plan` field.
+
+## F-library-rules-4: A Building card never names the session building it
+
+- UC: UC-51
+- journey: library-rules
+- browser: chromium, webkit
+- step: UC-51 [backlog, active-work] a card in Building names the session building it, and the name opens its row in Active work
+- evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-4/library-rules.real.ts-UC-5-214fe-ive-work-F-library-rules-4--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-4/library-rules.real.ts-UC-5-214fe-ive-work-F-library-rules-4--webkit/trace.zip
+- suspected cause: app/src/screens/Knowledge/DocsView.tsx never passes `builders` to LibraryBoard, and no route sets the board's `conv` (planCardRoute, which would, has no caller); the session status also names no plan (F-library-rules-3), so nothing could match a card to its session
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The journey's part 4: the owner's session proposed a plan, shared, approved, and its build claimed by the
+   owner on the server (the driver's `library-rules/plan` with stage building).
+2. As the member, open the Library's board.
+
+### Expected
+
+spec.md UC-51: "A card in Building names the session building it; the name opens that session's row in
+Active work". mock.html's `backlog` Building card carries "Built by <tag>".
+
+### Actual
+
+The plan's card is in Building, with no `card-builder` button.
+
+```text
+Error: expect(locator).toBeVisible() failed
+Locator: ...section[data-column="building"]...getByTestId('card-builder')
+Error: element(s) not found
+```
+
+### Log
+
+Nothing in the logs: the board is given no builders.
+
+## F-library-rules-5: The board opened from the Library has no channel order: no arrows, no drag, no refusal
+
+- UC: UC-46, UC-47, UC-52
+- journey: library-rules
+- browser: chromium, webkit
+- step: UC-46, UC-52 [backlog] a card's arrows move it to the top of Approved; the order stays after reload and the member sees it with who changed it
+- evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-4/library-rules.real.ts-UC-4-ab1cd-anged-it-F-library-rules-5--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-4/library-rules.real.ts-UC-4-ab1cd-anged-it-F-library-rules-5--webkit/trace.zip; UC-47's: app/e2e/out-real/chromium-library-rules-4/library-rules.real.ts-UC-4-e048c-lanation-F-library-rules-5--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-4/library-rules.real.ts-UC-4-e048c-lanation-F-library-rules-5--webkit/trace.zip
+- suspected cause: app/src/screens/Knowledge/DocsView.tsx gives LibraryBoard an order only when the route names a channel (`conv`), and no navigation sets it: the sidebar's Library, the rail and Active work's Library link all open the Library with no `conv`, and planCardRoute, which sets it, has no caller
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The journey's part 4: two plans shared and approved in the channel.
+2. As the owner, open the Library's board; on the second approved card, look for its arrows.
+3. Drag a Drafting card to Approved.
+
+### Expected
+
+spec.md UC-46: "Drag a card up or down within its column, or use its arrows from the keyboard; the order
+stays after reload and every member of the channel sees it with who changed it". UC-47: "Dragging a card
+to another column is refused with an explanation". UC-52's step two moves the nightly check to the top of
+Approved. mock.html's `backlog` has each card's arrows and the order note.
+
+### Actual
+
+No card has "Move <title> up/down" arrows, so the order can't be changed. Dragging a card to another column
+does nothing: no `board-order-note` explains it (the step "UC-47 [backlog] dragging a card to another column
+is refused with an explanation" fails on the same cause).
+
+```text
+Error: expect(locator).toBeVisible() failed
+Locator: ...getByRole('button', { name: 'Move <title> up' })
+Error: element(s) not found
+```
+
+### Log
+
+Nothing in the logs: the board asks for no order.
+
+## F-library-rules-6: Each Library open costs 70 to 90 server calls; a second open in a minute turns approved plans into Drafts
+
+- UC: UC-45
+- journey: library-rules
+- browser: chromium, webkit
+- step: UC-45 [backlog] the Library opened four times in a minute still shows a shared, approved plan in Approved on its board
+- evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-5/library-rules.real.ts-UC-4-c15c0-ts-board-F-library-rules-6--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-5/library-rules.real.ts-UC-4-c15c0-ts-board-F-library-rules-6--webkit/trace.zip
+- suspected cause: app/src/screens/Knowledge/DocsView.tsx and app/src/components/LibraryRail.tsx ask the daemon for `/v1/analysis-docs`, `/v1/library/folders` and `/v1/analysis-docs/scopes` several times for one open, and the daemon answers each by asking the server once per scope (src/brindle/daemon/routes_actions.py docs_everywhere, src/brindle/pro/library_folders.py list_all), each after its own GET /analysis-docs/scopes. Then, when a listing fails, src/brindle/daemon/routes_read.py `_local_plan_drafts` lists the person's shared plans from this Mac as `draft` rows, so the board shows them in Drafting instead of an error or the last list it had
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The journey's part 5 (the server's own limits; parts 1 to 4 run with five times them, so their steps
+   test their own use cases): a plan the owner's session proposed, shared with the organization and
+   approved.
+2. As the owner, open the Library from the Inbox and pick Board; go back to the Inbox; four times within a
+   minute.
+
+### Expected
+
+spec.md UC-45: "**Library** from the sidebar or the channel header opens the board", each time, with the
+plan in Approved (mock.html's `backlog`). Opening a screen a few times a minute is ordinary use.
+
+### Actual
+
+One Library open makes 70 to 90 signed-in server calls in about two seconds, for the person. Counted with
+a log of every server request over a run of the journey's part 2: the owner's app made about 20 calls from
+its start to the Inbox, then 86 in the 3 s of its first Library open, 18 of them GET /analysis-docs/scopes,
+with GET /analysis-docs and GET /analysis-folders several times over each. The server allows a person 120
+Library reads a minute (backend/pro_api/routes.py LIMITS `analysis_user`, keyed on the user, so all their
+devices share it: every /analysis-docs request is a KMS decrypt), and 120 signed-in calls a minute from one
+address (`bearer_ip`). So a person who opens the Library twice in a minute is refused (HTTP 429), as is one
+who opens it, then the Team rules entry of its rail, which lists again. In parts 2 to 4 the owner's busiest
+minute was 130 to 165 calls. In a run of part 3 with `bearer_ip` raised to 600, the owner made 212 calls in
+its busiest minute and was refused from 14 s in, on the Library reads alone (`analysis_user`): GET
+/analysis-docs/scopes, /analysis-docs/{id}, /analysis-docs/{id}/design, /me/inbox. For the rest
+of the minute the board shows the shared, approved plans as **Draft** cards in Drafting, and the owner's
+other calls are refused too (the session uploader's PUT chat/sessions, so Active work lags and its read of
+the channel's work fails; the plan reads; the Inbox).
+
+```text
+Error: expect(locator).toHaveCount(expected) failed
+Locator: getByTestId('library-board').locator('section[data-column="approved"]').locator('[data-card]').filter({ hasText: 'Index cleanup …' })
+Expected: 1
+Received: 0
+```
+
+### Log
+
+The server answers the owner's GET /analysis-docs, /analysis-docs/scopes, /analysis-docs/{id}/design and
+/me/inbox with HTTP 429 `rate_limited`; the daemon's Library listing then falls back to this Mac's plans.
+
+## F-library-rules-7: Ask for access is refused for the member it is for: the server answers 404
+
+- UC: UC-36
+- journey: library-rules
+- browser: chromium, webkit
+- step: UC-36 [library-link] a member who may not read the linked plan sees its title and kind and asks for access; the request is in the owner's Inbox
+- evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-3/library-rules.real.ts-UC-3-e985c--s-Inbox-F-library-rules-7--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-3/library-rules.real.ts-UC-3-e985c--s-Inbox-F-library-rules-7--webkit/trace.zip
+- suspected cause: pawdelta-web backend/pro_api/analysis_designs.py request_access opens the design with `_open` (editing._open), which needs the caller to read it, so a person who may not read the plan gets 404 `not_found`: exactly the person Ask for access is offered to. The app hides it: app/src/screens/Chat/MessageAttachments.tsx sets "Asked" before the request and puts "Ask for access" back when it fails, with no message
+- repo: pawdelta-web
+- state: open
+
+### Steps to reproduce
+
+1. The journey's part 3: the owner links a plan shared with the organization into a channel message, then
+   takes the organization's share off (the driver's `library-rules/unshare`).
+2. As the member, open the channel: the message's Library card shows the plan's title and kind, no Open,
+   and **Ask for access**. Press it.
+3. As the owner, open the Inbox.
+
+### Expected
+
+spec.md UC-36: "a member without access sees its title and kind and 'ask for access'"; spec.md 5.8: Ask for
+access is the existing Library request (`request_access`, role `comment`), and "the author's Inbox row is
+the existing `access_requested`". The member's card keeps saying Asked; the owner's Inbox has the request.
+
+### Actual
+
+The daemon's POST /v1/shared-designs/{doc}/access-requests (`{"role":"comment"}`) is answered 404, as the
+server answered it: `{"code":"not_found","message":"The Library couldn't find what you requested."}`. The
+member's card shows Asked for a moment and then **Ask for access** again; the owner's Inbox has no
+`access_requested` row. (Before this step checked the owner's side, it passed in Chromium only because its
+check of "Asked" ran before the 404 came back.)
+
+```text
+Error: expect(locator).toBeDisabled() failed
+Locator: getByRole('log', { name: 'Messages' }).getByTestId('message-row').filter({ hasText: 'the ledger plan …' }).getByTestId('chat-library-card').getByRole('button', { name: 'Asked' })
+Error: element(s) not found
+```
+
+### Log
+
+Nothing in the member daemon's log (a refusal it passes on); the page's network shows the POST answered 404.
+
+## F-library-rules-8: Team rules sometimes can't be loaded: two reads at once collide on the daemon's cache file
+
+- UC: UC-55, UC-54, UC-88, UC-85
+- journey: library-rules
+- browser: chromium, webkit
+- step: UC-55 [backlog] Team rules read in several of the owner's windows at once answers every one of them
+- evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-6/library-rules.real.ts-UC-5-3ee45--of-them-F-library-rules-8--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-6/library-rules.real.ts-UC-5-3ee45--of-them-F-library-rules-8--webkit/trace.zip; the final WebKit run pressed Try again 7 times in the other rules steps, Chromium none
+- suspected cause: src/brindle/pro/_files.py write_private names its temp file `.<name>.<pid>.tmp`, the same for every thread of the daemon; GET /v1/chat/rules (src/brindle/daemon/routes_chat.py chat_rules) runs in a worker thread and calls org_profiles.fetch_library, which saves the library with save_cached -> write_private, so two reads at once unlink, create (O_EXCL) and replace the same temp file: one fails with FileExistsError or FileNotFoundError and is answered 500. The temp name must be unique per write. And app/src/screens/Knowledge/TeamRules.tsx sends two GET /v1/chat/rules for one open (the same family of repeated reads as F-library-rules-6); the screen keeps only the later answer, so it shows "Team rules couldn't be loaded" whenever the later read is the one that failed
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The journey's part 6: 20 GET /v1/chat/rules to the owner's daemon, let go together (the driver's
+   `library-rules/rules-at-once`), as from a person's few windows; one open of Team rules already sends two.
+   A browser page can't send them: it sends at most six to one host at a time, and twenty from a Chromium
+   page all came back 200.
+2. Or, in WebKit, open Team rules from the Library's rail a few times: some opens show the failed alert.
+
+### Expected
+
+spec.md UC-55: the team's rules in the Library's Team rules entry, every time it opens; a read never fails
+because another read runs at the same time.
+
+### Actual
+
+Some of the reads are answered 500, and an open of Team rules whose later read failed shows "Team rules
+couldn't be loaded" with Try again. In one WebKit run three steps hit it (UC-55's edit, UC-54/88's Open Team
+rules, UC-85's rules); in Chromium the same steps passed. The journey's other rules steps press Try again
+once when the failed alert shows, and log each press as `F-library-rules-8: pressed Try again ...`.
+
+```text
+Error: expect(locator).toHaveAttribute(expected) failed
+Locator:  getByTestId('team-rules')
+Expected: "loaded"
+Received: "failed"
+```
+
+### Log
+
+daemon-owner.log, for each failed read:
+
+```text
+daemon action /v1/chat/rules failed
+  File "src/brindle/pro/org_profiles.py", line 268, in fetch_library
+    save_cached(lib)
+  File "src/brindle/pro/_files.py", line 55, in write_private
+    fd = private_file.create(tmp)
+FileExistsError: [Errno 17] File exists: '<run>/owner/pro/profiles-<org>/.library.json.<pid>.tmp'
+```
+
+and, for others, `FileNotFoundError: [Errno 2] No such file or directory: '.../.library.json.<pid>.tmp' ->
+'.../library.json'` from `private_file.replace(tmp, path)`.

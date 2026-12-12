@@ -138,8 +138,9 @@ def server_python(repo: Path) -> Path:
 # The local server with its per-address limit on signed-in calls (``bearer_ip``) counted per caller: in a
 # local run every device is 127.0.0.1, where separate devices each have an address of their own. The
 # address is still part of the key and every other limit, ``bearer_user`` among them, is the server's own.
+# BRINDLE_E2E_RATE_LIMIT_SCALE, where a journey sets it, multiplies each of the server's limits.
 SERVER_LAUNCHER = (
-    "import contextvars, hashlib, runpy, sys\n"
+    "import contextvars, hashlib, os, runpy, sys\n"
     "import uvicorn\n"
     "caller = contextvars.ContextVar('caller', default='')\n"
     "serve = uvicorn.run\n"
@@ -153,6 +154,9 @@ SERVER_LAUNCHER = (
     "def run(app, **kw):\n"
     "    from backend.pro_api import routes\n"
     "    limit = routes._limit\n"
+    "    scale = int(os.environ.get('BRINDLE_E2E_RATE_LIMIT_SCALE') or 1)\n"
+    "    for name, (calls, window) in list(routes.LIMITS.items()):\n"
+    "        routes.LIMITS[name] = (calls * scale, window)\n"
     "    def per_caller(rt, name, key, limiter=None):\n"
     "        named = name == 'bearer_ip' and caller.get()\n"
     "        return limit(rt, name, f'{key}#{caller.get()}' if named else key, limiter)\n"
