@@ -203,7 +203,7 @@ None needed: the name is not a button.
 - evidence: trace app/e2e/out-real/chromium-settings-off/settings-off.real.ts-UC-30-ded72-s-renamed-F-settings-off-7--chromium/trace.zip, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-4fn2zjet; webkit: the same folder name under app/e2e/out-real/webkit-settings-off/ ending -webkit, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-rl8tfzof
 - suspected cause: SessionContext.tsx `ChatTag` starts with `tag` null and never reads the session's current tag; it learns a tag only from its own rename. An offered session that the server tagged (here `cache2`, from its branch) shows "set ✎".
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 

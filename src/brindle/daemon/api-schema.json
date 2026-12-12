@@ -27902,6 +27902,10 @@
       "path": "/v1/chat/sessions/{owner}/{device}/{session}/log"
     },
     {
+      "method": "GET",
+      "path": "/v1/chat/sessions/{root:path}"
+    },
+    {
       "method": "DELETE",
       "path": "/v1/chat/sessions/{root:path}/log"
     },

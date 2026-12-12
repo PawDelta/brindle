@@ -605,6 +605,11 @@ def chat_work(db: DB, params: Params, body: Body) -> dict:
     return ChatWorkDTO.model_validate({"people": people, "finished": finished}).to_json()
 
 
+def chat_session_get(db: DB, params: Params, body: Body) -> dict:
+    """The person's own session as Team chat holds it: its tag, private switch and state (``ChatSessionDTO``)."""
+    return _session_dto(db, _session_root(db, params))
+
+
 def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     """The person's switch: private stops status and log at once, queues ``finish``, and deletes the
     uploaded log (waits on the server for that); the verbs go with it. Not private: offered again at the
@@ -1491,6 +1496,7 @@ CHAT_ROUTES = [
     # s2
     _r(f"{CONV}/work", chat_work, "GET"),
     _r("/sessions/{owner}/{device}/{session}/log", chat_session_log, "GET"),
+    _r(SESSION, chat_session_get, "GET"),
     _r(f"{SESSION}/private", chat_session_private, "PUT"),
     _r(f"{SESSION}/tag", chat_session_tag, "PATCH"),
     _r(f"{SESSION}/tell", chat_session_tell, "POST"),
