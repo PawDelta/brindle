@@ -51,9 +51,7 @@ test. Refactors, renames, docs, config, wording and pure glue need no new tests.
 - Never put keys, tokens or other secrets in errors, logs or responses. (1150b51d)
 
 ## Windows
-- brindle runs on Windows too. Use its helpers and read their docstrings: folders `paths.native`/`same`/`key` (never `==`), files `private_file`, locks `filelock`, processes `spawn` and `pidctl`, panes `tmux.tagged_panes`, provider config `provider_homes.effective_home`.
-- On Windows never start a program by bare name (it fails with WinError 2): resolve the full `.cmd`/`.exe` path through PATHEXT (`shutil.which`) and pass that to `spawn.start`/`read`/`action`/`detach`, which don't resolve it for you. Never `os.kill` with a POSIX signal (use `pidctl.probe`/`exists`; `terminate`, `kill` and `kill_tree` end the process), never `fcntl.flock` (use `filelock.locked`/`held`), never `chmod 0600` for a private file (use `private_file.write_text`), and never a bare pane ID across sessions (use `tmux.tagged_panes(session, key)` or a session-qualified target). Import POSIX-only modules only behind `pidctl.WINDOWS`; `scripts/check_posix_only.py` enforces it.
-- Repo checks and done_when run under cmd.exe (no `;`, `$VAR`, single quotes, `test`, `[ ]`); chain with `&&` or use `python -c`. Write files as UTF-8 with `newline="\n"`; print only ASCII. Skip a test on Windows only when the feature can't exist there, with the reason.
+- brindle runs on Windows: use its helpers for processes, paths, files and locks (their docstrings say how); the repo checks refuse the rest.
 
 ## Work and reports
 - Before reporting done, check every item the task or review asked for (doc sections, length, visuals and their order, figures, exclusions; a test case a review asked for is in the parametrize list). For "all of X", build the list from the source, give each a task or a stated deferral, and check the total. An unmet item is a blocker. (cf9c7227, 226b9029, 8f43abb2)

@@ -75,7 +75,7 @@ def probe(binary: Path, output: Path) -> dict:
                         if not events.control(None, 1, 40):
                             raise RuntimeError("app did not reach its startup claim")
                         elapsed = time.monotonic() - began
-                        os.kill(daemon_pid, 0)
+                        os.kill(daemon_pid, 0)  # posix-only: a launchctl probe, macOS only
                         return {"seconds_to_app_claim": round(elapsed, 3),
                                 "daemon_pid": daemon_pid, "daemon_still_alive": True,
                                 "app_pid": app.pid, "predecessor_pid": predecessor.pid,

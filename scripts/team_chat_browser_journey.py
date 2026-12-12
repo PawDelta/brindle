@@ -42,6 +42,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -769,7 +770,7 @@ def _part(engine: str, spec: Path, part: str, keep: bool, script: str | None = N
                 for name, d in run.daemons.items():
                     env[f"E2E_{name.upper()}_DAEMON"] = f"http://{tc.LOCAL}:{d.port}"
                     env[f"E2E_{name.upper()}_TOKEN"] = d.token
-                subprocess.run(["npx", "playwright", "test", "-c", CONFIG, spec.relative_to(APP).as_posix(),
+                subprocess.run([shutil.which("npx") or "npx", "playwright", "test", "-c", CONFIG, spec.relative_to(APP).as_posix(),
                                 f"--project={engine}", "--reporter=list,json"], cwd=str(APP), env=env, check=False)
                 steps = _steps(report_file)
             failed = [s for s in steps if s["status"] == "unexpected" and not MARK.search(s["title"])]
