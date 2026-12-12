@@ -38,6 +38,7 @@ import logging
 import os
 import signal
 import socket
+import stat
 import sys
 import tempfile
 import threading
@@ -240,14 +241,74 @@ def _lifecycle_lock() -> Iterator[None]:
         os.close(fd)
 
 
-def bind_unix(path: Path) -> socket.socket:
+def _socket_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISSOCK(info.st_mode):
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _unlink_socket_if_identity(path: Path, identity: tuple[int, int] | None) -> bool:
+    """Unlink a socket only while it still has the captured device and inode."""
+    if identity is None:
+        return False
+    try:
+        current = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISSOCK(current.st_mode):
+        return False
+    actual = current.st_dev, current.st_ino
+    if actual != identity:
+        return False
+    path.unlink(missing_ok=True)
+    return True
+
+
+def _close_socket(sock: socket.socket, original_exc: BaseException, context: str) -> None:
+    try:
+        sock.close()
+    except BaseException as cleanup_exc:
+        original_exc.add_note(f"failed to close {context}: {cleanup_exc!r}")
+
+
+def _bind_unix_with_identity(path: Path) -> tuple[socket.socket, tuple[int, int]]:
     _private_dir(path.parent)
     path.unlink(missing_ok=True)    # a dead daemon's; a live one is refused before this
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     # Not under a narrowed umask: that is every thread's. Nobody else reaches the socket
     # before the chmod either, in a folder of this user's alone (_private_dir).
-    sock.bind(str(path))
-    os.chmod(path, 0o600)
+    try:
+        sock.bind(str(path))
+    except BaseException as exc:
+        _close_socket(sock, exc, "Unix socket descriptor")
+        raise
+    try:
+        identity = _socket_identity(path)
+    except BaseException as exc:
+        _close_socket(sock, exc, "Unix socket descriptor")
+        raise
+    if identity is None:
+        exc = OSError(f"Unix socket ownership identity is unknown for {path}")
+        _close_socket(sock, exc, "Unix socket descriptor")
+        raise exc
+    try:
+        os.chmod(path, 0o600)
+    except BaseException as exc:
+        _close_socket(sock, exc, "Unix socket descriptor")
+        try:
+            _unlink_socket_if_identity(path, identity)
+        except BaseException as cleanup_exc:
+            exc.add_note(f"failed to remove Unix socket {path}: {cleanup_exc!r}")
+        raise
+    return sock, identity
+
+
+def bind_unix(path: Path) -> socket.socket:
+    sock, _identity = _bind_unix_with_identity(path)
     return sock
 
 
@@ -258,8 +319,12 @@ def bind_tcp(port: int = 0) -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     # Windows: SO_REUSEADDR there lets any process bind the same port too and take
     # the daemon's connections, tokens and all; SO_EXCLUSIVEADDRUSE forbids it.
-    sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
-    sock.bind((HOST, port))
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
+        sock.bind((HOST, port))
+    except BaseException as exc:
+        _close_socket(sock, exc, "TCP socket descriptor")
+        raise
     return sock
 
 
@@ -272,8 +337,11 @@ def _write_private(path: Path, text: str) -> None:
         with os.fdopen(fd, "w") as f:
             f.write(text)
         private_file.replace(tmp, path)       # it keeps its mode or its ACL; readers open_shared
-    except BaseException:
-        tmp.unlink(missing_ok=True)     # it may hold the token
+    except BaseException as exc:
+        try:
+            tmp.unlink(missing_ok=True)     # it may hold the token
+        except BaseException as cleanup_exc:
+            exc.add_note(f"failed to clean temporary file {tmp}: {cleanup_exc!r}")
         raise
 
 
@@ -293,6 +361,7 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
         socks: list[socket.socket] = []
         info: dict = {"socket": None, "port": None, "token": token,
                       "version": brindle.__version__, "pid": os.getpid()}
+        unix_identity: tuple[int, int] | None = None
         if pidctl.WINDOWS:
             info["began"] = pidctl.windows_began(os.getpid())     # for _is_daemon
         if MACOS:
@@ -301,15 +370,23 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
         try:
             if unix:
                 path = sock_path or socket_path()
-                socks.append(bind_unix(path))
+                sock, unix_identity = _bind_unix_with_identity(path)
+                socks.append(sock)
                 info["socket"] = str(path)
             if tcp:
                 socks.append(bind_tcp())
                 info["port"] = socks[-1].getsockname()[1]
             _write_private(info_path(), json.dumps(info, indent=2) + "\n")
-        except BaseException:
+        except BaseException as startup_exc:
             for s in socks:
-                s.close()
+                _close_socket(s, startup_exc, "startup socket")
+            if unix and unix_identity is not None:
+                try:
+                    _unlink_socket_if_identity(path, unix_identity)
+                except BaseException as cleanup_exc:
+                    startup_exc.add_note(
+                        f"failed to remove Unix socket {path}: {cleanup_exc!r}"
+                    )
             raise
         return socks, info
 
