@@ -44,7 +44,9 @@ becomes its suggestion."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import math
 import re
 import secrets
 import sqlite3
@@ -77,6 +79,8 @@ LEDE = "lede"
 MAX_SECTIONS = 60
 MAX_SECTION = 64 * 1024      # one section's text or diagram source
 MAX_QUOTE = 4000             # the anchored text of a comment or suggestion
+MAX_COORD = 1e7              # a diagram pin's x or y, in viewBox units
+NODE_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}")   # a mermaid node or edge id
 MAX_THREADS = 500            # threads and replies on one plan
 MAX_SNIPPET = 200            # quoted text in the supervisor's message
 CONTEXT = 32                 # text kept either side of an insertion point, to find it again
@@ -558,7 +562,7 @@ def _anchor(p: dict, cur: dict, raw: Any) -> dict:
         section = _section(cur, raw.get("section"))
         if section is None or section["kind"] not in DIAGRAMS:
             raise ServiceError("invalid", "a diagram anchor names a diagram section of this revision", 400)
-        return {"kind": "diagram", "section": section["id"]}
+        return {"kind": "diagram", "section": section["id"], **_pin(p, section, raw)}
     if kind == "decision":
         d = next((d for d in cur["decisions"] if d["id"] == raw.get("decision")), None)
         option = raw.get("option")
@@ -572,6 +576,74 @@ def _anchor(p: dict, cur: dict, raw: Any) -> dict:
                                "decision:<id> of this revision", 400)
         return {"kind": "section", "section": raw["section"]}
     raise ServiceError("invalid", "an anchor's kind is text, diagram, decision or section", 400)
+
+
+def _digest(source: str) -> str:
+    return hashlib.sha1(source.encode()).hexdigest()[:16]
+
+
+def _has_node(source: str, node: str) -> bool:
+    """Whether mermaid ``source`` still has the node or edge ``node``. An edge
+    mermaid names itself (``L_A_B_0``, from A to B) is there while both its ends are."""
+    def word(w: str) -> bool:
+        return re.search(rf"(?<![A-Za-z0-9_]){re.escape(w)}(?![A-Za-z0-9_])", source) is not None
+
+    if word(node):
+        return True
+    named = re.fullmatch(r"L[SE]?_(.+)_\d+", node)
+    if named is None:
+        return False
+    ends = named.group(1).split("_")
+    return any(word("_".join(ends[:i])) and word("_".join(ends[i:])) for i in range(1, len(ends)))
+
+
+def _pin(p: dict, section: dict, raw: dict) -> dict:
+    """The part of a diagram a comment points at, if it names one: a ``node``
+    (a mermaid node or edge id) or a ``point`` ({x, y} in the drawing's viewBox
+    units), never both. A point remembers the drawing it was put on."""
+    node, point = raw.get("node"), raw.get("point")
+    if node is not None and point is not None:
+        raise ServiceError("invalid", "a diagram anchor names a node or a point, not both", 400)
+    if node is not None:
+        if section["kind"] != "mermaid" or not isinstance(node, str) or not NODE_ID.fullmatch(node):
+            raise ServiceError("invalid", "a diagram anchor's node is a mermaid node or edge id: a short "
+                               "identifier of letters, digits and _ . : -", 400)
+        if not _has_node(section["markdown"], node):
+            raise ServiceError("stale", f"node {node!r} isn't in that diagram in this revision", 409, rev=p["rev"])
+        return {"node": node}
+    if point is not None:
+        coords = [point.get(k) for k in ("x", "y")] if isinstance(point, dict) and set(point) == {"x", "y"} else []
+        if len(coords) != 2 or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                       and math.isfinite(v) and abs(v) <= MAX_COORD for v in coords):
+            raise ServiceError("invalid", "a diagram anchor's point is {x, y}: finite numbers in the drawing's "
+                               "viewBox units", 400)
+        return {"point": {"x": float(coords[0]), "y": float(coords[1])}, "src": _digest(section["markdown"])}
+    return {}
+
+
+def _pin_where(anchor: dict, source: str, kind: str) -> dict:
+    """What became of a diagram pin in the diagram as it reads now: kept
+    either way, ``removed`` when its node isn't there any more, ``changed``
+    when the drawing a point was put on was edited since."""
+    if anchor.get("node") and (kind != "mermaid" or not _has_node(source, anchor["node"])):
+        return {"removed": True}
+    if anchor.get("point") and anchor.get("src") != _digest(source):
+        return {"changed": True}
+    return {}
+
+
+def _pin_words(cur: dict, anchor: dict) -> str:
+    """Where in the diagram a pin is, as the supervisor reads it."""
+    s = _section(cur, anchor["section"])
+    figures = [x["id"] for x in cur["sections"] if x["kind"] in DIAGRAMS]
+    figure = f"Figure {figures.index(s['id']) + 1}" if s and s["id"] in figures else "the diagram"
+    if anchor.get("node"):
+        words = f" on node `{anchor['node']}` in {figure}" + (" (it is no longer in the diagram)" if anchor.get("removed") else "")
+    elif anchor.get("point"):
+        words = f" at a point in {figure}" + (" (the drawing has changed since)" if anchor.get("changed") else "")
+    else:
+        return ""
+    return words
 
 
 def _with_cursor(replica, anchor: dict) -> dict:
@@ -641,7 +713,7 @@ def _followed(replica, anchor: dict, span: bool = False) -> dict:
 def _where(cur: dict, anchor: dict) -> dict:
     """``anchor`` in revision ``cur``: where its text is now, and whether
     it is still ``current``, has ``moved`` or is ``detached`` (gone)."""
-    out = {k: v for k, v in anchor.items() if k not in ("cursor", "cursor_end", "gone", "span")}
+    out = {k: v for k, v in anchor.items() if k not in ("cursor", "cursor_end", "gone", "span", "src")}
     out["state"] = "current"
     if anchor.get("gone"):
         return dict(out, state="detached")
@@ -661,7 +733,10 @@ def _where(cur: dict, anchor: dict) -> dict:
                 return dict(out, section=sid, start=pos, end=pos + len(anchor["quote"]), state="moved")
         return dict(out, state="detached")
     if anchor["kind"] == "diagram":
-        ok = (_section(cur, anchor["section"]) or {}).get("kind") in DIAGRAMS
+        drawn = _section(cur, anchor["section"]) or {}
+        ok = drawn.get("kind") in DIAGRAMS
+        if ok:
+            out.update(_pin_where(anchor, drawn["markdown"], drawn["kind"]))
     elif anchor["kind"] == "decision":
         ok = any(d["id"] == anchor["decision"] for d in cur["decisions"])
     else:
@@ -1249,6 +1324,8 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
             head = f"On \"{_title(p, cur, where)}\""
             if where["kind"] == "text":
                 head += f" at \"{_snip(where['quote'])}\""
+            elif where["kind"] == "diagram":
+                head += _pin_words(cur, where)
             if teammate:
                 head += f" (from {teammate})"
             if t["kind"] == "suggestion":

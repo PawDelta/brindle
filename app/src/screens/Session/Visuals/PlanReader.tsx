@@ -48,7 +48,8 @@ import { BackButton, KeepButton, message, useEscBack } from "./chrome";
 import { CommentsButton, Popover, ReaderBar, useCommentsHidden } from "./DocBar";
 import { PlanBar, PlanLeft, QueuedItems, ReviewRail, useBarHeight, useRailWidth } from "./ReviewRail";
 import { PLANNING_DOC_FOLD, PlanFooterRow, PlanLoading, PlanningDocFrame, planBodyClass, planFooterClass, planFooterStatusClass, planMarginClass, planPageClass, planPageColumns, planScrollPane, planTextColumn, planTextMeasure } from "./PlanLoading";
-import { Diagram } from "./DocDiagram";
+import { Diagram, type DiagramPin } from "./DocDiagram";
+import { DiagramViewer } from "./DiagramViewer";
 import { FormatBar, FormatProvider, textareaTarget, useFormatTarget } from "./DocFormat";
 import { DocumentHistory, DocHistoryComparison, type WorkItem } from "./DocHistory";
 import { DocMarkdown } from "./DocMarkdown";
@@ -62,6 +63,7 @@ import { names } from "./DocFreeze";
 import { DocStatus } from "./DocStatus";
 import { DocText, changeBetween, selectedRange, toPoints, toUnits, type Mark } from "./DocText";
 import { ExportButton } from "./ExportButton";
+import { picturePlan, type ExportFooter } from "./planPicture";
 import { ShareLinkSection, planLinkTarget, useShareLink, type ShareLinkTarget } from "./ShareLink";
 import { Decision, Tasks, displayName, overlaps, passChip, personName, shortName, useAccount } from "./PlanCards";
 import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, ResolvedMarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
@@ -364,6 +366,13 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
     return () => { live = false; };
   }, [client, viewed]);
   const exportClient = client.exportVisual && client.exportDoc && client.docPolicy && client.docExportConfig ? (client as ExportClient) : undefined;
+  const reader = useRef<HTMLDivElement>(null);
+  // The PNG is of the plan's page as it is shown: its whole scrolled content, margin notes included.
+  const picture = useCallback(async (footer: ExportFooter) => {
+    const page = reader.current?.querySelector<HTMLElement>("[data-testid='plan-doc']");
+    if (!page) throw new Error("The plan isn't open.");
+    return picturePlan(page, 2, footer);
+  }, []);
   // A decided plan is read, not edited; the engine takes a suggestion until it is approved. A
   // version's text is frozen (a new draft changes it), and an earlier version is only read.
   const allowed = (m: Mode) => m === "viewing" || (!viewed && !!shown && (m === "editing" ? shown.state === "open" && !isFrozen(shown) : shown.state !== "approved"));
@@ -383,13 +392,13 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
     <div className="flex max-w-full shrink-0 items-center gap-2">
       {client.keepVisual && client.unkeepVisual && <KeepButton client={client as Required<Pick<ReaderClient, "keepVisual" | "unkeepVisual">>} visual={visual} onKept={onChanged} />}
       {exportClient && shown && (
-        <ExportButton key={`${shown.id}:${shown.rev}`} client={exportClient} repo={repo} open={exporting} onOpenChange={setExporting} source={{ kind: "plan", id: shown.id, rev: shown.rev, markdown: shown.markdown }} />
+        <ExportButton key={`${shown.id}:${shown.rev}`} client={exportClient} repo={repo} open={exporting} onOpenChange={setExporting} source={{ kind: "plan", id: shown.id, rev: shown.rev, markdown: shown.markdown }} picture={picture} title={visual.title} />
       )}
     </div>
   );
   return (
     <ReaderClientContext.Provider value={client}>
-    <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="plan-reader">
+    <div ref={reader} className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="plan-reader">
       {shown && viewed && !viewed.doc ? (
         <>
           <ReaderBar lead={lead} title={visual.title} version={<span className="whitespace-nowrap text-xs text-ink-3" data-testid="plan-version" data-version={viewed.version} data-state="archived" data-readonly>{`Version ${viewed.version}`}</span>} actions={actions} />
@@ -670,6 +679,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // A section's box belongs to Suggesting and Editing: back in Viewing (or decided), it is closed.
   const editing = mode === "viewing" ? null : box;
   const [followed, setFollowed] = useState<{ thread: string } | null>(null);
+  // The diagram open full-window (DiagramViewer.tsx), and the pin the pointer is on, whose comment is lit.
+  const [viewing, setViewing] = useState<string | null>(null);
+  const [hoveredPin, setHoveredPin] = useState<number | null>(null);
   const [tab, setTab] = useState<ReviewTab>("comments");
   const [collapsed, setCollapsed] = useState(storedCollapsed);
   // The planning doc (PlanDesignDoc.tsx): any plan on the design-doc spine, in every view of it
@@ -856,6 +868,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   });
   const openThreads = threads.filter((t) => t.status === "open");
   const suggestions = openThreads.filter((t) => t.kind === "suggestion").length;
+  // A diagram's open comments, and those pinned to a node or a point of it, as markers.
+  const diagramThreads = (section: string) => openThreads.filter((t) => t.anchor.kind === "diagram" && t.anchor.section === section && t.anchor.state !== "detached");
+  const pinsOf = (section: string): DiagramPin[] => diagramThreads(section).flatMap(({ id, anchor: a }) => (a.node || a.point
+    ? [{ id, node: a.node ?? undefined, point: a.point ?? undefined, removed: a.removed, changed: a.changed }] : []));
+  // The thread lit beside the doc: the hovered pin's, else the one followed.
+  const activeThread = hoveredPin ?? (followed ? Number(followed.thread) : null);
 
   // What a thread is on, as its card says it.
   const decisionName = (id: string | null | undefined) => `Decision · ${plan.decisions.find((d) => d.id === id)?.title ?? id}`;
@@ -1309,6 +1327,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       onOpen={mode === "viewing" ? undefined : opened} />;
   // The section being edited live wears a blue rule in the margin.
   const editingRule = "relative before:absolute before:-left-10 before:bottom-0 before:top-3.5 before:w-0.5 before:rounded-sm before:bg-[var(--group-1)]";
+  // A diagram in the doc: its pins as small markers, and a click opens it full-window.
+  const followPin = (id: number) => { setFollowed({ thread: String(id) }); setTab("comments"); };
+  const figureOf = (s: PlanSectionDTO, children?: ReactNode) => (
+    <Diagram section={s} figure={figures.get(s.id) ?? 1} source={{ title: plan.title, rev: plan.rev }} pins={pinsOf(s.id)} onOpen={() => setViewing(s.id)}
+      activePin={activeThread} onPinHover={setHoveredPin} onPinShow={followPin}>{children}</Diagram>
+  );
   const section = (s: PlanSectionDTO): ReactNode => {
     const diagram = s.kind === "mermaid" || s.kind === "svg";
     const here = editing?.section === s.id;
@@ -1321,11 +1345,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             {here ? (live ? "You are writing here · live" : "You are editing") : !diagram && editControl(s.id, s.title)}
           </span>
         </h3>
-        {freeFormNotes(s.id, diagram ? (
-          <Diagram section={s} figure={figures.get(s.id) ?? 1}>
-            {commentButton(() => comment({ kind: "diagram", section: s.id }, `Figure ${figures.get(s.id)}`))}
-          </Diagram>
-        ) : textBody(s.id, s.title))}
+        {freeFormNotes(s.id, diagram
+          ? figureOf(s, commentButton(() => comment({ kind: "diagram", section: s.id }, `Figure ${figures.get(s.id)}`)))
+          : textBody(s.id, s.title))}
       </section>
     );
   };
@@ -1498,6 +1520,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     {designDoc && <QueuedItems plan={plan} />}
   </div>;
   const railDraft = draft?.kind === "comment" && draft.rail;
+  // The diagram open full-window, if it is still in the doc as shown. A comment begun on it is
+  // written in the viewer's rail while it is open, and in the doc's once it is closed.
+  const viewed = viewing && !raw && !historical ? plan.sections.find((s) => s.id === viewing && (s.kind === "mermaid" || s.kind === "svg")) : undefined;
+  const draftInViewer = !!viewed && draft?.kind === "comment" && !draft.rail && draft.anchor.kind === "diagram" && draft.anchor.section === viewed.id;
   const reviewerDraft = teammate && canComment && open && railDraft &&
     <DraftCard draft={draft} number={Math.max(0, ...threads.map(t => t.id)) + 1} stale={draftStale} busy={busy || !!historical}
       text={drafting?.text ?? ""} onText={setDraftReason} onSend={text => void sendDraft(text)} onCancel={() => setDrafting(null)}
@@ -1865,22 +1891,22 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         };
       }),
       ...openThreads.map((t) => ({
-        key: `t${t.id}`, thread: t.id, lit: followed?.thread === String(t.id), ...home(t.anchor, t.id),
+        key: `t${t.id}`, thread: t.id, lit: activeThread === t.id, ...home(t.anchor, t.id),
         // A teammate's suggestions are the author's to judge, and a teammate resolves only their own comments.
         node: <div onClick={() => setFollowed({ thread: String(t.id) })}>
-          <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canAccept={!frozenText} canReply={canComment} canResolve={canResolve(t)} actions={actions} lit={followed?.thread === String(t.id)}
+          <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canAccept={!frozenText} canReply={canComment} canResolve={canResolve(t)} actions={actions} lit={activeThread === t.id}
             request={isRequestNote(t)} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />
         </div>,
       })),
       // A comment being written opens in the margin at its words.
-      ...(draft && !railDraft && draftAt ? [{
+      ...(draft && !railDraft && !draftInViewer && draftAt ? [{
         key: "draft", lit: true, ...draftAt,
         node: <DraftCard key={`${draft.kind}:${draft.where}`} draft={draft} number={Math.max(0, ...threads.map((t) => t.id)) + 1} stale={draftStale} busy={busy}
           text={drafting?.text ?? ""} onText={setDraftReason} onSend={(text) => void sendDraft(text)} onCancel={() => setDrafting(null)} change={draftChange}
           className="grid gap-1.5 border-l border-branch pb-0.5 pl-[13px] pt-px font-sans text-[12.5px] leading-normal text-ink-2" />,
       }] : []),
     ];
-    const body = (s: PlanSectionDTO) => (s.kind === "mermaid" || s.kind === "svg" ? <Diagram section={s} figure={figures.get(s.id) ?? 1} /> : textBody(s.id, s.title));
+    const body = (s: PlanSectionDTO) => (s.kind === "mermaid" || s.kind === "svg" ? figureOf(s) : textBody(s.id, s.title));
     const cards = (at: string) => (placed.get(at) ?? []).map((d) => (
         <DecisionCard key={d.id} decision={d} n={ordered.indexOf(d) + 1} of={ordered.length} open={open} canPick={canPick} disabled={busy} picked={chosen(d)} authorPicked={open && !!authorPick(d)} approver={approver} nameOf={(who) => who === "person" ? "You" : nameOf(who)}
           onPick={(o) => void pickOption(d.id, o)} onComment={canComment ? () => comment({ kind: "decision", decision: d.id }, decisionName(d.id)) : undefined}
@@ -2048,7 +2074,30 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     );
   }
   const earlierRefusals = <EarlierRefusals rev={plan.rev} signOffVersion={reviewVersion ?? plan.rev} />;
-  if (designDoc) return <Mentions.Provider value={mentionScope}><ShowPlanChanges.Provider value={() => setHistoryOpen(true)}><div {...docZoom.rootProps} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">{earlierRefusals}{planningDoc()}</div></ShowPlanChanges.Provider></Mentions.Provider>;
+  // The open diagram full-window: its comments beside it, the one being written first.
+  const closeViewer = () => {
+    const was = viewing;
+    setViewing(null);
+    setHoveredPin(null);
+    requestAnimationFrame(() => show(doc.current?.querySelector(`[data-diagram=${JSON.stringify(was ?? "")}]`), "nearest"));
+  };
+  const diagramViewer = viewed && (
+    <DiagramViewer key={viewed.id} section={viewed} figure={figures.get(viewed.id) ?? 1} pins={pinsOf(viewed.id)} onClose={closeViewer}
+      onComment={canComment ? (anchor) => comment(anchor, `Figure ${figures.get(viewed.id) ?? "?"}`) : undefined}
+      active={activeThread} onPinHover={setHoveredPin} onPinShow={followPin}
+      rail={<>
+        {draftInViewer && draft && <DraftCard key={JSON.stringify(draft.kind === "comment" ? draft.anchor : null)} draft={draft} number={Math.max(0, ...threads.map((t) => t.id)) + 1} stale={draftStale} busy={busy}
+          text={drafting?.text ?? ""} onText={setDraftReason} onSend={(text) => void sendDraft(text)} onCancel={() => setDrafting(null)} />}
+        {diagramThreads(viewed.id).map((t) => (
+          <div key={t.id} data-pin-thread={t.id} onMouseEnter={() => setHoveredPin(t.id)} onMouseLeave={() => setHoveredPin(null)}>
+            <Thread thread={t} where={where(t)} busy={busy} can={open} accepts={!frozenText} actions={actions} onShow={() => followPin(t.id)}
+              limits={teammate ? { reply: canComment, resolve: canResolve } : undefined}
+              active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />
+          </div>
+        ))}
+      </>} />
+  );
+  if (designDoc) return <Mentions.Provider value={mentionScope}><ShowPlanChanges.Provider value={() => setHistoryOpen(true)}><div {...docZoom.rootProps} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">{earlierRefusals}{planningDoc()}{diagramViewer}</div></ShowPlanChanges.Provider></Mentions.Provider>;
 
   const resolvedNotes = raw || historical ? [] : resolvedMargin(new Map(plan.decisions.map((d) => [d.id, d.section ?? ""])));
   const visibleSections = new Set(plan.sections.map(s => s.id));
@@ -2060,7 +2109,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       key: String(t.id), anchor: t.anchor.kind === "text" ? `[data-threads~="${t.id}"]` : null,
       node: <Thread thread={t} where={where(t)} busy={busy} can={open} accepts={!frozenText} actions={actions} onShow={() => showThread(t)}
         limits={teammate ? { reply: canComment, resolve: canResolve } : undefined}
-        active={followed?.thread === String(t.id)} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />,
+        active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />,
     }));
     return <Annotated notes={notes}>{children}</Annotated>;
   }
@@ -2070,6 +2119,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     <ShowPlanChanges.Provider value={() => setHistoryOpen(true)}>
       <div {...docZoom.rootProps} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">
       {earlierRefusals}
+      {diagramViewer}
       {chrome && (
         <ReaderBar lead={chrome.lead} title={chrome.title} badges={chrome.badges} zoom={docZoom.controls} actions={toolbarActions} queue={<QueueCount items={plan.outbox} />}
           version={versionControl}
@@ -2144,11 +2194,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             </article>
           )}
         {!sharePanelOpen && (columnOpen ? (
-          <Review plan={plan} accepts={!frozenText} inlineThreads={inlineThreads} resolvedInMargin={resolvedNotes.length > 0} tab={draft ? "comments" : tab} onTab={setTab} todo={todo} decided={decided} onJump={jump} where={where} draft={railDraft ? null : draft} draftStale={draftStale} busy={busy}
+          <Review plan={plan} accepts={!frozenText} inlineThreads={inlineThreads} resolvedInMargin={resolvedNotes.length > 0} tab={draft ? "comments" : tab} onTab={setTab} todo={todo} decided={decided} onJump={jump} where={where} draft={railDraft || draftInViewer ? null : draft} draftStale={draftStale} busy={busy}
             draftText={drafting?.text ?? ""} onDraftText={setDraftReason}
             onDraftSend={(text) => void sendDraft(text)} onDraftCancel={() => setDrafting(null)} draftChange={draftChange}
             actions={actions} limits={teammate ? { reply: canComment, resolve: canResolve } : undefined} onShow={showThread} shared={sharedFiles} onCollapse={() => { setDrafting(null); collapse(true); }}
-            active={followed ? Number(followed.thread) : null} judge={teammate ? authorName : undefined}
+            active={activeThread} judge={teammate ? authorName : undefined}
             workItems={workItems} work={work} canLink={!teammate || canComment} />
         ) : (
           <ReviewStrip comments={openThreads.length} decisions={plan.decisions.length - decided} onOpen={() => collapse(false)} />
