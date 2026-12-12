@@ -684,7 +684,7 @@ async function selectSession(root: string) {
   return owner.getByTestId("chat-tag");
 }
 
-test("UC-30 [session-tag] the session's tag shows in the sidebar's Sessions list before it is renamed (F-settings-off-7)", async () => {
+test("UC-30 [session-tag] the session's tag shows in the sidebar's Sessions list before it is renamed", async () => {
   const s = await session();
   const chatTag = await selectSession(s.root);
   // The mock-up's tag dialog starts from the current tag; the context names it.
