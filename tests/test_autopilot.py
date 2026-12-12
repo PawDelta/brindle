@@ -501,13 +501,14 @@ def test_phase_landing_once_per_completed_phase(db, phase_landing_session, monke
         passing.add("c")
         autopilot.check_milestones(other, "boss", ws, cfg=cfg)
         assert db.pending_count("boss") == 2
+        # Rewording the goal around the same, passed phases announces neither again.
         autopilot.set_goal(other, "boss", "another goal", items)
         autopilot.check_milestones(other, "boss", ws, cfg=cfg)
-        assert db.pending_count("boss") == 4
+        assert db.pending_count("boss") == 2
 
         def sweep_during_replacement(*a, **k):
             autopilot.usage_sweep(db, now=100001.0)
-            assert db.pending_count("boss") == 4
+            assert db.pending_count("boss") == 2
             return "head"
 
         replace = other.set_milestones
@@ -525,22 +526,29 @@ def test_phase_landing_once_per_completed_phase(db, phase_landing_session, monke
         dropped = autopilot.set_goal(other, "boss", "replacement", [("d", "d", None, None, None, "API")],
                                      replace=True)
         assert dropped == ["a", "b", "c"]
-        assert db.pending_count("boss") == 4
+        assert db.pending_count("boss") == 2
         assert db.milestones("boss")[0].status == "pending"
         passing.add("d")
         autopilot.check_milestones(other, "boss", ws, cfg=cfg)
-        assert db.pending_count("boss") == 5
+        assert db.pending_count("boss") == 3
     finally:
         other.conn.close()
 
 
-@pytest.mark.variant("gap 2: the PR carries the commit the phase passed on, not the branch tip with later work")
-def test_phase_pr_pins_the_commit_the_phase_passed_on(db, phase_landing_session, monkeypatch):
-    """A completed phase with later milestones left is queued for brindle to land at the commit
-    its checks passed on, however far later checks move its milestones; the goal's last phase isn't."""
+@pytest.mark.parametrize("landing, queued", [
+    pytest.param(True, [("API", "sha1", "pending")],
+                 marks=pytest.mark.variant("gap 2: the PR carries the commit the phase passed on, not the branch tip")),
+    (False, []),        # phase_prs off, the default: nothing is pushed
+])
+def test_phase_pr_pins_the_commit_the_phase_passed_on(db, phase_landing_session, monkeypatch, landing, queued):
+    """With phase_prs on, a completed phase with later milestones left is queued for brindle to land
+    at the commit its checks passed on, however far later checks move its milestones; the goal's last
+    phase isn't. With it off, nothing is queued."""
     ws, passing = phase_landing_session
     head = ["sha1"]
     monkeypatch.setattr(git, "out", lambda *a: head[0])
+    if landing:
+        monkeypatch.setattr(autopilot, "landing_on", lambda db, root_id: True)
     autopilot.set_goal(db, "boss", "g", [("a", "a", None, None, None, "API"), ("c", "c", None, None, None, "UI")])
     cfg = RepoConfig(goal_audit=False)
     passing.add("a")
@@ -550,7 +558,7 @@ def test_phase_pr_pins_the_commit_the_phase_passed_on(db, phase_landing_session,
     assert db.milestones("boss")[0].passed_sha == "sha2"
     passing.add("c")
     autopilot.check_milestones(db, "boss", ws, cfg=cfg)
-    assert [tuple(r) for r in db.conn.execute("SELECT phase, sha, state FROM phase_prs")] == [("API", "sha1", "pending")]
+    assert [tuple(r) for r in db.conn.execute("SELECT phase, sha, state FROM phase_prs")] == queued
 
 
 def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_session, monkeypatch):
