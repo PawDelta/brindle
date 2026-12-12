@@ -638,6 +638,7 @@ def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None) -> str:
             if failed:
                 lines.append(f"SKIP `{cmd}` (skipped: earlier check failed)")
                 continue
+            # ``cancel`` is passed on only when given: existing stubs of run_checked don't take it.
             if cancel is None:
                 ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout)
             else:

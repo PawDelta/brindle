@@ -6,6 +6,8 @@ death, lets it go, and a second open of the same file (in this process too)
 is another holder. A lock that isn't free raises BlockingIOError when the
 caller asked not to wait, the same exception ``flock`` raises.
 
+Lock through this module, never ``fcntl.flock`` directly: Windows has no fcntl.
+
 ``acquire``/``release``   take and let go of a lock by hand
 ``held``                  the same as a context manager over an open file
 ``locked``                open a lock file, hold it, close it

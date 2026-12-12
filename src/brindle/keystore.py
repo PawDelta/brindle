@@ -53,6 +53,9 @@ KEYCHAIN_READ_TTL = 30.0  # seconds before another process's changes become visi
 # later, polling must not ask again. `security` exits with the status's low byte:
 # errSecAuthFailed (denied) and errSecUserCanceled. Other failures raised no
 # dialog, and keep failing or recover on their own.
+# A background or periodic call must never open a prompt: before it gets a
+# fallback, check that every process the fallback runs (a credential helper and
+# its keychain backend) is noninteractive, else keep it out of background calls.
 KEYCHAIN_DIALOG_EXITS = frozenset({51, 128})
 KEYCHAIN_REFUSED_FILE = "keychain-refused"
 KEYCHAIN_UNBLOCK = "Unlock the keychain, then run `brindle keys unblock` before trying again."

@@ -127,7 +127,11 @@ def match_key(path: str, pattern: bool = False) -> str:
     folded case and none of those. A UNC path keeps its leading ``//``. A
     stream (``x.py:s``) is its file's. A glob's drive may itself be a
     wildcard or a class (``?:\\x``, ``[cd]:\\x``), and its colons are its own:
-    a glob names no stream. Elsewhere it is the text as given."""
+    a glob names no stream. Elsewhere it is the text as given.
+
+    This normalizes for path rules and does not match: pass ``pattern=True``
+    only for a glob rule, as ``permissions.py`` does. Whether two folders are
+    the same is ``same`` or ``key``."""
     if not windows():
         return path
     text = unprefixed(path).replace("\\", "/")

@@ -1370,7 +1370,10 @@ def pinned_model(route: ClaudeSetup | None, model: str | None) -> str | None:
 def model_allowed(allowed: tuple[str, ...] | None, model: str | None, pinned: str | None = None) -> bool:
     """Whether ``allowed`` (an org's allowed_models; None: any) lets a worker
     run ``model``: the model itself, matched as pricing normalizes it, or the
-    route id its alias is ``pinned`` to, matched exactly."""
+    route id its alias is ``pinned`` to, matched exactly.
+
+    ``check_assign``, alias resolution and policy construction must all decide with
+    this same test. Test what GET offers and what PUT accepts."""
     if allowed is None:
         return True
     from brindle import pricing
