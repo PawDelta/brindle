@@ -819,7 +819,9 @@ Tables in brindle's one SQLite file (`SCHEMA` in `src/brindle/db.py`); reads and
 
 - Text is stored as the server sent it; nothing in the cache is sealed beyond the protection
   the SQLite file already has. That is the plan's decision ("Storage and encryption").
-- Search (c1) is `chat_cache.search(db, org, query, conv=None, sender=None, limit=20)`: an
+- Search (c1) is `chat_cache.search(db, org, query, conv=None, sender=None, limit=20, *,
+  after=None, before=None, thread=None)`, the search bar's channel, sender, date (epoch seconds)
+  and thread (`only` replies, or `none`) filters (UC-15): an
   FTS5 match built the way `kb.search` builds its own (`src/brindle/kb.py`: the query's words,
   each quoted, joined with `OR`; c1 moves those two lines into `kb.match_expr(query)` and both
   searches call it), newest first. It finds what is in the
@@ -919,6 +921,7 @@ bodies are DTOs in `src/brindle/service/dto.py`, so the API schema check covers 
 | `PUT /v1/chat/conversations/{conv}/prefs` | c2 | `{"muted"?, "follow"?}` | `ChatConvDTO` |
 | `PUT /v1/chat/me` | c2 | `{"handle"?, "notify"?, "pause_until"?, "told_notify"?}` | **waits**: `ChatMeDTO` (a taken handle must be refused before it is shown) |
 | `GET /v1/chat/conversations/{conv}/work` | s2 | | **waits**: `ChatWorkDTO` (not cached) |
+| `GET /v1/chat/sessions/{root}` | s2 | | `ChatSessionDTO`: the person's own session's tag, private switch and state |
 | `PUT /v1/chat/sessions/{root}/private` | s2 | `{"private"}` | **waits** on `log_delete` when it is `true`: `ChatSessionDTO`. The status `finish` goes through the outbox |
 | `PATCH /v1/chat/sessions/{root}/tag` | s2 | `{"tag"}` | **waits**: `ChatSessionDTO`, or 409 `tag_taken` with the server's `suggest` |
 | `POST /v1/chat/sessions/{root}/tell` | s2 | `{"conv", "seq", "as": "information" or "instruction"}` | `{"queued": true}`: passes a message to the person's own supervisor |
@@ -1121,7 +1124,9 @@ rest: `item_key` is the server's `key` (so `POST /v1/inbox/read` marks it read t
 `inbox_team.mark_read`, which c2 teaches the chat keys), `excerpt`, `read`, `from_person`.
 
 Level, mute and pause are applied in the app, as server.md says: `partOf` and `rowsOf` in
-`app/src/screens/Inbox/queue.ts` drop a row the person's level hides, a muted conversation
+`app/src/screens/Inbox/queue.ts` decide which rows notify. The level decides notifications only, and
+never hides a row from the Inbox list: "Threads you follow" shows at every level, as the mock shows
+(person's decision, see decisions.md). A muted conversation
 keeps only a direct mention, and `watchInbox` holds a system notification while paused and
 raises it when the pause ends. a3 adds the buttons of `chat_work_request`, one case in the
 dispatch and a row component of its own (`WorkRequestRow.tsx`). Every kind above is one of the

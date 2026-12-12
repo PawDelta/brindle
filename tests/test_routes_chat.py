@@ -85,6 +85,26 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     assert [h["seq"] for h in hits["hits"]] == [1]                              # the unsent message is not found
 
 
+@pytest.mark.parametrize(("filters", "found"), [
+    ({"after": 200}, [(None, 3), (1, 1), (None, 2)]),  # the date: from that second on
+    ({"before": 200}, [(None, 1)]),                    # and up to it, not at it
+    ({"thread": "only"}, [(1, 1)]),                    # replies in threads alone
+    ({"thread": "none"}, [(None, 3), (None, 2), (None, 1)]),
+])
+def test_c1_search_takes_the_search_bars_date_and_thread_filters(monkeypatch, filters, found):
+    signed_in(monkeypatch, ThreadApi(convs={"c_general": []}))
+    db = DB()
+    synced(db, "c_general", [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": s * 100, "by": ME,
+                              "text": f"warm {s}"} for s in (1, 2, 3)])
+    chat_cache.apply_thread(db, ORG, "c_general", 1, {"replies": [
+        {"t": "message", "seq": 1, "id": "c_general:1:1", "at": 250, "by": ME, "text": "warm reply"}]})
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    got = client.get("/v1/chat/search", params={"q": "warm", **filters})
+    assert got.status_code == 200
+    assert [(h["root"], h["seq"]) for h in got.json()["hits"]] == found
+
+
 class VersionedApi(FakeApi):
     """A conversation changed by versioned puts (server.md: ``if_version``, else 409 ``conflict``)."""
 
@@ -307,3 +327,18 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     for verb in chat_verbs.VERBS:
         with pytest.raises(chat_verbs.VerbError):
             chat_verbs.run(db, "boss", verb, {"area": "library", "query": "x", "id": "x"})
+
+
+def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
+    """F-settings-off-7: the session's chat tag is read back, so the sidebar shows it before a rename."""
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    signed_in(monkeypatch, FakeApi(convs={}))
+    session_log.set_tag(db, "boss", "cache2")
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    assert client.get("/v1/chat/sessions/boss").json()["tag"] == "cache2"

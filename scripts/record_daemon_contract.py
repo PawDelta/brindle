@@ -100,6 +100,8 @@ ROUTES: dict[str, tuple[str, str]] = {
 # A key that is an id, not a field name: a hex or uuid string, or a prefixed id such as c_7f3a9e01 or wr_…
 ID_KEY = re.compile(r"^(?:[0-9a-f]{12,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
                     r"|[a-z]{1,8}_[A-Za-z0-9]*\d[A-Za-z0-9]*)$")
+# The kinds of a picker or member row: a list of them is shaped kind by kind (shape).
+PRINCIPAL_KINDS = ("person", "team", "session")
 
 
 def _type(value) -> str:
@@ -131,7 +133,15 @@ def shape(value) -> dict:
             seen = node["fields"].get(name)
             node["fields"][name] = dict(merge(seen, got), optional=False) if seen else got
     elif kind == "array":
-        node["items"] = reduce(merge, (shape(v) for v in value)) if value else None
+        if value and all(isinstance(v, dict) and v.get("kind") in PRINCIPAL_KINDS for v in value):
+            # A list of people, teams or sessions: each kind's own shape, so a team's null `member` and a person's
+            # boolean are not one merged type.
+            kinds: dict = {}
+            for v in value:
+                kinds[v["kind"]] = merge(kinds.get(v["kind"]), shape(v))
+            node["items"] = {"types": ["object"], "kinds": kinds}
+        else:
+            node["items"] = reduce(merge, (shape(v) for v in value)) if value else None
     return node
 
 
@@ -153,6 +163,9 @@ def merge(a: dict | None, b: dict | None) -> dict | None:
                 got = dict(got, optional=True)
             fields[name] = got
         out["fields"] = fields
+    if "kinds" in a or "kinds" in b:
+        ka, kb = a.get("kinds") or {}, b.get("kinds") or {}
+        out["kinds"] = {k: merge(ka.get(k), kb.get(k)) for k in sorted(set(ka) | set(kb))}
     if "items" in a or "items" in b:
         out["items"] = merge(a.get("items"), b.get("items"))
     return out
@@ -195,7 +208,17 @@ def _compare(path: str, real: dict, fake: dict, out: list[str]) -> None:
                     out.append(f"optional in fake: {where}")
                 _compare(where, rf[name], ff[name], out)
     ri, fi = real.get("items"), fake.get("items")
-    if ri is not None and fi is not None:
+    if ri is not None and fi is not None and ("kinds" in ri or "kinds" in fi):
+        rk, fk = ri.get("kinds") or {}, fi.get("kinds") or {}
+        for kind in sorted(set(rk) | set(fk)):
+            where = f"{path}[{kind}]"
+            if kind not in fk:
+                out.append(f"missing in fake: {where}")
+            elif kind not in rk:
+                out.append(f"only in fake: {where}")
+            else:
+                _compare(where, rk[kind], fk[kind], out)
+    elif ri is not None and fi is not None:
         _compare(f"{path}[]", ri, fi, out)
 
 
@@ -311,6 +334,23 @@ class Recorder:
         # A direct conversation as well: the state's rows hold both kinds.
         self.call(self.owner, "chatCreate", "/chat/conversations",
                   {"type": "dm", "members": [{"kind": "person", "id": self.member_sub}]})
+        self.team()
+
+    def team(self) -> None:
+        """A team in the org with the member in it, so the picker answers a team row (F-fake-daemon-14)."""
+        made = self.org_call("owner", "POST", f"/orgs/{self.org}/teams", {"name": f"contract-team-{uuid.uuid4().hex[:6]}"})
+        if not made.get("id"):
+            raise self.e2e.Failed(f"the org's team answer has no id: {made}")
+        team_id = made["id"]
+        self.org_call("owner", "PUT", f"/orgs/{self.org}/members/{self.member_sub}/team", {"team": team_id})
+
+    def org_call(self, user: str, method: str, path: str, body: dict) -> dict:
+        """``user``'s call to the org's own route (not under its chat), as the e2e run makes it."""
+        status, got = self.e2e.http(method, f"{self.seed['base']}{path}", self.seed["users"][user]["access_token"], body,
+                                    {"X-Brindle-Device-Id": f"team-chat-e2e-{user}"})
+        if status != 200:
+            raise self.e2e.Failed(f"the org's {method} {path} for {user}: HTTP {status} {got}")
+        return got
 
     def messages(self) -> None:
         member = {"handle": self.handle, "sub": self.member_sub}
