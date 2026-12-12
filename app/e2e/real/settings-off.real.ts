@@ -342,6 +342,7 @@ test("UC-33 [notifications] Notifications: the member chooses Nothing and mutes 
 test("UC-60 [sidebar] the owner's message bolds the channel on the member's sidebar, an @mention adds a number, and opening the channel clears both", async () => {
   const { conv } = await channel();
   const owner = page("owner"), member = page("member");
+  await leaveSettings(owner);       // the UC-34 steps leave the owner in Settings › Organization
   await sidebar(member).getByRole("button", { name: "Inbox" }).click();
   const row = sidebarRow("member", conv);
   await expect(row).toHaveAttribute("data-mark", "none");
@@ -741,7 +742,7 @@ test("UC-30 [session-tag] the owner renames the session's tag from the sidebar's
   made.session = { ...s, tag: next };
 });
 
-test("UC-92 [org-settings] the owner switches Team chat off: the member's sidebar loses Channels and Direct messages and the member's daemon refuses chat; switched on again, they come back (F-settings-off-2)", async () => {
+test("UC-92 [org-settings] the owner switches Team chat off: the member's sidebar loses Channels and Direct messages and the member's daemon refuses chat; switched on again, they come back", async () => {
   const { conv } = await channel();
   const owner = page("owner"), member = page("member");
   try {

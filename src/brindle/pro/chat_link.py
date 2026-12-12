@@ -524,6 +524,7 @@ class ChatLink:
         self.off: str | None = None                 # the bootstrap's code while Team chat is off
         self.live = False                           # connected and subscribed
         self._connected = False                     # connected since the last backoff
+        self._dropped = False                       # this link closed the connection: the backoff keeps growing
         self.calls = 0                              # server calls in flight
         self.stats = {"thin": 0, "fetches": 0, "applied": 0, "person": 0}
         from brindle.pro import session_log
@@ -611,9 +612,11 @@ class ChatLink:
                 failures = 0
                 await self._wait(RECHECK)
                 continue
-            if self._connected:     # it was live: the backoff starts again
-                failures = 0
+            if self._connected:     # it was live: the backoff starts again, unless the link closed it
+                if not self._dropped:
+                    failures = 0
                 self._connected = False
+            self._dropped = False
             await self._wait(live_docs.BACKOFF[min(failures, len(live_docs.BACKOFF) - 1)])
             failures += 1
 
@@ -1074,14 +1077,12 @@ class ChatLink:
             try:
                 page = await self._server(self.api.person_events, cursor)
             except ChatError as e:
-                # The server closes the person log while Team chat is off (its gate answers chat_off),
-                # so the `settings` event that switched it off can't be read: the refusal is that word.
+                # A refusal that means off (a server that closes the person log with Team chat) is that
+                # word itself. Read once: a bootstrap that answers all the same waits for the next event.
                 if e.code not in OFF:
                     raise
                 await self.settings_changed()
-                if self.off is not None:
-                    return
-                continue
+                return
             events = sorted((e for e in page.get("events") or []
                              if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
                             key=lambda e: e["seq"])
@@ -1134,9 +1135,9 @@ class ChatLink:
         """An admin changed the organization's chat settings (a ``settings`` person event, or the person
         log refusing with ``chat_off``): the bootstrap is read again, so the app's create form and sidebar
         follow at once (UC-34, UC-92). Team chat switched off deletes the cache as the bootstrap's refusal
-        always does. The person's own subscription stays while the server keeps it, so a person event
-        while off reads the bootstrap again and brings chat back; once the server ends that subscription
-        too, ``_subscription_ended`` closes the connection and ``run`` checks again after ``RECHECK``."""
+        always does. The server keeps the person's own subscription open for `settings` events while chat
+        is off, so the event that switches it on reads the bootstrap again and brings chat back; if the
+        server ends that subscription, ``_subscription_ended`` closes the connection."""
         try:
             await self.refresh()
         except ChatError as e:
@@ -1148,20 +1149,18 @@ class ChatLink:
 
     async def _subscription_ended(self, conv: str) -> None:
         """The server ended a subscription (``conv`` "" is the person's own): the bootstrap says whether
-        the person is still a member, or that Team chat is off here. With the person's subscription gone
-        while chat is off nothing would hear it come on again, so the connection closes and ``run`` checks
-        again after ``RECHECK``; while chat is on, the person's subscription is made again."""
+        the person is still a member, or that Team chat is off here. Without the person's subscription
+        nothing here hears the person log, so the connection closes: ``run`` connects again on its growing
+        backoff (it is not subscribed again on this connection, which a server refusing it each time would
+        turn into a spin), or after ``RECHECK`` while chat is off."""
         await self.settings_changed()
-        if conv:
+        if conv or self._conn is None:
             return
-        if self.off is None:
-            if self.me.get("sub"):
-                await self._subscribe("", person_channel(self.org, str(self.me["sub"])))
-        elif self._conn is not None:
-            try:
-                await self._conn.close(live_docs.CLOSE_CLEAN)
-            except OSError:
-                pass
+        self._dropped = True
+        try:
+            await self._conn.close(live_docs.CLOSE_CLEAN)
+        except OSError:
+            pass
 
     # the outbox (section 5.5)
     async def drain_outbox(self) -> None:

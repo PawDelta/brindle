@@ -433,6 +433,84 @@ def test_settings_off_2_the_server_ending_the_persons_subscription_while_off_swi
     assert waits == [RECHECK]       # nothing would hear it come on: checked again as when off at connect
 
 
+class RefusingConnection(FakeConnection):
+    """A server that ends the person's own subscription each time it is made, while chat stays on (its
+    recheck fails closed), at most ``times`` times; otherwise live until the link closes it."""
+
+    def __init__(self, times: int = 4) -> None:
+        super().__init__([])
+        self.times = times
+        self.poked = asyncio.Event()
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe" and "/p/" in frame["channel"] and self.times:
+            self.times -= 1
+            self.frames.append(json.dumps({"type": "subscribe_error", "id": frame["id"]}))
+            self.poked.set()
+
+    async def recv(self) -> str | None:
+        while not self.frames and self.times and not self.closed:
+            self.poked.clear()
+            await self.poked.wait()
+        return self.frames.pop(0) if self.frames else None
+
+    async def close(self, code: int = 1000) -> None:
+        await super().close(code)
+        self.poked.set()
+
+
+def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin():
+    api = SettingsApi(convs={"c_general": []})
+    conns = [RefusingConnection() for _ in range(3)]
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 3:
+            link._stopping = True
+
+    link = ChatLink(api, FakeTransport(*conns), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert [sum(f["type"] == "subscribe" and "/p/" in f["channel"] for f in c.sent) for c in conns] == [1, 1, 1]
+    assert waits == list(chat_link.live_docs.BACKOFF[:3])      # the backoff grows: no reconnect every second
+
+
+class OffLogApi(SettingsApi):
+    """A person log that answers ``chat_off`` ``times`` times while the bootstrap answers."""
+
+    def __init__(self, times: int, **kw) -> None:
+        super().__init__(**kw)
+        self.times = times
+
+    def person_events(self, after: int) -> dict:
+        self.calls.append(("person_events", after))
+        if self.times:
+            self.times -= 1
+            raise ChatError(403, "chat_off")
+        return super().person_events(after)
+
+
+@pytest.mark.variant("a person log refusing chat_off while the bootstrap still answers")
+def test_hold_a_person_log_refusal_the_bootstrap_contradicts_is_read_once():
+    api = OffLogApi(times=3, convs={"c_general": []})
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        await link.refresh()
+        await link.read_person_log()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert sum(c[0] == "person_events" for c in api.calls) == 1 and link.off is None
+
+
 class NoChatApi(FakeApi):
     """A server that doesn't serve ``GET /orgs/<org>/chat`` yet."""
 
