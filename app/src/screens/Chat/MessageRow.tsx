@@ -16,6 +16,8 @@ import { ageOf } from "../Inbox/queue";
 import { Prose } from "../Session/Native/Prose";
 import { ReportCard } from "../Session/Native/ReportCard";
 import { MessageAttachments } from "./MessageAttachments";   // l2
+import { byName, personName, useChatPeople, usePerson } from "./people";
+import { PersonCard } from "./PersonCard";
 import { SupervisorChip } from "./SupervisorChip";
 import { WorkRequestCard } from "./WorkRequest";
 import { RuleSuggestion } from "./RuleSuggestion";   // r2
@@ -39,14 +41,6 @@ export interface MessageRowProps {
 /* The kinds a person's or a supervisor's message has (server.md's `Message.kind`); none means "message". */
 const SAID = new Set(["message", "update", "question", "answer", "tell"]);   // s3: a tell is a person's message to a session
 const AVATAR_KINDS = new Set<string>(["person", "supervisor", "agent", "slack", "brindle"]);
-
-/* What a sender is called: their name, else @handle, else a supervisor session's tag. */
-export function byName(m: Pick<ChatPostDTO, "by" | "session">): string {
-  const by = m.by;
-  if (!by) return "Someone";
-  if (by.kind === "brindle") return "brindle";
-  return by.name || (by.handle ? `@${by.handle}` : "") || m.session?.tag || by.sub || "Someone";
-}
 
 const avatarKind = (kind?: string): PersonAvatarProps["kind"] =>
   kind && AVATAR_KINDS.has(kind) ? (kind as PersonAvatarProps["kind"]) : "person";
@@ -88,7 +82,18 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd(): unknown
 
 export function MessageRow({ message, me, compact = false, onReply, onEdit, onDelete, onNotice, footer, client, navigate }: MessageRowProps): ReactElement {
   const kind = message.kind ?? "message";
-  const name = byName(message);
+  const by = message.by;
+  const person = usePerson(by?.sub);
+  const people = useChatPeople();
+  const name = byName(message, person);
+  const handle = by?.handle || person?.handle;
+  const [card, setCard] = useState<HTMLElement | null>(null);
+  // A supervisor's name and chip open its session's transcript, read-only (UC-32).
+  const session = by?.session ?? message.session?.id;
+  const openLog = by?.kind === "supervisor" && people && by.sub && by.device && session
+    ? () => navigate({ screen: "chat-log", owner: by.sub!, device: by.device!, session, via: people.conv,
+                       ...(message.session?.tag ? { tag: message.session.tag } : {}) })
+    : undefined;
   const mine = message.mine || (!!me && message.by?.sub === me);
   const [editing, setEditing] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -104,7 +109,17 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
 
   const head = (
     <div className="flex flex-wrap items-baseline gap-x-2">
-      <b className="text-[13.5px] font-semibold text-ink">{name}</b>
+      {openLog ? (
+        <button type="button" className="text-[13.5px] font-semibold text-ink underline decoration-ink-3 decoration-dotted underline-offset-[3px] hover:decoration-solid"
+          title="Open this supervisor's transcript" onClick={openLog}>{name}</button>
+      ) : by?.kind === "person" && by.sub ? (
+        <button type="button" className="text-[13.5px] font-semibold text-ink hover:underline" aria-haspopup="dialog" aria-expanded={!!card}
+          onClick={(e) => { const at = e.currentTarget; setCard((open) => (open ? null : at)); }}>{name}</button>
+      ) : <b className="text-[13.5px] font-semibold text-ink">{name}</b>}
+      {card && by?.sub && (
+        <PersonCard client={client} navigate={navigate} sub={by.sub} name={name} handle={handle} anchor={card} onClose={() => setCard(null)}
+          role={by.sub === me ? "you" : people?.channel && person?.member ? `member of # ${people.channel}` : undefined} />
+      )}
       {message.by && !AVATAR_KINDS.has(message.by.kind) && <span className="text-xs text-ink-3" data-by-kind="other">{message.by.kind}</span>}
       {message.at && <time className="font-mono text-[11.5px] text-ink-3" dateTime={new Date(message.at * 1000).toISOString()}>{when(message.at)}</time>}
       {message.edited_at && !message.deleted && <span className="text-[11.5px] text-ink-3" data-state="edited">(edited)</span>}
@@ -188,11 +203,11 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
     <div className={`group flex gap-3 px-4 ${compact ? "py-1" : "py-2"} hover:bg-[color-mix(in_srgb,var(--surface-2)_45%,transparent)]`}
       data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) || kind === "suggestion" ? kind : "unknown"} data-mine={mine || undefined}
       id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
-      <div className="pt-0.5"><PersonAvatar name={message.by?.name || message.by?.handle || name} sub={message.by?.sub} kind={avatarKind(message.by?.kind)} /></div>
+      <div className="pt-0.5"><PersonAvatar name={by?.kind === "supervisor" ? name : by?.name || person?.name || handle || name} sub={by?.sub} kind={avatarKind(by?.kind)} /></div>
       <div className="min-w-0 flex-1">
         {head}
         {message.session?.tag && message.by?.kind === "supervisor" && (
-          <div><SupervisorChip tag={message.session.tag} owner={message.by.handle ?? ""} goal={message.session.goal ?? undefined} /></div>
+          <div><SupervisorChip tag={message.session.tag} owner={handle ?? personName(person)} goal={message.session.goal ?? undefined} onOpen={openLog} /></div>
         )}
         {body}
         {!message.deleted && editing === null && <MessageAttachments message={message} client={client} navigate={navigate} />}

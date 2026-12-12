@@ -6,12 +6,13 @@ import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
 import { Sidebar } from "../../components/Sidebar";
 import type { Route } from "../../routes";
-import type { ChatConvDTO, ChatPostDTO, ChatPageDTO, ChatPrincipalDTO, ChatStateDTO } from "../../store/chat";
+import { threadKey, type ChatConvDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
 import { SessionsProvider } from "../../store/sessions";
 import { UsageProvider } from "../../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
+import { ReadOnlySurface } from "../Session/Native/NativeSurface";
 import { Prose } from "../Session/Native/Prose";
 import { ChannelView } from "./ChannelView";
 import { MessageRow } from "./MessageRow";
@@ -21,7 +22,7 @@ afterEach(cleanup);
 beforeEach(() => localStorage.clear());
 
 const message = (seq: number, text: string, extra: Partial<ChatPostDTO> = {}): ChatPostDTO =>
-  ({ id: `m${seq}`, seq, at: 1765238400 + seq, by: { kind: "person", sub: "usr_maya", handle: "maya" }, text, kind: "message", ...extra });
+  ({ id: `m${seq}`, seq, at: 1765238400 + seq, by: { kind: "person", sub: "u_maya", device: "d_maya" }, text, kind: "message", ...extra });
 
 /** A daemon with one channel whose messages a test adds to, and the bus listener the screen registers. */
 function fakeChat(messages: ChatPostDTO[]) {
@@ -94,6 +95,7 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
       <>
         <Sidebar route={route} navigate={setRoute} refresh={sync.refresh} />
         {route.screen === "chat" && <ChannelView client={client} conv={route.conv} navigate={setRoute} />}
+        {route.screen === "chat-log" && <ReadOnlySurface client={client} owner={route.owner} device={route.device} session={route.session} via={route.via} title={route.tag ?? route.session} />}
       </>
     );
   }
@@ -293,6 +295,56 @@ describe("Chat screens", () => {
     fireEvent.click(within(own).getByRole("button", { name: "Delete" }));
     expect(own.contains(await screen.findByRole("alert"))).toBe(true);
     confirm.mockRestore();
+  });
+
+  it("c1 a person's messages, thread replies and search hits show their name, never their sub", async () => {
+    const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 1 })]);
+    daemon.data.chat!.messages.c_search.push(message(1, "warm cache", { replies: 1 }));
+    daemon.data.chat!.threads[threadKey("c_search", 1)] = [message(2, "a reply",{ root: 1, by: { kind: "person", sub: "u_jon", device: "d_jon" } })];
+    fireEvent.click(await sidebarRow("c_search"));
+    const row = await screen.findByTestId("message-row");
+    expect(await within(row).findByText("Maya")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "1 reply" }));
+    expect(await within(await screen.findByTestId("thread-panel")).findByText("Jon")).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId("channel-header")).getByRole("button", { name: "Search" }));
+    const bar = screen.getByTestId("search-bar");
+    fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "warm" } });
+    const hit = await within(bar).findByRole("listitem");
+    await waitFor(() => expect(hit.querySelector("b")!.textContent).toBe("Maya"));
+    const view = screen.getByTestId("channel-view");
+    expect(view.textContent).not.toMatch(/u_(maya|jon)/);
+    expect(view.querySelector('[title^="u_"]')).toBeNull();
+  });
+
+  it("c1 a person's name on a message opens the person card, and Message opens a direct conversation with them (UC-71)", async () => {
+    const { daemon, created } = chatApp([channelRow("c_search", { name: "search", head: 1 })]);
+    daemon.data.chat!.messages.c_search.push(message(1, "who wrote this"));
+    daemon.data.chat!.members.c_search = [{ kind: "person", sub: "u_maya", member: true }];
+    fireEvent.click(await sidebarRow("c_search"));
+    fireEvent.click(await within(await screen.findByTestId("message-row")).findByRole("button", { name: "Maya" }));
+    const card = await screen.findByRole("dialog", { name: "Maya" });
+    expect(card.textContent).toContain("@maya · member of # search");
+    fireEvent.click(within(card).getByRole("button", { name: "Message" }));
+    await waitFor(() => expect(created()).toEqual([{ type: "dm", members: [{ kind: "person", id: "u_maya" }] }]));
+    await waitFor(() => expect(screen.getByTestId("channel-view").querySelector("section")!.getAttribute("aria-label")).not.toBe("#search"));
+    expect(screen.queryByRole("dialog", { name: "Maya" })).toBeNull();
+  });
+
+  // The server names the session by id only until it fills the tag: the name opens the transcript then too.
+  it.each([
+    ["name", { id: "s_cache" }, (row: HTMLElement) => within(row).findByRole("button", { name: "Maya's supervisor" })],
+    ["chip", { id: "s_cache", tag: "cache" }, (row: HTMLElement) => within(row).findByTestId("supervisor-chip")],
+  ])("c1 a supervisor's %s on a thread reply opens its read-only transcript (UC-32)", async (_what, session, control) => {
+    const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 1 })]);
+    daemon.data.chat!.messages.c_search.push(message(1, "the plan", { replies: 1 }));
+    daemon.data.chat!.threads[threadKey("c_search", 1)] = [message(2, "cache warmed",{ root: 1, kind: "update", session,
+      by: { kind: "supervisor", sub: "u_maya", device: "d_maya", session: "s_cache" } })];
+    daemon.data.chat!.logs = { "u_maya/d_maya/s_cache": [{ seq: 1, ts: 1, type: "turn_start", content: "Warm the cache" }] };
+    fireEvent.click(await sidebarRow("c_search"));
+    fireEvent.click(within(await screen.findByTestId("message-row")).getByRole("button", { name: "1 reply" }));
+    const reply = await within(await screen.findByTestId("thread-panel")).findByRole("log", { name: "Replies" });
+    fireEvent.click(await control(await within(reply).findByTestId("message-row")));
+    await waitFor(() => expect(screen.getByTestId("read-only-surface").textContent).toContain("Warm the cache"));
   });
 
   it("l2 the composer's add control links a Library document into the message", async () => {

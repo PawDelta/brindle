@@ -6,6 +6,7 @@
 import type { ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { CloseIcon } from "../../components/icons";
+import type { Route } from "../../routes";
 import { useAppState } from "../../store/useStore";
 import { chatWindow } from "../../store/chat";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
@@ -21,9 +22,10 @@ export interface ThreadPanelProps {
   root: number;
   onClose(): void;
   folded?: boolean;
+  navigate(route: Route): void;
 }
 
-export function ThreadPanel({ client, conv, root, onClose, folded = false }: ThreadPanelProps): ReactElement {
+export function ThreadPanel({ client, conv, root, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
   const hold = useChatWindow(client, conv, root);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
   const me = useAppState((s) => s.chat.me?.sub ?? "");
@@ -44,7 +46,7 @@ export function ThreadPanel({ client, conv, root, onClose, folded = false }: Thr
         </p>
       )}
       {hold.failed && <p role="alert" data-state="failed" className="shrink-0 px-4 py-1.5 text-[12.5px] text-sap">Couldn't read this thread just now.</p>}
-      {first && <div className="shrink-0 border-b border-line"><MessageRow message={first} me={me} client={client} navigate={() => {}} compact /></div>}
+      {first && <div className="shrink-0 border-b border-line"><MessageRow message={first} me={me} client={client} navigate={navigate} compact /></div>}
       <MessageList
         label="Replies"
         messages={w?.messages ?? []}
@@ -54,7 +56,7 @@ export function ThreadPanel({ client, conv, root, onClose, folded = false }: Thr
         readSeq={Number.MAX_SAFE_INTEGER}
         onEnd={() => {}}
         renderRow={(m) => (
-          <MessageRow message={m} me={me} client={client} navigate={() => {}} compact
+          <MessageRow message={m} me={me} client={client} navigate={navigate} compact
             onEdit={(t) => client.chatEdit(conv, m.seq, t, root)} onDelete={() => client.chatDelete(conv, m.seq, root)} />
         )}
         renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}

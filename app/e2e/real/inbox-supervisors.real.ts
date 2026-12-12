@@ -558,7 +558,7 @@ step(3, "UC-32 [transcript] the session's row in Active work opens its transcrip
   await expect(view.getByRole("textbox")).toHaveCount(0);
 });
 
-step(3, "UC-32 [transcript, channel] clicking a supervisor's name on its message opens its transcript (F-inbox-supervisors-4)", async () => {
+step(3, "UC-32 [transcript, channel] clicking a supervisor's name on its message opens its transcript", async () => {
   const conv = await room();
   const said = `Warming the cache in two passes ${tag()}`;
   const cache = await supervisor({ who: "owner", conv, events: BEHIND(said) });
