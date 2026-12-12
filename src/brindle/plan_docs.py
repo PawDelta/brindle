@@ -583,18 +583,43 @@ def _digest(source: str) -> str:
 
 
 def _has_node(source: str, node: str) -> bool:
-    """Whether mermaid ``source`` still has the node or edge ``node``. An edge
-    mermaid names itself (``L_A_B_0``, from A to B) is there while both its ends are."""
+    """Whether mermaid ``source`` still has the node or edge ``node``. An id
+    mermaid makes up is there while what it names is: an edge between A and B
+    (``L_A_B_0`` in a flowchart, ``id_A_B_1`` in a class or ER diagram), an ER
+    entity (``entity-A-0``), a state diagram's edge (``edge0``, by count) and
+    its start or end (``root_start``, ``Composite_end``)."""
     def word(w: str) -> bool:
         return re.search(rf"(?<![A-Za-z0-9_]){re.escape(w)}(?![A-Za-z0-9_])", source) is not None
 
     if word(node):
         return True
-    named = re.fullmatch(r"L[SE]?_(.+)_\d+", node)
+    body = re.sub(r"\A\s*---[ \t]*\n.*?\n[ \t]*---|%%\{.*?\}%%|%%[^\n]*", "", source, flags=re.S)
+    kind = next(iter(body.split()), "").removesuffix("-v2")
+
+    def end(w: str) -> bool:
+        entity = re.fullmatch(r"entity-(.+)-\d+", w) if kind == "erDiagram" else None
+        return word(entity.group(1) if entity else w)
+
+    if kind == "erDiagram" and node.startswith("entity-"):
+        return end(node)
+    if kind == "stateDiagram":
+        edge = re.fullmatch(r"edge(\d+)", node)
+        if edge:
+            arrows = body.count("-->")
+            # a note advances mermaid's edge counter too, up to once per state it is read with
+            notes = len(re.findall(r"(?m)^\s*note\s+(?:left|right)\s+of\b", body))
+            return int(edge.group(1)) < (3 * (arrows + notes) if notes else arrows)
+        terminal = re.fullmatch(r"(.+)_(start|end)", node)
+        if terminal:
+            scope, which = terminal.groups()
+            arrow = r"\[\*\](?::::\w+)?\s*-->" if which == "start" else r"-->\s*\[\*\]"
+            return (scope == "root" or word(scope)) and re.search(arrow, body) is not None
+    prefix = "id" if kind in ("classDiagram", "erDiagram") else "L[SE]?"
+    named = re.fullmatch(rf"{prefix}_(.+)_\d+", node)
     if named is None:
         return False
     ends = named.group(1).split("_")
-    return any(word("_".join(ends[:i])) and word("_".join(ends[i:])) for i in range(1, len(ends)))
+    return any(end("_".join(ends[:i])) and end("_".join(ends[i:])) for i in range(1, len(ends)))
 
 
 def _pin(p: dict, section: dict, raw: dict) -> dict:
