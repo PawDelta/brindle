@@ -210,6 +210,9 @@ describe("GoalPanel", () => {
     const cards = () => screen.getByTestId("docs").querySelectorAll("li[data-doc]").length;
     const { store, sync } = connectDaemon(daemon, client);
     localStorage.setItem(ONBOARDED_KEY, "1");
+    // The docs are counted in the list: the person picked List (the Library opens on its board otherwise).
+    localStorage.setItem("brindle.library.view", "list");
+    onTestFinished(() => localStorage.removeItem("brindle.library.view"));
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "session", root: APP_ROOT, repo: OTHER_REPO }} />);
     expect((await screen.findByTestId("goal-docs")).textContent).toContain("2 docs · writing 1, using 1 →");
     fireEvent.click(await screen.findByTestId("goal-docs"));

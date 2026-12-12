@@ -69,6 +69,9 @@ JOURNEYS = REAL / "journeys.json"           # each mock-screen use case's journe
 SPEC = ROOT / "docs" / "design" / "team-chat" / "spec.md"
 FINDINGS = ROOT / "docs" / "design" / "team-chat" / "findings"
 ENGINES = ("chromium", "webkit")
+# --draft-findings: write a draft finding for each unmarked failure. Off by default, so a check run (a merge
+# gate, a milestone check) never leaves the checkout dirty with drafts from failures under load.
+DRAFTS = False
 NOT_IN_BROWSER = ("UC-80",)                 # a system notification and the dock's number: not a page's
 # A spec's server settings beyond the run's own, by the spec's file name, and one part's by "<name>#<part>"
 # on top: the board's Take it (UC-50) needs the server's plan ownership, off unless set (pawdelta-web's
@@ -387,6 +390,15 @@ print(json.dumps(out))
             return got
 
         tc.look(f"the member's daemon to read the plan at {stage}", read, step=tc.SERVER_STEP)
+        if stage == "building" and body.get("conv"):
+            # The session building it names the plan in its status at the owner's daemon's next pass after the
+            # share (session_log.Uploader): the channel's work the board and Active work read names it then.
+            def named() -> dict | None:
+                status, got = self._lr_daemon(member, "GET", f"/chat/conversations/{body['conv']}/work")
+                return next((s for p in (got or {}).get("people") or [] for s in p.get("sessions") or []
+                             if s.get("session") == made["root"] and s.get("plan") == doc), None) if status == 200 else None
+
+            tc.look("the building session's status to name the plan in the channel's work", named, step=tc.SERVER_STEP)
         return {"doc": doc, "plan": plan, "title": title, "root": made["root"], "address": made["address"]}
 
     def lr_rules(self, body: dict) -> dict:
@@ -1006,9 +1018,11 @@ def judge(engine: str, spec: Path, steps: list[dict], expected: int, allow_known
         else:
             outcome, detail = "FAIL", failed
             journey = step_journey(spec, title, plan) if status == "unexpected" else None
-            if journey:
+            if journey and DRAFTS:
                 fid, written = draft(journey, s, engine)
                 detail += f"; {'drafted' if written else 'already'} {fid} in findings/{journey}.md"
+            elif journey:
+                detail += f"; rerun with --draft-findings to draft it in findings/{journey}.md"
         results.append((outcome, f"{engine}: {title}", detail))
     if len(steps) < expected:
         results.append(("FAIL", f"{engine}: {_rel(spec)}", f"{len(steps)} of its {expected} steps ran"))
@@ -1143,7 +1157,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep", action="store_true", help="keep each run's folder and logs")
     parser.add_argument("--write-report", action="store_true",
                         help=f"write the '{SECTION[3:]}' section of docs/design/team-chat/e2e-report.md")
+    parser.add_argument("--draft-findings", action="store_true",
+                        help="write a draft finding for each unmarked failure (a worker's run, never a check)")
     args = parser.parse_args(argv)
+    global DRAFTS
+    DRAFTS = args.draft_findings
     if args.all:
         specs = all_specs()
     elif args.journey:

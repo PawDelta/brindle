@@ -24,11 +24,12 @@ const message = (seq: number, text: string, extra: Partial<ChatPostDTO> = {}): C
 const channelRow = (conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
   ({ conv, type: "channel", name: conv.slice(2), visibility: "open", topic: "", state: "active", head: 0, read_seq: 0, version: 1,
     joined_at: AT, links: [], ...fields });
-/* The team row is left out: the recording has none to compare it with (F-fake-daemon-14). */
+/* The team row: the recording's org has one (F-fake-daemon-14), with its people counted in `size`. */
 const PEOPLE: ChatPrincipalDTO[] = [
   { kind: "person", sub: "u_me", handle: "me", name: "Me" },
   { kind: "person", sub: "u_maya", handle: "maya", name: "Maya" },
   { kind: "person", sub: "u_jon", handle: "jon", name: "Jon" },
+  { kind: "team", sub: "t_contract", name: "Contract team", size: 1 },
 ];
 /* An outside agent's proposals as their cards come to the channel: a Library item, and a rule. */
 const PROPOSALS: ChatPostDTO[] = [
@@ -54,9 +55,9 @@ type Answer = { status: number; content_type: string; body: unknown };
 function seeded(): FakeDaemon {
   const state: ChatStateDTO = { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" },
     conversations: [channelRow("c_general", { head: 7 }),
-      // The channel as the member's device has it: it never kept a version or a topic, and its link has no
-      // checkout there.
-      channelRow("c_member", { head: 3, version: undefined, topic: undefined, links: [{ address: "github.com/acme/search" }] }),
+      // The channel as the member's device has it: it never kept a topic, and its link has no checkout there.
+      // Its version is kept once the conversation is cached (F-fake-daemon-7).
+      channelRow("c_member", { head: 3, topic: undefined, links: [{ address: "github.com/acme/search" }] }),
       { conv: "c_dm1", type: "dm", name: "", topic: "", state: "active", head: 0, read_seq: 0, version: 1, joined_at: AT, links: [] }] };
   return new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], workspaces: [root],
     libraryDocs: [{ doc_id: "doc_1", title: "Cache decision", kind: "decision" }],

@@ -8,7 +8,7 @@
    the designs. The foot says in one line what the docs did. A row or card opens the design's
    saved text beside its record (Reader). */
 
-import { memo, Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, Profiler, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClient, type DocResults, type DocScope, type FolderGroup, type LocalPlanDraft } from "../../api/client";
 import { libraryTiming, libraryTimingEnabled } from "../../api/libraryTiming";
 import type { PickFolder } from "../../api/open";
@@ -24,7 +24,10 @@ import { ReaderChrome } from "../Session/Visuals/VisualReader";
 import { useDocZoom } from "../Session/Visuals/DocZoom";
 import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges } from "../../store/libraryReader";
 import { LIBRARY_STAGES, type LibraryStage, type Route } from "../../routes";
-import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import { atStage, boardChannel, boardChannels, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import type { ChatConvDTO } from "../../store/chat";
+import { lastConv } from "../../store/storage";
+import { StoreContext } from "../../store/useStore";
 import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 import { useOwnership } from "../Library/PlanOwnership";
@@ -94,13 +97,27 @@ const VIEW_KEY = "brindle.library.view";
 type Layout = "list" | "board";
 /* An archived version, as the Library's list opens it (LibraryList's onOpen): by its number, read-only. */
 type ArchivedVersion = { version: number; readOnly: true };
-/* List or Board, as the person last left it on this device. */
+/* List or Board, as the person last left it on this device: the board until they pick the list (UC-45, the
+   Library opens on its board). */
 function readLayout(): Layout {
   try {
-    return localStorage.getItem(VIEW_KEY) === "board" ? "board" : "list";
+    return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "board";
   } catch {
-    return "list";
+    return "board";
   }
+}
+
+const NO_CONVS: Record<string, ChatConvDTO> = {};
+const NO_ORDER: string[] = [];
+
+/* The person's Team chat conversations and the channels a board can order by (libraryStages.boardChannels),
+   from the app's store; none where there is no store (Team chat off, or a screen shown on its own). */
+function useBoardChannels(repo?: string | null) {
+  const store = useContext(StoreContext);
+  const subscribe = useCallback((listener: () => void) => (store ? store.subscribe(listener) : () => undefined), [store]);
+  const convs = useSyncExternalStore(subscribe, () => store?.getState().chat.convs ?? NO_CONVS);
+  const order = useSyncExternalStore(subscribe, () => store?.getState().chat.order ?? NO_ORDER);
+  return useMemo(() => ({ convs, channels: boardChannels(convs, order, repo) }), [convs, order, repo]);
 }
 
 /* "Oct 12": a server time (seconds, milliseconds or an ISO string) as a short date. */
@@ -480,7 +497,21 @@ function Seg<T extends string>({ name, value, options, onChange }: { name: strin
 const signed = (n: number) => `${n < 0 ? "−" : "+"}${Math.abs(n)}%`;
 
 export function DocsView({ client, repo, session: initialSession, doc, pickFolder, stage, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, navigate }: DocsViewProps) {
-  const [layout, setLayout] = useState<Layout>(readLayout);
+  // Opened from a channel or for a card (its header, Active work): its board, whatever was last picked.
+  const [layout, setLayout] = useState<Layout>(() => (conv || focusCard ? "board" : readLayout()));
+  // r2 (UC-46): the channel whose order the board shows, and the channels the person may switch it to.
+  // Only channels that link the repository this Library is for: the one picked in the sidebar, else the one it
+  // opened on (the session's, else the first); an order written here is that repository's channel's.
+  const { convs: chatConvs, channels } = useBoardChannels(inRepo ?? repo);
+  const [pickedChannel, setPickedChannel] = useState<string | null>(null);
+  const [lastChannel] = useState(lastConv);
+  const boardConv = boardChannel(pickedChannel, conv, lastChannel, channels);
+  const boardChannelOf = boardConv ? {
+    conv: boardConv,
+    name: chatConvs[boardConv]?.name || channels.find((c) => c.conv === boardConv)?.name || boardConv,
+    channels: channels.some((c) => c.conv === boardConv) ? channels : [{ conv: boardConv, name: chatConvs[boardConv]?.name || boardConv }, ...channels],
+    pick: setPickedChannel,
+  } : null;
   const pickLayout = (next: Layout) => {
     setLayout(next);
     try {
@@ -706,8 +737,11 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     );
   }
 
+  // The board: with designs to show, or a channel's before its first plan (UC-45: its columns and proposals).
+  const boardShown = layout === "board" && (shown.length > 0 || (!!boardChannelOf && listing.state === "loaded" && !loadingBoardScope));
+
   return (
-    <section className={`flex min-h-0 flex-1 flex-col ${layout === "board" && shown.length > 0 ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
+    <section className={`flex min-h-0 flex-1 flex-col ${boardShown ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
       {(session || onBack) && (
         <div className="flex flex-wrap items-center gap-s1 px-8 pt-s2" data-testid="session-filter">
           {session && (
@@ -772,7 +806,8 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
         </div>
       )}
       {(listing.state === "loading" || loadingBoardScope) && <p className="px-8 text-sm text-ink-3">Loading…</p>}
-      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && (
+      {/* A channel's empty board stands in for the empty Library's text. */}
+      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && !boardShown && (
         <div data-testid="library-empty" className={`${card} mx-8 flex flex-col gap-s1 py-s3`}>
           <h2 className={h2}>No plans saved yet</h2>
           <p className="text-sm text-ink-2">Plans you approve or share are saved here, with the record of what was agreed and why.</p>
@@ -799,9 +834,10 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
           onOpen={openListed}
         />
       )}
-      {shown.length > 0 && layout === "board" && (
+      {boardShown && (
         <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed}
-          order={conv && "chatOrder" in client ? { conv, client: client as DaemonClient } : null}
+          order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
+          channel={"chatOrder" in client ? boardChannelOf : null}
           proposals={ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}
           navigate={navigate} card={focusCard} folderOf={(id) => {
           const f = placements.get(id);

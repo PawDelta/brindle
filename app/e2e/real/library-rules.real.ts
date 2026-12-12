@@ -113,6 +113,18 @@ async function board(who: Who): Promise<Locator> {
   return p.getByTestId("library-board");
 }
 
+/* A channel's board, from its header's Library entry: the channel's order and builders. The member has no
+   checkout of the channel's repository, so the Library from the sidebar has no repository of theirs and shows
+   no channel's order (UC-46: only a channel that links this Library's repository orders its board). */
+async function channelBoard(who: Who): Promise<Locator> {
+  const p = page(who);
+  await openConv(who, made.conv!);
+  await p.getByTestId("channel-header").getByRole("button", { name: "Library" }).click();
+  await expect(p.getByTestId("docs")).toHaveAttribute("data-layout", "board");
+  await expect(p.getByTestId("board-channel")).toHaveAttribute("data-conv", made.conv!);
+  return p.getByTestId("library-board");
+}
+
 const column = (boardOf: Locator, id: string) => boardOf.locator(`section[data-column="${id}"]`);
 const card = (boardOf: Locator, id: string, title: string) => column(boardOf, id).locator("[data-card]").filter({ hasText: title });
 
@@ -198,17 +210,20 @@ step(1, "UC-87 [sidebar] the Library button at the foot of the sidebar opens the
   await expect(page("member").getByTestId("docs")).toBeVisible();
 });
 
-step(1, "UC-45 [sidebar, backlog] the Library opens on its board (F-library-rules-1)", async () => {
+step(1, "UC-45 [sidebar, backlog] the Library opens on its board", async () => {
   await library("member");
   await expect(page("member").getByTestId("docs")).toHaveAttribute("data-layout", "board");
 });
 
-step(1, "UC-45 [channel, backlog] the channel header's Library entry opens the board (F-library-rules-2)", async () => {
+step(1, "UC-45 [channel, backlog] the channel header's Library entry opens the board", async () => {
   await openConv("owner", made.conv!);
   const entry = page("owner").getByTestId("channel-header").getByRole("button", { name: "Library" });
   await expect(entry).toBeVisible();
   await entry.click();
   await expect(page("owner").getByTestId("library-board")).toBeVisible();
+  // The board is that channel's: it says so (UC-46, the order is the channel's).
+  await expect(page("owner").getByTestId("board-channel")).toHaveAttribute("data-conv", made.conv!);
+  await expect(page("owner").getByTestId("board-channel")).toContainText(made.channel!);
 });
 
 step(1, "UC-88, UC-45 [backlog] Team rules is the entry beside Decisions in the Library's rail and opens the team's rules", async () => {
@@ -340,19 +355,23 @@ step(2, "UC-17 [active-work, backlog] Active work's Library link opens the Libra
   await expect(page("member").getByTestId("docs")).toBeVisible();
 });
 
-step(2, "UC-17 [active-work, backlog] a row whose session builds a plan names the plan, and the name opens its card on the board (F-library-rules-3)", async () => {
+step(2, "UC-17 [active-work, backlog] a row whose session builds a plan names the plan, and the name opens its card on the board", async () => {
   const built = await plan("building", "Cache the index");
   const work = await activeWork("member", made.conv!);
   const row = work.locator(`[data-testid="work-row"][data-session="${built.root}"]`);
-  await until(work, () => expect(row).toHaveCount(1));
-  await expect(row.getByTestId("work-plan")).toContainText(built.title);
+  // The owner's daemon names the plan in the session's status at its next pass once the plan is shared, which
+  // can come after the pass that first offered the session: Refresh until the row names it.
+  await until(work, async () => {
+    await expect(row).toHaveCount(1);
+    await expect(row.getByTestId("work-plan")).toContainText(built.title);
+  });
   await row.getByTestId("work-plan").click();
   await expect(card(page("member").getByTestId("library-board"), "building", built.title)).toHaveAttribute("data-focused", "true");
 });
 
-step(4, "UC-51 [backlog, active-work] a card in Building names the session building it, and the name opens its row in Active work (F-library-rules-4)", async () => {
+step(4, "UC-51 [backlog, active-work] a card in Building names the session building it, and the name opens its row in Active work", async () => {
   const built = await plan("building", "Shard the index");
-  const theirs = await board("member");
+  const theirs = await channelBoard("member");
   const building = card(theirs, "building", built.title);
   await expect(building).toHaveCount(1);
   await expect(building.getByTestId("card-builder")).toBeVisible();
@@ -540,40 +559,53 @@ step(3, "UC-49 [backlog] a request to take a plan: the member rejects it with a 
   await expect(answer.locator('[data-exchange="rejected"]')).toContainText(reason);
 });
 
-step(4, "UC-46, UC-52 [backlog] a card's arrows move it to the top of Approved; the order stays after reload and the member sees it with who changed it (F-library-rules-5)", async () => {
+step(4, "UC-46, UC-52 [backlog] a card's arrows move it to the top of Approved; the order stays after reload and the member sees it with who changed it", async () => {
   const first = await plan("approved", "Billing cutover");
   const nightly = await plan("approved", "Nightly check");
   const mine = await board("owner");
+  // Opened from the sidebar, the board shows the order of the channel it picked, and names it.
+  await expect(mine.getByTestId("board-channel")).toContainText(made.channel!);
   await expect(card(mine, "approved", first.title)).toHaveCount(1);
   await expect(card(mine, "approved", nightly.title)).toHaveCount(1);
-  const up = mine.getByRole("button", { name: `Move ${nightly.title} up` });
-  await expect(up).toBeVisible();
   const titles = async (b: Locator) => column(b, "approved").locator("[data-card]").allInnerTexts();
+  // The plan moved is whichever of the two is not the column's first card now (two made within a second can
+  // list either way first), so the arrows have to move it.
+  const moved = (await titles(mine))[0].includes(first.title) ? nightly : first;
+  const up = mine.getByRole("button", { name: `Move ${moved.title} up` });
+  await expect(up).toBeVisible();
+  expect((await titles(mine))[0]).not.toContain(moved.title);
   // Up, from the keyboard, until it is the column's first card.
-  for (let n = (await titles(mine)).length; n > 0 && !(await titles(mine))[0].includes(nightly.title); n--) {
+  for (let n = (await titles(mine)).length; n > 0 && !(await titles(mine))[0].includes(moved.title); n--) {
     await up.focus();
     await up.press("Enter");
   }
-  expect((await titles(mine))[0]).toContain(nightly.title);
+  expect((await titles(mine))[0]).toContain(moved.title);
   await page("owner").reload();
   const reloaded = await board("owner");
-  await expect(card(reloaded, "approved", nightly.title)).toHaveCount(1);
-  expect((await titles(reloaded))[0]).toContain(nightly.title);
+  await expect(card(reloaded, "approved", moved.title)).toHaveCount(1);
+  expect((await titles(reloaded))[0]).toContain(moved.title);
   await expect(mine.getByTestId("board-order-note")).toContainText("owner");
 
-  const theirs = await board("member");
-  await expect(card(theirs, "approved", nightly.title)).toHaveCount(1);
-  expect((await titles(theirs))[0]).toContain(nightly.title);
+  const theirs = await channelBoard("member");
+  await expect(theirs.getByTestId("board-channel")).toContainText(made.channel!);
+  await expect(card(theirs, "approved", moved.title)).toHaveCount(1);
+  expect((await titles(theirs))[0]).toContain(moved.title);
   await expect(theirs.getByTestId("board-order-note")).toContainText("owner");
 });
 
-step(4, "UC-47 [backlog] dragging a card to another column is refused with an explanation (F-library-rules-5)", async () => {
+step(4, "UC-47 [backlog] dragging a card to another column is refused with an explanation", async () => {
   const drafted = await plan("drafting", "Snapshot reader");
   const mine = await board("owner");
-  const from = card(mine, "drafting", drafted.title);
+  await expect(mine.getByTestId("board-channel")).toContainText(made.channel!);
+  // The plan is shared with the team, so it is In review once the board has read its record
+  // (libraryStages.stageOf; Drafting until then): the drag starts from the column it settles in, once the
+  // channel's order is read (a card can be dragged only then).
+  const from = card(mine, "in-review", drafted.title);
+  await expect(from).toHaveCount(1);
+  await expect(from).toHaveAttribute("draggable", "true");
   await from.dragTo(column(mine, "approved"));
   await expect(mine.getByTestId("board-order-note")).toBeVisible();
-  await expect(card(mine, "drafting", drafted.title)).toHaveCount(1);
+  await expect(card(mine, "in-review", drafted.title)).toHaveCount(1);
   await expect(card(mine, "approved", drafted.title)).toHaveCount(0);
 });
 

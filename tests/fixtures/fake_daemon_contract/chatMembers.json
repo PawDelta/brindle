@@ -6,59 +6,66 @@
   "fields": {
    "members": {
     "items": {
-     "fields": {
-      "goal": {
-       "optional": false,
+     "kinds": {
+      "person": {
+       "fields": {
+        "goal": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "member": {
+         "optional": false,
+         "types": [
+          "boolean"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "owner": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "size": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "tag": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        }
+       },
        "types": [
-        "null"
-       ]
-      },
-      "handle": {
-       "optional": false,
-       "types": [
-        "string"
-       ]
-      },
-      "kind": {
-       "optional": false,
-       "types": [
-        "string"
-       ]
-      },
-      "member": {
-       "optional": false,
-       "types": [
-        "boolean"
-       ]
-      },
-      "name": {
-       "optional": false,
-       "types": [
-        "string"
-       ]
-      },
-      "owner": {
-       "optional": false,
-       "types": [
-        "null"
-       ]
-      },
-      "size": {
-       "optional": false,
-       "types": [
-        "null"
-       ]
-      },
-      "sub": {
-       "optional": false,
-       "types": [
-        "string"
-       ]
-      },
-      "tag": {
-       "optional": false,
-       "types": [
-        "null"
+        "object"
        ]
       }
      },

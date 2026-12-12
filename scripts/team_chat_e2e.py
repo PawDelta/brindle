@@ -157,9 +157,15 @@ SERVER_LAUNCHER = (
     "    scale = int(os.environ.get('BRINDLE_E2E_RATE_LIMIT_SCALE') or 1)\n"
     "    for name, (calls, window) in list(routes.LIMITS.items()):\n"
     "        routes.LIMITS[name] = (calls * scale, window)\n"
-    "    def per_caller(rt, name, key, limiter=None):\n"
+    "    try:\n"
+    "        from backend.pro_api import chat\n"
+    "        for name, (calls, window) in list(chat.LIMITS.items()):\n"
+    "            chat.LIMITS[name] = (calls * scale, window)\n"
+    "    except (ImportError, AttributeError):\n"
+    "        pass\n"
+    "    def per_caller(rt, name, key, limiter=None, **kw):\n"
     "        named = name == 'bearer_ip' and caller.get()\n"
-    "        return limit(rt, name, f'{key}#{caller.get()}' if named else key, limiter)\n"
+    "        return limit(rt, name, f'{key}#{caller.get()}' if named else key, limiter, **kw)\n"
     "    routes._limit = per_caller\n"
     "    return serve(PerCaller(app), **kw)\n"
     "uvicorn.run = run\n"
@@ -495,6 +501,18 @@ def daemon_main(argv: list[str]) -> None:
 
 # -- the sections ----------------------------------------------------------------------------------
 
+REMOTE: str | None = None       # --server: the deployed server this run uses instead of a local one
+
+
+def sub_of(seed: dict, user: str) -> str:
+    """``user``'s id on the run's server: the local seed's ids are the people's names; a deployed server
+    gives its own (team_chat_remote.py)."""
+    return seed["users"][user].get("sub") or user
+
+
+def email_of(seed: dict, user: str) -> str:
+    return seed["users"][user].get("email") or f"{user}@example.com"
+
 
 class Run:
     """One isolated run: its own folder, server, store, daemons and ports."""
@@ -504,7 +522,13 @@ class Run:
         self.keep = keep
         # Resolved (macOS's /var is /private/var): a daemon's home then reads as git names a repo in it.
         self.work = Path(tempfile.mkdtemp(prefix="team-chat-e2e-")).resolve()
-        self.server = Server(server_repo(), self.work, per_caller)
+        if REMOTE:      # a deployed server, its people and channel made through its own API
+            import team_chat_remote
+
+            self.server = team_chat_remote.Server(REMOTE, self.work, Failed)
+            make = team_chat_remote.signing_in(make)
+        else:
+            self.server = Server(server_repo(), self.work, per_caller)
         self.make = make        # each person's daemon (the browser journey's scripted owner, for one)
         self.daemons: dict[str, Daemon] = {}
         self.results: list[tuple[str, str, str]] = []
@@ -849,7 +873,7 @@ def section_s3(run: Run) -> None:
         found["row"] = row
         if row.get("tag") != "cache" or row.get("state") != "working" or row.get("repo") != address or row.get("mine"):
             raise Failed(f"the member's Active work row is not the owner's session as sent: {row}")
-        if row.get("sub") != "owner" or not row.get("device"):
+        if row.get("sub") != sub_of(seed, "owner") or not row.get("device"):
             raise Failed(f"the row does not say whose session it is and on which machine (the log read needs both): {row}")
         return f"{row['owner']}.{row['tag']} working on {row['branch']} in {row['repo']}, not the member's own"
 
@@ -1427,7 +1451,7 @@ def c1_third_person(c: C1) -> str:
     it and in none of its conversations, as the spec's Jon is."""
     for d in (c.owner, c.member):
         wait_link_settled(d, "connect, subscribe and catch up")
-    invite = c.server("owner", "POST", f"/orgs/{c.org}/invites", {"email": "outsider@example.com"})
+    invite = c.server("owner", "POST", f"/orgs/{c.org}/invites", {"email": email_of(c.seed, "outsider")})
     c.server("outsider", "POST", "/invites/accept", {"invite_code": invite["invite_code"]})
     status, texts = c.reads("outsider", c.general)
     if status == 200:
@@ -1459,13 +1483,13 @@ def c1_create_channel(c: C1) -> str:
     has it, the organization's other people cannot read it."""
     name = f"c1-{uuid.uuid4().hex[:6]}"
     made = c.owner.api("POST", "/chat/conversations", {"type": "channel", "name": name, "visibility": "private",
-                                                        "members": [{"kind": "person", "id": "member"}]})
+                                                        "members": [{"kind": "person", "id": sub_of(c.seed, "member")}]})
     if made.get("type") != "channel" or made.get("visibility") != "private" or made.get("name") != name:
         raise Failed(f"the owner's daemon answered another conversation: {made}")
     c.found["private"] = made["conv"]
     c.joined(c.member, made)
     members = sorted(m["sub"] for m in c.owner.api("GET", f"/chat/conversations/{made['conv']}/members")["members"])
-    if members != ["member", "owner"]:
+    if members != sorted([sub_of(c.seed, "member"), sub_of(c.seed, "owner")]):
         raise Failed(f"the channel's members are {members}, not the creator and the member named")
     status, _ = c.reads("outsider", made["conv"])
     if status != 404:
@@ -1480,8 +1504,9 @@ def c1_members_add(c: C1) -> str:
     text = f"c1 before anyone was added {uuid.uuid4().hex[:6]}"
     c.send(c.owner, conv, text)
     look("the owner's message to reach the member's device", lambda: c.cached(c.member, conv, text))
-    added = c.member.api("POST", f"/chat/conversations/{conv}/members", {"add": [{"kind": "person", "id": "outsider"}]})
-    if "outsider" not in [m["sub"] for m in added["members"]]:
+    outsider = sub_of(c.seed, "outsider")
+    added = c.member.api("POST", f"/chat/conversations/{conv}/members", {"add": [{"kind": "person", "id": outsider}]})
+    if outsider not in [m["sub"] for m in added["members"]]:
         raise Failed(f"the member's add does not list the person added: {added}")
     status, texts = c.reads("outsider", conv)
     if status != 200 or text not in texts:
@@ -1490,7 +1515,7 @@ def c1_members_add(c: C1) -> str:
     # member in their own picker (the daemon's people route) and added to a channel the person is not in.
     name = f"c1 search {uuid.uuid4().hex[:4]}"
     team = c.server("owner", "POST", f"/orgs/{c.org}/teams", {"name": name})
-    c.server("owner", "PUT", f"/orgs/{c.org}/members/outsider/team",
+    c.server("owner", "PUT", f"/orgs/{c.org}/members/{outsider}/team",
              {"team": team.get("team_id") or team.get("id") or (team.get("team") or {}).get("id")})
     offered = [p for p in c.member.api("GET", f"/chat/people?q={urllib.parse.quote(name)}&conv={conv}")["people"]
                if p.get("kind") == "team"]
@@ -1498,12 +1523,13 @@ def c1_members_add(c: C1) -> str:
         raise Failed(f"the member's picker does not offer the team with its one person: {offered}")
     team_id = offered[0]["sub"]
     other = c.owner.api("POST", "/chat/conversations", {"type": "channel", "name": f"c1-team-{uuid.uuid4().hex[:4]}",
-                                                         "visibility": "private", "members": [{"kind": "person", "id": "member"}]})
+                                                         "visibility": "private",
+                                                         "members": [{"kind": "person", "id": sub_of(c.seed, "member")}]})
     if c.reads("outsider", other["conv"])[0] != 404:
         raise Failed("the third person reads a private channel before their team is added")
     c.joined(c.member, other)
     added = c.member.api("POST", f"/chat/conversations/{other['conv']}/members", {"add": [{"kind": "team", "id": team_id}]})
-    if "outsider" not in [m["sub"] for m in added["members"]]:
+    if outsider not in [m["sub"] for m in added["members"]]:
         raise Failed(f"adding the team did not add its member: {added}")
     status, _ = c.reads("outsider", other["conv"])
     if status != 200:
@@ -1514,7 +1540,8 @@ def c1_members_add(c: C1) -> str:
 def c1_direct(c: C1) -> str:
     """UC-35: a direct conversation and a group one: only their people read them, an organization admin included;
     a direct conversation's people are fixed, so a third person makes a new group conversation."""
-    dm = c.owner.api("POST", "/chat/conversations", {"type": "dm", "members": [{"kind": "person", "id": "member"}]})
+    owner, member, outsider = (sub_of(c.seed, user) for user in ("owner", "member", "outsider"))
+    dm = c.owner.api("POST", "/chat/conversations", {"type": "dm", "members": [{"kind": "person", "id": member}]})
     if dm.get("type") != "dm":
         raise Failed(f"the owner's daemon answered another conversation: {dm}")
     text = f"c1 just us {uuid.uuid4().hex[:6]}"
@@ -1524,18 +1551,18 @@ def c1_direct(c: C1) -> str:
     if c.reads("outsider", dm["conv"])[0] != 404:
         raise Failed("someone outside the direct conversation reads it")
     refused, got = http("POST", f"http://{LOCAL}:{c.owner.port}/v1/chat/conversations/{dm['conv']}/members", c.owner.token,
-                        {"add": [{"kind": "person", "id": "outsider"}]})
+                        {"add": [{"kind": "person", "id": outsider}]})
     if refused == 200:
         raise Failed(f"a direct conversation took a third person in place: {got}")
     group = c.owner.api("POST", "/chat/conversations", {"type": "dm", "members": [
-        {"kind": "person", "id": "member"}, {"kind": "person", "id": "outsider"}]})
+        {"kind": "person", "id": member}, {"kind": "person", "id": outsider}]})
     if group.get("conv") == dm["conv"] or group.get("type") != "dm":
         raise Failed(f"adding a third person did not make a group conversation of its own: {group}")
     people = sorted(m["sub"] for m in c.owner.api("GET", f"/chat/conversations/{group['conv']}/members")["members"])
-    if people != ["member", "outsider", "owner"] or c.reads("outsider", group["conv"])[0] != 200:
+    if people != sorted([member, outsider, owner]) or c.reads("outsider", group["conv"])[0] != 200:
         raise Failed(f"the group conversation's people are {people}")
     # The owner is the organization's admin: a direct conversation between two others is closed to them too.
-    theirs = c.member.api("POST", "/chat/conversations", {"type": "dm", "members": [{"kind": "person", "id": "outsider"}]})
+    theirs = c.member.api("POST", "/chat/conversations", {"type": "dm", "members": [{"kind": "person", "id": outsider}]})
     status, _ = c.reads("owner", theirs["conv"])
     if status != 404:
         raise Failed(f"the organization's admin reads a direct conversation they are not in: HTTP {status}")
@@ -2257,18 +2284,46 @@ def test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip():
     assert results and not failed, failed
 
 
+def remote_main(args: argparse.Namespace) -> int:
+    """``--server``: the sections against a deployed server, then what such a run leaves out."""
+    import team_chat_remote
+
+    global REMOTE
+    cards = args.card or list(SECTIONS)
+    outside = [] if args.card else [entry for entries in ELSEWHERE.values() for entry in entries]
+    if args.dry_run:
+        print("\n".join(team_chat_remote.plan(args.server, cards, outside)))
+        return 0
+    REMOTE = args.server
+    code = report(run_sections(team_chat_remote.runnable(cards), args.keep))
+    for line in team_chat_remote.not_run(cards, outside):
+        print(line)
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    which = parser.add_mutually_exclusive_group(required=True)
+    which = parser.add_mutually_exclusive_group()
     which.add_argument("--card", choices=sorted(SECTIONS), action="append", help="run this card's section")
     which.add_argument("--all", action="store_true", help="every section: z1's one test")
     which.add_argument("--sign-in", nargs=2, metavar=("SEED", "USER"), help=argparse.SUPPRESS)
     parser.add_argument("--keep", action="store_true", help="keep the run's folder and logs")
     parser.add_argument("--write-report", action="store_true",
                         help="with --all: write docs/design/team-chat/e2e-report.md from the run")
+    parser.add_argument("--server", metavar="URL", help="run against this deployed server (team_chat_remote.py); "
+                        "every section unless --card names some")
+    parser.add_argument("--dry-run", action="store_true", help="with --server: print the plan and call nothing")
     args = parser.parse_args(argv)
+    if args.server and (args.sign_in or args.write_report):
+        parser.error("--server goes with --card or --all only (the report describes a local run)")
+    if args.dry_run and not args.server:
+        parser.error("--dry-run goes with --server")
+    if not (args.server or args.card or args.all or args.sign_in):
+        parser.error("one of the arguments --card --all --server is required")
     if args.write_report and not args.all:
         parser.error("--write-report goes with --all")
+    if args.server:
+        return remote_main(args)
     if args.sign_in:
         sign_in_main(*args.sign_in)
         return 0

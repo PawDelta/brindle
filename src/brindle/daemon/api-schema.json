@@ -8009,6 +8009,18 @@
               "default": null,
               "title": "Plan"
             },
+            "plan_title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Plan Title"
+            },
             "repo": {
               "anyOf": [
                 {
@@ -8196,6 +8208,18 @@
               ],
               "default": null,
               "title": "Plan"
+            },
+            "plan_title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Plan Title"
             },
             "repo": {
               "anyOf": [
@@ -8404,6 +8428,18 @@
           ],
           "default": null,
           "title": "Plan"
+        },
+        "plan_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Title"
         },
         "repo": {
           "anyOf": [
@@ -27900,6 +27936,10 @@
     {
       "method": "GET",
       "path": "/v1/chat/sessions/{owner}/{device}/{session}/log"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/sessions/{root:path}"
     },
     {
       "method": "DELETE",

@@ -289,6 +289,52 @@ def test_b2_a_linked_channel_stays_marked_until_slack_is_disconnected(monkeypatc
     assert marks() == {"c_general": False, "c_search": False}       # disconnecting removed every link
 
 
+class ProposalApi(FakeApi):
+    """The server's request rows: every outside agent's proposal still waits on a person."""
+
+    def request(self, request: str) -> dict:
+        self.calls.append(("request", request))
+        return {"request": {"id": request, "state": "submitted"}}
+
+
+def test_uc84_a_channel_with_a_deleted_message_still_lists_its_library_proposals(monkeypatch):
+    """F-fake-daemon-1: a deleted message's cached row keeps an empty ``message``, which is not JSON, and
+    the proposals' read ran json_extract over it, so the whole read failed (500)."""
+    agent = {"kind": "agent", "sub": "agt_planner"}
+    card = {"t": "message", "seq": 1, "id": "c_search:1", "at": 1, "by": agent, "text": "Proposed: nightly fuzzing",
+            "rule": {"proposal": "req_fuzz", "area": "library", "title": "Nightly fuzzing", "text": "Fuzz it.",
+                     "proposed_by": "planner-bot"}}
+    said = {"t": "message", "seq": 2, "id": "c_search:2", "at": 2, "by": ME, "text": "oops"}
+    gone = {"t": "delete", "seq": 3, "at": 3, "by": ME, "target": 2}
+    api = ProposalApi(convs={"c_search": []})
+    signed_in(monkeypatch, api)
+    synced(DB(), "c_search", [card, said, gone])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    for params in ({"conv": "c_search"}, {}):       # one channel, and every channel
+        got = client.get("/v1/chat/proposals", params=params)
+        assert got.status_code == 200, got.text
+        assert [p["proposal"] for p in got.json()["proposals"]] == ["req_fuzz"]
+
+
+def test_uc17_a_plan_title_read_for_one_account_is_not_shown_to_the_next_one_signed_in(db, monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.pro import analysis_docs
+
+    monkeypatch.setattr(routes_chat, "_plan_titles", {})
+    readers = iter(["first", "second"])
+
+    def library(method: str, path: str, *a, **kw) -> dict:
+        # The Library answers the first account; the second may not read the plan.
+        if next(readers) == "first":
+            return {"title": "Acquire Initech"}
+        raise analysis_docs.Refused("not found", 404)
+
+    monkeypatch.setattr(analysis_docs, "api", library)
+    assert routes_chat._plan_title(db, "doc_secret", ("org_a", "usr_a")) == "Acquire Initech"
+    assert routes_chat._plan_title(db, "doc_secret", ("org_b", "usr_b")) is None
+
+
 def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, monkeypatch):
     """Spec 5.15 and UC-92: once the server says Team chat is off, every chat route refuses with
     chat_off (the state route says it is off), and an offered session's seven verbs are gone."""
@@ -327,3 +373,18 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     for verb in chat_verbs.VERBS:
         with pytest.raises(chat_verbs.VerbError):
             chat_verbs.run(db, "boss", verb, {"area": "library", "query": "x", "id": "x"})
+
+
+def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
+    """F-settings-off-7: the session's chat tag is read back, so the sidebar shows it before a rename."""
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    signed_in(monkeypatch, FakeApi(convs={}))
+    session_log.set_tag(db, "boss", "cache2")
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    assert client.get("/v1/chat/sessions/boss").json()["tag"] == "cache2"

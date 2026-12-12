@@ -11,7 +11,9 @@ The library-rules journey's findings (`app/e2e/real/library-rules.real.ts`), in 
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-1/library-rules.real.ts-UC-4-5ace1-ts-board-F-library-rules-1--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-1/library-rules.real.ts-UC-4-5ace1-ts-board-F-library-rules-1--webkit/trace.zip
 - suspected cause: app/src/screens/Knowledge/DocsView.tsx readLayout: the layout comes from localStorage and defaults to "list", so a person who never picked Board gets the list
 - repo: brindle
-- state: open
+- state: fixed
+- fix: readLayout's default is the board (List only once the person picks it), and the Library opened from a
+  channel or for a card is its board
 
 ### Steps to reproduce
 
@@ -48,7 +50,9 @@ Nothing in the server's or the daemons' logs: the layout is the app's own choice
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-1/library-rules.real.ts-UC-4-f89a0-he-board-F-library-rules-2--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-1/library-rules.real.ts-UC-4-f89a0-he-board-F-library-rules-2--webkit/trace.zip
 - suspected cause: app/src/screens/Chat/ChannelHeader.tsx: the header renders no Library entry (only the sidebar foot's Library button opens it)
 - repo: brindle
-- state: open
+- state: fixed
+- fix: the channel header has a Library entry (ChannelView's header slots), which opens the board in that
+  channel's order and names the channel
 
 ### Steps to reproduce
 
@@ -83,7 +87,11 @@ Nothing in the logs: a missing control.
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-2/library-rules.real.ts-UC-1-d296d-he-board-F-library-rules-3--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-2/library-rules.real.ts-UC-1-d296d-he-board-F-library-rules-3--webkit/trace.zip
 - suspected cause: src/brindle/pro/session_log.py status_body never sends `plan`, so no row has one to name; and app/src/screens/Chat/ActiveWork.tsx's plan link navigates to the Library's Building stage with no card and no channel
 - repo: brindle
-- state: open
+- state: fixed
+- fix: session_log.status_body sends `plan`, the Library document of the session's newest live shared plan
+  (`plan_of`), and the uploader sends a status again when it changes; the daemon's GET work adds the plan's
+  `plan_title` (the local plan's, else the Library's as the person may read it); the row's name opens
+  `planCardRoute` (the channel's board, the card focused)
 
 ### Steps to reproduce
 
@@ -121,7 +129,10 @@ The owner's daemon uploads the session's status without error; the status has no
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-4/library-rules.real.ts-UC-5-214fe-ive-work-F-library-rules-4--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-4/library-rules.real.ts-UC-5-214fe-ive-work-F-library-rules-4--webkit/trace.zip
 - suspected cause: app/src/screens/Knowledge/DocsView.tsx never passes `builders` to LibraryBoard, and no route sets the board's `conv` (planCardRoute, which would, has no caller); the session status also names no plan (F-library-rules-3), so nothing could match a card to its session
 - repo: brindle
-- state: open
+- state: fixed
+- fix: the board always has a channel when the person is in one that links a repository (F-library-rules-5's
+  fix), so it reads that channel's Active work for its builders, and the status names the plan
+  (F-library-rules-3's); the builder's link opens Active work on the session's row (the chat route's `work`)
 
 ### Steps to reproduce
 
@@ -157,7 +168,11 @@ Nothing in the logs: the board is given no builders.
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-4/library-rules.real.ts-UC-4-ab1cd-anged-it-F-library-rules-5--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-4/library-rules.real.ts-UC-4-ab1cd-anged-it-F-library-rules-5--webkit/trace.zip; UC-47's: app/e2e/out-real/chromium-library-rules-4/library-rules.real.ts-UC-4-e048c-lanation-F-library-rules-5--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-4/library-rules.real.ts-UC-4-e048c-lanation-F-library-rules-5--webkit/trace.zip
 - suspected cause: app/src/screens/Knowledge/DocsView.tsx gives LibraryBoard an order only when the route names a channel (`conv`), and no navigation sets it: the sidebar's Library, the rail and Active work's Library link all open the Library with no `conv`, and planCardRoute, which sets it, has no caller
 - repo: brindle
-- state: open
+- state: fixed
+- fix: the board shows a channel's order: the one it was opened from (the header, Active work), else the last
+  channel opened on this device that links the Library's repository, else the first in the sidebar that does
+  (libraryStages.boardChannels/boardChannel); it names the channel, with a switcher of those channels, and has
+  no order with none (nor with no repository)
 
 ### Steps to reproduce
 

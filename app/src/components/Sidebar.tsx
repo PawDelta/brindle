@@ -33,7 +33,7 @@ import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
 import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, type Route, type SessionRef } from "../routes";
-import { GearIcon, InboxIcon, LibraryIcon } from "./icons";
+import { BellOffIcon, GearIcon, InboxIcon, LibraryIcon } from "./icons";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
 import { useLibraryDocs } from "./useLibraryDocs";
@@ -140,6 +140,27 @@ function AccountButton({ route, navigate, reading, warning, failed, checking }: 
       {warning && <span aria-hidden="true" data-testid="usage-warning-dot" className="absolute left-6 top-0 size-1.5 rounded-full bg-sap ring-2 ring-canvas-2" />}
       <UsageReading reading={reading} warning={warning} failed={failed} checking={checking} />
     </button>
+  );
+}
+
+/* The foot's Paused marker, beside the person's name while notifications are paused (`pause_until` in the future). */
+function PauseMarker() {
+  const pausedUntil = useAppState((s) => s.chat.me?.pause_until ?? null);
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    if (!pausedUntil) return;
+    const left = pausedUntil * 1000 - Date.now();
+    if (left <= 0) return;
+    // Nothing else re-renders an idle app at expiry, so the marker would stay: re-render then.
+    const id = setTimeout(() => rerender((n) => n + 1), left + 50);
+    return () => clearTimeout(id);
+  }, [pausedUntil]);
+  if (!pausedUntil || pausedUntil * 1000 <= Date.now()) return null;
+  return (
+    <span className="inline-flex flex-none items-center gap-1 rounded-[var(--r-sm)] bg-sap-soft px-2 py-px text-[11px] font-semibold text-sap" data-paused title="Notifications are paused. Turn this off in Settings." aria-label="Notifications are paused">
+      <BellOffIcon size={12} />
+      <span className="hidden @[200px]/foot:inline">Paused</span>
+    </span>
   );
 }
 
@@ -1154,11 +1175,15 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       </nav>
       </div>
       <div className="flex shrink-0 flex-col gap-2 border-t border-line px-s1 pt-s1" data-testid="sidebar-foot">
-        <div className="flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+        <div className="@container/foot flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
           <AccountButton route={route} navigate={navigate} reading={reading} warning={warning} failed={usageError != null} checking={checkingUsage} />
+          <PauseMarker />
           <span className="flex-1" />
+          <button type="button" className="inline-flex size-7 flex-none items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch" aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: "notifications" })}>
+            <GearIcon size={15} />
+          </button>
           <LibraryButton open={libraryOpen} waiting={plansWaiting} onToggle={toggleLibrary} />
-          <TerminalToggle />
+          <TerminalToggle footLabel />
         </div>
       </div>
     </aside>

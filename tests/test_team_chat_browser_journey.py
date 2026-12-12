@@ -99,7 +99,13 @@ def test_a_marked_step_is_known_only_when_it_fails_on_an_open_finding_and_marks_
     assert judged(f"{STEP} (F-a-1)", status, allow_known)[0] == outcome
 
 
-def test_an_unmarked_failure_drafts_one_finding_once_and_the_draft_keeps_the_run_failing(repo):
+def test_an_unmarked_failure_drafts_one_finding_once_and_the_draft_keeps_the_run_failing(repo, monkeypatch):
+    # A check run (no --draft-findings) fails the step but writes nothing: a merge gate's checkout stays clean.
+    outcome, _, detail = judged(STEP, "unexpected", True)
+    assert outcome == "FAIL" and "--draft-findings" in detail
+    assert journey.findings("a") == {}
+
+    monkeypatch.setattr(journey, "DRAFTS", True)
     outcome, _, detail = judged(STEP, "unexpected", True)
     assert outcome == "FAIL" and "drafted F-a-1" in detail
     drafted = journey.findings("a")

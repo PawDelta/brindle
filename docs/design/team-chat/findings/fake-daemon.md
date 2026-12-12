@@ -31,7 +31,10 @@ straight from its seed is missing there because the screens' tests leave it out.
 - suspected cause: src/brindle/daemon/routes_chat.py chat_proposals: `json_extract(message, '$.rule.proposal')`
   over every cached row of the channel, where a deleted message's row keeps `message` as `''`, which is not JSON
 - repo: brindle
-- state: open
+- state: fixed
+- fix: routes_chat `_rule_field` reads `rule.<field>` only from a live row whose message is JSON, for both
+  chat_proposals and `_suggestion_rule`; tests/test_routes_chat.py
+  test_uc84_a_channel_with_a_deleted_message_still_lists_its_library_proposals
 
 ### Steps to reproduce
 
@@ -244,7 +247,8 @@ None: a fixture comparison, no run.
 
 Every conversation row carries the fields the real daemon's does, with its types: `behind`, `ended_at`,
 `floor`, `joined_at`, `slack`, `slack_channel`, `topic`, `mentions`, `muted` and `unread` always; a link's
-`repo_root` null; `version` null in the answer to a read marker or a preference.
+`repo_root` null; `version` a number once the conversation is cached, in the answer to a read marker or a
+preference (the real daemon answers it so once the device has the conversation, with or without a team).
 
 ### Actual
 
@@ -308,6 +312,10 @@ Every conversation row carries the fields the real daemon's does, with its types
 - `chatState: optional in fake: conversations[].topic`
 - `chatState: optional in fake: conversations[].unread`
 - `chatState: optional in fake: conversations[].visibility`
+
+History, not checked now that the entry is fixed: the list above is what the fake answered when this entry was
+open. The version lines changed with the recording: the real daemon answers a number once the device has the
+conversation cached, and the fake now holds its version (the member's channel seed keeps it).
 
 ### Log
 
@@ -586,7 +594,7 @@ None: a fixture comparison, no run.
 - suspected cause: scripts/record_daemon_contract.py records against an org with no team, so the real daemon's
   team row (its `size`, `handle`, `member`) was never recorded and the contract cannot check the fake's
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -598,8 +606,9 @@ The recording holds a team row from the picker, so the contract test compares th
 
 ### Actual
 
-The recorded picker has persons only. fakeDaemonContract.test.ts leaves the team row out of its seed until a
-recording has one: re-record with a team in the org, then seed the team again.
+Fixed: the recorder now creates a team in the org with the member in it (`team()` in
+scripts/record_daemon_contract.py), so the recorded picker has a team row (`size` a number, `handle` and `member`
+null). fakeDaemonContract.test.ts seeds the team row again, and fake.json was written with it.
 
 ### Log
 

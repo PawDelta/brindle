@@ -2170,6 +2170,7 @@ class ChatWorkRowDTO(_DTO):
     milestone: str | None = None
     blocked_on: str | None = None
     plan: str | None = None
+    plan_title: str | None = None     # the daemon's: the plan's title, when the person may read it (UC-17)
     since: float | None = None
     mine: bool = False
     root_id: str | None = None
