@@ -138,7 +138,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
           {renameError}
         </p>
       )}
-      {chatOn && <ChatTag client={client} root={root} />}
+      {chatOn && <ChatTag key={root} client={client} root={root} />}
       {sidebarChanges.shown && (
         <ChangesRow
           client={client}
