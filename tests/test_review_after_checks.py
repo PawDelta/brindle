@@ -162,8 +162,8 @@ def test_the_mcp_tool_says_so_when_the_worktree_is_gone(db, repo, ws, boss, spaw
     assert spawned == [] and detached == []
 
 
-REVIEW_CHECK = "/opt/homebrew/bin/python3.13 -m unittest discover -s tests -t ."
-COMPOUND_CHECK = "cd tests && /opt/homebrew/bin/python3.13 -m unittest discover"
+REVIEW_CHECK = "ruff check src"
+COMPOUND_CHECK = "cd tests && ruff check ."
 
 
 @pytest.fixture
@@ -198,6 +198,33 @@ def test_review_runs_checks_launch(db, ws, boss, review_checks_config, monkeypat
     assert decision(REVIEW_CHECK + " -v") is None
     assert decision(COMPOUND_CHECK)["hookSpecificOutput"]["decision"]["behavior"] == "allow"
     assert decision(COMPOUND_CHECK.split(" && ")[1]) is None
+
+
+def test_review_runs_checks_allowed(db, ws, boss, review_checks_config):
+    add(db, ws, "r1", "review", profile="reviewer", parent=boss.id, review_sha=gates.head(ws))
+    reviewer = db.get_agent("r1")
+    command = "/opt/homebrew/bin/python3.13 -m compileall -q pkg"
+
+    def decisions(command, cwd=ws.path):
+        payload = codex_payload("Bash", {"command": command}, cwd)
+        claude = agents._pre_tool_decision(db, reviewer, {
+            **payload, "permission_mode": "dontAsk",
+        })
+        codex = agents.permission_request_decision(db, reviewer, payload, provider="codex")
+        return (claude and claude["hookSpecificOutput"]["permissionDecision"],
+                codex and codex["hookSpecificOutput"]["decision"]["behavior"])
+
+    assert decisions(command) == ("allow", "allow")
+    assert decisions("python -m py_compile new.py") == ("allow", "allow")
+    venv = workspaces._dependency_venv(ws.repo_root, ws.path)
+    assert decisions(f'"{venv}/bin/python" -m pytest -q') == ("allow", "allow")
+    assert decisions(command + " && python -m pip list") == (None, None)
+    assert decisions(command, cwd=ws.repo_root) == (None, None)
+
+    (Path(ws.repo_root) / ".brindle" / "config.json").write_text(json.dumps({
+        "checks": [REVIEW_CHECK, COMPOUND_CHECK], "review_runs_checks": False,
+    }))
+    assert decisions(command) == (None, None)
 
 
 @pytest.mark.parametrize("ws, enabled, tests_run, held", [

@@ -665,16 +665,37 @@ def _review_check_tools(cfg: RepoConfig) -> tuple[str, ...]:
 
 
 def reviewer_check_rule(agent: Agent, ws: Workspace, req):
-    """An exact configured check, run from the root of the reviewed worktree."""
+    """A configured check or a standalone Python check in the reviewed worktree."""
     from brindle import permissions
 
     if (agent.mode != "review" or not agent.review_sha or req.kind != "bash"
-            or not req.command or not req.cwd or os.path.realpath(req.cwd) != os.path.realpath(ws.path)):
+            or not req.command or not req.cwd):
+        return None
+    root = os.path.realpath(ws.path)
+    cwd = os.path.realpath(req.cwd)
+    if cwd != root and not cwd.startswith(os.path.join(root, "")):
         return None
     cfg = _review_config(ws)
-    if cfg.review_runs_checks and req.command in cfg.checks:
+    if not cfg.review_runs_checks:
+        return None
+    if (cwd == root and req.command in cfg.checks) or _review_python_check(req.command):
         return permissions.Rule("bash", req.command, "check", "allow", "reviewer")
     return None
+
+
+def _review_python_check(command: str) -> bool:
+    from brindle.permissions import compound_parts
+
+    parts = compound_parts(command)
+    if not parts or len(parts) != 1:
+        return False
+    argv = parts[0]
+    executable = os.path.basename(argv[0])
+    return executable in ("pytest", "pytest.exe") or (
+        re.fullmatch(r"python(?:[23](?:\.\d+)?)?(?:\.exe)?", executable) is not None
+        and len(argv) >= 3 and argv[1] == "-m"
+        and argv[2] in ("pytest", "unittest", "compileall", "py_compile")
+    )
 
 
 def _count_usage(db: DB, agent: Agent, mode: str, repo_root: str) -> None:
