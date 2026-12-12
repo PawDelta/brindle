@@ -6,62 +6,127 @@
   "fields": {
    "people": {
     "items": {
-     "fields": {
-      "goal": {
-       "optional": false,
+     "kinds": {
+      "person": {
+       "fields": {
+        "goal": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "member": {
+         "optional": false,
+         "types": [
+          "boolean"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "owner": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "size": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "tag": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        }
+       },
        "types": [
-        "null"
+        "object"
        ]
       },
-      "handle": {
-       "optional": false,
+      "team": {
+       "fields": {
+        "goal": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "member": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "owner": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "size": {
+         "optional": false,
+         "types": [
+          "number"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "tag": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        }
+       },
        "types": [
-        "null",
-        "string"
-       ]
-      },
-      "kind": {
-       "optional": false,
-       "types": [
-        "string"
-       ]
-      },
-      "member": {
-       "optional": false,
-       "types": [
-        "boolean",
-        "null"
-       ]
-      },
-      "name": {
-       "optional": false,
-       "types": [
-        "string"
-       ]
-      },
-      "owner": {
-       "optional": false,
-       "types": [
-        "null"
-       ]
-      },
-      "size": {
-       "optional": false,
-       "types": [
-        "null",
-        "number"
-       ]
-      },
-      "sub": {
-       "optional": false,
-       "types": [
-        "string"
-       ]
-      },
-      "tag": {
-       "optional": false,
-       "types": [
-        "null"
+        "object"
        ]
       }
      },

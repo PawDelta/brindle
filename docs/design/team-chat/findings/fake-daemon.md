@@ -234,7 +234,7 @@ None: a fixture comparison, no run.
   add `mentions`, `unread` and `muted` only when they change them) and the screens' `channelRow()`, which the
   fake answers as it is
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -244,12 +244,75 @@ None: a fixture comparison, no run.
 
 Every conversation row carries the fields the real daemon's does, with its types: `behind`, `ended_at`,
 `floor`, `joined_at`, `slack`, `slack_channel`, `topic`, `mentions`, `muted` and `unread` always; a link's
-`repo_root` null; `version` null in the answer to a read marker or a preference.
+`repo_root` null; `version` a number once the conversation is cached, in the answer to a read marker or a
+preference (the real daemon answers it so once the device has the conversation, with or without a team).
 
 ### Actual
 
-- `chatRead: type of version: real number, fake null`
-- `chatPrefs: type of version: real number, fake null`
+- `chatCreate: missing in fake: behind`
+- `chatCreate: missing in fake: ended_at`
+- `chatCreate: missing in fake: floor`
+- `chatCreate: missing in fake: joined_at`
+- `chatCreate: missing in fake: mentions`
+- `chatCreate: missing in fake: muted`
+- `chatCreate: missing in fake: slack`
+- `chatCreate: missing in fake: slack_channel`
+- `chatCreate: missing in fake: topic`
+- `chatCreate: missing in fake: unread`
+- `chatPatch: missing in fake: behind`
+- `chatPatch: missing in fake: ended_at`
+- `chatPatch: missing in fake: floor`
+- `chatPatch: missing in fake: joined_at`
+- `chatPatch: missing in fake: mentions`
+- `chatPatch: missing in fake: muted`
+- `chatPatch: missing in fake: slack`
+- `chatPatch: missing in fake: slack_channel`
+- `chatPatch: missing in fake: unread`
+- `chatLinks: missing in fake: behind`
+- `chatLinks: missing in fake: ended_at`
+- `chatLinks: missing in fake: floor`
+- `chatLinks: missing in fake: joined_at`
+- `chatLinks: missing in fake: mentions`
+- `chatLinks: missing in fake: muted`
+- `chatLinks: missing in fake: slack`
+- `chatLinks: missing in fake: slack_channel`
+- `chatLinks: missing in fake: topic`
+- `chatLinks: missing in fake: unread`
+- `chatLinks: type of links[].repo_root: real null, fake string`
+- `chatRead: missing in fake: behind`
+- `chatRead: missing in fake: ended_at`
+- `chatRead: missing in fake: floor`
+- `chatRead: missing in fake: joined_at`
+- `chatRead: missing in fake: muted`
+- `chatRead: missing in fake: slack`
+- `chatRead: missing in fake: slack_channel`
+- `chatRead: missing in fake: topic`
+- `chatRead: type of links[].repo_root: real null, fake string`
+- `chatRead: type of version: real null, fake number`
+- `chatPrefs: missing in fake: behind`
+- `chatPrefs: missing in fake: ended_at`
+- `chatPrefs: missing in fake: floor`
+- `chatPrefs: missing in fake: joined_at`
+- `chatPrefs: missing in fake: slack`
+- `chatPrefs: missing in fake: slack_channel`
+- `chatPrefs: missing in fake: topic`
+- `chatPrefs: type of links[].repo_root: real null, fake string`
+- `chatPrefs: type of version: real null, fake number`
+- `chatState: missing in fake: conversations[].behind`
+- `chatState: missing in fake: conversations[].ended_at`
+- `chatState: missing in fake: conversations[].floor`
+- `chatState: missing in fake: conversations[].joined_at`
+- `chatState: missing in fake: conversations[].slack`
+- `chatState: missing in fake: conversations[].slack_channel`
+- `chatState: optional in fake: conversations[].mentions`
+- `chatState: optional in fake: conversations[].muted`
+- `chatState: optional in fake: conversations[].topic`
+- `chatState: optional in fake: conversations[].unread`
+- `chatState: optional in fake: conversations[].visibility`
+
+History, not checked now that the entry is fixed: the list above is what the fake answered when this entry was
+open. The version lines changed with the recording: the real daemon answers a number once the device has the
+conversation cached, and the fake now holds its version (the member's channel seed keeps it).
 
 ### Log
 
