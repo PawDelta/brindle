@@ -381,7 +381,7 @@ step(2, "UC-22 [channel] mentioning the member in a private channel they are not
   await expect(chatRow(member, "chat_mention", words)).toHaveCount(1);
 });
 
-step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the channel offers to add its owner, the member, who is then told of the message", async () => {
+step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the channel offers to add its owner, the member, who is then told of the message (F-inbox-supervisors-12)", async () => {
   const home = await room();
   const layout = await supervisor({ who: "member", conv: home, tag: "layout", goal: "Lay out the search page" });
   // A channel that links the same repository, without the member.
@@ -404,7 +404,7 @@ step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the chann
   await expect(member.getByTestId("inbox-queue")).toContainText(words);
 });
 
-step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; the owner's Inbox card offers to pass it on, as information by default or as an instruction, and the channel says which", async () => {
+step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; the owner's Inbox card offers to pass it on, as information by default or as an instruction, and the channel says which (F-inbox-supervisors-2)", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const member = await toConv("member", conv);
