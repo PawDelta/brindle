@@ -652,7 +652,7 @@ def _pin_where(anchor: dict, source: str, kind: str) -> dict:
     when the drawing a point was put on was edited since."""
     if anchor.get("node") and (kind != "mermaid" or not _has_node(source, anchor["node"])):
         return {"removed": True}
-    if anchor.get("point") and anchor.get("src") != _digest(source):
+    if anchor.get("point") and anchor.get("src") and anchor["src"] != _digest(source):    # no digest: unknown, not changed
         return {"changed": True}
     return {}
 
