@@ -364,6 +364,55 @@ async def _slice_state(request):
                          "calls": link.calls if link else 0, "in_calls": _in_server_calls()})
 
 
+async def _slice_session(request):
+    """A supervisor session of this machine's that runs no model (the browser journey's, settings-off): the
+    checkout ``repo`` registered as a project, and an interactive lead on the ``subagent`` provider, which
+    starts no process, so the daemon counts it live and its uploader offers it in the channel that links the
+    checkout's address, as it does any session. Its id."""
+    from starlette.responses import JSONResponse
+
+    from brindle import workspaces
+    from brindle.db import DB, Agent
+
+    body = await request.json()
+
+    def make() -> str:
+        db = DB()
+        try:
+            ws = workspaces.adopt_root(db, body["repo"])
+            root = f"journey-{uuid.uuid4().hex[:10]}"
+            db.add_agent(Agent(root, ws.id, "supervisor", "subagent", None, "interactive", "idle", "", None,
+                               time.time(), task=body.get("goal") or None))
+            return root
+        finally:
+            db.conn.close()
+
+    return JSONResponse({"root": await asyncio.to_thread(make)})
+
+
+async def _slice_verb(request):
+    """A Team chat verb (brindle.chat_verbs) run for the session ``agent``, as the daemon's holds route runs it
+    for the agent's own process: the session posting what its model would, with no model."""
+    from starlette.responses import JSONResponse
+
+    from brindle import chat_verbs
+    from brindle.db import DB
+
+    body = await request.json()
+
+    def run() -> str:
+        db = DB()
+        try:
+            return chat_verbs.run(db, body["agent"], body["verb"], body.get("args") or {})
+        finally:
+            db.conn.close()
+
+    try:
+        return JSONResponse({"text": await asyncio.to_thread(run)})
+    except chat_verbs.VerbError as e:
+        return JSONResponse({"error": str(e)}, 409)
+
+
 async def _supervisor_file(request):
     """The browser journey's supervisor (UC-82): an offered session's lead, with a worktree in this daemon's home
     holding ``name`` (``content``), posts it to ``conv`` through ``team_post_message`` (chat_verbs.run, as the
@@ -419,8 +468,8 @@ async def _supervisor_file(request):
 
 
 def daemon_main(argv: list[str]) -> None:
-    """``brindle daemon`` with this run's key pinned and the slice's two routes; the chat link is the
-    daemon's own (``start_chat_link`` in daemon/lifecycle.py)."""
+    """``brindle daemon`` with this run's key pinned and the slice's routes; the chat link is the daemon's
+    own (``start_chat_link`` in daemon/lifecycle.py)."""
     from starlette.routing import Route
 
     from brindle.daemon import app as daemon_app
@@ -431,6 +480,8 @@ def daemon_main(argv: list[str]) -> None:
     daemon_app.ROUTES.extend([
         Route("/v1/team-chat-slice/send", _slice_send, methods=["POST"]),
         Route("/v1/team-chat-slice/state", _slice_state, methods=["GET"]),
+        Route("/v1/team-chat-slice/session", _slice_session, methods=["POST"]),
+        Route("/v1/team-chat-slice/verb", _slice_verb, methods=["POST"]),
         Route("/v1/team-chat-slice/supervisor-file", _supervisor_file, methods=["POST"]),
     ])
     from brindle.cli import app
