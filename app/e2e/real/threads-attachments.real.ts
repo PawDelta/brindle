@@ -443,7 +443,7 @@ test.describe("threads and the Inbox", () => {
     expect(feed.items.filter((i) => i.item_key === key).map((i) => i.excerpt)).not.toContain(after);
   });
 
-  test("UC-14 [inbox] a reply in a followed thread reaches the follower's machine as it happens (a person event of kind inbox, as a mention does), so it is on their Inbox at once (F-threads-attachments-1)", async () => {
+  test("UC-14 [inbox] a reply in a followed thread reaches the follower's machine as it happens (a person event of kind inbox, as a mention does), so it is on their Inbox at once", async () => {
     const owner = page("owner"), member = page("member");
     await sidebarRow("member", conv).click();
     await messageRow(member, root).getByTestId("reply-box").click();

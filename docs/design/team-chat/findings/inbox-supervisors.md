@@ -148,7 +148,7 @@ Nothing relevant.
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--49074-r-s-card-shows-it-withdrawn-chromium/owner.png (the owner's card: no Delete)
 - suspected cause: app/src/screens/Chat/WorkRequest.tsx offers the card's actions to the assignee (Accept, Reject) and none to the sender, though the server takes `delete` from the sender while the request is submitted (backend/pro_api/chat_requests.py)
 - repo: brindle
-- state: open
+- state: fixed (the daemon offers and takes `delete` from the sender, routes_chat `_request_dto` and `chat_act`; the card has Delete the request; tests/test_work_requests.py, app/src/screens/Chat/WorkRequest.test.tsx)
 
 ### Steps to reproduce
 
@@ -305,7 +305,7 @@ The owner daemon's events have no `message.queued` for the session after the ans
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--5b4af-awn-with-nothing-left-to-do-chromium/member.png (the card still "submitted" 30 seconds after the withdrawal)
 - suspected cause: the work-request card (app/src/screens/Chat/WorkRequest.tsx) takes its state when the channel loads and nothing updates it when the request changes on the server (no chat event for a request's state reaches the open channel, or the app ignores it)
 - repo: brindle
-- state: open
+- state: fixed (the server's `request` person event: chat_link publishes chat.changed naming the request, and `useWorkRequest` reads it again; app/src/screens/Chat/WorkRequest.test.tsx)
 
 ### Steps to reproduce
 
@@ -341,7 +341,7 @@ Nothing in the logs: A2A CancelTask answers TASK_STATE_CANCELED.
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--03f79-r-show-in-the-exchange-list-chromium/member.png (the exchange list with the question and no answer)
 - suspected cause: as F-inbox-supervisors-10: the request page's exchange list (app/src/screens/Chat/WorkRequest.tsx) is read once and not updated when planner-bot answers
 - repo: brindle
-- state: open
+- state: fixed (as F-inbox-supervisors-10; app/src/screens/Chat/WorkRequest.test.tsx)
 
 ### Steps to reproduce
 
@@ -452,7 +452,7 @@ Nothing relevant: the dismiss is accepted.
 - evidence: trace app/e2e/out-real/chromium-inbox-supervisors-1/inbox-supervisors.real.ts--b173b--message-and-a-count-of-two-chromium/trace.zip, run folder /private/var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-yg0l_v5q; screenshots member.png and owner.png beside the trace
 - suspected cause: unknown. The first message reached the member's open Inbox live, but the second never did. The member's live update for the direct message seems to be lost, either in the server's push to the member or in the app's merge of a second event into an existing row. This looks like the same family as F-inbox-supervisors-10 and -11, where an open page misses a live change.
 - repo: both
-- state: open
+- state: fixed (the server now writes an `inbox` person event for a direct message, so the daemon reads the feed at once instead of at its 30-second poll; and `inbox_team.poll` drops a feed read begun before one already kept, so the watch's older poll answering last cannot put the first message back; tests/test_inbox_team.py)
 
 ### Steps to reproduce
 

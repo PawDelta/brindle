@@ -790,7 +790,7 @@ step(4, "UC-42 [a2a, inbox] Reject asks why; the reason goes back to planner-bot
   expect(JSON.stringify((task as { status?: unknown }).status ?? task)).toMatch(/REJECTED/);
 });
 
-step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do (F-inbox-supervisors-10)", async () => {
+step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do", async () => {
   const conv = await room();
   const title = `Rename the flag ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title });
@@ -810,7 +810,7 @@ step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows 
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="deleted"]')).toHaveCount(1);
 });
 
-step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list (F-inbox-supervisors-11)", async () => {
+step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list", async () => {
   const conv = await room();
   const title = `Upgrade the tokenizer ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title });
@@ -893,7 +893,7 @@ step(4, "UC-53 [channel] the owner's supervisor asks the member for work twice; 
   await expect(requestCard(member, one.request)).toHaveAttribute("data-state", "submitted");
 });
 
-step(4, "UC-53 [channel] the owner deletes their supervisor's work request to the member from its card; the member's card shows it withdrawn (F-inbox-supervisors-5)", async () => {
+step(4, "UC-53 [channel] the owner deletes their supervisor's work request to the member from its card; the member's card shows it withdrawn", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const first = `Check the generation on each lookup ${tag()}`;
