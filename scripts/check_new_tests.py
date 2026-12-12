@@ -45,6 +45,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from brindle import new_tests as inventory  # noqa: E402  (the reviewer's listing shares the row matching)
+from brindle.check_scope import NOTHING_IN_SCOPE  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parent))
 import windows_allowlist  # noqa: E402  (scripts/: on Windows only the allowlisted tests are judged)
 
@@ -562,11 +563,16 @@ def flaky_python(selected: list[str], first_run: set[str] | None = None) -> dict
         shutil.rmtree(work, ignore_errors=True)
 
 
+def changed_vitest(base: str) -> list[str]:
+    """The vitest files the branch changed, relative to ``app``."""
+    names = _git("diff", "--name-only", "--diff-filter=AMR", f"{base}...HEAD", "--", "app").split()
+    return [n[len("app/"):] for n in names
+            if re.search(r"\.(test|spec)\.[jt]sx?$", n) and (ROOT / n).is_file()]
+
+
 def flaky_vitest(base: str) -> dict[str, int]:
     """The same for the vitest files the branch changed: FLAKY_RUNS runs in a random order each."""
-    names = _git("diff", "--name-only", "--diff-filter=AMR", f"{base}...HEAD", "--", "app").split()
-    files = [n[len("app/"):] for n in names
-             if re.search(r"\.(test|spec)\.[jt]sx?$", n) and (ROOT / n).is_file()]
+    files = changed_vitest(base)
     if not files:
         return {}
     app = ROOT / "app"
@@ -617,7 +623,7 @@ def main(argv=None) -> int:
         return 0
     if not args.base:
         if args.scoped:
-            print("no base branch (BRINDLE_BASE_BRANCH unset): new tests not checked")
+            print(f"{NOTHING_IN_SCOPE}: no base branch (BRINDLE_BASE_BRANCH unset): new tests not checked")
             return 0
         parser.error("--base is required")
 
@@ -638,7 +644,10 @@ def main(argv=None) -> int:
                 f"the test it repeats, or mark it @pytest.mark.variant(\"why\")" for n in redundant]
     failures += [f"{n} recorded no coverage and wasn't reported skipped: it never ran here" for n in missing]
     if args.scoped:
-        flaky = flaky_python(selected_python(args.base, added), first_run)
+        selected = selected_python(args.base, added)
+        if not to_check and not selected and not changed_vitest(args.base):
+            print(f"{NOTHING_IN_SCOPE}: no new or changed tests to run")
+        flaky = flaky_python(selected, first_run)
         for n, count in {**flaky, **flaky_vitest(args.base)}.items():
             failures.append(f"{n} is flaky: it failed in {count} of {FLAKY_RUNS} runs "
                             "(repeated in parallel, in random order); make it deterministic")

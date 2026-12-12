@@ -1,10 +1,11 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from conftest import sh
-from brindle import autopilot, codemap, gates, workspaces
+from brindle import autopilot, codemap, gates, spawn, workspaces
 from brindle.db import Agent
 
 
@@ -57,6 +58,57 @@ def test_self_narrowed_worker_check_does_not_satisfy_full_run_on_same_tree(db, r
     ok, _ = gates.run_checked(db, ws, cmd, {}, 30, full=True)
     assert not ok
     assert seen == ["a.txt", None]
+
+
+@pytest.mark.parametrize("output, recorded", [
+    ("$ suite\nno tests ran in 0.02s", False),
+    ("$ suite\n=== 12 deselected, 1 warning in 0.30s ===", False),
+    ("$ suite\nbrindle: nothing in scope: no new or changed tests", False),
+    ("$ suite\n3 passed, 12 deselected in 4.00s", True),
+])
+def test_slow_baseline_is_not_taken_from_a_run_that_did_no_work(db, repo, monkeypatch, output, recorded):
+    ws = workspaces.create(db, str(repo), "feat").workspace
+    db.set_check_duration(ws.repo_root, "suite", 600.0, ws.branch)
+    monkeypatch.setattr(autopilot, "run_check", lambda c, cwd, env, timeout: (True, output))
+    monkeypatch.setattr(gates, "_watch_slow", lambda *a: None)
+
+    assert gates.run_checked(db, ws, "suite", {}, 30)[0]
+
+    assert (db.check_duration(ws.repo_root, "suite") != 600.0) is recorded
+    assert (db.branch_check_duration(ws.repo_root, ws.branch, "suite") != 600.0) is recorded
+
+
+@pytest.mark.parametrize("branch, repo_wide, baseline, factor", [
+    (5.0, 600.0, 600.0, gates.SLOW_FOREIGN_FACTOR),
+    (600.0, 5.0, 600.0, gates.SLOW_FACTOR),
+])
+def test_slow_baseline_is_the_larger_of_the_branch_and_repo_values(db, repo, monkeypatch,
+                                                                   branch, repo_wide, baseline, factor):
+    ws = workspaces.create(db, str(repo), "feat").workspace
+    db.set_check_duration(ws.repo_root, "suite", branch, ws.branch)
+    db.set_check_duration(ws.repo_root, "suite", repo_wide)   # the repo-wide value alone
+    monkeypatch.setattr(autopilot, "run_check", lambda c, cwd, env, timeout: (True, "ok"))
+    watched = []
+    monkeypatch.setattr(gates, "_watch_slow", lambda db_, ws_, cmd, last, timeout, f: watched.append((last, f)))
+
+    assert gates.run_checked(db, ws, "suite", {}, 30)[0]
+
+    assert watched == [(baseline, factor)]
+
+
+@pytest.mark.parametrize("load, mentioned", [(37.0, True), (1.0, False)])
+def test_slow_baseline_warning_mentions_the_load_average_when_it_is_high(db, repo, monkeypatch, load, mentioned):
+    ws = workspaces.create(db, str(repo), "feat").workspace
+    sent = []
+    monkeypatch.setattr(gates, "supervisor_id", lambda db_, ws_: "boss")
+    monkeypatch.setattr(gates, "tell", lambda db_, to_id, text: sent.append(text))
+    monkeypatch.setattr(os, "getloadavg", lambda: (load, load, load), raising=False)
+    monkeypatch.setattr(spawn, "_cores", lambda: 8)
+
+    gates._report_slow(db.path, ws, "suite", 600.0, 1200.0, 3600)
+
+    [msg] = sent
+    assert ("load average" in msg) is mentioned
 
 
 @pytest.mark.parametrize("slot, legacy, approves", [("", True, True)])

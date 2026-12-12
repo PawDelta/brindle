@@ -84,6 +84,7 @@ MAX_SYMBOLS = 30         # more changed symbols than this: use their modules' im
 GRAPHIFY_SECONDS = 60
 COLLECT_SECONDS = 120    # pytest --collect-only of one test file, to divide it under scoped_checks_max_tests
 SKIPPED = "skipped: "     # run_checked's output for a skipped check starts with this
+NOTHING_IN_SCOPE = "brindle: nothing in scope"   # a check script prints this when it had nothing to run
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 _AFFECTED_FILE = re.compile(r"\s(\S+\.py):L\d+\s*$", re.M)
 
