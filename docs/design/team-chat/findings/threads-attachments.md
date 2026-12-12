@@ -66,7 +66,7 @@ None: nothing failed on the daemon or server.
 - evidence: screenshots app/e2e/out-real/chromium-threads-attachments/threads-attachments.real.t-58567-ws-F-threads-attachments-3--chromium/owner.png (the step's folder; each run writes them again)
 - suspected cause: app/src/screens/Inbox/queue.ts `chatShown`: `if (prefs.notify === "mentions" || prefs.notify === "nothing") return item.kind !== "chat_thread_reply"`, applied to the Inbox's rows (`rowsOf`), not only to notifications; the server's default level is `mentions` (pawdelta-web backend/pro_api/chat.py NOTIFY_DEFAULT), so by default no followed-thread row is ever listed
 - repo: brindle
-- state: open
+- state: fixed (`chatShown` no longer filters by level; the level still decides notifications in `chatNotifies`; app/src/screens/Inbox/queue.test.ts)
 
 ### Steps to reproduce
 
