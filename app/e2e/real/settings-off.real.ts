@@ -290,7 +290,7 @@ test("UC-34 [org-settings, channel-policy] with private channels switched off by
   }
 });
 
-test("UC-33 [notifications, sidebar] the sidebar has the Settings gear, which opens Notifications (F-settings-off-3)", async () => {
+test("UC-33 [notifications, sidebar] the sidebar has the Settings gear, which opens Notifications", async () => {
   // The mock-up's sidebar foot: the person's name, then a gear titled Settings that opens Notifications.
   const member = page("member");
   await leaveSettings(member);
@@ -435,7 +435,7 @@ test("UC-62 [notifications, sidebar] the member pauses notifications; the owner'
   await expect(messageRow(member, words)).toHaveCount(1);
 });
 
-test("UC-62 [notifications, sidebar] while notifications are paused, a Paused marker shows beside the member's name (F-settings-off-4)", async () => {
+test("UC-62 [notifications, sidebar] while notifications are paused, a Paused marker shows beside the member's name", async () => {
   // The mock-up's sidebar foot: "A “Paused” marker shows beside your name" while Pause is on.
   const member = page("member");
   await leaveSettings(member);
