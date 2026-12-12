@@ -219,7 +219,10 @@ class Daemon:
 
     def env(self) -> dict:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BRINDLE_", "TMUX", "CLAUDE"))}
-        env.update({"BRINDLE_HOME": str(self.home), "BRINDLE_PRO_BASE_URL": self.server.seed["base"],
+        # No server: a daemon signed in to nothing (the browser journey's tests), its credential file empty
+        # and its server an address nothing answers, never the person's own sign-in or the real server.
+        base = self.server.seed["base"] if self.server is not None else f"http://{LOCAL}:1"
+        env.update({"BRINDLE_HOME": str(self.home), "BRINDLE_PRO_BASE_URL": base,
                     "BRINDLE_PRO_CREDENTIAL_STORE": "file", "BRINDLE_PRO_DEV": "1",
                     "BRINDLE_CACHE_DIR": str(self.home / "cache"), "PYTHONPATH": str(ROOT / "src")})
         # brindle's own config folders for the CLIs (provider_homes), in this run's folder: the app's theme
@@ -441,11 +444,13 @@ def daemon_main(argv: list[str]) -> None:
 class Run:
     """One isolated run: its own folder, server, store, daemons and ports."""
 
-    def __init__(self, keep: bool = False, per_caller: bool = False) -> None:
+    def __init__(self, keep: bool = False, per_caller: bool = False,
+                 make: Callable[[str, Server, Path], Daemon] = Daemon) -> None:
         self.keep = keep
         # Resolved (macOS's /var is /private/var): a daemon's home then reads as git names a repo in it.
         self.work = Path(tempfile.mkdtemp(prefix="team-chat-e2e-")).resolve()
         self.server = Server(server_repo(), self.work, per_caller)
+        self.make = make        # each person's daemon (the browser journey's scripted owner, for one)
         self.daemons: dict[str, Daemon] = {}
         self.results: list[tuple[str, str, str]] = []
 
@@ -453,7 +458,7 @@ class Run:
         self.server.start()
         self.server.ready()
         for name in USERS:
-            self.daemons[name] = Daemon(name, self.server, self.work)
+            self.daemons[name] = self.make(name, self.server, self.work)
             self.daemons[name].sign_in()
             self.daemons[name].start()
         for daemon in self.daemons.values():

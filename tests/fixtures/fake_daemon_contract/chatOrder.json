@@ -1,0 +1,70 @@
+{
+ "method": "GET",
+ "path": "/chat/conversations/{conv}/order",
+ "route": "chatOrder",
+ "shape": {
+  "fields": {
+   "changed_at": {
+    "optional": false,
+    "types": [
+     "null",
+     "number"
+    ]
+   },
+   "changed_by": {
+    "optional": false,
+    "types": [
+     "null",
+     "string"
+    ]
+   },
+   "columns": {
+    "fields": {
+     "approved": {
+      "items": {
+       "types": [
+        "string"
+       ]
+      },
+      "optional": false,
+      "types": [
+       "array"
+      ]
+     },
+     "drafting": {
+      "items": {
+       "types": [
+        "string"
+       ]
+      },
+      "optional": false,
+      "types": [
+       "array"
+      ]
+     },
+     "in_review": {
+      "items": null,
+      "optional": false,
+      "types": [
+       "array"
+      ]
+     }
+    },
+    "optional": false,
+    "types": [
+     "object"
+    ]
+   },
+   "version": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}
