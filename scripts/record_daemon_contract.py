@@ -311,6 +311,21 @@ class Recorder:
         # A direct conversation as well: the state's rows hold both kinds.
         self.call(self.owner, "chatCreate", "/chat/conversations",
                   {"type": "dm", "members": [{"kind": "person", "id": self.member_sub}]})
+        self.team()
+
+    def team(self) -> None:
+        """A team in the org with the member in it, so the picker answers a team row (F-fake-daemon-14)."""
+        made = self.org_call("owner", "POST", f"/orgs/{self.org}/teams", {"name": f"contract-team-{uuid.uuid4().hex[:6]}"})
+        team_id = made.get("team_id") or made.get("id") or (made.get("team") or {}).get("id")
+        self.org_call("owner", "PUT", f"/orgs/{self.org}/members/{self.member_sub}/team", {"team": team_id})
+
+    def org_call(self, user: str, method: str, path: str, body: dict) -> dict:
+        """``user``'s call to the org's own route (not under its chat), as the e2e run makes it."""
+        status, got = self.e2e.http(method, f"{self.seed['base']}{path}", self.seed["users"][user]["access_token"], body,
+                                    {"X-Brindle-Device-Id": f"team-chat-e2e-{user}"})
+        if status != 200:
+            raise self.e2e.Failed(f"the org's {method} {path} for {user}: HTTP {status} {got}")
+        return got
 
     def messages(self) -> None:
         member = {"handle": self.handle, "sub": self.member_sub}

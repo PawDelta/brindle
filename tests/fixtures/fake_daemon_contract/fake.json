@@ -805,6 +805,17 @@
       "member": true,
       "owner": null,
       "size": null
+     },
+     {
+      "kind": "team",
+      "sub": "t_contract",
+      "handle": null,
+      "name": "Contract team",
+      "tag": null,
+      "goal": null,
+      "member": false,
+      "owner": null,
+      "size": 1
      }
     ]
    }

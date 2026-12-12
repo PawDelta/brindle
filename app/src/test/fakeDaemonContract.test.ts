@@ -24,11 +24,12 @@ const message = (seq: number, text: string, extra: Partial<ChatPostDTO> = {}): C
 const channelRow = (conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
   ({ conv, type: "channel", name: conv.slice(2), visibility: "open", topic: "", state: "active", head: 0, read_seq: 0, version: 1,
     joined_at: AT, links: [], ...fields });
-/* The team row is left out: the recording has none to compare it with (F-fake-daemon-14). */
+/* The team row: the recording's org has one (F-fake-daemon-14), with its people counted in `size`. */
 const PEOPLE: ChatPrincipalDTO[] = [
   { kind: "person", sub: "u_me", handle: "me", name: "Me" },
   { kind: "person", sub: "u_maya", handle: "maya", name: "Maya" },
   { kind: "person", sub: "u_jon", handle: "jon", name: "Jon" },
+  { kind: "team", sub: "t_contract", name: "Contract team", size: 1 },
 ];
 /* An outside agent's proposals as their cards come to the channel: a Library item, and a rule. */
 const PROPOSALS: ChatPostDTO[] = [

@@ -128,7 +128,7 @@
    "version": {
     "optional": false,
     "types": [
-     "null"
+     "number"
     ]
    },
    "visibility": {

@@ -16,6 +16,7 @@
       "handle": {
        "optional": false,
        "types": [
+        "null",
         "string"
        ]
       },
@@ -28,7 +29,8 @@
       "member": {
        "optional": false,
        "types": [
-        "boolean"
+        "boolean",
+        "null"
        ]
       },
       "name": {
@@ -46,7 +48,8 @@
       "size": {
        "optional": false,
        "types": [
-        "null"
+        "null",
+        "number"
        ]
       },
       "sub": {
