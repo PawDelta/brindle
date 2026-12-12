@@ -1,0 +1,20 @@
+{
+ "method": "GET",
+ "path": "/chat/repos",
+ "route": "chatRepos",
+ "shape": {
+  "fields": {
+   "repos": {
+    "items": null,
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

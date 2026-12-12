@@ -1,0 +1,19 @@
+{
+ "method": "DELETE",
+ "path": "/chat/slack",
+ "route": "chatSlackDisconnect",
+ "shape": {
+  "fields": {
+   "disconnected": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

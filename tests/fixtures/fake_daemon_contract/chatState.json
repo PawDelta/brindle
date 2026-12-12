@@ -1,0 +1,302 @@
+{
+ "method": "GET",
+ "path": "/chat",
+ "route": "chatState",
+ "shape": {
+  "fields": {
+   "conversations": {
+    "items": {
+     "fields": {
+      "behind": {
+       "optional": false,
+       "types": [
+        "boolean"
+       ]
+      },
+      "conv": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "ended_at": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "floor": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "head": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "joined_at": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "links": {
+       "items": {
+        "fields": {
+         "address": {
+          "optional": false,
+          "types": [
+           "string"
+          ]
+         },
+         "repo_root": {
+          "optional": false,
+          "types": [
+           "null",
+           "string"
+          ]
+         }
+        },
+        "types": [
+         "object"
+        ]
+       },
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
+      "mentions": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "muted": {
+       "optional": false,
+       "types": [
+        "boolean"
+       ]
+      },
+      "name": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "read_seq": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "slack": {
+       "optional": false,
+       "types": [
+        "boolean"
+       ]
+      },
+      "slack_channel": {
+       "fields": {
+        "id": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        }
+       },
+       "optional": false,
+       "types": [
+        "null",
+        "object"
+       ]
+      },
+      "state": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "topic": {
+       "optional": false,
+       "types": [
+        "null",
+        "string"
+       ]
+      },
+      "type": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "unread": {
+       "optional": false,
+       "types": [
+        "boolean"
+       ]
+      },
+      "version": {
+       "optional": false,
+       "types": [
+        "null",
+        "number"
+       ]
+      },
+      "visibility": {
+       "optional": false,
+       "types": [
+        "null",
+        "string"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
+   "link": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "me": {
+    "fields": {
+     "handle": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "name": {
+      "optional": false,
+      "types": [
+       "null"
+      ]
+     },
+     "notify": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "pause_until": {
+      "optional": false,
+      "types": [
+       "null"
+      ]
+     },
+     "sub": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "told_notify": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     }
+    },
+    "optional": false,
+    "types": [
+     "object"
+    ]
+   },
+   "on": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "org": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "settings": {
+    "fields": {
+     "agent_work_requests": {
+      "optional": false,
+      "types": [
+       "boolean"
+      ]
+     },
+     "create_channels": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "outside_agents": {
+      "optional": false,
+      "types": [
+       "boolean"
+      ]
+     },
+     "private_channels": {
+      "optional": false,
+      "types": [
+       "boolean"
+      ]
+     },
+     "retention_days": {
+      "optional": false,
+      "types": [
+       "null"
+      ]
+     },
+     "slack": {
+      "optional": false,
+      "types": [
+       "boolean"
+      ]
+     },
+     "team_chat": {
+      "optional": false,
+      "types": [
+       "boolean"
+      ]
+     },
+     "transcripts": {
+      "optional": false,
+      "types": [
+       "boolean"
+      ]
+     }
+    },
+    "optional": false,
+    "types": [
+     "object"
+    ]
+   },
+   "why_off": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}
