@@ -471,11 +471,15 @@ def chat_repos(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_search(db: DB, params: Params, body: Body) -> dict:
-    """Search on the device: the cache and nothing else (spec.md 5.4)."""
+    """Search on the device: the cache and nothing else (spec.md 5.4), with the search bar's filters
+    (UC-15): ``conv``, ``sender``, ``after`` and ``before`` (epoch seconds) and ``thread``."""
     org, _sub, _link_ = _account(db)
     limit = max(1, min(_int(params, "limit", 20) or 20, 100))
+    thread = params.get("thread") or None
+    if thread is not None and thread not in chat_cache.SEARCH_THREAD:
+        raise ServiceError("invalid", f"thread must be one of {', '.join(chat_cache.SEARCH_THREAD)}")
     hits = chat_cache.search(db, org, params.get("q", ""), params.get("conv") or None, params.get("sender") or None,
-                             limit)
+                             limit, after=_int(params, "after"), before=_int(params, "before"), thread=thread)
     return {"hits": [ChatHitDTO.model_validate(h).to_json() for h in hits], "source": "device"}
 
 

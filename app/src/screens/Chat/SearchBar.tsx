@@ -1,13 +1,14 @@
 /* Search, from a conversation's header (Team chat card c1; docs/design/team-chat/spec.md, section 5.8;
    UC-15): live results from the copy of the messages kept on this device, in this conversation or in
-   everything the person can read, each opening its message (or its thread). An answer for a query the
+   everything the person can read, narrowed by channel, sender, date and thread (the daemon applies them
+   to the cache), each opening its message (or its thread). An answer for a query or filters the
    person has since changed is dropped. A message not yet on this device is not found. */
 
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { field } from "../../components/ui";
-import type { ChatHitDTO } from "../../store/chat";
+import type { ChatConvDTO, ChatHitDTO, ChatPrincipalDTO, ChatSearchFilters } from "../../store/chat";
 import { useAppState } from "../../store/useStore";
 import { byName, when } from "./MessageRow";
 
@@ -17,28 +18,62 @@ export interface SearchBarProps {
   onOpen(hit: ChatHitDTO): void;
 }
 
+const label = (c: ChatConvDTO) => (c.type === "channel" ? `#${c.name ?? ""}` : c.name ?? c.conv);
+
+/* The date filter: how far back a message may be, in seconds ("" for any time). */
+const SINCE: [string, string][] = [["", "Any time"], ["86400", "Past day"], ["604800", "Past week"],
+  ["2592000", "Past month"], ["31536000", "Past year"]];
+
 export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElement {
   const [q, setQ] = useState("");
   const [scope, setScope] = useState<"here" | "all">(conv ? "here" : "all");
+  const [channel, setChannel] = useState("");             // the channel filter, when searching everything
+  const [sender, setSender] = useState("");
+  const [since, setSince] = useState("");
+  const [thread, setThread] = useState<"" | "only" | "none">("");
+  const [people, setPeople] = useState<ChatPrincipalDTO[]>([]);
   const [hits, setHits] = useState<ChatHitDTO[] | null>(null);
   const [failed, setFailed] = useState(false);
   const asked = useRef("");
   const names = useAppState((s) => s.chat.convs);
-  const where = scope === "here" ? conv : undefined;
+  const where = scope === "here" ? conv : channel || undefined;
+  const convs = Object.values(names).filter((c) => c.type !== "session")
+    .sort((a, b) => label(a).localeCompare(label(b)));
+
+  // The sender filter's people: from the server, so offline it offers only Anyone.
+  useEffect(() => {
+    let live = true;
+    client.chatPeople("", conv).then(
+      ({ people: got }) => { if (live) setPeople(got.filter((p) => p.kind === "person" && p.sub)); },
+      () => undefined,
+    );
+    return () => { live = false; };
+  }, [client, conv]);
 
   useEffect(() => {
     const query = q.trim();
-    const key = `${where ?? ""}\n${query}`;
+    const key = [where ?? "", sender, since, thread, query].join("\n");
     asked.current = key;
     if (!query) {
       setHits(null);
       return;
     }
-    client.chatSearch(query, where ? { conv: where } : {}).then(
+    const filters: ChatSearchFilters = {
+      conv: where, sender: sender || undefined, thread: thread || undefined,
+      after: since ? Math.floor(Date.now() / 1000) - Number(since) : undefined,
+    };
+    client.chatSearch(query, filters).then(
       (got) => { if (asked.current === key) { setFailed(false); setHits(got.hits); } },
       () => { if (asked.current === key) setFailed(true); },
     );
-  }, [client, q, where]);
+  }, [client, q, where, sender, since, thread]);
+
+  // The channel filter and the scope choice say the same thing two ways: this conversation is "here".
+  const pickChannel = (value: string) => {
+    if (conv && value === conv) { setScope("here"); return; }
+    setScope("all");
+    setChannel(value);
+  };
 
   return (
     <div role="search" className="shrink-0 border-b border-line px-5 py-2.5" data-testid="search-bar">
@@ -46,11 +81,31 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
         <input className={`${field} min-w-48 flex-1`} type="search" autoFocus value={q} placeholder="Search messages" aria-label="Search messages"
           onChange={(e) => setQ(e.target.value)} />
         {conv && (
-          <select className={field} aria-label="Where to search" value={scope} onChange={(e) => setScope(e.target.value as "here" | "all")}>
+          <select className={field} aria-label="Where to search" value={scope}
+            onChange={(e) => { setScope(e.target.value as "here" | "all"); setChannel(""); }}>
             <option value="here">This conversation</option>
             <option value="all">Everything you can read</option>
           </select>
         )}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="search-filters">
+        <select className={field} aria-label="Channel" value={scope === "here" && conv ? conv : channel}
+          onChange={(e) => pickChannel(e.target.value)}>
+          <option value="">Any conversation</option>
+          {convs.map((c) => <option key={c.conv} value={c.conv}>{label(c)}</option>)}
+        </select>
+        <select className={field} aria-label="From" value={sender} onChange={(e) => setSender(e.target.value)}>
+          <option value="">Anyone</option>
+          {people.map((p) => <option key={p.sub} value={p.sub}>{p.name || p.handle || p.sub}</option>)}
+        </select>
+        <select className={field} aria-label="Date" value={since} onChange={(e) => setSince(e.target.value)}>
+          {SINCE.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+        </select>
+        <select className={field} aria-label="Thread" value={thread} onChange={(e) => setThread(e.target.value as "" | "only" | "none")}>
+          <option value="">Messages and replies</option>
+          <option value="only">Replies in threads only</option>
+          <option value="none">Not in threads</option>
+        </select>
       </div>
       <p className="mt-1 text-[11.5px] text-ink-3">Searches the copy of your messages kept on this device.</p>
       {failed && <p role="alert" data-state="failed" className="mt-1 text-[12.5px] text-sap">Couldn't search just now.</p>}
@@ -66,7 +121,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
                   <span className="min-w-0 flex-1">
                     <span className="flex gap-2 text-[12px] text-ink-3">
                       <b className="font-medium text-ink-2">{byName(h)}</b>
-                      {scope === "all" && row && <span>{row.type === "channel" ? `#${row.name}` : row.name}</span>}
+                      {scope === "all" && row && <span>{label(row)}</span>}
                       {h.root ? <span data-in="thread">in a thread</span> : null}
                       <span>{when(h.at)}</span>
                     </span>
