@@ -1108,8 +1108,26 @@ class ChatLink:
             # A chat Inbox row (c2, spec.md 5.9): the feed is read now, not at the next poll, on a
             # thread of its own so the cache's thread never waits on the server.
             await asyncio.to_thread(self._read_inbox)
-        elif kind in ("request", "profile"):
-            await self._db(self._publish, "request" if kind == "request" else "state")
+        elif kind == "settings":
+            await self.settings_changed()
+        elif kind == "request":
+            await self._db(self._publish, "request", request=event.get("request"), conv=conv)
+        elif kind == "profile":
+            await self._db(self._publish, "state")
+
+    async def settings_changed(self) -> None:
+        """An admin changed the organization's chat settings (a ``settings`` person event): the bootstrap
+        is read again, so the app's create form and sidebar follow at once (UC-34, UC-92). Team chat
+        switched off deletes the cache as the bootstrap's refusal always does; the person's own
+        subscription stays, so the event that switches it on again is heard here too."""
+        try:
+            await self.refresh()
+        except ChatError as e:
+            if e.code not in OFF:
+                raise
+            for conv in {c for c in self._subs.values() if c}:
+                await self._unsubscribe(conv)
+            await self.switched_off(e.code)
 
     # the outbox (section 5.5)
     async def drain_outbox(self) -> None:

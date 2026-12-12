@@ -65,6 +65,8 @@ MAX_KEYS = 200                      # per POST /me/inbox/read
 _lock = threading.Lock()
 _seen: dict[str, list[dict]] = {}      # account sub -> the feed rows as last read
 _read_versions: dict[str, int] = {}   # acknowledgements since a feed request began
+_polls_begun = 0                      # feed reads begun, in order (any account)
+_polls_applied: dict[str, int] = {}   # account sub -> the newest begun read whose rows were kept
 
 
 def group(kind: str, share_role: str | None = None, chat: ChatInboxDTO | None = None) -> str:
@@ -185,7 +187,11 @@ def _rows(raw: object) -> list[dict]:
 def poll(db: DB, *, client=None, store=None) -> bool:
     """Read the signed-in account's feed (``review_queue.account``) and
     remember it under that account. True, with ``inbox.changed`` published,
-    when it differs from the last read; a failed read keeps the last one."""
+    when it differs from the last read; a failed read keeps the last one. The
+    chat link reads on the server's ``inbox`` event while the watch's own poll
+    may be in flight: a read begun before one already kept is older than it,
+    and dropped."""
+    global _polls_begun
     from brindle.pro import review_queue
 
     try:
@@ -195,6 +201,8 @@ def poll(db: DB, *, client=None, store=None) -> bool:
         client, sub, token = signed
         with _lock:
             version = _read_versions.get(sub, 0)
+            _polls_begun += 1
+            ticket = _polls_begun
         status, body = client.call("GET", FEED, None, token=token)
     except Exception:  # noqa: BLE001 - offline or refused: keep what we have; the next pass tries again
         log.debug("brindle: couldn't read the team inbox", exc_info=True)
@@ -204,8 +212,9 @@ def poll(db: DB, *, client=None, store=None) -> bool:
     rows = _rows(body)
     with _lock:
         # A feed captured before a successful read must not undo its acknowledgement.
-        if version != _read_versions.get(sub, 0):
+        if version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
             return False
+        _polls_applied[sub] = ticket
         previous = _seen.get(sub)
         threads = _change_threads(rows)
         if threads and (previous is None or threads != _change_threads(previous)):
@@ -400,4 +409,5 @@ def clear() -> None:
     with _lock:
         _seen.clear()
         _read_versions.clear()
+        _polls_applied.clear()
         _unattributed.clear()

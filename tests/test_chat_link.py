@@ -338,6 +338,46 @@ def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_f
     assert polls == [True]
 
 
+class SettingsApi(FakeApi):
+    """The organization's chat settings as an admin leaves them; Team chat off answers ``chat_off``."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.settings = {"team_chat": True, "private_channels": True}
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        if not self.settings["team_chat"]:
+            raise ChatError(403, "chat_off")
+        return {**boot, "settings": dict(self.settings)}
+
+
+def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows_the_switch():
+    # An admin's change reaches a member as a `settings` person event (server.md, PersonEvent): the
+    # member's create form and sidebar follow it, and while Team chat is off the link refuses chat.
+    api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        await link.refresh()
+        api.settings["private_channels"] = False
+        await link.on_person_event({"seq": 1, "t": "settings", "changed": ["private_channels"]})
+        assert chat_cache.person(db, ORG, "settings")["private_channels"] is False
+
+        api.settings["team_chat"] = False
+        await link.on_person_event({"seq": 2, "t": "settings", "changed": ["team_chat"]})
+        assert link.off == "chat_off"
+        assert chat_cache.conv_row(db, ORG, "c_general") is None
+
+        api.settings["team_chat"] = True
+        await link.on_person_event({"seq": 3, "t": "settings", "changed": ["team_chat"]})
+        assert link.off is None and link.members == {"c_general"}
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
 class NoChatApi(FakeApi):
     """A server that doesn't serve ``GET /orgs/<org>/chat`` yet."""
 

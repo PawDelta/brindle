@@ -5,6 +5,7 @@
 
 import { useEffect, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
+import { CHAT_CHANGED } from "../../api/events";
 import { ReasonForm } from "../../components/ReasonForm";
 import { main, quiet, field, alert, notice } from "../../components/ui";
 import type { Route } from "../../routes";
@@ -52,7 +53,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
      starts no session, so there is no checkout to pick and no preset to explain. */
   const plan = typeof request.about?.plan === "string" ? request.about.plan : null;
 
-  const act = (body: { action: "accept" | "reject"; reason?: string; repo?: string }) => {
+  const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
     setBusy(true);
     setError(null);
     client.chatAct(request.request, body).then((acted) => {
@@ -104,6 +105,13 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
           {actions.includes("reject") && <button type="button" className={quiet} disabled={busy} onClick={() => setRejecting(true)}>Reject</button>}
         </div>
       )}
+      {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}
+      {actions.includes("delete") && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={quiet} disabled={busy} data-action="request-delete"
+            onClick={() => act({ action: "delete" })}>Delete the request</button>
+        </div>
+      )}
       {rejecting && (
         <div className="grid gap-1 text-[13px] text-ink-2" data-testid="request-reject">
           Why are you rejecting it?
@@ -128,6 +136,18 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     client.chatRequest(request).then((r) => { if (live) setGot(r); }, (e: unknown) => { if (live) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
   }, [client, request, turn]);
+  /* Read again when the daemon says this request changed (the server's `request` person event: its sender
+     withdrew it, answered a question, ...), or the bus lost events. A newer read's answer wins: the one
+     before it is dropped above. */
+  useEffect(() => {
+    if (!request) return;
+    return client.onBus((e) => {
+      const named = e.payload.request;
+      if (e.kind === "resnapshot" || (e.kind === CHAT_CHANGED && e.payload.what === "request" && (typeof named !== "string" || named === request))) {
+        setTurn((t) => t + 1);
+      }
+    });
+  }, [client, request]);
   useEffect(() => {
     let live = true;
     client.repos().then((rs) => { if (live) setRepos(rs.map((r) => r.repo_root)); }, () => undefined);

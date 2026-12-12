@@ -2064,7 +2064,7 @@ class ChatRequestDTO(_DTO):
     version: int | None = None
     preset: str | None = None
     mine: Literal["assignee", "sender"] | None = None
-    actions: list[Literal["accept", "reject"]] = []
+    actions: list[Literal["accept", "reject", "delete"]] = []
     session: str | None = None
 
     def to_json(self) -> dict[str, Any]:
@@ -2083,8 +2083,9 @@ class ChatRequestsDTO(_DTO):
 
 class ChatActDTO(_DTO):
     """``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)
-    or reject (``reason``), if the request is still in the state ``expect`` the person saw."""
-    action: Literal["accept", "reject"]
+    or reject (``reason``), the assignee's; or delete, its sender's; if the request is still in the
+    state ``expect`` the person saw."""
+    action: Literal["accept", "reject", "delete"]
     expect: Literal["submitted"] = "submitted"
     reason: str = Field("", max_length=2000)
     repo: str | None = None
