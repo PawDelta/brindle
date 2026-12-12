@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "react";
 import type { AnalysisDoc, DaemonClient } from "../api/client";
+import { sharedDocs } from "../api/libraryReads";
 import { loadRecords, type DesignRecord } from "../screens/Library/libraryStages";
 import { useLibraryPlanChanges } from "../store/libraryReader";
 
@@ -21,9 +22,10 @@ export function useLibraryDocs(client: DaemonClient | null | undefined, active: 
   useEffect(() => {
     if (!active || !client) return;
     let live = true;
-    client
-      .docs({ drafts: true })
-      .then(async ({ docs }) => ({ docs, records: await loadRecords(client, docs) }))
+    // The Library's own list and board read the same at the same generation: one read for both.
+    const generation = `${again}|${planChanges}`;
+    sharedDocs(client, { drafts: true }, generation)
+      .then(async ({ docs }) => ({ docs, records: await loadRecords(client, docs, undefined, generation) }))
       .then(
         (next) => live && setGot(next),
         () => live && setGot(NONE),

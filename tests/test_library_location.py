@@ -107,6 +107,34 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     assert sent(remote) == []       # nothing uploaded
 
 
+def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, session, remote):
+    """F-library-rules-6: the person's Library reads, refused for a while (429), turned their shared plans into
+    Drafts from this Mac. And every listing read the scopes again, which spent those reads."""
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": [{"kind": "user", "id": "user_1"},
+                                                                      {"kind": "org", "id": "org_1"}]})]
+    remote.routes[MINE] = [(200, {"docs": []})]
+    org = "GET /analysis-docs?scope_kind=org&scope_id=org_1"
+    shared_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True}
+    refused = (429, {"error": "rate_limited"})
+    remote.routes[org] = [refused, (200, {"docs": [shared_doc]}), refused]
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    p = plans.propose(db, boss, "# Index cleanup\n\n## Summary\n\nDrop the old index.")
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, org_id) VALUES (?, ?, ?, ?)",
+                  (p["id"], "shared", "user_1", "org_1"))
+    path = "/v1/analysis-docs"
+
+    # Refused with no list kept: an error, not the shared plan as this Mac's Draft.
+    assert _get(path, AUTH, "drafts=true")[0] == 429
+    code, body = _get(path, AUTH, "drafts=true")
+    assert code == 200 and [d["doc_id"] for d in body["docs"]] == ["shared"]
+    # Refused again: the last list.
+    code, again = _get(path, AUTH, "drafts=true")
+    assert code == 200 and again == body
+    assert remote.paths().count("GET /analysis-docs/scopes") == 1
+
+
 @pytest.mark.parametrize("unavailable", [
     None,
     pytest.param("settings", marks=pytest.mark.variant("an unread personal opt-out must prevent upload")),

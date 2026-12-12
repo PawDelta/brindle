@@ -1466,6 +1466,34 @@ describe("App", () => {
     sync.stop();
   });
 
+  it("F-library-rules-6: one Library open reads its designs, folders and each design's record once for the rail and the board, and a plan's change reads them again", async () => {
+    const libraryDocs = [
+      { doc_id: "a1", title: "Waiting on sam", updated_at: 30, design: { rev: 1, ready: false, reviewers: [{ sub: "sam", required: true }], sign_offs: [] } },
+      { doc_id: "a2", title: "All signed", updated_at: 20, design: { rev: 1, ready: true, reviewers: [{ sub: "sam", required: true }], sign_offs: [{ sub: "sam", rev: 1 }] } },
+    ];
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [], libraryDocs });
+    const store = createAppStore();
+    const client = daemon.client();
+    const sync = startSync({ client, store, connect: daemon.connect });
+    renderApp(<App store={store} client={client} refresh={sync.refresh} />);
+    await screen.findByRole("region", { name: "Session" }, { timeout: 4000 });
+    const reads = () => {
+      const n: Record<string, number> = {};
+      for (const r of daemon.requests) if (r.method === "GET" && /^\/(analysis-docs|library\/folders)/.test(r.path)) n[r.path] = (n[r.path] ?? 0) + 1;
+      return n;
+    };
+    fireEvent.click(await within(screen.getByTestId("sidebar-foot-row")).findByRole("button", { name: /^Library/ }));
+    await waitFor(() => expect(screen.getByTestId("library-board").querySelectorAll("[data-card]")).toHaveLength(2));
+    await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 }));
+    expect(reads()).toMatchObject({ "/analysis-docs": 1, "/library/folders": 1, "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 });
+    // A plan changed: both read the list again, once between them, and never keep the answer from before.
+    await act(async () => store.dispatch({ type: "stream", message: { type: "event", id: 9, ts: 9, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
+    await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 }));
+    await flush();
+    expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 });
+    sync.stop();
+  });
+
   it("project settings: opens from a repo's sidebar heading and from Settings' link, and a shell opened there starts in that repo", async () => {
     const OTHER = "/home/u/other";
     const daemon = new FakeDaemon({

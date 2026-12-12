@@ -52,6 +52,9 @@ export function libraryChanged(): void {
   changeListeners.forEach((l) => l());
 }
 
+/* How many changes so far, for a read made outside a render (api/libraryReads' generation). */
+export const libraryChangeCount = (): number => changes;
+
 export const useLibraryChanges = (): number =>
   useSyncExternalStore(
     (l) => {

@@ -349,6 +349,17 @@ def _fresh_google_token_cache():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_library_reads():
+    """The daemon's kept Library scopes and last listings are process-wide; a test never inherits them."""
+    from brindle.daemon import routes_actions, routes_read
+    routes_actions.forget_docs_scopes()
+    routes_read.forget_listings()
+    yield
+    routes_actions.forget_docs_scopes()
+    routes_read.forget_listings()
+
+
+@pytest.fixture(autouse=True)
 def install_as_the_test_found_it(monkeypatch):
     """brindle's install as it is when the test starts, not when its worker imported
     brindle. Its stamp (upgrade._stamp) takes in the source folder's ctime, which any
