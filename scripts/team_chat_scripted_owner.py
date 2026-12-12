@@ -22,6 +22,7 @@ import base64
 import contextlib
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -68,11 +69,21 @@ def stand_in_origin(repo: Path, address: str, work: Path) -> None:
     prints. Without the helper a fetch fails on this machine."""
     bare = work / ORIGINS / f"{address}.git"
     if not bare.exists():
-        bare.mkdir(parents=True)
-        _git(bare, "init", "-q", "--bare")
-        commit = _git(bare, "-c", "user.name=Origin", "-c", "user.email=origin@example.com", "commit-tree",
-                      _git(bare, "mktree", input=""), "-m", "Initial commit")
-        _git(bare, "update-ref", "refs/heads/main", commit)
+        # Built aside and renamed into place: no request, and no retry after a failure, sees half of one.
+        built = bare.with_name(f"{bare.name}.{uuid.uuid4().hex}")
+        built.mkdir(parents=True)
+        try:
+            _git(built, "init", "-q", "--bare")
+            commit = _git(built, "-c", "user.name=Origin", "-c", "user.email=origin@example.com", "commit-tree",
+                          _git(built, "mktree", input=""), "-m", "Initial commit")
+            _git(built, "update-ref", "refs/heads/main", commit)
+            try:
+                built.rename(bare)
+            except OSError:
+                if not bare.exists():       # else another request put it there first
+                    raise
+        finally:
+            shutil.rmtree(built, ignore_errors=True)
     _git(repo, "remote", "add", "origin", f"https://{address}.git")
     _git(repo, "config", "remote.origin.vcs", "journey")
     _git(repo, "fetch", "-q", str(bare), "+refs/heads/main:refs/remotes/origin/main")

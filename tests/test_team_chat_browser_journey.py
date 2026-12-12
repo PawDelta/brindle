@@ -185,6 +185,24 @@ def test_a_journey_checkouts_github_origin_is_fetched_from_a_local_bare_reposito
         proxy.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the journeys don't run on Windows")
+def test_a_stand_in_origin_whose_build_failed_is_built_again(tmp_path, monkeypatch):
+    import team_chat_scripted_owner as scripted
+
+    real = scripted._git
+
+    def fail_the_commit(cwd, *args, **kwargs):
+        if "commit-tree" in args:
+            raise OSError("no space left")
+        return real(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(scripted, "_git", fail_the_commit)
+    with pytest.raises(OSError):
+        journey.checkout(tmp_path, "first", "github.com/acme/search")
+    monkeypatch.setattr(scripted, "_git", real)
+    journey.checkout(tmp_path, "second", "github.com/acme/search")     # fetches the stand-in's main
+
+
 @pytest.mark.slow("a real daemon launches the session in tmux, and each of its hooks is a brindle process")
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in's launchers are shell scripts; no tmux")
 def test_the_scripted_owners_session_raises_a_local_hold_the_daemon_reports_and_takes_the_answer():

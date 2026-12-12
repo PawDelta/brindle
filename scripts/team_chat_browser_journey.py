@@ -458,7 +458,7 @@ class Driver:
     def fetchable(repo: Path) -> None:
         """Give ``repo`` a second remote, ``staging``: a local bare copy with a ``main`` branch, which the
         scripted session pushes to (the push the owner is asked about). Its origin stays as it is (the
-        address the channel's link matches) and is never fetched or pushed: nothing goes to the network."""
+        address the channel's link matches): it is fetched from its local stand-in and never pushed."""
         bare = repo.with_name(repo.name + "-staging.git")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True,
                               text=True).stdout.strip()
