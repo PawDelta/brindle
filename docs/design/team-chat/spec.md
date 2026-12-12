@@ -1121,7 +1121,9 @@ rest: `item_key` is the server's `key` (so `POST /v1/inbox/read` marks it read t
 `inbox_team.mark_read`, which c2 teaches the chat keys), `excerpt`, `read`, `from_person`.
 
 Level, mute and pause are applied in the app, as server.md says: `partOf` and `rowsOf` in
-`app/src/screens/Inbox/queue.ts` drop a row the person's level hides, a muted conversation
+`app/src/screens/Inbox/queue.ts` decide which rows notify. The level decides notifications only, and
+never hides a row from the Inbox list: "Threads you follow" shows at every level, as the mock shows
+(person's decision, see decisions.md). A muted conversation
 keeps only a direct mention, and `watchInbox` holds a system notification while paused and
 raises it when the pause ends. a3 adds the buttons of `chat_work_request`, one case in the
 dispatch and a row component of its own (`WorkRequestRow.tsx`). Every kind above is one of the
