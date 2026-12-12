@@ -3589,11 +3589,11 @@ export class FakeDaemon {
       return json(filled({ sub: null, handle: null, name: null, notify: "all", pause_until: null, told_notify: "always" }, chat.state.me));
     }
     if (path === "/chat/people" && method === "GET") {
-      // With `conv`, each row says whether that one is in it (the server's `member`).
+      // With `conv`, each person's row says whether that one is in it (the server's `member`); a team's is null.
       const q = (query.q ?? "").toLowerCase();
       const inConv = query.conv ? new Set((chat.members[query.conv] ?? []).map((p) => p.sub)) : null;
       return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q))
-        .map((p) => chatPrincipalOut({ ...p, member: p.member ?? (inConv ? inConv.has(p.sub) : undefined) })) });
+        .map((p) => chatPrincipalOut(p.kind === "team" ? p : { ...p, member: p.member ?? (inConv ? inConv.has(p.sub) : undefined) })) });
     }
     if (path === "/chat/repos" && method === "GET") {
       return json({ repos: (this.data.repos ?? []).flatMap((r) => {
