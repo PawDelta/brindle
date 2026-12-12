@@ -2500,6 +2500,10 @@ export class DaemonClient {
     return this.get<ChatLogDTO>(`/chat/sessions/${path}/log`, query);
   }
 
+  chatSession(root: string) {
+    return this.get<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}`);
+  }
+
   chatSessionTag(root: string, tag: string) {
     return this.patch<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/tag`, { tag });
   }

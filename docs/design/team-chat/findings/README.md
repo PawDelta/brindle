@@ -66,3 +66,14 @@ real daemon, in the same format. Its `### Actual` lists each difference as `` `<
 - **Coverage.** `--all` fails for each use case of spec.md section 1 that names a mock-up screen (except
   UC-80) with no step in any spec. `--list` prints each such use case with its journey, its spec and the
   steps that cover it.
+
+## Lessons from phase 1
+
+- **Run one browser journey at a time on a laptop.** When four ran together, the load average reached 40 to 140, and WebKit died in setup (a webServer or beforeAll timeout, "Navigation cancelled") before running any step. A failure of that kind is the machine, not the product: never record it as a finding.
+- **Check that a run is still alive before waiting on it.** Workers waited an hour on a `tail -f` of a run that had already ended. Read the output, or `pgrep` the journey, instead.
+- **Nothing in a journey touches the network.** A fixture that needs a remote uses a local bare repo. A real-looking address such as github.com/... may only be data that a link matches, never a remote that git pushes to or fetches from.
+- **Raise rate limits only for parts that don't test them.** `BRINDLE_E2E_RATE_LIMIT_SCALE` multiplies the server's limits for those parts. The part that proves a limit bug keeps the real limits.
+- **Make concurrent requests from the driver, not the page.** A browser sends at most 6 requests to one host at a time, so a page can't reproduce a burst of 20 reads.
+- **Check the result on the other person's screen, not only the clicker's.** An optimistic "Asked" passed in Chromium only because the step checked before the server's 404 came back.
+- **Where spec.md and the mock disagree about a screen, the mock wins** (decisions.md).
+- **Each journey's driver code lives in its own block or module.** When every journey edited one shared harness file, every merge needed a conflict round.

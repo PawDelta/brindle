@@ -327,3 +327,18 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     for verb in chat_verbs.VERBS:
         with pytest.raises(chat_verbs.VerbError):
             chat_verbs.run(db, "boss", verb, {"area": "library", "query": "x", "id": "x"})
+
+
+def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
+    """F-settings-off-7: the session's chat tag is read back, so the sidebar shows it before a rename."""
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    signed_in(monkeypatch, FakeApi(convs={}))
+    session_log.set_tag(db, "boss", "cache2")
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    assert client.get("/v1/chat/sessions/boss").json()["tag"] == "cache2"

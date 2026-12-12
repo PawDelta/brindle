@@ -3651,7 +3651,7 @@ export class FakeDaemon {
       typeof address === "string" ? (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null : null;
 
     // s2: the person's own session on this machine (a root agent): its tag, private switch and tell.
-    const own = path.match(/^\/chat\/sessions\/([^/]+)\/(tag|private|tell)$/);
+    const own = path.match(/^\/chat\/sessions\/([^/]+)(?:\/(tag|private|tell))?$/);
     if (own) {
       const id = decodeURIComponent(own[1]);
       const found = this.data.sessions.find((s) => s.id === id)
@@ -3661,6 +3661,7 @@ export class FakeDaemon {
       const kept = sessions[id] ?? (sessions[id] = { root_id: id });
       const answer = () => json(filled({ tag: null, private: !kept.conv, conv: null,
         state: found.status === "processing" ? "working" : "idle", request: null, preset: null }, kept));
+      if (!own[2] && method === "GET") return answer();
       if (own[2] === "tag" && method === "PATCH") {
         if (typeof body.tag !== "string" || !/^[a-z0-9][a-z0-9-]{0,15}$/.test(body.tag)) return error("invalid", "a tag is up to 16 lowercase letters, digits or -", 422);
         kept.tag = body.tag;

@@ -21,7 +21,7 @@ import { GoalPanel, SessionGoal } from "../screens/Session/GoalPanel";
 import { pausedNow } from "../store/overview";
 import { useCloseSession, useSessions } from "../store/sessions";
 import { useAppState, useStore } from "../store/useStore";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface SessionContextProps {
   /* The session whose context shows; null when none is selected. */
@@ -138,7 +138,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
           {renameError}
         </p>
       )}
-      {chatOn && <ChatTag client={client} root={root} />}
+      {chatOn && <ChatTag key={root} client={client} root={root} />}
       {sidebarChanges.shown && (
         <ChangesRow
           client={client}
@@ -201,6 +201,14 @@ const TAG = /^[a-z0-9][a-z0-9-]{0,15}$/;
    holds is refused with one that is free, offered in place. The daemon answers with the tag it keeps. */
 function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
   const [tag, setTag] = useState<string | null>(null);
+  // The tag the server keeps for this session; a rename that lands first is not overwritten.
+  useEffect(() => {
+    let current = true;
+    client.chatSession(root).then((got) => {
+      if (current) setTag((was) => was ?? got.tag ?? null);
+    }, () => {});
+    return () => { current = false; };
+  }, [client, root]);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; suggest?: string } | null>(null);

@@ -921,6 +921,7 @@ bodies are DTOs in `src/brindle/service/dto.py`, so the API schema check covers 
 | `PUT /v1/chat/conversations/{conv}/prefs` | c2 | `{"muted"?, "follow"?}` | `ChatConvDTO` |
 | `PUT /v1/chat/me` | c2 | `{"handle"?, "notify"?, "pause_until"?, "told_notify"?}` | **waits**: `ChatMeDTO` (a taken handle must be refused before it is shown) |
 | `GET /v1/chat/conversations/{conv}/work` | s2 | | **waits**: `ChatWorkDTO` (not cached) |
+| `GET /v1/chat/sessions/{root}` | s2 | | `ChatSessionDTO`: the person's own session's tag, private switch and state |
 | `PUT /v1/chat/sessions/{root}/private` | s2 | `{"private"}` | **waits** on `log_delete` when it is `true`: `ChatSessionDTO`. The status `finish` goes through the outbox |
 | `PATCH /v1/chat/sessions/{root}/tag` | s2 | `{"tag"}` | **waits**: `ChatSessionDTO`, or 409 `tag_taken` with the server's `suggest` |
 | `POST /v1/chat/sessions/{root}/tell` | s2 | `{"conv", "seq", "as": "information" or "instruction"}` | `{"queued": true}`: passes a message to the person's own supervisor |
