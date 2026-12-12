@@ -17,6 +17,7 @@ from brindle.pro import chat_link
 
 K1, K2 = "1" * 32, "2" * 32       # idempotency keys, as the app makes them
 ME = {"kind": "person", "sub": "usr_me", "device": "d1"}
+SERVER_PAGE_MAX = 100             # the server's largest page (pawdelta-web pro_api/chat.py PAGE_MAX): more is a 422
 
 
 class ThreadApi(FakeApi):
@@ -29,6 +30,8 @@ class ThreadApi(FakeApi):
 
     def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
         self.calls.append(("thread", conv, root, after))
+        if not 1 <= limit <= SERVER_PAGE_MAX:
+            raise chat_link.ChatError(422, "invalid_request", "invalid_request (HTTP 422)")
         replies = [r for r in self.threads.get((conv, root), []) if r["seq"] > after]
         head = next(e for e in self.log[conv] if e["seq"] == root)
         return {"root": {**head, "replies": len(self.threads.get((conv, root), []))}, "replies": replies[:limit],

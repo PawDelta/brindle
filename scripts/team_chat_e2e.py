@@ -193,6 +193,10 @@ class Daemon:
         env.update({"BRINDLE_HOME": str(self.home), "BRINDLE_PRO_BASE_URL": self.server.seed["base"],
                     "BRINDLE_PRO_CREDENTIAL_STORE": "file", "BRINDLE_PRO_DEV": "1",
                     "BRINDLE_CACHE_DIR": str(self.home / "cache"), "PYTHONPATH": str(ROOT / "src")})
+        # brindle's own config folders for the CLIs (provider_homes), in this run's folder: the app's theme
+        # (PUT /v1/app/theme, which the browser journey's app sends) is written there, never the person's.
+        env.update({f"BRINDLE_{cli.upper()}_CONFIG_HOME": str(self.home / "config" / cli)
+                    for cli in ("claude", "codex", "opencode")})
         return env
 
     def sign_in(self) -> None:
