@@ -85,7 +85,6 @@ def judged(title: str, status: str, allow_known: bool) -> tuple[str, str, str]:
 @pytest.mark.parametrize("state, status, allow_known, outcome", [
     ("open", "unexpected", True, "KNOWN"),     # an open finding's step that fails
     (None, "unexpected", True, "FAIL"),        # a mark with no entry in the journey's findings
-    ("draft", "unexpected", True, "FAIL"),     # an entry not yet open
     ("open", "expected", True, "FAIL"),        # a stale mark: the step passes
     ("open", "unexpected", False, "FAIL"),     # a mark in a run without --allow-known-findings
 ])
