@@ -216,7 +216,7 @@ def test_review_runs_checks_allowed(db, ws, boss, review_checks_config):
 
     assert decisions(command) == ("allow", "allow")
     assert decisions("python -m py_compile new.py") == ("allow", "allow")
-    venv = workspaces._dependency_venv(ws.repo_root, ws.path)
+    venv = workspaces.dependency_venv(ws.repo_root, ws.path)
     assert decisions(f'"{venv}/bin/python" -m pytest -q') == ("allow", "allow")
     assert decisions(command + " && python -m pip list") == (None, None)
     assert decisions(command, cwd=ws.repo_root) == (None, None)
