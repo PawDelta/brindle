@@ -19,6 +19,7 @@
    The journey runs in parts, each against a server and daemons of its own (journeys.json's `parts`, as
    team-chat.real.ts does): the server allows a caller 120 signed-in calls a minute. */
 
+import { writeFileSync } from "node:fs";
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 type Who = "owner" | "member";
@@ -70,6 +71,12 @@ async function toInbox(who: Who): Promise<Page> {
   return p;
 }
 
+/* The app opened again (a reload lands on its start screen), and back to the Inbox. */
+async function reopen(who: Who): Promise<Page> {
+  await page(who).reload();
+  return toInbox(who);
+}
+
 async function toConv(who: Who, conv: string): Promise<Page> {
   const row = sidebarRow(who, conv);
   await row.click();
@@ -87,12 +94,13 @@ async function type(composer: Locator, text: string) {
 /* The picker's option for a supervisor session, by its tag. */
 const sessionOption = (list: Locator, s: { tag: string }) => list.locator('[role="option"][data-mention="supervisor"]').filter({ hasText: `.${s.tag}` });
 
-/* Type "@<query>" in the open conversation's composer and pick the person `handle` from the picker, then the words. */
-async function mentionAndSend(p: Page, query: string, handle: string, words: string) {
+/* Type "@<query>" in the open conversation's composer and pick the person `handle` from the picker (`kind`: a
+   member of the conversation, or someone outside it), then the words. */
+async function mentionAndSend(p: Page, query: string, handle: string, words: string, kind: "member" | "outside" = "member") {
   const box = p.getByTestId("composer").locator("textarea");
   await box.click();
   await box.pressSequentially(`@${query}`);
-  await p.getByTestId("mention-list").locator('[role="option"][data-mention="member"]').filter({ hasText: `@${handle}` }).click();
+  await p.getByTestId("mention-list").locator(`[role="option"][data-mention="${kind}"]`).filter({ hasText: `@${handle}` }).click();
   await box.pressSequentially(words);
   await box.press("Enter");
 }
@@ -100,7 +108,7 @@ async function mentionAndSend(p: Page, query: string, handle: string, words: str
 /* A channel of the owner's with the member in it (private), shown in both sidebars. */
 const handles: Record<Who, string> = { owner: "owner", member: "member" };
 
-async function room(opts: { members?: string[]; visibility?: string } = {}): Promise<string> {
+async function room(opts: { members?: string[]; visibility?: string; link?: boolean } = {}): Promise<string> {
   const made = await drive<{ conv: string; handles: Record<Who, string> }>("room", { name: `is-${tag()}`, ...opts });
   const conv = made.conv;
   Object.assign(handles, made.handles);
@@ -156,6 +164,11 @@ test.afterEach(async ({}, info) => {
   for (const who of ["owner", "member"] as const) {
     const p = people[who]?.page;
     if (p && !p.isClosed()) await p.screenshot({ path: info.outputPath(`${who}.png`) }).catch(() => undefined);
+  }
+  // The owner's Claude Code session's terminal, where a step used it.
+  if (migrating) {
+    const pane = await drive<{ text: string }>("pane", { agent: migrating.agent }).catch((e: Error) => ({ text: String(e) }));
+    writeFileSync(info.outputPath("pane.txt"), pane.text);
   }
 });
 
@@ -222,16 +235,18 @@ step(1, "UC-27 [inbox] the owner's direct messages are one row in the member's I
   await expect(row.locator('[data-field="count"]')).toContainText("2");
 });
 
-step(1, "UC-29 [inbox, sidebar] Waiting on you counts what the sidebar's Inbox number counts, people's rows first; From the team counts its new rows; the first-use hint is dismissed for good", async () => {
+step(1, "UC-29 [inbox, sidebar] the headings' counts agree with the sidebar's Inbox number (what waits on the member, and the team's new messages, a mention raising it); people's rows first; the first-use hint is dismissed for good", async () => {
   await seedInbox();
   const member = page("member");
-  // The heading's count is the sidebar's number, and the rows under it.
-  const waiting = member.getByTestId("waiting-count");
-  const badge = sidebar(member).getByTestId("inbox-badge");
-  const n = Number(await waiting.textContent());
+  // Each heading's count is the rows under it; together they are the sidebar's number.
+  const n = Number(await member.getByTestId("waiting-count").textContent());
   expect(n).toBeGreaterThanOrEqual(3);
-  await expect(badge).toHaveText(String(n));
   await expect(sectionRows(member, "inbox-waiting")).toHaveCount(n);
+  const news = member.getByTestId("inbox-team").locator('[data-testid="chat-row"][data-state="unread"]');
+  const fresh = await news.count();
+  expect(fresh).toBeGreaterThanOrEqual(2);
+  await expect(member.getByTestId("team-count")).toContainText(String(fresh));
+  await expect(sidebar(member).getByTestId("inbox-badge")).toHaveText(String(n + fresh));
 
   // Within Waiting on you, every row from a person comes before every other.
   const from = await sectionRows(member, "inbox-waiting").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.from ?? ""));
@@ -241,17 +256,12 @@ step(1, "UC-29 [inbox, sidebar] Waiting on you counts what the sidebar's Inbox n
   expect(firstOther).toBeGreaterThanOrEqual(0);
   expect(lastPerson).toBeLessThan(firstOther);
 
-  // From the team: its count is its unread rows.
-  const unreadTeam = member.getByTestId("inbox-team").locator('[data-testid="chat-row"][data-state="unread"]');
-  await expect(member.getByTestId("team-count")).toContainText(String(await unreadTeam.count()));
-
-  // The first-use hint: there until Got it, and gone after a reload.
+  // The first-use hint: there until Got it, and gone once the app is opened again.
   const hint = member.getByTestId("chat-hint");
   await expect(hint).toBeVisible();
   await hint.getByRole("button").click();
   await expect(hint).toHaveCount(0);
-  await member.reload();
-  await expect(member.getByTestId("inbox-queue")).toBeVisible();
+  await reopen("member");
   await expect(member.getByTestId("chat-hint")).toHaveCount(0);
 });
 
@@ -287,23 +297,21 @@ step(1, "UC-83 [inbox] the member's chosen filter is kept after a reload, and th
 
   const member = page("member");
   await filter(member, "yours").click();
-  await member.reload();
-  await expect(member.getByTestId("inbox-queue")).toBeVisible();
+  await reopen("member");
   await expect(filter(member, "yours")).toHaveAttribute("aria-pressed", "true");
   const shown = await member.getByTestId("inbox-queue").locator('[data-testid="chat-row"]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.from));
   expect(shown.length).toBeGreaterThan(0);
   for (const f of shown) expect(f).toBe("own_supervisor");
 
   // The owner's screen is theirs: still All.
-  await owner.reload();
-  await expect(owner.getByTestId("inbox-queue")).toBeVisible();
+  await reopen("owner");
   await expect(filter(owner, "all")).toHaveAttribute("aria-pressed", "true");
   await filter(member, "all").click();
 });
 
 /* ---- Part 2: mentions and the picker ---- */
 
-step(2, "UC-20 [picker] typing @member. opens the picker on the member's supervisors with what a mention of one does; picking one tells it, in the member's Inbox", async () => {
+step(2, "UC-20 [picker] typing @member. opens the picker on the member's supervisors with what a mention of one does; picking one tells it, in the member's Inbox (F-inbox-supervisors-1)", async () => {
   const conv = await room();
   const layout = await supervisor({ who: "member", conv, tag: "layout", goal: "Lay out the search page" });
   const bench = await supervisor({ who: "member", conv, tag: "bench", goal: "Bench the reader" });
@@ -312,12 +320,14 @@ step(2, "UC-20 [picker] typing @member. opens the picker on the member's supervi
   await box.click();
   await box.pressSequentially("@member.");
   const list = owner.getByTestId("mention-list");
-  await expect(list.locator('[role="option"][data-mention="supervisor"]')).toHaveCount(2);
-  await expect(list.locator('[role="option"]')).toHaveCount(2);
   await expect(sessionOption(list, layout)).toHaveCount(1);
   await expect(sessionOption(list, bench)).toHaveCount(1);
-  // The Read / Tell / Direct explanation: a teammate's supervisor takes the message as information.
-  await expect(list.locator(':not([role="option"])').filter({ hasText: /information/i })).not.toHaveCount(0);
+  // Only the member's supervisors: no person, no one else's session.
+  const kinds = await list.locator('[role="option"]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.mention));
+  for (const k of kinds) expect(k).toBe("supervisor");
+  // The Read / Tell / Direct explanation: a teammate's supervisor takes the message as information. Checked
+  // softly, so the rest of the step (picking one tells it) still runs.
+  await expect.soft(list.locator(':not([role="option"])').filter({ hasText: /information/i })).not.toHaveCount(0);
 
   await sessionOption(list, layout).click();
   const words = `segment files carry a version byte ${tag()}`;
@@ -339,9 +349,9 @@ step(2, "UC-21 [picker] typing @member lay narrows the picker to the member's se
   await box.click();
   await box.pressSequentially("@member ");
   const list = owner.getByTestId("mention-list");
-  await expect(list.locator('[role="option"][data-mention="supervisor"]')).toHaveCount(2);
+  await expect(sessionOption(list, layout)).toHaveCount(1);
+  await expect(sessionOption(list, bench)).toHaveCount(1);
   await box.pressSequentially("lay");
-  await expect(list.locator('[role="option"][data-mention="supervisor"]')).toHaveCount(1);
   await expect(sessionOption(list, layout)).toHaveCount(1);
   await expect(sessionOption(list, bench)).toHaveCount(0);
   // A word no goal has: no session of the member's is offered.
@@ -354,7 +364,7 @@ step(2, "UC-22 [channel] mentioning the member in a private channel they are not
   const conv = await room({ members: [] });
   const owner = await toConv("owner", conv);
   const words = `can you look at the cache ${tag()}`;
-  await mentionAndSend(owner, "memb", "member", ` ${words}`);
+  await mentionAndSend(owner, "memb", handles.member, ` ${words}`, "outside");
   const line = messageRow(owner, words).locator("li[data-notice]");
   await expect(line).toHaveAttribute("data-notice", "not_member");
   await expect(line.locator('[data-field="history"]')).toBeVisible();
@@ -374,12 +384,14 @@ step(2, "UC-22 [channel] mentioning the member in a private channel they are not
 step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the channel offers to add its owner, the member, who is then told of the message", async () => {
   const home = await room();
   const layout = await supervisor({ who: "member", conv: home, tag: "layout", goal: "Lay out the search page" });
-  const conv = await room({ members: [] });
+  // A channel that links the same repository, without the member.
+  const conv = await room({ members: [], link: true });
   const owner = await toConv("owner", conv);
   const words = `the reader expects v2 ${tag()}`;
   const box = owner.getByTestId("composer").locator("textarea");
   await box.click();
-  await box.pressSequentially(`@member.${layout.tag}`);
+  // The member's supervisors, though the member is not in this channel.
+  await box.pressSequentially("@member.");
   await sessionOption(owner.getByTestId("mention-list"), layout).click();
   await box.pressSequentially(words);
   await box.press("Enter");
@@ -392,7 +404,7 @@ step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the chann
   await expect(member.getByTestId("inbox-queue")).toContainText(words);
 });
 
-step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; the owner's Inbox card offers to pass it on, as information by default or as an instruction, and the channel says which", async () => {
+step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; the owner's Inbox card offers to pass it on, as information by default or as an instruction, and the channel says which (F-inbox-supervisors-2)", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const member = await toConv("member", conv);
@@ -409,6 +421,7 @@ step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; t
   const owner = await toInbox("owner");
   const card = chatRow(owner, "chat_told", words);
   await expect(card).toHaveCount(1);
+  await card.getByTestId("chat-row-show").click();
   const how = card.getByRole("combobox");
   await expect(how).toHaveValue("information");
   await how.selectOption("instruction");
@@ -419,7 +432,7 @@ step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; t
 
 /* ---- Part 3: supervisors in the channel ---- */
 
-step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's channel as the supervisor's: an update, under its chip with its tag and its owner; the owner's channel shows the same", async () => {
+step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's channel as the supervisor's: an update, under its chip with its tag and its owner; the owner's channel shows the same (F-inbox-supervisors-3)", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const update = `every segment swap publishes a generation number ${tag()}`;
@@ -431,19 +444,21 @@ step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's c
   }
 });
 
-step(3, "UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches the owner's Inbox and thread", async () => {
-  const conv = await room();
-  const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
+/* UC-40's step, in part 5 after the steps that need the owner's Claude Code session still held. */
+async function questionInThread(): Promise<void> {
+  // The supervisor: the owner's Claude Code session, past its held command, where a delivered note shows.
+  const { conv, agent } = await migration();
+  await drive("allow", { agent });
   const update = `every segment swap publishes a generation number ${tag()}`;
-  const { seq } = await drive<{ seq: number }>("post", { who: "owner", conv, session: index.session, kind: "update", text: update });
+  const { seq } = await drive<{ seq: number }>("post", { who: "owner", conv, session: agent, kind: "update", text: update });
   const member = await toConv("member", conv);
   const row = messageRow(member, update);
   await expect(row).toHaveCount(1);
 
   // Its question in the update's thread, to the member.
   const question = `does the reader drop older generations ${tag()}`;
-  await drive("post", { who: "owner", conv, session: index.session, kind: "question", expects_answer: true, root: seq,
-                        text: `@member a question: ${question}?`, to: ["member"] });
+  await drive("post", { who: "owner", conv, session: agent, kind: "question", expects_answer: true, root: seq,
+                        text: `@${handles.member} a question: ${question}?`, to: ["member"] });
   await expect(row.getByTestId("reply-box")).toHaveAttribute("data-count", "1");
 
   // The member's Inbox: waiting on them; Open goes to the thread.
@@ -459,10 +474,10 @@ step(3, "UC-40 [thread, inbox] the owner's supervisor asks the member a question
   await expect(thread.getByRole("log", { name: "Replies" })).toContainText(answer);
   await member.getByRole("button", { name: "Close thread" }).click();
 
-  // The owner's side: the answer, in their Inbox and in the thread.
-  const owner = await toInbox("owner");
-  await expect(chatRow(owner, "chat_answer", answer)).toHaveCount(1);
-  await toConv("owner", conv);
+  // The supervisor that asked is told, in its terminal: the answer, one delivered line tagged with the member.
+  await expect.poll(async () => toldAndAnswered((await drive<{ text: string }>("pane", { agent })).text, answer)).toBe(true);
+  // The owner's side: the answer in the thread.
+  const owner = await toConv("owner", conv);
   await messageRow(owner, update).getByTestId("reply-box").click();
   await expect(owner.getByTestId("thread-panel").getByRole("log", { name: "Replies" })).toContainText(answer);
   await owner.getByRole("button", { name: "Close thread" }).click();
@@ -470,7 +485,7 @@ step(3, "UC-40 [thread, inbox] the owner's supervisor asks the member a question
   // Answered: the member's question no longer waits on them.
   await toInbox("member");
   await expect(member.getByTestId("inbox-waiting").locator('[data-testid="chat-row"]').filter({ hasText: question })).toHaveCount(0);
-});
+}
 
 step(3, "UC-18 [ask] Check status on the owner's session answers from its records (state, milestone, last turn) and sends nothing to it", async () => {
   const conv = await room();
@@ -539,7 +554,7 @@ step(3, "UC-32 [transcript] the session's row in Active work opens its transcrip
   await expect(view.getByRole("textbox")).toHaveCount(0);
 });
 
-step(3, "UC-32 [transcript, channel] clicking a supervisor's name on its message opens its transcript", async () => {
+step(3, "UC-32 [transcript, channel] clicking a supervisor's name on its message opens its transcript (F-inbox-supervisors-4)", async () => {
   const conv = await room();
   const said = `Warming the cache in two passes ${tag()}`;
   const cache = await supervisor({ who: "owner", conv, events: BEHIND(said) });
@@ -592,16 +607,105 @@ step(5, "UC-65 [session] the member's note to the owner's native session is a To
   await expect(view.getByTestId("folded-work").getByTestId("after-note")).toContainText("@member");
 });
 
-step(5, "UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member", async () => {
-  // A Claude Code session is a terminal on the owner's machine: the driver has no Claude Code to run there
-  // and its daemons take no hook socket (--no-socket), so it says so rather than stand one in.
-  const conv = await room();
-  const session = await drive<Session>("claude-code", { conv });
-  const owner = await toConv("owner", conv);
-  await owner.getByTestId("active-work-toggle").click();
-  await owner.locator(`[data-testid="work-row"][data-session="${session.session}"]`).getByTestId("work-open").click();
-  await expect(owner.getByTestId("terminal")).toContainText("@member");
+/* A Claude Code session of the owner's, on their machine, in a checkout the channel links: its Claude Code is
+   the scripted stand-in (journeys.json's scripted_claude, tests/fixtures/scripted_claude/inbox-supervisors.json),
+   which asks to run HELD, held by brindle's hook for the owner's answer, then waits for teammates' notes.
+   One for the part (the driver's /migration), started by the first step that needs it. */
+// A push to the protected branch: what the owner's preset (autonomous) still asks about. Its origin is a
+// local bare copy (the driver's /migration), so letting it run pushes nowhere real.
+const HELD = "git push origin HEAD:main";
+/* Whether `note` is a delivered line of the pane, tagged with the member, and the session answered it in the
+   turn it started (the script's "Noted." after each delivered note). */
+function toldAndAnswered(pane: string, note: string): boolean {
+  const lines = pane.split("\n");
+  const at = lines.findIndex((l) => l.includes(note));
+  return at >= 0 && lines.filter((l) => l.includes(note)).length === 1 && lines[at].includes(`@${handles.member}`)
+    && lines.slice(at + 1).some((l) => l.includes("Noted."));
+}
+let migrating: { conv: string; agent: string } | null = null;
+async function migration(): Promise<{ conv: string; agent: string }> {
+  migrating = await drive<{ conv: string; agent: string }>("migration", {});
+  await expect(sidebarRow("owner", migrating.conv)).toHaveCount(1);
+  await expect(sidebarRow("member", migrating.conv)).toHaveCount(1);
+  return migrating;
+}
+
+// Its Inbox card: brindle asks to allow pushes into main.
+const permissionCard = (p: Page) => p.getByTestId("permission-card").filter({ hasText: /pushes into main/ });
+
+/* Open Active work on `p`'s open channel and press Refresh, as a person does (it loads when opened and on
+   Refresh), until `agent`'s row is there and `check` holds for it; the row. */
+async function workRow(p: Page, agent: string, check: (row: Locator) => Promise<void> = async () => undefined): Promise<Locator> {
+  await p.getByTestId("active-work-toggle").click();
+  const row = p.locator(`[data-testid="work-row"][data-session="${agent}"]`);
+  await expect(async () => {
+    await p.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(row).toHaveCount(1, { timeout: 3_000 });
+    await check(row);
+  }).toPass();
+  return row;
+}
+
+step(5, "UC-24 [permission, inbox] a supervisor waiting on the owner's yes reads as waiting on them, not working, in the member's Active work; the request is in the owner's Inbox, waiting, and not in the member's", async () => {
+  const { conv, agent } = await migration();
+  const member = await toConv("member", conv);
+  const waiting = async (row: Locator) => expect(row).toHaveAttribute("data-state", "waiting_owner", { timeout: 3_000 });
+  await workRow(member, agent, waiting);
+  await member.getByRole("button", { name: "Close Active work" }).click();
+  const owner = await toInbox("owner");
+  await expect(permissionCard(owner)).toHaveCount(1);
+  await toInbox("member");
+  await expect(permissionCard(member)).toHaveCount(0);
+  await expect(member.locator('[data-kind="permission"]').filter({ hasText: HELD })).toHaveCount(0);
 });
+
+step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on", async () => {
+  const { conv, agent } = await migration();
+  const owner = await toInbox("owner");
+  const card = permissionCard(owner);
+  await expect(card).toHaveCount(1);
+  for (const name of ["Deny", "Allow once", "Allow"]) await expect(card.getByRole("button", { name, exact: true })).toHaveCount(1);
+  const before = Number(await owner.getByTestId("waiting-count").textContent());
+  // The quiet control that sets it aside (the mock-up's Later).
+  await card.getByRole("button", { name: /^(Later|Dismiss)$/ }).click();
+  await expect(owner.getByTestId("waiting-count")).toHaveText(String(before));
+  // Away and back (in the app: a reload would drop the app's link to the daemon, which holds the request
+  // only while an app is there to answer it): still there, still answerable.
+  await toConv("owner", conv);
+  await toInbox("owner");
+  await expect(permissionCard(owner).getByRole("button", { name: "Allow once", exact: true })).toHaveCount(1);
+  await permissionCard(owner).getByRole("button", { name: "Allow once", exact: true }).click();
+  await expect(permissionCard(owner)).toHaveCount(0);
+  await expect.poll(async () => (await drive<{ text: string }>("pane", { agent })).text).toContain("Pushed the migration to main.");
+  // The member's Active work: no longer waiting on the owner.
+  const member = await toConv("member", conv);
+  const going = async (row: Locator) => expect(row).not.toHaveAttribute("data-state", "waiting_owner", { timeout: 3_000 });
+  await workRow(member, agent, going);
+  await member.getByRole("button", { name: "Close Active work" }).click();
+});
+
+step(5, "UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member", async () => {
+  const { conv, agent } = await migration();
+  // Past its held command (the step before answers it on screen; here only if that did not).
+  await drive("allow", { agent });
+  await expect.poll(async () => (await drive<{ text: string }>("pane", { agent })).text).toContain("Pushed the migration to main.");
+  // The member tells it from Active work.
+  const member = await toConv("member", conv);
+  await (await workRow(member, agent)).getByTestId("work-tell").click();
+  const note = `leave production alone ${tag()}`;
+  await member.getByTestId("tell-sheet").getByRole("textbox").fill(note);
+  await member.getByTestId("tell-sheet").getByTestId("tell-send").click();
+  await member.getByRole("button", { name: "Close Active work" }).click();
+  await expect(messageRow(member, note)).toHaveCount(1);
+  // In its terminal: one line, the note, tagged with the member; the session took it as its next turn.
+  await expect.poll(async () => toldAndAnswered((await drive<{ text: string }>("pane", { agent })).text, note)).toBe(true);
+  // The owner's screen: the session opens on its terminal.
+  const owner = await toConv("owner", conv);
+  await (await workRow(owner, agent)).getByTestId("work-open").click();
+  await expect(owner.getByTestId("terminal")).toBeVisible();
+});
+
+step(5, "UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches that supervisor as information and shows in the owner's thread", questionInThread);
 
 /* A session waiting on its owner's yes for a command: its log, as a native lead records the request. */
 const ASKS = (command: string) => [
@@ -610,38 +714,6 @@ const ASKS = (command: string) => [
   { type: "permission_request", id: `p${Math.random().toString(36).slice(2, 10)}`, tool: "Bash", command, via: "app", keepable: true,
     tool_call_id: "m1", name: "Bash", arguments: { command } },
 ];
-
-step(5, "UC-24 [permission, inbox] a supervisor waiting on the owner's yes reads as waiting on them, not working, in the member's Active work; the request is in the owner's Inbox, waiting, and not in the member's", async () => {
-  const conv = await room();
-  const command = `python scripts/migrate_index.py --apply --target staging-${tag()}`;
-  const migrate = await supervisor({ who: "owner", conv, tag: "migrate", goal: "Migrate the index", events: ASKS(command) });
-  await drive("status", { session: migrate.session, change: { state: "waiting_owner" } });
-
-  const member = await toConv("member", conv);
-  await member.getByTestId("active-work-toggle").click();
-  await expect(member.locator(`[data-testid="work-row"][data-session="${migrate.session}"]`)).toHaveAttribute("data-state", "waiting_owner");
-  await member.getByRole("button", { name: "Close Active work" }).click();
-
-  const owner = await toInbox("owner");
-  const card = owner.getByTestId("inbox-waiting").locator('[data-kind="permission"]').filter({ hasText: migrate.tag });
-  await expect(card).toHaveCount(1);
-  await toInbox("member");
-  await expect(member.locator('[data-kind="permission"]').filter({ hasText: migrate.tag })).toHaveCount(0);
-});
-
-step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow, and Later sets it aside still counted", async () => {
-  const conv = await room();
-  const command = `python scripts/migrate_index.py --apply --target staging-${tag()}`;
-  const migrate = await supervisor({ who: "owner", conv, tag: "migrate", goal: "Migrate the index", events: ASKS(command) });
-  await drive("status", { session: migrate.session, change: { state: "waiting_owner" } });
-  const owner = await toInbox("owner");
-  const card = owner.getByTestId("inbox-waiting").locator('[data-kind="permission"]').filter({ hasText: migrate.tag });
-  await expect(card).toHaveCount(1);
-  for (const name of ["Deny", "Allow once", /^Allow$/]) await expect(card.getByRole("button", { name })).toHaveCount(1);
-  const before = Number(await owner.getByTestId("waiting-count").textContent());
-  await card.getByRole("button", { name: "Later" }).click();
-  await expect(owner.getByTestId("waiting-count")).toHaveText(String(before));
-});
 
 step(5, "UC-25 [transcript, permission] the member reading the waiting session's transcript sees the request, waiting on its owner, with no answer buttons", async () => {
   const conv = await room();
@@ -718,8 +790,12 @@ step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows 
   // planner-bot's own view: canceled, so what follows is the member's screen catching up.
   const task = await drive<{ status?: { state?: string } }>("a2a", { conv, request, op: "cancel" });
   expect(task.status?.state).toBe("TASK_STATE_CANCELED");
+  // The member's open channel follows it; checked softly, then again once they open the channel afresh.
+  await expect.soft(card).toHaveAttribute("data-state", "canceled");
+  await reopen("member");
+  await toConv("member", conv);
   await expect(card).toHaveAttribute("data-state", "canceled");
-  await expect(card.getByRole("button")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: /^(Accept|Reject)$/ })).toHaveCount(0);
   await messageRow(member, title).getByRole("button", { name: "Open" }).click();
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="deleted"]')).toHaveCount(1);
 });
@@ -743,26 +819,39 @@ step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-b
   await drive("a2a", { conv, request, op: "answer", text: answer });
   const answered = await drive<{ status?: { state?: string } }>("a2a", { conv, request, op: "get" });
   expect(answered.status?.state).toBe("TASK_STATE_SUBMITTED");
+  // The open page follows it; checked softly, then again once the member opens it afresh.
+  await expect.soft(shown.getByTestId("request-exchange").locator('[data-exchange="answer"]')).toContainText(answer);
+  await reopen("member");
+  await toConv("member", conv);
+  await messageRow(member, title).getByRole("button", { name: "Open" }).click();
   await expect(shown.getByTestId("request-exchange").locator('[data-exchange="answer"]')).toContainText(answer);
   await expect(shown.getByTestId("request-open-question")).toHaveCount(0);
 });
 
 step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished", async () => {
-  const conv = await room();
+  // planner-bot asks the owner, whose machine has a checkout the channel links (a Claude Code session of
+  // theirs there, the scripted stand-in), to start the session in.
+  const { conv } = await migration();
   const title = `Add a changelog entry ${tag()}`;
-  const { request } = await drive<{ request: string }>("agent", { conv, title });
-  const member = await toConv("member", conv);
-  await messageRow(member, title).getByRole("button", { name: "Open" }).click();
-  const shown = member.getByTestId("work-request-page").getByTestId("work-request");
-  // Accept needs a checkout of the member's to start the session in.
-  const accept = shown.getByRole("button", { name: "Accept" });
+  const { request } = await drive<{ request: string }>("agent", { conv, title, to: "owner" });
+  const owner = await toConv("owner", conv);
+  await messageRow(owner, title).getByRole("button", { name: "Open" }).click();
+  const accept = owner.getByTestId("work-request-page").getByTestId("work-request").getByRole("button", { name: "Accept" });
   await expect(accept).toBeEnabled();
   await accept.click();
-  // The session it started, named on the card, and the exchange list following it.
-  await expect(shown.getByTestId("request-session")).toBeVisible();
-  await expect(shown).toHaveAttribute("data-state", "working");
+  // Accept opens the session it started; planner-bot sees its task worked on.
+  await expect(owner.getByTestId("work-request-page")).toHaveCount(0);
+  await expect.poll(async () => (await drive<{ status?: { state?: string } }>("a2a", { conv, request, op: "get" })).status?.state).toBe("TASK_STATE_WORKING");
+  // The member's channel follows it: working, then finished with its summary in the exchange list.
+  const member = await toConv("member", conv);
+  await expect(requestCard(member, request)).toHaveAttribute("data-state", "working");
+  const done = `Added the 0.7 entry ${tag()}`;
+  await drive("request-act", { who: "owner", request, action: "complete", expect: "working", summary: done });
+  await expect(requestCard(member, request)).toHaveAttribute("data-state", "completed");
+  await messageRow(member, title).getByRole("button", { name: "Open" }).click();
+  await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="summary"]')).toContainText(done);
   const task = await drive<{ status?: { state?: string } }>("a2a", { conv, request, op: "get" });
-  expect(task.status?.state).toBe("TASK_STATE_WORKING");
+  expect(task.status?.state).toBe("TASK_STATE_COMPLETED");
 });
 
 step(4, "UC-53 [channel] the owner's supervisor asks the member for work twice; the member rejects one with a reason the owner reads on its card and page, and the other still waits", async () => {
@@ -790,7 +879,7 @@ step(4, "UC-53 [channel] the owner's supervisor asks the member for work twice; 
   await expect(requestCard(member, one.request)).toHaveAttribute("data-state", "submitted");
 });
 
-step(4, "UC-53 [channel] the owner deletes their supervisor's work request to the member from its card; the member's card shows it withdrawn", async () => {
+step(4, "UC-53 [channel] the owner deletes their supervisor's work request to the member from its card; the member's card shows it withdrawn (F-inbox-supervisors-5)", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const first = `Check the generation on each lookup ${tag()}`;

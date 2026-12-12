@@ -1,0 +1,23 @@
+{
+  "steps": [
+    {"say": "I'll push the migration to main."},
+    {"tool": "Bash", "input": {"command": "git push origin HEAD:main", "description": "Push the migration to main"}},
+    {"say": "Pushed the migration to main."},
+    {"await": "mail"},
+    {"say": "Noted."},
+    {"await": "mail"},
+    {"say": "Noted."},
+    {"await": "mail"},
+    {"say": "Noted."},
+    {"await": "mail"},
+    {"say": "Noted."},
+    {"await": "mail"},
+    {"say": "Noted."},
+    {"await": "mail"},
+    {"say": "Noted."},
+    {"await": "mail"},
+    {"say": "Noted."},
+    {"await": "mail"},
+    {"say": "Noted."}
+  ]
+}

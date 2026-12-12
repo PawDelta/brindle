@@ -29,5 +29,8 @@
   "parts": {
     "app/e2e/real/team-chat.real.ts": ["1", "2"],
     "app/e2e/real/inbox-supervisors.real.ts": ["1", "2", "3", "4", "5"]
+  },
+  "scripted_claude": {
+    "app/e2e/real/inbox-supervisors.real.ts": "inbox-supervisors"
   }
 }

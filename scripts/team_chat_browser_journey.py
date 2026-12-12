@@ -210,15 +210,20 @@ class Driver:
         return {"/room": self.room, "/supervisor": self.supervisor, "/log": self.log, "/status": self.status,
                 "/post": self.post, "/supervisor-request": self.supervisor_request, "/agent": self.agent,
                 "/a2a": self.a2a, "/request-act": self.request_act, "/ask-teammate": self.ask_teammate,
-                "/claude-code": self.claude_code}
+                "/pane": self.pane, "/allow": self.allow, "/migration": self.migration}
 
     def room(self, body: dict) -> dict:
         """A channel of the owner's, ``visibility`` (default private), with ``members`` (default the member;
-        ``[]`` for none), made through the owner's daemon."""
+        ``[]`` for none), made through the owner's daemon; ``link``: also link github.com/acme/search, as a
+        supervisor's channel does."""
         members = body.get("members", ["member"])
         made = self.owner.api("POST", "/chat/conversations", {
             "type": "channel", "name": body["name"], "visibility": body.get("visibility") or "private",
             "members": [{"kind": "person", "id": m} for m in members]})
+        if body.get("link"):
+            root = checkout(self.run.work, f"journey-search-{made['conv']}", "github.com/acme/search")
+            self.owner.api("PUT", f"/chat/conversations/{made['conv']}/links", {"repos": [str(root)]})
+            self.linked.add(made["conv"])
         return {"conv": made["conv"], "handles": {who: self.handle(who) for who in ("owner", "member")}}
 
     def handle(self, who: str) -> str:
@@ -303,8 +308,8 @@ class Driver:
         return {"request": got["request"]["request"], "seq": got.get("seq")}
 
     def agent(self, body: dict) -> dict:
-        """planner-bot, registered by the owner with ``conv`` granted (once per channel), asks the member for
-        work there: ``{"request", "agent"}``."""
+        """planner-bot, registered by the owner with ``conv`` granted (once per channel), asks ``to`` (default
+        the member) for work there: ``{"request", "agent"}``."""
         conv = body["conv"]
         if conv not in self.agents:
             self.settings(outside_agents=True)
@@ -315,7 +320,7 @@ class Driver:
             self.agents[conv] = made
         made = self.agents[conv]
         status, got = tc.http("POST", f"{self.seed['base']}/chat/agent/send_work_request", made["token"], {
-            "to": self.handle("member"), "channel": conv, "title": body["title"],
+            "to": self.handle(body.get("to") or "member"), "channel": conv, "title": body["title"],
             "text": body.get("text") or "Please add a dry-run flag.", "idempotency_key": uuid.uuid4().hex})
         if status != 200:
             raise tc.Failed(f"the agent's send_work_request: HTTP {status} {got}")
@@ -340,11 +345,14 @@ class Driver:
         return got["result"]
 
     def request_act(self, body: dict) -> dict:
-        """A supervisor's act on a request (s2's team_request_status: ``action``, ``text``), sent as its
-        session ``session`` of ``who``'s, as the verb sends it."""
-        return self.server(body.get("who") or "member", "POST", f"/requests/{body['request']}/act", {
-            "action": body["action"], "expect": body.get("expect") or "submitted", "text": body.get("text") or "",
-            "as": {"session": body["session"]}})
+        """An act on a request (``action``; ``text``, ``summary`` or ``reason`` as it takes): with ``session``,
+        a supervisor's (s2's team_request_status) sent as that session of ``who``'s, as the verb sends it;
+        without, ``who``'s own."""
+        act = {"action": body["action"], "expect": body.get("expect") or "submitted",
+               **{k: body[k] for k in ("text", "summary", "reason") if body.get(k)}}
+        if body.get("session"):
+            act["as"] = {"session": body["session"]}
+        return self.server(body.get("who") or "member", "POST", f"/requests/{body['request']}/act", act)
 
     def ask_teammate(self, body: dict) -> dict:
         """The owner asks the member to take a plan (Ask a teammate, UC-48: the request the owner's daemon
@@ -354,12 +362,84 @@ class Driver:
             "idempotency_key": uuid.uuid4().hex})
         return {"request": got["request"]["request"]}
 
-    def claude_code(self, body: dict) -> dict:
-        """A Claude Code session of the owner's (the terminal form, UC-66): not one this harness can start. It
-        runs no Claude Code and its daemons listen on no hook socket, so the step fails here, on the finding
-        that records it, until the harness gains a Claude Code stand-in."""
-        raise tc.Failed("no Claude Code session: the harness has no Claude Code stand-in and its daemons run "
-                        "--no-socket (F-inbox-supervisors harness finding)")
+    def pane(self, body: dict) -> dict:
+        """What the tmux pane of ``agent``, a session of the owner's scripted Claude Code (``/claude-session``),
+        shows now: ``{"text"}``, the terminal the owner's session view draws."""
+        if not isinstance(self.owner, scripted.ScriptedOwner):
+            raise tc.Failed("no scripted Claude Code: journeys.json names no script for this spec")
+        window = self.owner.api("GET", f"/agents/{body['agent']}")["window"]
+        shown = subprocess.run(["tmux", "-L", self.owner.tmux, "capture-pane", "-p", "-J", "-S", "-200", "-t", window],
+                               capture_output=True, text=True, check=False)
+        if shown.returncode != 0:
+            raise tc.Failed(f"tmux capture-pane {window}: {shown.stderr.strip()}")
+        return {"text": shown.stdout}
+
+    def migration(self, body: dict) -> dict:
+        """The part's one Claude Code session of the owner's (scripted), in a channel of its own with the
+        member: started on the first call, the same ``{"conv", "agent"}`` after (Playwright starts a new
+        worker after a failed step, so the spec cannot keep it)."""
+        if not getattr(self, "migrating", None):
+            self.grants()
+            conv = self.room({"name": f"is-migrate-{uuid.uuid4().hex[:6]}"})["conv"]
+            got = scripted.claude_session(self.owner, {"conv": conv, "prompt": "Run the migration on staging"})
+            self.fetchable(Path(got["repo"]))
+            self.migrating = {"conv": conv, "agent": got["agent"]}
+        return self.migrating
+
+    def grants(self) -> None:
+        """The org's policy lets its members keep an approval (Allow, not only Allow once), as an admin sets
+        it in the org's permissions: the seeded org sets no permission_grants."""
+        got = self.owner.api("GET", "/org-permissions")
+        self.owner.api("PUT", "/org-permissions/policy", {
+            "org_id": got["identity"]["org_id"], "actor_sub": got["identity"]["sub"],
+            "if_version": got["policy"]["version"], "role": None,
+            "permission_grants": {"allow": True, "kinds": ["read", "write", "edit", "bash", "fetch", "mcp", "other"],
+                                  "overridable": [], "max_minutes": 60, "max_uses": 100, "allow_persistent": True,
+                                  "lifetimes": ["session", "time", "forever"],
+                                  "scopes": ["branch", "remote", "repo", "all"],
+                                  # Named: one the server stores without a name then fails the daemon's own
+                                  # read of the policy (org_name must be a string).
+                                  "org_name": "Acme"}})
+
+    @staticmethod
+    def fetchable(repo: Path) -> None:
+        """Let ``repo`` fetch from and push to its origin (github.com/acme/search, offline here), as a
+        session started from it fetches origin/main: origin becomes the same address over ssh, and the
+        repo's own ssh command serves it from a local bare copy with a ``main`` branch. (Not url.insteadOf:
+        ``git remote get-url`` applies that too, and the address the channel's link matches would go.)"""
+        bare = repo.with_name(repo.name + "-origin.git")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True,
+                              text=True).stdout.strip()
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True)
+        subprocess.run(["git", "push", "-q", str(bare), f"{head}:refs/heads/main"], cwd=str(repo), check=True,
+                       capture_output=True)
+        ssh = repo.with_name(repo.name + "-ssh")
+        # ssh's last argument is what git runs at the far end ("git-upload-pack 'acme/search.git'"): run
+        # that program here, on the bare copy.
+        ssh.write_text(f'#!/bin/sh\nfor last; do :; done\nexec "${{last%% *}}" "{bare}"\n')
+        ssh.chmod(0o755)
+        for args in (["remote", "set-url", "origin", "git@github.com:acme/search.git"],
+                     ["config", "core.sshCommand", str(ssh)]):
+            subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True)
+
+    def allow(self, body: dict) -> dict:
+        """The owner allows, once, what the hook holds for ``agent``'s session, as the Inbox's Allow once sends
+        it; or, where the hold has ended and Claude Code asks in its own terminal, answers yes there, as the
+        owner would at the session's terminal: ``{"allowed"}``, whether there was either."""
+        held = next((i["permission"] for i in self.owner.api("GET", "/inbox")
+                     if i.get("kind") == "permission" and i.get("agent_id") == body["agent"]
+                     and (i.get("permission") or {}).get("via") == "hook"), None)
+        if held:
+            self.owner.api("POST", f"/inbox/{body['agent']}/permission",
+                           {"request": held["request_id"], "digest": held["digest"], "choice": "allow_once"})
+            return {"allowed": True}
+        pane = self.pane(body)["text"].rstrip().splitlines()
+        asking = any("Do you want to proceed?" in line for line in pane[-4:])
+        if asking:
+            window = self.owner.api("GET", f"/agents/{body['agent']}")["window"]
+            subprocess.run(["tmux", "-L", self.owner.tmux, "send-keys", "-t", window, "1", "Enter"], check=True,
+                           capture_output=True)
+        return {"allowed": asking}
 
     def serve(self) -> ThreadingHTTPServer:
         """A local address the journey posts to: ``/<action>`` with a JSON body, answered with JSON."""
