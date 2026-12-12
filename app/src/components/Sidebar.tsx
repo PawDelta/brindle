@@ -143,6 +143,17 @@ function AccountButton({ route, navigate, reading, warning, failed, checking }: 
   );
 }
 
+/* The foot's Paused marker, beside the person's name while notifications are paused (`pause_until` in the future). */
+function PauseMarker() {
+  const pausedUntil = useAppState((s) => s.chat.me?.pause_until ?? null);
+  if (!pausedUntil || pausedUntil * 1000 <= Date.now()) return null;
+  return (
+    <span className="inline-flex flex-none items-center rounded-[var(--r-sm)] bg-sap-soft px-2 text-[11px] font-semibold text-sap" data-paused title="Notifications are paused">
+      Paused
+    </span>
+  );
+}
+
 /* The foot's Library button (icon only): beside the terminal
    switch on every screen, a dot while designs wait on the person, and on (green) while the
    Library is open. Pressed again, or ⌘L, it goes back to where the person was. */
@@ -1156,7 +1167,11 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       <div className="flex shrink-0 flex-col gap-2 border-t border-line px-s1 pt-s1" data-testid="sidebar-foot">
         <div className="flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
           <AccountButton route={route} navigate={navigate} reading={reading} warning={warning} failed={usageError != null} checking={checkingUsage} />
+          <PauseMarker />
           <span className="flex-1" />
+          <button type="button" className="inline-flex size-7 flex-none items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch" aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: "notifications" })}>
+            <GearIcon size={15} />
+          </button>
           <LibraryButton open={libraryOpen} waiting={plansWaiting} onToggle={toggleLibrary} />
           <TerminalToggle />
         </div>
