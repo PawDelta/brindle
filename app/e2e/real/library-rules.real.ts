@@ -127,17 +127,8 @@ async function teamRules(who: Who): Promise<Locator> {
   return loadedRules(page(who).getByTestId("team-rules"));
 }
 
-/* Team rules, loaded. Opening it sends two reads at once, and the daemon sometimes fails one of them
-   (F-library-rules-8, proved by its own step in part 6): the screen then shows its failed alert. As the
-   person would, press its Try again, once and only while that alert shows; each press is logged, so the
-   run's output counts how often F-8 hit. Any other failure, or a second, still fails the step. */
+/* Team rules, loaded: its failed alert fails the step. */
 async function loadedRules(rules: Locator): Promise<Locator> {
-  await expect(rules).toHaveAttribute("data-state", /^(loaded|failed)$/);
-  if ((await rules.getAttribute("data-state")) === "failed") {
-    const info = test.info();
-    console.log(`F-library-rules-8: pressed Try again on Team rules in ${info.project.name}: ${info.title}`);
-    await rules.getByRole("alert").getByRole("button", { name: "Try again" }).click();
-  }
   await expect(rules).toHaveAttribute("data-state", "loaded");
   return rules;
 }
@@ -177,8 +168,8 @@ async function until(work: Locator, check: () => Promise<void>) {
    journeys.json's `parts`): the server allows a caller 120 signed-in calls a minute, and the owner's daemon
    makes the plans, sessions and rules of every step besides the owner's own screen. Part 5 is the step that
    opens the Library again and again (F-library-rules-6), on its own so it spends no other step's calls.
-   Part 6 is the step that reads Team rules many times at once (F-library-rules-8), on its own so its
-   daemon errors land in no other step. Unset, all run here. */
+   Part 6 is the step that reads Team rules many times at once (F-library-rules-8, fixed), on its own so
+   any daemon error of its lands in no other step. Unset, all run here. */
 const PART = process.env.E2E_PART ?? "";
 function step(part: 1 | 2 | 3 | 4 | 5 | 6, title: string, body: () => Promise<void>) {
   if (!PART || PART === String(part)) test(title, body);
@@ -617,9 +608,9 @@ step(5, "UC-45 [backlog] the Library opened four times in a minute still shows a
   }
 });
 
-step(6, "UC-55 [backlog] Team rules read in several of the owner's windows at once answers every one of them (F-library-rules-8)", async () => {
-  // One open of Team rules sends two reads at once; a person with a few windows open sends more. Twenty let
-  // go together by the driver: one page can't, as a browser sends at most six to one host at a time.
+step(6, "UC-55 [backlog] Team rules read in several of the owner's windows at once answers every one of them", async () => {
+  // A person with a few windows open reads the rules several times at once. Twenty let go together by the
+  // driver: one page can't, as a browser sends at most six to one host at a time.
   const { statuses } = await drive<{ statuses: number[] }>("library-rules/rules-at-once", { n: 20 });
   expect(statuses).toEqual(Array(20).fill(200));
 });
