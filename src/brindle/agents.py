@@ -2327,9 +2327,11 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         print(f"brindle: {warning}", file=sys.stderr)
     with _launch_step("gate_commit_s"):
         _gate_commit(hold)     # what follows changes what runs
-    # An earlier process's background tasks died with it; what it declared it
-    # was waiting on is waited on from now.
+    # An earlier process's waits ended with it: its background tasks died, and a
+    # worker declares its own again. A session's outside wait counts from now.
     db.clear_agent_wait(agent.id, kind="background", record_spell=False)
+    if agent.mode != "interactive":
+        db.clear_agent_wait(agent.id, kind="declared", record_spell=False)
     db.rearm_agent_waits(agent_id=agent.id)
     if agent.headless:
         _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,

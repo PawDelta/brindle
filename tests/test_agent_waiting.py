@@ -417,7 +417,7 @@ def test_stale_wait_from_before_daemon_restart_counts_from_restart(db, tmp_path,
         f"worker {worker.id}: still waiting on suite for 61 min (target unknown)"]
 
 
-def test_stale_wait_is_dropped_or_rearmed_for_a_new_worker_process(db, tmp_path, monkeypatch):
+def test_stale_wait_is_dropped_for_a_new_worker_process(db, tmp_path, monkeypatch):
     now = [1_000_000.0]
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
     ws, _, worker = _setup_workspace(db, tmp_path, now[0])
@@ -428,8 +428,7 @@ def test_stale_wait_is_dropped_or_rearmed_for_a_new_worker_process(db, tmp_path,
     db.update_agent(worker.id, headless=1, status="paused", tmux_window="")
     now[0] += 500 * 60
     agents._launch(db, db.get_agent(worker.id), ws, prompt=None, resume="sid-1", watch_pane=False)
-    wait = db.get_agent_wait(worker.id)
-    assert (wait.kind, wait.description, wait.since) == ("declared", "artifact", now[0])
+    assert db.get_agent_wait(worker.id) is None
 
 
 def test_scheduler_load_distinguishes_background_pid_and_time_file_waits(db, tmp_path, monkeypatch):
