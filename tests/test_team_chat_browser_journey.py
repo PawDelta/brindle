@@ -1,0 +1,127 @@
+"""scripts/team_chat_browser_journey.py's rules over fake specs: a known finding's mark, the draft finding
+an unmarked failure gets, and the coverage check of the mock-screen use cases. Nothing starts a browser."""
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("team_chat_browser_journey",
+                                              ROOT / "scripts/team_chat_browser_journey.py")
+journey = importlib.util.module_from_spec(spec)
+sys.modules["team_chat_browser_journey"] = journey
+spec.loader.exec_module(journey)
+
+SPEC_MD = """# Team chat
+
+## 1. Use cases
+
+| UC | Use case | Screen | Card | Journey |
+|---|---|---|---|---|
+| UC-01 | A message reaches the other daemon | none | f3 | J1 |
+| UC-10 | Open a channel from the sidebar | `sidebar`, `channel` | c1 | J1 |
+| UC-13 | A thread beside the channel | `thread` | c1 | J1 |
+| UC-80 | A system notification | not drawn (the in-app side is `sidebar`) | c2 | J1 |
+| UC-83 | The Inbox remembers its filter | not drawn (`inbox`) | c2 | Cheap |
+
+## 2. Client reuse map
+"""
+
+# A step after a template literal with ${...} in it, and a title only in a comment, which is no step.
+SPEC_A = """import { test } from "@playwright/test";
+const row = (conv: string) => `button[data-conv="${conv}"]`;
+// "UC-13 [thread] a reply in the thread panel" is for later
+test("UC-10 [sidebar, channel] the member's sidebar opens the channel", async () => {});
+const other = `the member's ${row("x")} again`;
+"""
+
+PLAN = {"journeys": {
+    "a": {"spec": "app/e2e/real/a.real.ts", "ucs": ["UC-10", "UC-13"]},
+    "b": {"spec": "app/e2e/real/b.real.ts", "ucs": ["UC-83"]},
+}}
+
+STEP = "UC-10 [sidebar, channel] the member's sidebar opens the channel"
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A checkout of fake specs, spec.md, journeys.json and findings, which the script reads in place of
+    the real ones."""
+    real = tmp_path / "app" / "e2e" / "real"
+    real.mkdir(parents=True)
+    (real / "a.real.ts").write_text(SPEC_A)
+    (real / "b.real.ts").write_text('import { test } from "@playwright/test";\ntest.describe("b", () => {});\n')
+    (real / "journeys.json").write_text(json.dumps(PLAN))
+    spec_md = tmp_path / "spec.md"
+    spec_md.write_text(SPEC_MD)
+    findings = tmp_path / "findings"
+    findings.mkdir()
+    for name, value in {"ROOT": tmp_path, "APP": tmp_path / "app", "REAL": real, "SPEC": spec_md,
+                        "FINDINGS": findings, "JOURNEYS": real / "journeys.json"}.items():
+        monkeypatch.setattr(journey, name, value)
+    return tmp_path
+
+
+def step(title: str, status: str) -> dict:
+    return {"title": title, "engine": "chromium", "status": status,
+            "error": "Error: expect(locator).toHaveCount(1)\n  received 0" if status == "unexpected" else "",
+            "trace": "app/e2e/out-real/chromium-a/trace.zip", "run": "/runs/team-chat-e2e-1",
+            "logs": "==> server.log <==\nPOST /v1/orgs/o/chat/conversations 422"}
+
+
+def finding(fid: str, state: str) -> str:
+    return (f"## {fid}: the channel does not open\n\n- UC: UC-10\n- journey: a\n- browser: chromium\n"
+            f"- step: {STEP}\n- repo: brindle\n- state: {state}\n\n### Expected\n\nThe channel opens.\n")
+
+
+def judged(title: str, status: str, allow_known: bool) -> tuple[str, str, str]:
+    [result] = journey.judge("chromium", journey.REAL / "a.real.ts", [step(title, status)], 1, allow_known, PLAN)
+    return result
+
+
+@pytest.mark.parametrize("state, status, allow_known, outcome", [
+    ("open", "unexpected", True, "KNOWN"),     # an open finding's step that fails
+    (None, "unexpected", True, "FAIL"),        # a mark with no entry in the journey's findings
+    ("draft", "unexpected", True, "FAIL"),     # an entry not yet open
+    ("open", "expected", True, "FAIL"),        # a stale mark: the step passes
+    ("open", "unexpected", False, "FAIL"),     # a mark in a run without --allow-known-findings
+])
+def test_a_marked_step_is_known_only_when_it_fails_on_an_open_finding_and_marks_are_allowed(
+        repo, state, status, allow_known, outcome):
+    if state:
+        (journey.FINDINGS / "a.md").write_text("# Findings: a\n\n" + finding("F-a-1", state))
+    assert judged(f"{STEP} (F-a-1)", status, allow_known)[0] == outcome
+
+
+def test_an_unmarked_failure_drafts_one_finding_once_and_the_draft_keeps_the_run_failing(repo):
+    outcome, _, detail = judged(STEP, "unexpected", True)
+    assert outcome == "FAIL" and "drafted F-a-1" in detail
+    drafted = journey.findings("a")
+    assert list(drafted) == ["F-a-1"]
+    assert {k: drafted["F-a-1"][k] for k in ("state", "browser", "step")} == {
+        "state": "draft", "browser": "chromium", "step": STEP}
+    text = (journey.FINDINGS / "a.md").read_text()
+    assert "app/e2e/out-real/chromium-a/trace.zip" in text and "chat/conversations 422" in text
+
+    # The same failure again: no second draft.
+    assert judged(STEP, "unexpected", True)[0] == "FAIL"
+    assert list(journey.findings("a")) == ["F-a-1"]
+
+    # The step passes now, but its draft is not triaged: the run still fails.
+    assert judged(STEP, "expected", True)[0] == "PASS"
+    assert [r[1] for r in journey.draft_rows({"a"})] == ["findings: F-a-1"]
+
+
+def test_coverage_fails_for_each_mock_screen_use_case_with_no_step(repo):
+    specs = journey.all_specs()
+    assert journey.spec_steps(journey.REAL / "a.real.ts") == [STEP]
+    rows = journey.coverage_rows(PLAN, specs)
+    assert sorted(name for outcome, name, _ in rows if outcome == "FAIL") == ["coverage: UC-13", "coverage: UC-83"]
+
+    # A mock-screen use case journeys.json leaves out fails too.
+    partial = {"journeys": {"a": PLAN["journeys"]["a"]}}
+    assert any("UC-83" in detail for outcome, name, detail in journey.coverage_rows(partial, specs)
+               if name == "coverage: journeys.json")

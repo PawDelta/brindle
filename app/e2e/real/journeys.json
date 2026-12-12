@@ -1,0 +1,32 @@
+{
+  "about": "The Team chat browser journeys over real daemons (scripts/team_chat_browser_journey.py --all). Each use case of docs/design/team-chat/spec.md section 1 whose entry names a mock-up screen, except UC-80 (a system notification, outside the browser), belongs to one journey; the journey's spec file holds its steps and docs/design/team-chat/findings/<journey>.md its findings. `parts` names a spec that runs in parts (its E2E_PART), each against a server and daemons of its own; a spec not named runs once.",
+  "journeys": {
+    "inbox-supervisors": {
+      "spec": "app/e2e/real/inbox-supervisors.real.ts",
+      "covers": "Inbox, mentions, supervisor posts, questions and work requests, permission cards",
+      "ucs": ["UC-18", "UC-19", "UC-20", "UC-21", "UC-22", "UC-23", "UC-24", "UC-25", "UC-26", "UC-27", "UC-28",
+              "UC-29", "UC-31", "UC-32", "UC-39", "UC-40", "UC-41", "UC-42", "UC-43", "UC-44", "UC-53", "UC-65",
+              "UC-66", "UC-83"]
+    },
+    "library-rules": {
+      "spec": "app/e2e/real/library-rules.real.ts",
+      "covers": "board, cards, Ask a teammate, rules, Team rules; Active work, which the board's cards open",
+      "ucs": ["UC-16", "UC-17", "UC-36", "UC-38", "UC-45", "UC-46", "UC-47", "UC-48", "UC-49", "UC-50", "UC-51",
+              "UC-52", "UC-54", "UC-55", "UC-67", "UC-69", "UC-84", "UC-85", "UC-86", "UC-87", "UC-88"]
+    },
+    "settings-off": {
+      "spec": "app/e2e/real/settings-off.real.ts",
+      "covers": "org settings, chips and person cards, Team chat off; notification settings and marks, Slack, session tags",
+      "ucs": ["UC-30", "UC-33", "UC-34", "UC-60", "UC-61", "UC-62", "UC-63", "UC-64", "UC-68", "UC-71", "UC-81",
+              "UC-91", "UC-92"]
+    },
+    "threads-attachments": {
+      "spec": "app/e2e/real/threads-attachments.real.ts",
+      "covers": "threads panel, search filters, DMs, attachments; channels, their members and house style",
+      "ucs": ["UC-10", "UC-11", "UC-12", "UC-13", "UC-14", "UC-15", "UC-35", "UC-37", "UC-70", "UC-82", "UC-89"]
+    }
+  },
+  "parts": {
+    "app/e2e/real/team-chat.real.ts": ["1", "2"]
+  }
+}
