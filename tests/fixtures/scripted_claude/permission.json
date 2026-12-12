@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {"say": "I'll run the migration on staging."},
+    {"tool": "Bash", "input": {"command": "echo migrated staging", "description": "Run the migration on staging"}},
+    {"say": "The migration ran on staging."},
+    {"await": "mail"},
+    {"say": "Noted: I'll leave production alone."}
+  ]
+}

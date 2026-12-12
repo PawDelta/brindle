@@ -1,0 +1,146 @@
+{
+ "method": "PUT",
+ "path": "/chat/conversations/{conv}/read",
+ "route": "chatRead",
+ "shape": {
+  "fields": {
+   "behind": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "conv": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "ended_at": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "floor": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "head": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "joined_at": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "links": {
+    "items": {
+     "fields": {
+      "address": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "repo_root": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
+   "mentions": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "muted": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "name": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "read_seq": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "slack": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "slack_channel": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "state": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "topic": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "type": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "unread": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "version": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "visibility": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

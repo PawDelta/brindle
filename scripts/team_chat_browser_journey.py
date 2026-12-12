@@ -22,6 +22,12 @@ What no screen does is done here, on request from the journey, through the same 
 machine for the Library, and an outside agent's work request. A failed or skipped step, or a step missing
 from the run, makes the script exit non-zero.
 
+A spec that needs a real session on the owner's machine (a hook's permission hold, a delivered note in its
+terminal) names a script of tests/fixtures/scripted_claude/ in journeys.json's ``scripted_claude``, e.g.
+``"scripted_claude": {"app/e2e/real/permission-card.real.ts": "permission"}``, and starts the session with
+the driver's ``/claude-session``: its owner daemon then has its socket on and Claude Code replaced by
+scripts/scripted_claude.py (scripts/team_chat_scripted_owner.py).
+
 The journeys record bugs instead of fixing them (docs/design/team-chat/findings/README.md). A failed step
 with no finding mark gets a draft finding in its journey's file, with its error, trace and log lines, and
 its run folder is kept; a draft fails the run until it is triaged. A step whose title ends with an open
@@ -42,6 +48,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,6 +57,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import team_chat_e2e as tc  # noqa: E402
+import team_chat_scripted_owner as scripted  # noqa: E402
 
 ROOT = tc.ROOT
 APP = ROOT / "app"
@@ -195,7 +203,7 @@ class Driver:
         """The second part's starting point, which the first part made on screen (UC-11): the owner's private
         channel ``name`` with the member in it, made through the owner's daemon."""
         made = self.owner.api("POST", "/chat/conversations", {"type": "channel", "name": body["name"],
-                                                              "visibility": "private",
+                                                              "visibility": body.get("visibility") or "private",
                                                               "members": [{"kind": "person", "id": "member"}]})
         return {"conv": made["conv"]}
 
@@ -455,11 +463,219 @@ print(json.dumps(out))
             raise tc.Failed(f"the agent's propose: HTTP {status} {got}")
         return {"proposal": got["proposal"]["id"].removeprefix("request:")}
 
+    # -- settings-off journey's stand-ins --
+    # Slack's side, an outside agent's call, a session of the owner's machine, the organization's settings.
+
+    def slack(self, body: dict) -> dict:
+        """What Slack's side of the local server's fake workspace is (seed["slack"]): the server's base, to
+        which Slack's sign-in sends the browser back, and the code Sign in with Slack takes for its user."""
+        fake = self.seed.get("slack")
+        if not isinstance(fake, dict):
+            raise tc.Failed("the local backend's seed has no fake Slack workspace (seed['slack'])")
+        return {"base": self.seed["base"], "user_code": fake["user_code"], "team_name": fake["team_name"]}
+
+    def slack_message(self, body: dict) -> dict:
+        """A message written in Slack by the fake workspace's user, in the Slack channel ``channel``: the
+        event Slack signs and posts to the server."""
+        fake = self.seed["slack"]
+        signed, headers = tc._slack_signed(fake["signing_secret"], {
+            "type": "event_callback", "team_id": fake["team"], "event_id": f"Ev{uuid.uuid4().hex[:12]}",
+            "event": {"type": "message", "channel": body["channel"], "user": fake["slack_user"],
+                      "text": body["text"], "ts": f"{time.time():.6f}"}})
+        req = urllib.request.Request(f"{self.seed['base']}/chat/slack/events", data=signed, method="POST",
+                                     headers=headers)
+        with urllib.request.urlopen(req, None, tc.PATIENCE) as resp:
+            return {"status": resp.status}
+
+    def agent_request(self, body: dict) -> dict:
+        """An outside agent, with the token its registration showed once on the owner's screen, asks the
+        member for work in the channel ``conv``: the server's answer, whatever it is."""
+        handle = (self.member.api("GET", "/chat").get("me") or {}).get("handle")
+        status, got = tc.http("POST", f"{self.seed['base']}/chat/agent/send_work_request", body["token"], {
+            "to": handle, "channel": body["conv"], "title": body["title"], "text": "Please add an entry for 0.7.",
+            "idempotency_key": uuid.uuid4().hex})
+        return {"status": status, "body": got}
+
+    def local_session(self, body: dict) -> dict:
+        """A supervisor session on the owner's machine that runs no model (team_chat_e2e's slice route), in a
+        checkout on branch feat/cache whose address the channel ``conv`` links: the owner's daemon offers it
+        there itself, and it shows in the member's Active work. Its root id, tag and address."""
+        conv = body["conv"]
+        address = f"github.com/acme/cache-{uuid.uuid4().hex[:6]}"
+        root = checkout(self.run.work, f"journey-local-{conv}", address)
+        for args in (["checkout", "-q", "-b", "feat/cache"],
+                     ["-c", "user.name=journey", "-c", "user.email=journey@example.invalid", "commit", "-q",
+                      "--allow-empty", "-m", "start"]):
+            subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True)
+        linked = self.owner.api("PUT", f"/chat/conversations/{conv}/links", {"repos": [str(root)]})
+        if address not in json.dumps(linked.get("links")):
+            raise tc.Failed(f"the channel does not link {address}: {linked.get('links')}")
+        self.settings(transcripts=True)
+        made = self.owner.api("POST", "/team-chat-slice/session", {"repo": str(root), "goal": body.get("goal")})
+
+        def listed():
+            got = self.member.api("GET", f"/chat/conversations/{conv}/work")
+            return next((s for p in got.get("people") or [] for s in p.get("sessions") or []
+                         if s.get("session") == made["root"]), None)
+
+        row = tc.look("the owner's local session to show in the member's Active work", listed, step=tc.SERVER_STEP)
+        return {"root": made["root"], "tag": row.get("tag"), "address": address}
+
+    def org_settings(self, body: dict) -> dict:
+        """The organization's Team chat settings set to ``body`` (the owner, an admin, through the server):
+        a step puts back what it changed on screen, so the next starts from the seed's."""
+        self.settings(**body)
+        return {"settings": self.server("owner", "GET", "/settings").get("settings")}
+
+    def supervisor_post(self, body: dict) -> dict:
+        """The local session posts an update in the channel ``conv`` (team_post_message), as its model would."""
+        return self.owner.api("POST", "/team-chat-slice/verb", {"agent": body["root"], "verb": "team_post_message",
+                                                                "args": {"channel": body["conv"], "text": body["text"],
+                                                                         "kind": "update"}})
+
+    # -- threads-attachments journey's stand-ins --
+
+    def threads_attachments_actions(self) -> dict:
+        """This journey's driver actions, by their path (serve adds them)."""
+        return {"/third": self.third, "/reads": self.reads, "/team": self.team, "/project": self.project,
+                "/inbox": self.inbox, "/person-events": self.person_events, "/supervisor-file": self.supervisor_file,
+                "/file-ask": self.file_ask, "/offered": self.offered}
+
+    def third(self, body: dict) -> dict:
+        """The seed's third person (``outsider``) joins the organization through the server's own invite, as
+        team_chat_e2e's c1 does: someone in it and in none of its conversations. Once per run."""
+        if not getattr(self, "third_joined", False):
+            invite = self._org("owner", "POST", "/invites", {"email": "outsider@example.com"})
+            status, got = tc.http("POST", f"{self.seed['base']}/invites/accept",
+                                  self.seed["users"]["outsider"]["access_token"],
+                                  {"invite_code": invite["invite_code"]})
+            if status != 200:
+                raise tc.Failed(f"outsider's accept: HTTP {status} {got}")
+            self.third_joined = True
+        return {"sub": "outsider"}
+
+    def _org(self, user: str, method: str, path: str, body: dict | None = None) -> dict:
+        """The server's organization route ``/orgs/<org><path>`` for ``user``."""
+        status, got = tc.http(method, f"{self.seed['base']}/orgs/{self.org}{path}",
+                              self.seed["users"][user]["access_token"], body)
+        if status != 200:
+            raise tc.Failed(f"the server's {method} /orgs/<org>{path} for {user}: HTTP {status} {got}")
+        return got
+
+    def reads(self, body: dict) -> dict:
+        """Whether ``user`` may read ``conv`` on the server, and the texts they get: the view of someone with
+        no screen here (the third person), or an admin's own answer."""
+        status, got = tc.http("GET", f"{self.seed['base']}/orgs/{self.org}/chat/conversations/{body['conv']}/messages",
+                              self.seed["users"][body["user"]]["access_token"], None,
+                              {"X-Brindle-Device-Id": f"team-chat-journey-{body['user']}"})
+        texts = [m.get("text") or "" for m in got.get("messages") or []] if status == 200 else []
+        return {"status": status, "texts": texts}
+
+    def inbox(self, body: dict) -> dict:
+        """``user``'s Inbox feed as the server gives it (GET /me/inbox): what their machine reads."""
+        status, got = tc.http("GET", f"{self.seed['base']}/me/inbox", self.seed["users"][body["user"]]["access_token"],
+                              None, {"X-Brindle-Device-Id": f"team-chat-journey-{body['user']}"})
+        if status != 200:
+            raise tc.Failed(f"the server's GET /me/inbox for {body['user']}: HTTP {status} {got}")
+        return {"items": got.get("items") or []}
+
+    def person_events(self, body: dict) -> dict:
+        """The keys of the ``inbox`` events in ``user``'s person log (GET /me/events): how a new Inbox row
+        reaches their machine as it happens (spec.md 5.9)."""
+        after, keys = 0, []
+        while True:
+            page = self.server(body["user"], "GET", f"/me/events?after={after}")
+            events = [e for e in page.get("events") or [] if isinstance(e, dict) and isinstance(e.get("seq"), int)]
+            keys += [e.get("key") for e in events if e.get("t") == "inbox"]
+            if not page.get("more") or not events:
+                return {"inbox": keys}
+            after = max(e["seq"] for e in events)
+
+    def team(self, body: dict) -> dict:
+        """A team of the organization, made by its admin, with the third person in it (as c1's members add)."""
+        self.third({})
+        made = self._org("owner", "POST", "/teams", {"name": body["name"]})
+        team = made.get("team_id") or made.get("id") or (made.get("team") or {}).get("id")
+        self._org("owner", "PUT", "/members/outsider/team", {"team": team})
+        return {"team": team, "name": body["name"]}
+
+    def project(self, body: dict) -> dict:
+        """A project of ``who``'s machine: a repository whose origin is ``https://<address>.git``, with one
+        commit, in that daemon's home (a run's own folder is a temp folder, which the project list leaves
+        out), opened through the daemon as the app's Open a folder does (POST /v1/repos/open)."""
+        d = self.run.daemons[body.get("who") or "owner"]
+        (d.home / "projects").mkdir(exist_ok=True)
+        root = checkout(d.home / "projects", body["name"], body["address"])
+        if subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=str(root), capture_output=True).returncode:
+            made = subprocess.run(["git", "-c", "user.name=journey", "-c", "user.email=journey@localhost", "-c",
+                                   "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "start"],
+                                  cwd=str(root), capture_output=True, text=True)
+            if made.returncode:
+                raise tc.Failed(f"the first commit in {root.name}: {made.stderr.strip()}")
+        opened = d.api("POST", "/repos/open", {"path": str(root)})
+        return {"repo_root": opened["repo_root"], "name": body["name"]}
+
+    def supervisor_file(self, body: dict) -> dict:
+        """A supervisor of the owner's posts a file from its worktree to ``conv`` (UC-82), through the owner's
+        daemon (team_chat_e2e._supervisor_file): its answer, and the refusal of a path outside the worktree."""
+        return self.owner.api("POST", "/team-chat-slice/supervisor-file", body)
+
+    # What the session's Bash call runs (ask.sh): the agent's own verb call, as its MCP tool makes it, once
+    # its session is offered to the channel (until then the verb refuses: a minute at most).
+    ASK = """import sys, threading, time
+from brindle import chat_verbs
+conv, text, name = sys.argv[1:4]
+end = time.monotonic() + 60
+while True:
+    try:
+        print(chat_verbs.team_post_message({"channel": conv, "kind": "update", "text": text, "files": [name]}))
+        break
+    except chat_verbs.VerbError as e:
+        if "offered session" not in str(e) or time.monotonic() > end:
+            print(f"refused: {e}")
+            break
+        threading.Event().wait(1)
+"""
+
+    def file_ask(self, body: dict) -> dict:
+        """A real session of the owner's (the scripted Claude Code, tests/fixtures/scripted_claude/file-ask.json)
+        linked to ``conv``, whose Bash call runs ``../ask.sh`` (in the run's folder, written before the session
+        starts) from its repository: it writes ``name`` with ``content`` in the session's worktree and posts it
+        to ``conv`` with ``text`` through the agent's own verb call (chat_verbs.team_post_message), its answer
+        in ``ask.out`` there."""
+        import shlex
+
+        q = shlex.quote
+        (self.owner.work / "ask.py").write_text(self.ASK)
+        (self.owner.work / "ask.sh").write_text(
+            f"printf '%s' {q(body['content'])} > {q(body['name'])}\n"
+            f"PYTHONPATH={q(str(tc.ROOT / 'src'))} {q(sys.executable)} -P {q(str(self.owner.work / 'ask.py'))} "
+            f"{q(body['conv'])} {q(body['text'])} {q(body['name'])} > ask.out 2>&1\n")
+        return scripted.claude_session(self.owner, {"conv": body["conv"], "prompt": "Post my notes to the channel"})
+
+    def offered(self, body: dict) -> dict:
+        """The owner's session ``agent``: the channel it is offered to, if any yet (session_log.offered: a row
+        with its channel, read from the owner daemon's database), and what its verb call answered (``said``)."""
+        import sqlite3
+
+        db = sqlite3.connect(str(self.owner.home / "brindle.db"))
+        try:
+            row = db.execute("SELECT conv FROM chat_sessions WHERE root_id=?", (body["agent"],)).fetchone()
+        finally:
+            db.close()
+        out = Path(body["repo"]) / "ask.out"
+        return {"conv": row[0] if row else "", "said": out.read_text() if out.exists() else ""}
+
     def serve(self) -> ThreadingHTTPServer:
         """A local address the journey posts to: ``/<action>`` with a JSON body, answered with JSON."""
         actions = {"/session": self.session, "/decision": self.decision, "/work-request": self.work_request,
-                   "/channel": self.channel}
+                   "/channel": self.channel, "/slack": self.slack, "/slack-message": self.slack_message,
+                   "/agent-request": self.agent_request, "/local-session": self.local_session,
+                   "/supervisor-post": self.supervisor_post, "/settings": self.org_settings}
+        actions.update(self.threads_attachments_actions())
         actions.update(self.library_rules_actions())
+        # A real session on the owner's daemon, its Claude Code scripted (team_chat_scripted_owner).
+        actions["/claude-session"] = lambda body: scripted.claude_session(self.owner, body)
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:      # noqa: N802 (http.server's name)
@@ -534,12 +750,13 @@ def _tails(work: Path) -> str:
     return "\n".join(out)
 
 
-def _part(engine: str, spec: Path, part: str, keep: bool) -> list[dict]:
+def _part(engine: str, spec: Path, part: str, keep: bool, script: str | None = None) -> list[dict]:
     """One part of ``spec`` (its E2E_PART; "" for a spec that runs whole) in ``engine``, against a run of its
     own: its steps as the Playwright report gives them. A step that failed with no finding mark keeps the
-    run's folder, and carries the folder and its logs' last lines for its draft finding."""
+    run's folder, and carries the folder and its logs' last lines for its draft finding. ``script``: the
+    owner's Claude Code script (journeys.json's ``scripted_claude``), for a spec that starts a session."""
     env = {**SERVER_ENV.get(spec.name, {}), **SERVER_ENV.get(f"{spec.name}#{part}", {})}
-    with mock.patch.dict(os.environ, env), tc.Run(keep, per_caller=True) as run:
+    with mock.patch.dict(os.environ, env), tc.Run(keep, per_caller=True, make=scripted.daemons(script)) as run:
         for d in run.daemons.values():
             tc.wait_link_settled(d, "connect, subscribe and catch up")
         httpd = Driver(run).serve()
@@ -821,7 +1038,7 @@ def journey(engine: str, spec: Path, keep: bool, allow_known: bool, plan: dict) 
     steps: list[dict] = []
     for part in plan.get("parts", {}).get(_rel(spec), [""]):
         try:
-            steps += _part(engine, spec, part, keep)
+            steps += _part(engine, spec, part, keep, plan.get("scripted_claude", {}).get(_rel(spec)))
         except tc.Failed as e:
             results.append(("FAIL", f"{engine}: {_rel(spec)} part {part or 'whole'} setup", str(e)))
     return results + judge(engine, spec, steps, expected, allow_known, plan)

@@ -1,0 +1,60 @@
+{
+ "method": "GET",
+ "path": "/chat/slack",
+ "route": "chatSlack",
+ "shape": {
+  "fields": {
+   "connected": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "connected_at": {
+    "optional": false,
+    "types": [
+     "null",
+     "number"
+    ]
+   },
+   "connected_by": {
+    "optional": false,
+    "types": [
+     "null",
+     "string"
+    ]
+   },
+   "team": {
+    "fields": {
+     "id": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "name": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     }
+    },
+    "optional": false,
+    "types": [
+     "null",
+     "object"
+    ]
+   },
+   "user_linked": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

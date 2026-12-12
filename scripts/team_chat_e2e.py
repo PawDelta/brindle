@@ -223,7 +223,10 @@ class Daemon:
 
     def env(self) -> dict:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BRINDLE_", "TMUX", "CLAUDE"))}
-        env.update({"BRINDLE_HOME": str(self.home), "BRINDLE_PRO_BASE_URL": self.server.seed["base"],
+        # No server: a daemon signed in to nothing (the browser journey's tests), its credential file empty
+        # and its server an address nothing answers, never the person's own sign-in or the real server.
+        base = self.server.seed["base"] if self.server is not None else f"http://{LOCAL}:1"
+        env.update({"BRINDLE_HOME": str(self.home), "BRINDLE_PRO_BASE_URL": base,
                     "BRINDLE_PRO_CREDENTIAL_STORE": "file", "BRINDLE_PRO_DEV": "1",
                     "BRINDLE_CACHE_DIR": str(self.home / "cache"), "PYTHONPATH": str(ROOT / "src")})
         # brindle's own config folders for the CLIs (provider_homes), in this run's folder: the app's theme
@@ -365,9 +368,112 @@ async def _slice_state(request):
                          "calls": link.calls if link else 0, "in_calls": _in_server_calls()})
 
 
+async def _slice_session(request):
+    """A supervisor session of this machine's that runs no model (the browser journey's, settings-off): the
+    checkout ``repo`` registered as a project, and an interactive lead on the ``subagent`` provider, which
+    starts no process, so the daemon counts it live and its uploader offers it in the channel that links the
+    checkout's address, as it does any session. Its id."""
+    from starlette.responses import JSONResponse
+
+    from brindle import workspaces
+    from brindle.db import DB, Agent
+
+    body = await request.json()
+
+    def make() -> str:
+        db = DB()
+        try:
+            ws = workspaces.adopt_root(db, body["repo"])
+            root = f"journey-{uuid.uuid4().hex[:10]}"
+            db.add_agent(Agent(root, ws.id, "supervisor", "subagent", None, "interactive", "idle", "", None,
+                               time.time(), task=body.get("goal") or None))
+            return root
+        finally:
+            db.conn.close()
+
+    return JSONResponse({"root": await asyncio.to_thread(make)})
+
+
+async def _slice_verb(request):
+    """A Team chat verb (brindle.chat_verbs) run for the session ``agent``, as the daemon's holds route runs it
+    for the agent's own process: the session posting what its model would, with no model."""
+    from starlette.responses import JSONResponse
+
+    from brindle import chat_verbs
+    from brindle.db import DB
+
+    body = await request.json()
+
+    def run() -> str:
+        db = DB()
+        try:
+            return chat_verbs.run(db, body["agent"], body["verb"], body.get("args") or {})
+        finally:
+            db.conn.close()
+
+    try:
+        return JSONResponse({"text": await asyncio.to_thread(run)})
+    except chat_verbs.VerbError as e:
+        return JSONResponse({"error": str(e)}, 409)
+
+
+async def _supervisor_file(request):
+    """The browser journey's supervisor (UC-82): an offered session's lead, with a worktree in this daemon's home
+    holding ``name`` (``content``), posts it to ``conv`` through ``team_post_message`` (chat_verbs.run, as the
+    daemon's verb route runs it, past that route's check of the caller's processes: no pane runs here). With
+    ``saved``, the owner chose Allow always for that file before (brindle's exact rule, as the Inbox's Allow
+    always writes it), so the post goes unasked. Also posts a path outside the worktree, which is refused
+    without asking. No model runs."""
+    from starlette.responses import JSONResponse
+
+    from brindle import chat_verbs, permissions
+    from brindle.config import brindle_home
+    from brindle.daemon.routes_chat import _account
+    from brindle.db import DB, Agent, Workspace
+    from brindle.pro import session_log
+
+    body = await request.json()
+    conv, name = str(body["conv"]), str(body["name"])
+
+    def post() -> dict:
+        db = DB()
+        try:
+            org, _sub, _link_ = _account(db)
+            ident = uuid.uuid4().hex[:8]
+            tree = brindle_home() / "journey-sessions" / f"sv-{ident}"
+            tree.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q"], cwd=str(tree), check=True, capture_output=True)
+            (tree / name).write_text(str(body["content"]))
+            (tree.parent / f"outside-{ident}.txt").write_text("not in the worktree\n")
+            ws = Workspace(f"ws-{ident}", str(tree), "work", "main", "main", None, str(tree), None, "", 0)
+            db.add_workspace(ws)
+            agent = f"sv-{ident}"
+            db.add_agent(Agent(agent, ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+            session_log.note_offered(db, agent, org, conv)
+            if body.get("saved"):
+                req = permissions.attach_file(conv, name, str(tree / name), ws.path, ws.repo_root, agent)
+                permissions.add_rule(*permissions.learnable_pattern(req), "allow")
+            try:
+                chat_verbs.run(db, agent, "team_post_message",
+                               {"channel": conv, "kind": "update", "text": "x", "files": [f"../outside-{ident}.txt"]})
+                refused = ""
+            except chat_verbs.VerbError as e:
+                refused = str(e)
+            said = chat_verbs.run(db, agent, "team_post_message",
+                                  {"channel": conv, "kind": "update", "text": str(body["text"]), "files": [name]})
+            return {"agent": agent, "said": said, "refused": refused}
+        finally:
+            db.conn.close()
+
+    try:
+        return JSONResponse(await asyncio.to_thread(post))
+    except (chat_verbs.VerbError, OSError, subprocess.SubprocessError) as e:
+        return JSONResponse({"error": f"{type(e).__name__}: {e}"}, 409)
+
+
 def daemon_main(argv: list[str]) -> None:
-    """``brindle daemon`` with this run's key pinned and the slice's two routes; the chat link is the
-    daemon's own (``start_chat_link`` in daemon/lifecycle.py)."""
+    """``brindle daemon`` with this run's key pinned and the slice's routes; the chat link is the daemon's
+    own (``start_chat_link`` in daemon/lifecycle.py)."""
     from starlette.routing import Route
 
     from brindle.daemon import app as daemon_app
@@ -378,6 +484,9 @@ def daemon_main(argv: list[str]) -> None:
     daemon_app.ROUTES.extend([
         Route("/v1/team-chat-slice/send", _slice_send, methods=["POST"]),
         Route("/v1/team-chat-slice/state", _slice_state, methods=["GET"]),
+        Route("/v1/team-chat-slice/session", _slice_session, methods=["POST"]),
+        Route("/v1/team-chat-slice/verb", _slice_verb, methods=["POST"]),
+        Route("/v1/team-chat-slice/supervisor-file", _supervisor_file, methods=["POST"]),
     ])
     from brindle.cli import app
 
@@ -390,10 +499,13 @@ def daemon_main(argv: list[str]) -> None:
 class Run:
     """One isolated run: its own folder, server, store, daemons and ports."""
 
-    def __init__(self, keep: bool = False, per_caller: bool = False) -> None:
+    def __init__(self, keep: bool = False, per_caller: bool = False,
+                 make: Callable[[str, Server, Path], Daemon] = Daemon) -> None:
         self.keep = keep
-        self.work = Path(tempfile.mkdtemp(prefix="team-chat-e2e-"))
+        # Resolved (macOS's /var is /private/var): a daemon's home then reads as git names a repo in it.
+        self.work = Path(tempfile.mkdtemp(prefix="team-chat-e2e-")).resolve()
         self.server = Server(server_repo(), self.work, per_caller)
+        self.make = make        # each person's daemon (the browser journey's scripted owner, for one)
         self.daemons: dict[str, Daemon] = {}
         self.results: list[tuple[str, str, str]] = []
 
@@ -401,7 +513,7 @@ class Run:
         self.server.start()
         self.server.ready()
         for name in USERS:
-            self.daemons[name] = Daemon(name, self.server, self.work)
+            self.daemons[name] = self.make(name, self.server, self.work)
             self.daemons[name].sign_in()
             self.daemons[name].start()
         for daemon in self.daemons.values():
