@@ -395,6 +395,33 @@ def test_stale_wait_ends_at_the_workers_next_step(db, tmp_path, event, payload, 
     assert agents.agent_state(db, db.get_agent(worker.id)) == ("working" if ends else "waiting")
 
 
+def test_stale_wait_clock_and_alert_carry_over_for_a_task_still_running(db, tmp_path, monkeypatch):
+    now = [1_000_000.0]
+    monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    monkeypatch.setattr(agents, "command_running", lambda *a, **k: False)
+    _, boss, worker = _setup_workspace(db, tmp_path, now[0])
+
+    def woken_then_stops(task_id, minutes):
+        now[0] = 1_000_000.0 + minutes * 60
+        agents.handle_hook(db, worker.id, "pre-tool", {"tool_name": "Read", "tool_input": {"file_path": "x"}})
+        agents._stop_decision(db, db.get_agent(worker.id),
+                              {"background_tasks": [{"id": task_id, "type": "shell"}]})
+
+    woken_then_stops("b1", 0)
+    woken_then_stops("b1", 30)
+    now[0] = 1_000_000.0 + 61 * 60
+    agents.check_wait_ceilings(db, now=now[0])
+    assert "for 61 min" in db.pop_pending(boss.id).body
+    woken_then_stops("b1", 62)
+    agents.check_wait_ceilings(db, now=1_000_000.0 + 130 * 60)
+    assert db.pop_pending(boss.id) is None   # told once about this task
+    woken_then_stops("b2", 140)
+    assert db.get_agent_wait(worker.id).since == now[0]
+    # b1's whole wait is counted once, from its first Stop until b2 replaced it.
+    metrics = db.get_wait_metrics(worker.id)
+    assert (metrics.wait_spells, metrics.wait_seconds) == (1, 140 * 60)
+
+
 @pytest.mark.variant("A paused worker's wait row still reads as waiting, though nothing runs")
 def test_stale_wait_of_paused_worker_is_not_alerted(db, tmp_path):
     now = 1_000_000.0
@@ -413,8 +440,10 @@ def test_stale_wait_from_before_daemon_restart_counts_from_restart(db, tmp_path,
     monkeypatch.setattr(agents, "command_running", lambda *a, **k: False)
     _, _, worker = _setup_workspace(db, tmp_path, now[0])
     autopilot.wait_on(db, worker.id, note="suite", path=str(tmp_path / "done"))
+    db.set_background_wait(worker.id, "run", now=now[0])
     now[0] += 500 * 60
     lifecycle._recover_jobs()
+    db.clear_agent_wait(worker.id, kind="background")   # the declared wait under it is back
     assert agents.check_wait_ceilings(db, now=now[0] + 59 * 60) == []
     assert agents.check_wait_ceilings(db, now=now[0] + 61 * 60) == [
         f"worker {worker.id}: still waiting on suite for 61 min (target unknown)"]

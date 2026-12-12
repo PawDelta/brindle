@@ -8793,7 +8793,7 @@ def _end_background_wait(db: DB, agent: Agent) -> None:
     try:
         if db.get_agent_wait(agent.id, kind="background") is None:
             return
-        db.clear_agent_wait(agent.id, kind="background")
+        db.end_background_wait(agent.id)
         if db.get_agent_wait(agent.id) is None:
             db.set_status(agent.id, "processing", only_if="waiting")
     except Exception:  # noqa: BLE001
