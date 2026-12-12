@@ -6,7 +6,7 @@
    section is drawn by mermaid (loaded on first use, in strict mode, with HTML labels off) in the
    app's light or dark tokens; if it can't be drawn, its source is shown as written. */
 
-import { createElement, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PlanSectionDTO } from "../../../api/schema";
 import { useAppTheme } from "../../../components/useAppTheme";
 import { button } from "../../../components/ui";
@@ -158,21 +158,157 @@ function DiagramActions({ figure, name }: { figure: RefObject<HTMLElement | null
 
 const fileName = (section: PlanSectionDTO) => (section.caption || section.title || section.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "diagram";
 
-export function Diagram({ section, figure, children }: { section: PlanSectionDTO; figure: number; children?: ReactNode }) {
+/* A section's drawing (svg or mermaid), or null when there is none to show: the figure then shows
+   its source. `failed`: mermaid couldn't draw it. */
+export function useDrawing(section: PlanSectionDTO): { node: ReactNode; failed: boolean } {
   const drawn = useMemo(() => (section.kind === "svg" ? drawing(section.markdown, `${section.id}-`) : null), [section.kind, section.markdown, section.id]);
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [section.markdown]);
-  const mermaid = section.kind === "mermaid" && !failed;
+  const node = section.kind === "mermaid" && !failed ? <MermaidDrawing source={section.markdown} onFail={() => setFailed(true)} /> : drawn;
+  return { node, failed };
+}
+
+/* A comment pinned to part of a diagram (an anchor's node or point, brindle/plan_docs.py), numbered as
+   its thread is. `removed`: its node left the diagram; `changed`: the drawing under a point was edited. */
+export interface DiagramPin {
+  id: number;
+  node?: string;
+  point?: { x: number; y: number };
+  removed?: boolean;
+  changed?: boolean;
+}
+
+/* A drawing's viewBox (its own units), from the svg as drawn. */
+export type ViewBox = { x: number; y: number; w: number; h: number };
+export function viewBoxOf(svg: Element | null): ViewBox | null {
+  if (!svg) return null;
+  const [x, y, w, h] = (svg.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
+  if ([x, y, w, h].every(Number.isFinite) && w > 0 && h > 0) return { x, y, w, h };
+  const [width, height] = [svg.getAttribute("width"), svg.getAttribute("height")].map((v) => parseFloat(v ?? ""));
+  return width > 0 && height > 0 ? { x: 0, y: 0, w: width, h: height } : null;
+}
+
+/* A mermaid node or edge id, as the engine takes one (plan_docs.NODE_ID). */
+export const NODE_ID = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/;
+
+/* The mermaid node or edge a click landed on, if any: a node's group, an edge's path, or its label.
+   mermaid marks each with its id (data-id); an older drawing only names a node in its element id. */
+export function nodeAt(target: Element, svg: Element): string | null {
+  const part = target.closest("g.node, [data-edge], .edgeLabel [data-id], .edgeLabel");
+  if (!part || !svg.contains(part)) return null;
+  const id = part.getAttribute("data-id") ?? part.querySelector("[data-id]")?.getAttribute("data-id")
+    ?? /flowchart-(.+)-\d+$/.exec(part.id)?.[1] ?? null;
+  return id && NODE_ID.test(id) ? id : null;
+}
+
+/* Where a node is drawn: its label for an edge (easier to see than its line), else the part itself. */
+function nodeElement(svg: Element, node: string): Element | null {
+  if (!NODE_ID.test(node)) return null;
+  const all = [...svg.querySelectorAll(`[data-id="${node}"]`)];
+  const shown = all.find((el) => el.closest(".edgeLabel")) ?? all[0];
+  return shown ?? [...svg.querySelectorAll("g.node")].find((g) => /flowchart-(.+)-\d+$/.exec(g.id)?.[1] === node) ?? null;
+}
+
+/* Where each pin sits, as a share of the drawing's width and height (so the same at any size), or
+   null for one that has no place (its node is gone, or the drawing isn't laid out). */
+export type PinSpot = { pin: DiagramPin; at: { x: number; y: number } | null };
+export function pinSpots(svg: Element | null, pins: DiagramPin[]): PinSpot[] {
+  const box = viewBoxOf(svg);
+  const rect = svg?.getBoundingClientRect();
+  return pins.map((pin) => {
+    if (pin.point) return { pin, at: box ? { x: (pin.point.x - box.x) / box.w, y: (pin.point.y - box.y) / box.h } : null };
+    const part = svg && pin.node && !pin.removed && rect && rect.width > 0 && rect.height > 0 ? nodeElement(svg, pin.node) : null;
+    const r = part?.getBoundingClientRect();
+    if (!rect || !r || (!r.width && !r.height)) return { pin, at: null };
+    return { pin, at: { x: (r.left + r.width / 2 - rect.left) / rect.width, y: (r.top + r.height / 2 - rect.top) / rect.height } };
+  });
+}
+
+/* The drawing's viewBox and its pins' spots, measured again whenever the drawing in `holder`
+   changes (mermaid draws later) or its box is resized. */
+export function useDrawingGeometry(holder: RefObject<HTMLElement | null>, pins: DiagramPin[]): { box: ViewBox | null; spots: PinSpot[] } {
+  const [geometry, setGeometry] = useState<{ box: ViewBox | null; spots: PinSpot[] }>({ box: null, spots: [] });
+  const key = JSON.stringify(pins);
+  useLayoutEffect(() => {
+    const el = holder.current;
+    if (!el) return;
+    const measure = () => {
+      const svg = el.querySelector("svg");
+      const next = { box: viewBoxOf(svg), spots: pinSpots(svg, pins) };
+      setGeometry((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
+    };
+    measure();
+    const drawn = new MutationObserver(measure);
+    drawn.observe(el, { childList: true, subtree: true });
+    const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    sized?.observe(el);
+    return () => { drawn.disconnect(); sized?.disconnect(); };
+    // `key` stands for the pins.
+  }, [holder, key]);
+  return geometry;
+}
+
+const pinState = (pin: DiagramPin) => (pin.removed ? "removed" : pin.changed ? "changed" : "current");
+
+/* The numbered markers over a drawing, placed in shares of its box so they stay on their spot at any
+   zoom; a marker keeps its size. Pins with no place line up at the top left. */
+export function PinLayer({ spots, small = false, active, onHover, onShow }: { spots: PinSpot[]; small?: boolean; active?: number | null;
+  onHover?(id: number | null): void; onShow?(id: number): void }) {
+  if (!spots.length) return null;
+  const marker = ({ pin }: PinSpot, style?: CSSProperties) => {
+    const state = pinState(pin);
+    return (
+      <button key={pin.id} type="button" data-pin={pin.id} data-state={state} data-active={active === pin.id || undefined} style={style}
+        aria-label={`Comment ${pin.id}${state === "current" ? "" : ` (${state === "removed" ? "its node is no longer in the diagram" : "the drawing changed since"})`}`}
+        className={`pointer-events-auto flex items-center justify-center rounded-full font-sans font-semibold leading-none shadow ${small ? "size-4 text-[9px]" : "size-6 text-[11px]"}
+          ${state === "current" ? "bg-sap text-canvas" : "border border-dashed border-sap bg-canvas text-sap"} ${state === "removed" ? "line-through opacity-70" : ""}
+          ${active === pin.id ? "ring-2 ring-branch ring-offset-1 ring-offset-canvas" : ""} ${style ? "absolute -translate-x-1/2 -translate-y-1/2" : ""}`}
+        onMouseEnter={() => onHover?.(pin.id)} onMouseLeave={() => onHover?.(null)} onFocus={() => onHover?.(pin.id)} onBlur={() => onHover?.(null)}
+        onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onShow?.(pin.id); }}>
+        {pin.id}
+      </button>
+    );
+  };
+  const placed = spots.filter((s) => s.at);
+  const loose = spots.filter((s) => !s.at);
+  return (
+    <div data-no-picture className="pointer-events-none absolute inset-0" data-testid="diagram-pins">
+      {placed.map((s) => marker(s, { left: `${s.at!.x * 100}%`, top: `${s.at!.y * 100}%` }))}
+      {loose.length > 0 && <div className="absolute left-1 top-1 flex gap-1">{loose.map((s) => marker(s))}</div>}
+    </div>
+  );
+}
+
+export function Diagram({ section, figure, children, pins = [], onOpen, activePin, onPinHover, onPinShow }: { section: PlanSectionDTO; figure: number; children?: ReactNode;
+  /* Comments pinned to parts of it, drawn as small markers. */
+  pins?: DiagramPin[];
+  /* Open the drawing full-window (DiagramViewer.tsx). */
+  onOpen?(): void;
+  activePin?: number | null;
+  onPinHover?(id: number | null): void;
+  onPinShow?(id: number): void;
+}) {
+  const { node, failed } = useDrawing(section);
   const frame = useRef<HTMLElement>(null);
+  const drawingRef = useRef<HTMLDivElement>(null);
+  const { spots } = useDrawingGeometry(drawingRef, pins);
+  // A click opens the drawing full-window, unless it ended a highlight (that offers Comment instead).
+  const open = onOpen && node ? () => { if (window.getSelection()?.isCollapsed !== false) onOpen(); } : undefined;
   return (
     <figure ref={frame} className="m-0 grid gap-2" data-diagram={section.id}>
-      {mermaid ? <div data-diagram-scroll style={{ overflowX: "auto" }}><MermaidDrawing source={section.markdown} onFail={() => setFailed(true)} /></div>
-        : drawn ? <div data-diagram-scroll style={{ overflowX: "auto" }}>{drawn}</div>
-        : <pre className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">{section.markdown}</pre>}
+      {node ? (
+        <div data-diagram-scroll style={{ overflowX: "auto" }}>
+          <div className={`relative w-fit ${open ? "cursor-zoom-in" : ""}`} onClick={open} title={open ? "Open full window" : undefined}>
+            <div ref={drawingRef} className="[&_svg]:block">{node}</div>
+            <PinLayer spots={spots} small active={activePin} onHover={onPinHover} onShow={onPinShow} />
+          </div>
+        </div>
+      ) : <pre className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">{section.markdown}</pre>}
       <figcaption className="flex flex-wrap items-center gap-x-2 font-sans text-xs text-ink-3">
         <span>{`Figure ${figure}${section.caption ? ` · ${section.caption}` : ""}`}</span>
         {failed && <span className="text-ink-3">· couldn't draw this diagram</span>}
-        {(mermaid || drawn) && <DiagramActions figure={frame} name={fileName(section)} />}
+        {node && open && <button data-no-picture type="button" className={`${button} px-1.5 py-0 text-xs`} data-testid="diagram-open" onClick={onOpen}>Open</button>}
+        {node && <DiagramActions figure={frame} name={fileName(section)} />}
         {children}
       </figcaption>
     </figure>
