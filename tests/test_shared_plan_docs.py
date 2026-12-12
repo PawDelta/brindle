@@ -1217,6 +1217,7 @@ def test_syncing_only_an_author_pick_refreshes_the_library_count(db, parts):
     assert not bus.tail(db, event["id"], kinds=("visual.plan_changed",))
 
 
+@pytest.mark.variant("a point pin's drawing digest must reach the Library, or the author reads the pin as changed")
 def test_a_point_pin_on_a_figure_reaches_the_library_with_its_drawing_digest(db, session, tmp_path, backend):
     boss, _ = session
     store = credentials.FileStore(tmp_path / "pro")
