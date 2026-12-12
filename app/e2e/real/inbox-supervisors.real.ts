@@ -854,13 +854,18 @@ step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the 
   await expect(owner.getByTestId("work-request-page")).toHaveCount(0);
   const started = await drive<{ agent: string; preset: string }>("started", { request });
   expect(started.preset).toBe("restricted");
-  await expect.poll(async () => (await drive<{ text: string }>("pane", { agent: started.agent })).text).toContain("Ready when staging is.");
+  // Its terminal is up, and planner-bot's request has been handed to it.
+  await expect.poll(async () => (await drive<{ text: string }>("pane", { agent: started.agent })).text).toContain(title);
   await expect.poll(async () => (await drive<{ status?: { state?: string } }>("a2a", { conv, request, op: "get" })).status?.state).toBe("TASK_STATE_WORKING");
   // The member's channel follows it: working, then finished with its summary in the exchange list.
   const member = await toConv("member", conv);
   await expect(requestCard(member, request)).toHaveAttribute("data-state", "working");
   const done = `Added the 0.7 entry ${tag()}`;
   await drive("request-act", { who: "owner", request, action: "complete", expect: "working", summary: done });
+  // The member's open channel follows it; checked softly, then again once they open the channel afresh.
+  await expect.soft(requestCard(member, request)).toHaveAttribute("data-state", "completed");
+  await reopen("member");
+  await toConv("member", conv);
   await expect(requestCard(member, request)).toHaveAttribute("data-state", "completed");
   await messageRow(member, title).getByRole("button", { name: "Open" }).click();
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="summary"]')).toContainText(done);

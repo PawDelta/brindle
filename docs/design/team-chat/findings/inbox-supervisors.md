@@ -176,10 +176,11 @@ Nothing relevant: the app sends no delete.
 - journey: inbox-supervisors
 - browser: chromium, webkit
 - step: UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished
-- evidence: the step stops before Accept on purpose (`app/e2e/real/inbox-supervisors.real.ts`); an earlier run that clicked it: the owner's request page showed "couldn't fetch origin/main, and a new session branch starts only from it as just fetched" (app/e2e/out-real/chromium-inbox-supervisors-4/, the UC-41 step's owner.png)
-- suspected cause: the journey's checkouts have origin github.com/acme/search, the address the channel's link names; Accept starts the session from origin/main as just fetched, and journeys go to no network. Serving that address locally without changing what `git remote get-url origin` says needs a harness design (git's url.insteadOf rewrites get-url too; a github-named ssh origin served by a local `core.sshCommand` was tried and dropped, as nothing in a journey may even look like a push to the network)
+- evidence: before the fix, a run that clicked Accept showed "couldn't fetch origin/main, and a new session branch starts only from it as just fetched" on the owner's request page; with it, Accept starts a restricted session in Chromium and WebKit
+- suspected cause: the journey's checkouts have origin github.com/acme/search, the address the channel's link names; Accept starts the session from origin/main as just fetched, and journeys go to no network
+- fix: each checkout's origin is a local bare repository (`stand_in_origin` in scripts/team_chat_scripted_owner.py), reached through a git remote helper (`remote.origin.vcs`), so `git remote get-url origin` still says the github address (url.insteadOf would rewrite it). It serves fetches and refuses pushes, and the owner's daemon runs with `GIT_ALLOW_PROTOCOL=file:journey`, so git reaches no network
 - repo: harness
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -190,9 +191,9 @@ Nothing relevant: the app sends no delete.
 
 spec.md UC-41: accepting starts a session under the restricted preset; the exchange list follows it to finished.
 
-### Actual
+### Actual (before the fix)
 
-Accept is enabled, as it should be. The step stops there: clicking it makes the owner's daemon fetch github.com/acme/search, which the journey must not do (and which fails: "couldn't fetch origin/main").
+Accept is enabled, as it should be. The step stopped there: clicking it made the owner's daemon fetch github.com/acme/search, which the journey must not do (and which fails: "couldn't fetch origin/main").
 
 ### Log
 
@@ -308,6 +309,8 @@ spec.md UC-43: "The sender deletes its request; the card shows it was withdrawn"
 ### Actual
 
 The open card stays "submitted" (still waiting on the member) for 30 seconds. Opened again, the card shows it withdrawn (the rest of the step passes).
+
+UC-41 checks this too: the owner completes the request while the member has the channel open, and the card stays "working" until it is opened again. That step carries no mark, so it fails until this is fixed.
 
 ```text
 Error: expect(locator).toHaveAttribute(expected) failed
