@@ -191,10 +191,174 @@ class Driver:
                                                               "members": [{"kind": "person", "id": "member"}]})
         return {"conv": made["conv"]}
 
+    # -- inbox-supervisors journey's stand-ins --
+    # app/e2e/real/inbox-supervisors.real.ts's driver actions, served by name (inbox_supervisors_actions).
+
+    def inbox_supervisors_actions(self) -> dict:
+        self.statuses: dict[str, tuple[str, dict]] = {}   # session -> (whose, its last status)
+        self.agents: dict[str, dict] = {}                  # conv -> the outside agent granted it
+        self.handles: dict[str, str] = {}                  # owner/member -> their chat handle
+        self.linked: set[str] = set()                      # channels linked to the checkout
+        self.linked_on = False                             # transcripts switched on
+        return {"/room": self.room, "/supervisor": self.supervisor, "/log": self.log, "/status": self.status,
+                "/post": self.post, "/supervisor-request": self.supervisor_request, "/agent": self.agent,
+                "/a2a": self.a2a, "/request-act": self.request_act, "/ask-teammate": self.ask_teammate,
+                "/claude-code": self.claude_code}
+
+    def room(self, body: dict) -> dict:
+        """A channel of the owner's, ``visibility`` (default private), with ``members`` (default the member;
+        ``[]`` for none), made through the owner's daemon."""
+        members = body.get("members", ["member"])
+        made = self.owner.api("POST", "/chat/conversations", {
+            "type": "channel", "name": body["name"], "visibility": body.get("visibility") or "private",
+            "members": [{"kind": "person", "id": m} for m in members]})
+        return {"conv": made["conv"], "handles": {who: self.handle(who) for who in ("owner", "member")}}
+
+    def handle(self, who: str) -> str:
+        d = self.owner if who == "owner" else self.member
+        if who not in self.handles:
+            self.handles[who] = tc.look(f"the {who}'s handle", lambda: (d.api("GET", "/chat").get("me") or {}).get("handle"))
+        return self.handles[who]
+
+    def supervisor(self, body: dict) -> dict:
+        """A supervisor session of ``who``'s (owner or member) in the repository the channel ``conv`` links, as
+        s2's uploader sends it: its status (``tag``, ``goal``, ``state``, ``milestone``) and its log
+        (``events``: native events, numbered here; default one finished turn). No model runs."""
+        who, conv, address = body.get("who") or "owner", body["conv"], "github.com/acme/search"
+        # The server allows a caller 120 calls a minute: the channel is linked, and transcripts switched on, once.
+        if conv not in self.linked:
+            root = checkout(self.run.work, f"journey-search-{conv}", address)
+            linked = self.owner.api("PUT", f"/chat/conversations/{conv}/links", {"repos": [str(root)]})
+            if address not in json.dumps(linked.get("links")):
+                raise tc.Failed(f"the channel does not link {address}: {linked.get('links')}")
+            self.linked.add(conv)
+        if not self.linked_on:
+            self.settings(transcripts=True)
+            self.linked_on = True
+        session = f"journey-{uuid.uuid4().hex[:10]}"
+        # A tag is a person's own among their live sessions: each step's session gets one of its own.
+        tag = f"{body.get('tag') or 'cache'}-{uuid.uuid4().hex[:4]}"
+        status = {"repo": address, "branch": body.get("branch") or "feat/cache", "tag": tag,
+                  "goal": body.get("goal") or "Cache the search index", "state": body.get("state") or "working",
+                  "conv": conv}
+        self.server(who, "PUT", f"/sessions/{session}", {**status, "event": "start"})
+        events = body.get("events") or [
+            {"type": "turn_start", "content": status["goal"]},
+            {"type": "assistant", "content": "Warming the cache.", "stop_reason": "end_turn"},
+            {"type": "turn_end", "reason": "done", "steps": 0}]
+        self.log({"who": who, "session": session, "events": events, "first": 1})
+        if body.get("milestone"):
+            self.server(who, "PUT", f"/sessions/{session}", {**status, "event": "milestone",
+                                                             "milestone": body["milestone"]})
+        self.statuses[session] = (who, status)
+        return {"session": session, "tag": status["tag"], "address": address, "sub": who,
+                "handle": self.handle(who), "device": f"team-chat-journey-{who}"}
+
+    def log(self, body: dict) -> dict:
+        """Native events appended to a session's log from ``first`` (each numbered, masked as uploaded)."""
+        first, now = int(body.get("first") or 1), time.time()
+        events = [{"v": 1, "masked": 1, "seq": first + i, "ts": now + i / 1000, **e}
+                  for i, e in enumerate(body["events"])]
+        return self.server(body.get("who") or "owner", "POST", f"/sessions/{body['session']}/log",
+                           {"first": first, "events": events, "idempotency_key": uuid.uuid4().hex})
+
+    def status(self, body: dict) -> dict:
+        """A session's status again, with ``change`` (e.g. ``{"state": "waiting_owner"}``)."""
+        who, status = self.statuses[body["session"]]
+        status = {**status, **(body.get("change") or {})}
+        self.statuses[body["session"]] = (who, status)
+        return self.server(who, "PUT", f"/sessions/{body['session']}", {**status, "event": body.get("event") or "state"})
+
+    def mention(self, who: str, session: str | None = None, tag: str | None = None) -> dict:
+        m = {"handle": self.handle(who) + (f".{tag}" if tag else ""), "sub": who}
+        return {**m, "session": session, "tag": tag} if session else m
+
+    def post(self, body: dict) -> dict:
+        """A message of ``who``'s in ``conv`` (``root`` for a reply), mentioning ``to`` (people's subs): with
+        ``session``, sent ``as`` it (``kind``: update, question, answer), as s2's team_post_message sends it."""
+        send = {"text": body["text"], "idempotency_key": uuid.uuid4().hex,
+                "mentions": [self.mention(sub) for sub in body.get("to") or []]}
+        if body.get("session"):
+            send["as"] = {"session": body["session"], "kind": body.get("kind") or "update"}
+        if body.get("root"):
+            send["root"] = body["root"]
+        if body.get("expects_answer"):
+            send["expects_answer"] = True
+        got = self.server(body.get("who") or "owner", "POST", f"/conversations/{body['conv']}/messages", send)
+        return {"seq": got.get("seq"), "root": got.get("root")}
+
+    def supervisor_request(self, body: dict) -> dict:
+        """A work request from a session of ``who``'s to the person ``to`` in ``conv`` (s2's
+        team_send_work_request): its id."""
+        got = self.server(body.get("who") or "owner", "POST", f"/conversations/{body['conv']}/requests", {
+            "to": {"sub": body.get("to") or "member"}, "title": body["title"], "text": body.get("text") or "",
+            "as": {"session": body["session"]}, "idempotency_key": uuid.uuid4().hex})
+        return {"request": got["request"]["request"], "seq": got.get("seq")}
+
+    def agent(self, body: dict) -> dict:
+        """planner-bot, registered by the owner with ``conv`` granted (once per channel), asks the member for
+        work there: ``{"request", "agent"}``."""
+        conv = body["conv"]
+        if conv not in self.agents:
+            self.settings(outside_agents=True)
+            made = self.owner.api("POST", "/chat/agents", {"name": f"planner-bot-{uuid.uuid4().hex[:4]}", "grants": {
+                "channels": [conv], "chat": True, "work_requests": True, "library": "none", "rules": "none",
+                "learnings": "none"}})
+            self.settings(agent_work_requests=True)
+            self.agents[conv] = made
+        made = self.agents[conv]
+        status, got = tc.http("POST", f"{self.seed['base']}/chat/agent/send_work_request", made["token"], {
+            "to": self.handle("member"), "channel": conv, "title": body["title"],
+            "text": body.get("text") or "Please add a dry-run flag.", "idempotency_key": uuid.uuid4().hex})
+        if status != 200:
+            raise tc.Failed(f"the agent's send_work_request: HTTP {status} {got}")
+        return {"request": got["request"]["id"].removeprefix("request:"), "agent": made["agent"],
+                "name": made.get("name") or ""}
+
+    def a2a(self, body: dict) -> dict:
+        """The agent of ``conv``'s own view of its request, over A2A: ``op`` cancel (CancelTask), answer
+        (SendMessage with ``text``) or get (GetTask). The task as the agent sees it."""
+        token, task = self.agents[body["conv"]]["token"], f"request:{body['request']}"
+        method, params = {
+            "cancel": ("CancelTask", {"id": task}),
+            "get": ("GetTask", {"id": task}),
+            "answer": ("SendMessage", {"message": {"role": "ROLE_USER", "messageId": uuid.uuid4().hex, "taskId": task,
+                                                   "parts": [{"text": body.get("text") or ""}]}}),
+        }[body["op"]]
+        status, got = tc.http("POST", f"{self.seed['base']}/chat/a2a", token,
+                              {"jsonrpc": "2.0", "id": uuid.uuid4().hex[:8], "method": method, "params": params},
+                              {"A2A-Version": "1.0"})
+        if status != 200 or "result" not in got:
+            raise tc.Failed(f"the agent's A2A {method}: HTTP {status} {got}")
+        return got["result"]
+
+    def request_act(self, body: dict) -> dict:
+        """A supervisor's act on a request (s2's team_request_status: ``action``, ``text``), sent as its
+        session ``session`` of ``who``'s, as the verb sends it."""
+        return self.server(body.get("who") or "member", "POST", f"/requests/{body['request']}/act", {
+            "action": body["action"], "expect": body.get("expect") or "submitted", "text": body.get("text") or "",
+            "as": {"session": body["session"]}})
+
+    def ask_teammate(self, body: dict) -> dict:
+        """The owner asks the member to take a plan (Ask a teammate, UC-48: the request the owner's daemon
+        sends for it, server.md's CreateRequest with ``about.plan``): its id."""
+        got = self.server("owner", "POST", f"/conversations/{body['conv']}/requests", {
+            "to": {"sub": "member"}, "title": body["title"], "text": "", "about": {"plan": f"doc_{uuid.uuid4().hex[:8]}"},
+            "idempotency_key": uuid.uuid4().hex})
+        return {"request": got["request"]["request"]}
+
+    def claude_code(self, body: dict) -> dict:
+        """A Claude Code session of the owner's (the terminal form, UC-66): not one this harness can start. It
+        runs no Claude Code and its daemons listen on no hook socket, so the step fails here, on the finding
+        that records it, until the harness gains a Claude Code stand-in."""
+        raise tc.Failed("no Claude Code session: the harness has no Claude Code stand-in and its daemons run "
+                        "--no-socket (F-inbox-supervisors harness finding)")
+
     def serve(self) -> ThreadingHTTPServer:
         """A local address the journey posts to: ``/<action>`` with a JSON body, answered with JSON."""
         actions = {"/session": self.session, "/decision": self.decision, "/work-request": self.work_request,
                    "/channel": self.channel}
+        actions.update(self.inbox_supervisors_actions())
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:      # noqa: N802 (http.server's name)
