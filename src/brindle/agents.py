@@ -3949,7 +3949,12 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     identity_lock.ensure(agent)
     if person:
         _note_person_message(db, agent, body, fold_visuals=fold_visuals)
-    if not person and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
+    from brindle import wake
+
+    # A teammate's note (Team chat) is not one of the session's own agents' reports: it arrives as its
+    # own delivered line, tagged with the teammate, even in pull mode (spec.md UC-66).
+    remote = wake.remote_name(sender_id) is not None
+    if not person and not remote and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
         claimed = db.claim_notice(agent.id)
@@ -7558,7 +7563,7 @@ ANSWERS = ("allow_once", "allow_always", "deny")
 def _hold_for_app(db: DB, agent: Agent, req, reason: str, suggestions: list | None, keep: bool,
                   hold: float, supervisor: Agent | None = None, supervise: float = 0,
                   tool_input: object = None, subagent: str | None = None,
-                  extra: dict | None = None) -> str | None:
+                  extra: dict | None = None, from_daemon: bool = False) -> str | None:
     """Record a request the policy left to the person and, while the app's
     daemon runs, hold it there for the person's answer for ``hold`` seconds
     (_await_app_answer; the row's ``hold_until`` says till when, for the
@@ -7573,17 +7578,23 @@ def _hold_for_app(db: DB, agent: Agent, req, reason: str, suggestions: list | No
     hold (brindle.permission_routing), and the person after; it is shown the
     CLI's complete ``tool_input``, which also tells identical requests apart.
     ``subagent``: _subagent_of. ``extra``: kept with the request too, to find
-    it by later (the CLI's own id for it, as opencode.permission_ask keeps)."""
+    it by later (the CLI's own id for it, as opencode.permission_ask keeps).
+    ``from_daemon``: the daemon asks itself, on a thread of its own, so it
+    holds in process (holds.LocalHolder). No CLI waits on such a request, so
+    it is kept as a subagent's is: no pane shows it, and it outlives the
+    agent's turn."""
     from brindle import permission_asks, permission_routing, permissions
-    from brindle.daemon.holds import Holder
+    from brindle.daemon.holds import Holder, LocalHolder
 
+    if from_daemon:
+        subagent = subagent or "daemon"
     request_id = uuid.uuid4().hex[:16]
     # The subagent goes in the recorded JSON (Request.from_dict ignores it): no released table gains a column.
     recorded = (json.dumps({**req.to_dict(), **(extra or {}), **({"subagent": subagent} if subagent else {})}),
                 json.dumps(suggestions) if suggestions else None)
     # Only an answer to exactly this request and these suggestions counts.
     digest = permissions.request_digest(*recorded)
-    holder = Holder(agent.id, request_id, digest)
+    holder = (LocalHolder if from_daemon else Holder)(agent.id, request_id, digest)
     # Held before it is recorded anywhere, so nothing watching the rows can take its id first.
     now = time.time()
     hold_until = now + hold

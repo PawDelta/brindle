@@ -21,6 +21,7 @@ import { Members } from "./Members";
 import { MessageList } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useChatSend } from "./Pending";
+import { ChatPeopleProvider } from "./people";
 import { ReplyBox } from "./ReplyBox";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
@@ -140,7 +141,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   };
 
   return (
-    <>
+    <ChatPeopleProvider client={client} conv={conv} channel={row.type === "channel" ? title : undefined}>
       <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
           onRename={row.type === "channel" ? rename : undefined}
@@ -179,14 +180,14 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
         </div>
       </section>
       {working && row.type === "channel" && <ActiveWorkPanel client={client} conv={conv} navigate={navigate} focus={work} onClose={() => setWorking(false)} />}
-      {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} onClose={closeThread} folded={folded} />}
+      {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} onClose={closeThread} folded={folded} navigate={navigate} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)}
         onGroup={(made) => {
           setMembers(false);
           store.dispatch({ type: "chat_conv", conv: made.conv, row: made });
           navigate({ screen: "chat", conv: made.conv });
         }} />}
-    </>
+    </ChatPeopleProvider>
   );
 }
 

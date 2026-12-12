@@ -66,7 +66,7 @@ None: nothing failed on the daemon or server.
 - evidence: screenshots app/e2e/out-real/chromium-threads-attachments/threads-attachments.real.t-58567-ws-F-threads-attachments-3--chromium/owner.png (the step's folder; each run writes them again)
 - suspected cause: app/src/screens/Inbox/queue.ts `chatShown`: `if (prefs.notify === "mentions" || prefs.notify === "nothing") return item.kind !== "chat_thread_reply"`, applied to the Inbox's rows (`rowsOf`), not only to notifications; the server's default level is `mentions` (pawdelta-web backend/pro_api/chat.py NOTIFY_DEFAULT), so by default no followed-thread row is ever listed
 - repo: brindle
-- state: open
+- state: fixed (`chatShown` no longer filters by level; the level still decides notifications in `chatNotifies`; app/src/screens/Inbox/queue.test.ts)
 
 ### Steps to reproduce
 
@@ -94,7 +94,7 @@ None: the daemon has the row; the app drops it.
 - evidence: screenshots app/e2e/out-real/chromium-threads-attachments/threads-attachments.real.t-989c6--s-F-threads-attachments-4--chromium/owner.png and member.png (the step's folder; each run writes them again)
 - suspected cause: the card's "secrets masked" note (app/src/screens/Chat/MessageAttachments.tsx, `file.masked`) reads a flag only the composer's staged ChatFileDTO has (src/brindle/daemon/routes_chat.py `stage_file`). A sent message's files come back from the server as `{"id", "name", "size", "type"}` (server.md's Message), with no masked flag, and a person's send, unlike a supervisor's (`chat_verbs._attach`), adds no "(…: secrets were masked before upload)" line to the text. Either the file row or the message has to carry it
 - repo: both
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -122,7 +122,7 @@ None: the masking itself works.
 - evidence: screenshots app/e2e/out-real/chromium-threads-attachments/threads-attachments.real.t-e0f45-ed-F-threads-attachments-5--chromium/owner.png and member.png (the step's folder; each run writes them again); run with --keep for the run folder: the owner daemon's `permission_requests` table stays empty
 - suspected cause: src/brindle/chat_verbs.py `post_files` asks on a thread of the daemon's own (`_background(ask)`, from the verb route daemon/holds.py `chat_verb`), and `agents._hold_for_app` registers the hold through the daemon's hold route (`Holder.register`, `POST /v1/holds`), which accepts only a caller descending from the agent's pane (`peer.caller_agents`). The daemon's own pid never does, so the route answers 403, `register` reads that as "no daemon to answer through", and `_hold_for_app` records then drops the request and only marks the agent waiting: no card, no answer, nothing posted
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 

@@ -445,6 +445,7 @@
       "client_id": null,
       "mine": false,
       "notices": [],
+      "passed": [],
       "rule": null,
       "seq": 1
      },
@@ -493,6 +494,7 @@
       "client_id": null,
       "mine": false,
       "notices": [],
+      "passed": [],
       "rule": null,
       "seq": 3
      },
@@ -524,6 +526,7 @@
       "client_id": null,
       "mine": false,
       "notices": [],
+      "passed": [],
       "rule": {
        "proposal": "sg_lib",
        "area": "library",
@@ -563,6 +566,7 @@
       "client_id": null,
       "mine": false,
       "notices": [],
+      "passed": [],
       "rule": {
        "proposal": "sg_1",
        "area": "rules",
@@ -627,6 +631,7 @@
       "client_id": null,
       "mine": false,
       "notices": [],
+      "passed": [],
       "rule": {
        "proposal": "sg_lib",
        "area": "library",
@@ -666,6 +671,7 @@
       "client_id": null,
       "mine": false,
       "notices": [],
+      "passed": [],
       "rule": {
        "proposal": "sg_1",
        "area": "rules",
@@ -1740,6 +1746,7 @@
       "client_id": null,
       "mine": false,
       "notices": [],
+      "passed": [],
       "rule": null,
       "seq": 2
      }

@@ -133,6 +133,11 @@ class ChatApi:
             if body.get("delete"):
                 return self.delete_message(conv, seq, root)
             return self.edit(conv, seq, str(body.get("text") or ""), root)
+        # s3: where the person passed a message ({"session", "tag", "as", "root"?}), for the channel to
+        # see. The route takes no key: a repeat replaces that session's entry.
+        if tail.startswith("/messages/") and tail.endswith("/passed"):
+            return self.passed(conv, int(tail[len("/messages/"):-len("/passed")]),
+                               {k: v for k, v in body.items() if k != "idempotency_key"})
         # c2: a read marker ({"read_seq", "root"?}) and preferences ({"muted"?, "follow"?}); a repeat of
         # either changes nothing more (the marker never moves back).
         if tail == "/read":
@@ -157,6 +162,9 @@ class ChatApi:
         if tail == "/library":
             return self.share_decision(body)
         raise ValueError(f"the chat outbox has no route for {tail!r}")
+
+    def passed(self, conv: str, seq: int, body: dict) -> dict:
+        return self._call("POST", f"/conversations/{conv}/messages/{int(seq)}/passed", body)
 
     def send_file(self, conv: str, body: dict) -> dict:
         """A ``file`` row's upload: ``{"id": the server's file id}``, which the row keeps and the message
@@ -882,6 +890,11 @@ class ChatLink:
                                   if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
                                   and e["seq"] > have and isinstance(e.get("target"), int) and not e.get("root")}):
                 await self.reread(conv, target, epoch)
+            for root, target in sorted({(e["root"], e["target"]) for e in page.get("events") or []
+                                        if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
+                                        and e["seq"] > have and isinstance(e.get("target"), int)
+                                        and isinstance(e.get("root"), int)}):
+                await self.reread_reply(conv, root, target, epoch)
             # A conv event says what changed (a name, a Slack link: b2) and never the new value: the
             # conversation is read again.
             if any(isinstance(e, dict) and e.get("t") == "conv" and isinstance(e.get("seq"), int) and e["seq"] > have
@@ -943,6 +956,37 @@ class ChatLink:
 
         return await self._db(put)
 
+    async def reread_reply(self, conv: str, root: int, seq: int, epoch: tuple[int, int] | None = None) -> bool:
+        """As ``reread``, for reply ``seq`` of thread ``root``. Only a reply the cache holds is read: one it
+        does not is read when its thread is opened, and keeping it alone would hide the older ones."""
+        epoch = self._epoch_of(conv) if epoch is None else epoch
+
+        def held(db: DB) -> bool:
+            return any(r["seq"] == seq for r in chat_cache.messages(db, self.org, conv, seq - 1, 1, thread=root))
+
+        if not await self._db(held):
+            return False
+        try:
+            page = await self._server(self.api.thread, conv, root, seq - 1, 1)
+        except ChatError as e:
+            if e.code == "not_a_member" or e.status == 404:
+                raise
+            log.debug("brindle: reading %s:%s/%s again was refused: %s", conv, root, seq, e)
+            return False
+        except Exception:  # noqa: BLE001 - the cached reply stays; the next edit reads it again
+            log.debug("brindle: reading %s:%s/%s again failed", conv, root, seq, exc_info=True)
+            return False
+        found = [r for r in page.get("replies") or [] if isinstance(r, dict) and r.get("seq") == seq]
+
+        def put(db: DB) -> bool:
+            if not found or self._epoch_of(conv) != epoch or conv not in self.members:
+                return False
+            chat_cache.apply_thread(db, self.org, conv, root, {**page, "replies": found})
+            self._publish(db, "message", conv=conv, seq=seq, root=root)
+            return True
+
+        return await self._db(put)
+
     def _apply(self, db: DB, conv: str, epoch: tuple[int, int], page: dict) -> Any:
         """A fetched page, unless the conversation was removed since it was asked for."""
         if self._epoch_of(conv) != epoch or conv not in self.members:
@@ -969,8 +1013,7 @@ class ChatLink:
 
         def for_me(e: dict) -> bool:
             if e.get("t") == "thread" and isinstance(e.get("root"), int):    # a reply: to a session's question?
-                by = (session_log._cached_message(db, self.org, conv, e["root"]) or {}).get("by") or {}
-                return isinstance(by, dict) and by.get("sub") == me and bool(by.get("session"))
+                return session_log.asks_in(db, self.org, conv, e["root"], str(me))
             return e.get("t") == "message" and any(isinstance(m, dict) and m.get("sub") == me and m.get("session")
                                                    for m in e.get("mentions") or [])
 
@@ -979,8 +1022,18 @@ class ChatLink:
 
         def deliver() -> None:
             mail_db = self._db_factory()
+
+            def fill(root: int) -> None:
+                # The channel's log holds only the reply's pointer: the thread is read for the question it
+                # answers. Unread (offline), the cached replies are all there is to go by.
+                try:
+                    page = self.api.thread(conv, root, chat_cache.thread_head(mail_db, self.org, conv, root), PAGE)
+                    chat_cache.apply_thread(mail_db, self.org, conv, root, page)
+                except Exception:  # noqa: BLE001 - the server could not be asked
+                    log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
+
             try:
-                session_log.deliver_mail(mail_db, self.org, conv, events, str(me))
+                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill)
             except Exception:  # noqa: BLE001 - a delivery that fails is never retried as the person's word
                 log.debug("brindle: couldn't deliver a teammate's message", exc_info=True)
             finally:

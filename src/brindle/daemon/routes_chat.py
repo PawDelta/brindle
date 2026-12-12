@@ -317,11 +317,20 @@ def _send_payload(send: ChatSendDTO) -> dict:
     return payload
 
 
+def masked_note(text: str, names: list[str]) -> str:
+    """``text`` saying which of its files had secrets masked (spec.md 5.16), so every reader is told: the
+    server keeps no such flag on a file. The app's file card reads this line (MessageAttachments.tsx)."""
+    return f"{text}\n\n({', '.join(names)}: secrets were masked before upload)" if names else text
+
+
 def chat_send(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _account(db)
     conv = _conv(db, org, params)["conv"]
     send = ChatSendDTO.model_validate(body)
-    return _queue(db, org, sub, link, conv, send.client_id, "/messages", _send_payload(send))
+    payload = _send_payload(send)
+    staged = [plan_outbox.chat_row(db, sub, f"{org}/", key) for key in send.files]
+    payload["text"] = masked_note(send.text, [r["body"]["name"] for r in staged if r and r["body"].get("masked")])
+    return _queue(db, org, sub, link, conv, send.client_id, "/messages", payload)
 
 
 def chat_edit(db: DB, params: Params, body: Body) -> Any:
@@ -696,7 +705,7 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
 
     root_id = _session_root(db, params)
     tell = ChatTellDTO.model_validate(body)
-    org, _sub, _l = _account(db)
+    org, sub, link = _account(db)
     cached = _conv(db, org, {"conv": tell.conv})
     found, _ = chat_cache.window(db, org, cached["conv"], thread=tell.root or 0, after=tell.seq - 1, limit=1)
     message = (found[0].get("message") or {}) if found and found[0]["seq"] == tell.seq else {}
@@ -709,12 +718,16 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
             supervisor.queue_person_message(db, root_id, text)
         else:
             agents.send_message(db, root_id, text, person=True)
-        return {"queued": True}
-    by = message.get("by") if isinstance(message.get("by"), dict) else {}
-    kind, handle, tag = session_log._who(by)
-    name = json.loads(cached.get("row") or "{}").get("name") or None
-    ident = f"chat:{cached['conv']}:{tell.root}:{tell.seq}" if tell.root else f"chat:{cached['conv']}:{tell.seq}"
-    gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
+    else:
+        by = message.get("by") if isinstance(message.get("by"), dict) else {}
+        kind, handle, tag = session_log._who(by)
+        name = json.loads(cached.get("row") or "{}").get("name") or None
+        ident = f"chat:{cached['conv']}:{tell.root}:{tell.seq}" if tell.root else f"chat:{cached['conv']}:{tell.seq}"
+        gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
+    # The channel sees where it went and how (UC-23): recorded on the server, in order with the messages.
+    _queue_quiet(db, org, sub, link, cached["conv"], f"/messages/{tell.seq}/passed",
+                 {"session": root_id, "tag": (session_log.row(db, root_id) or {}).get("tag"), "as": tell.as_,
+                  **({"root": tell.root} if tell.root else {})})
     return {"queued": True}
 
 

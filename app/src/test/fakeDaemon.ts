@@ -285,7 +285,7 @@ function chatPostOut(m: ChatPostDTO, me: string | undefined): Record<string, unk
   const by = m.by;
   return filled({ id: null, root: null, at: null, by: null, to: [], text: "", kind: null, mentions: [], session: null, files: [],
     library: [], replies: 0, last_reply_at: null, edited_at: null, deleted: false, via: null, request: null, client_id: null,
-    mine: !!by && !!me && by.sub === me && (by.kind === "person" || by.kind === "supervisor"), notices: [], rule: null }, {
+    mine: !!by && !!me && by.sub === me && (by.kind === "person" || by.kind === "supervisor"), notices: [], passed: [], rule: null }, {
     ...m,
     by: by && chatByOut(by),
     mentions: m.mentions?.map((x) => filled({ session: null, tag: null }, x)),
