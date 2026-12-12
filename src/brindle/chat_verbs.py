@@ -495,7 +495,7 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
             always = []
             for req, reason in zip(reqs, reasons, strict=True):
                 answer = agents._hold_for_app(db, agent, req, reason, None, keep=False,
-                                              hold=cfg.permission_hold_seconds) if agent else None
+                                              hold=cfg.permission_hold_seconds, from_daemon=True) if agent else None
                 if answer not in ALLOWED:
                     return
                 if answer == "allow_always":
@@ -515,13 +515,11 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
 
 def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, paths: list[Any]) -> str:
     """Allowed: each file masked and queued as a ``file`` row, then the message naming them."""
-    from brindle.daemon.routes_chat import stage_file
+    from brindle.daemon.routes_chat import masked_note, stage_file
 
     staged = [stage_file(ctx.db, ctx.org, ctx.sub, row["conv"], p.name, p.read_bytes()) for p in paths]
     masked = [s["name"] for s in staged if s["masked"]]
-    text = payload["text"]
-    if masked:
-        text += f"\n\n({', '.join(masked)}: secrets were masked before upload)"
+    text = masked_note(payload["text"], masked)
     _queue(ctx, row["conv"], key, "/messages", {**payload, "text": text, "files": [s["file"] for s in staged]}, "chat")
     said = f" {', '.join(masked)} had secrets masked." if masked else ""
     return f"Queued for #{row['name']} with {len(staged)} file(s) as this session (key {key}).{said}"

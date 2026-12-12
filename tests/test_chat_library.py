@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_chat_link import ORG, FakeApi
 from test_routes_chat import ME, signed_in, synced
 
-from brindle import agents, chat_verbs, permission_grants, plan_outbox
+from brindle import agents, bus, chat_verbs, permission_grants, plan_outbox
+from brindle.daemon import events, holds
 from brindle.daemon.routes_chat import CHAT_ROUTES
-from brindle.db import Agent, Workspace
+from brindle.db import DB, Agent, Workspace
 from brindle.pro import analysis_docs, chat_link, session_log
 from brindle.pro.team_policy import OrgControl
+from brindle.service import inbox
 
 CONV = "c" * 32
 SECRET = "ghp_" + "A1" * 18
@@ -46,6 +50,66 @@ class LibraryApi(FakeApi):
 
 def _refused(method, path, body=None, **kw):
     raise analysis_docs.Refused("not shared with you", 403, "forbidden")
+
+
+def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_file_is_uploaded(monkeypatch):
+    api = LibraryApi(convs={CONV: []})
+    signed_in(monkeypatch, api)
+    synced(db := DB(), CONV, [])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    def upload(name: str, data: bytes) -> str:
+        got = client.post(f"/v1/chat/conversations/{CONV}/files",
+                          json={"name": name, "data_base64": base64.b64encode(data).decode()})
+        return got.json()["file"]
+
+    files = [upload("env.txt", f"token={SECRET}\n".encode()), upload("notes.txt", b"nothing to hide\n")]
+
+    def deliver() -> None:
+        plan_outbox.deliver_chat(db, "usr_me", f"{ORG}/{CONV}", lambda tail, body: api.outbox_send(CONV, tail, body))
+
+    deliver()       # as the link does while the person still types: the files are uploaded before the send
+    client.post(f"/v1/chat/conversations/{CONV}/messages",
+                json={"text": "the env", "client_id": "1" * 32, "files": files})
+    deliver()
+    (sent,) = api.sent
+    assert sent["text"].startswith("the env")
+    assert "env.txt" in sent["text"] and "notes.txt" not in sent["text"]
+
+
+def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_and_posts_once_allowed(
+        db, tmp_path, monkeypatch):
+    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
+    synced(db, CONV, [])
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / "plan.md").write_text("the plan\n")
+    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    started, cards = [], []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+    monkeypatch.setattr(events, "connected", 1)
+    # The daemon's hold route, as it answers the daemon's own process: not under the agent's pane.
+    monkeypatch.setattr(holds, "post", lambda *a: (403, {"error": {"code": "forbidden"}}))
+    publish = bus.publish_agent
+
+    def owner_answers(db_, kind, agent_id, **kw):
+        publish(db_, kind, agent_id, **kw)
+        if kind != "permission.pending":
+            return
+        db_.clear_permission_requests(agent_id, keep_terminal=True)     # the supervisor's turn ends (Stop)
+        (card,) = inbox.pending_permissions(db_, db_.get_agent(agent_id))
+        cards.append(card.dto)
+        assert holds.HOLDS.deliver(agent_id, card.dto.request_id, card.dto.digest, "allow_once")
+
+    monkeypatch.setattr(bus, "publish_agent", owner_answers)
+    chat_verbs.run(db, "boss", "team_post_message",
+                   {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]})
+    started[0]()
+    assert [(c.tool, c.terminal_prompt_visible) for c in cards] == [(f"chat/attach-file:{CONV}:plan.md", False)]
+    assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["file", "chat"]
 
 
 def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_attachment_waits_for_its_owner_or_the_policy(

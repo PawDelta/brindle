@@ -20,6 +20,12 @@ export interface MessageAttachmentsProps {
 const size = (bytes?: number) => bytes == null ? "" : bytes < 1024 ? `${bytes} B`
   : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
+/* A sent message's files carry no masked flag (the server keeps none): the line the sender's machine adds
+   to the text names the masked ones (daemon routes_chat.py `masked_note`). */
+const MASKED_NOTE = /(?:^|\n)\((.+): secrets were masked before upload\)$/;
+const noted = (text: string | undefined, name: string | undefined) =>
+  !!name && `, ${MASKED_NOTE.exec(text ?? "")?.[1] ?? ""}, `.includes(`, ${name}, `);
+
 function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient }): ReactElement {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +92,8 @@ export function MessageAttachments({ message, client, navigate }: MessageAttachm
   if (!files.length && !library.length) return null;
   return (
     <div data-testid="message-attachments">
-      {files.length > 0 && <ul className="mt-1.5 grid gap-1">{files.map((f) => <FileChip key={f.file} file={f} client={client} />)}</ul>}
+      {files.length > 0 && <ul className="mt-1.5 grid gap-1">{files.map((f) => <FileChip key={f.file} client={client}
+        file={{ ...f, masked: f.masked || noted(message.text, f.name) }} />)}</ul>}
       {library.map((l) => <Library key={l.doc} shown={l} client={client} navigate={navigate} />)}
     </div>
   );
