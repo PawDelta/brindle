@@ -8262,6 +8262,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         person = not _brindle_input(db, agent_id, prompt)
         carries_delivery = _acknowledge_submitted(db, agent_id, prompt)
         person = not handed_over and (carries_delivery or person)
+        _end_background_wait(db, agent)
         db.set_status(agent_id, "processing")
         from brindle import launch_health
         launch_health.accepted(db, agent)
@@ -8292,6 +8293,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         # a turn that a finished background task or a queued message begins
         # runs no UserPromptSubmit after the last Stop set 'idle', and the
         # dashboard's one-sample screen read never overrides 'idle'.
+        if not _subagent_of(payload):   # a background subagent's calls are what's waited on
+            _end_background_wait(db, agent)
         db.set_status(agent_id, "processing", only_if="idle")
         return pre_tool_decision(db, agent, payload)
     elif event == "permission-request":
@@ -8779,6 +8782,20 @@ def _record_background_wait_from_stop(db: DB, agent: Agent, running_bg: list[dic
         job_id=job_id,
         now=time.time(),
     )
+
+
+def _end_background_wait(db: DB, agent: Agent) -> None:
+    """An agent taking its next step (a finished background task starts one)
+    is no longer waiting on what ran at its last Stop; the next Stop records
+    what still runs. Never raises: a hook's decision doesn't hang on it."""
+    try:
+        if db.get_agent_wait(agent.id, kind="background") is None:
+            return
+        db.clear_agent_wait(agent.id, kind="background")
+        if db.get_agent_wait(agent.id) is None:
+            db.set_status(agent.id, "processing", only_if="waiting")
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: couldn't end %s's background wait", agent.id)
 
 
 def _alert_parent_wait(db: DB, agent: Agent, message: str) -> None:

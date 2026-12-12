@@ -377,6 +377,22 @@ def test_stale_wait_exited_background_pid_is_cleared(db, tmp_path, monkeypatch):
     assert db.pending_count(boss.id) == 0
 
 
+@pytest.mark.parametrize("event, payload, ends", [
+    ("pre-tool", {"tool_name": "Read", "tool_input": {"file_path": "x"}}, True),
+    ("prompt-submit", {"prompt": "stop that run"}, True),
+    # A background subagent's tool call is the waited-on work itself.
+    ("pre-tool", {"tool_name": "Read", "tool_input": {"file_path": "x"}, "agent_id": "child"}, False),
+])
+def test_stale_wait_ends_at_the_workers_next_step(db, tmp_path, event, payload, ends):
+    now = time.time()
+    _, boss, worker = _setup_workspace(db, tmp_path, now)
+    db.set_background_wait(worker.id, "suite", now=now)
+    db.set_status(worker.id, "waiting")
+    agents.handle_hook(db, worker.id, event, payload)
+    assert (db.get_agent_wait(worker.id) is None) == ends
+    assert agents.agent_state(db, db.get_agent(worker.id)) == ("working" if ends else "waiting")
+
+
 def test_stale_wait_of_paused_worker_is_not_alerted(db, tmp_path):
     now = 1_000_000.0
     _, boss, worker = _setup_workspace(db, tmp_path, now)
