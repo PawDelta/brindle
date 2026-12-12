@@ -562,7 +562,7 @@ export interface PlanVerdict {
    whole part of the doc (a section, "ask", "lede", "split"). */
 export type PlanAnchor =
   | { kind: "text"; section: string; start: number; quote: string }
-  | { kind: "diagram"; section: string }
+  | { kind: "diagram"; section: string; node?: string; point?: { x: number; y: number } }
   | { kind: "decision"; decision: string; option?: string }
   | { kind: "section"; section: string };
 

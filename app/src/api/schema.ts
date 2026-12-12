@@ -88,6 +88,7 @@ export interface ApiSchema {
   PlanOwnershipReplyDTO: PlanOwnershipReplyDTO;
   PlanPausedDTO: PlanPausedDTO;
   PlanPersonDTO: PlanPersonDTO;
+  PlanPointDTO: PlanPointDTO;
   PlanPolicyOpenDTO: PlanPolicyOpenDTO;
   PlanPolicyStandInDTO: PlanPolicyStandInDTO;
   PlanPolicyWaiverDTO: PlanPolicyWaiverDTO;
@@ -1174,22 +1175,39 @@ export interface PlanAlongsideDTO {
 /**
  * Where a thread is anchored (brindle.plan_docs): a text range of a
  * section (``text``: ``quote`` between ``start`` and ``end``), a diagram
- * section, a decision (optionally one option) or a whole section, the
- * ask, the lede or the split. ``state``: where it is in the current
- * revision: ``current``, ``moved`` (found elsewhere) or ``detached`` (gone).
+ * section (optionally one ``node`` of it, or a ``point`` in its drawing),
+ * a decision (optionally one option) or a whole section, the ask, the
+ * lede or the split. ``state``: where it is in the current revision:
+ * ``current``, ``moved`` (found elsewhere) or ``detached`` (gone). A diagram
+ * pin is kept when the diagram changes: ``removed`` says its node is no
+ * longer in the diagram, ``changed`` that a point's drawing was edited.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanAnchorDTO".
  */
 export interface PlanAnchorDTO {
+  changed?: boolean;
   decision?: string | null;
   end?: number | null;
   kind: "text" | "diagram" | "decision" | "section";
+  node?: string | null;
   option?: string | null;
+  point?: PlanPointDTO | null;
   quote?: string | null;
+  removed?: boolean;
   section?: string | null;
   start?: number | null;
   state?: "current" | "moved" | "detached";
+}
+/**
+ * A spot in a diagram's drawing, in its viewBox units.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPointDTO".
+ */
+export interface PlanPointDTO {
+  x: number;
+  y: number;
 }
 /**
  * An own answer on a decision (brindle.plan_answers): a row someone typed

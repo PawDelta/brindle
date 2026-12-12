@@ -1,0 +1,88 @@
+"""A comment on a diagram can point at part of it (brindle.plan_docs): a mermaid
+node or edge, or a point in the drawing. The pin is read to the supervisor as
+where in which figure, and is kept, marked, when the diagram changes."""
+
+import json
+
+import pytest
+
+from brindle import plan_docs, plans, visual_offers
+from brindle.service.errors import ServiceError
+from test_plans import session  # noqa: F401 - fixture
+
+SECTIONS = [
+    {"id": "summary", "title": "Summary", "markdown": "One page."},
+    {"id": "arch", "title": "Architecture", "kind": "mermaid", "markdown": "graph LR; Auth-->Api; Api-->Db"},
+    {"id": "flow", "title": "Flow", "kind": "mermaid", "markdown": "graph TD; Auth-->Api; Api-->Db"},
+]
+
+
+def _plan(db, boss):
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    return plans.propose(db, boss, "# Cloud workers\n\nOne page.", sections=SECTIONS)["id"]
+
+
+def _anchors(db, pid):
+    """The threads' anchors as the app reads them (plan_docs._where), and the plan."""
+    p = plans.get(db, pid)
+    cur = plan_docs.revision(db, pid)
+    return [plan_docs._where(cur, json.loads(r["anchor"])) for r in
+            db.conn.execute("SELECT anchor FROM plan_threads WHERE plan_id=? ORDER BY id", (pid,))], p
+
+
+def test_a_node_pin_round_trips_and_reads_to_the_supervisor_as_where_it_is(db, session):
+    boss, _ = session
+    pid = _plan(db, boss)
+    plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "flow", "node": "Auth"}, "Why not SSO?")
+    plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "flow", "point": {"x": 12, "y": 3.5}}, "Too tight.")
+    plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "arch"}, "Label the arrows.")
+
+    [node, point, whole], p = _anchors(db, pid)
+    assert (node["node"], node.get("point"), node["state"]) == ("Auth", None, "current")
+    assert (point["point"], point.get("node"), "src" in point) == ({"x": 12.0, "y": 3.5}, None, False)
+    assert not any(a.get("removed") or a.get("changed") for a in (node, point, whole))
+
+    said, _record, _ids = plan_docs.pending(db, p)
+    assert said[0].startswith('On "the diagram in Flow" on node `Auth` in Figure 2: Why not SSO?')
+    assert said[1].startswith('On "the diagram in Flow" at a point in Figure 2: Too tight.')
+    assert said[2].startswith('On "the diagram in Architecture": Label the arrows.')
+
+
+def test_a_pin_whose_node_left_the_diagram_is_kept_and_marked_removed(db, session):
+    boss, _ = session
+    pid = _plan(db, boss)
+    plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "arch", "node": "Auth"}, "Why not SSO?")
+    plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "arch", "node": "Api"}, "Rate limit it.")
+    plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "arch", "point": {"x": 1, "y": 2}}, "Here.")
+    revised = [{**s, "markdown": "graph LR; Gateway-->Api; Api-->Db"} if s["id"] == "arch" else s for s in SECTIONS]
+    plans.propose(db, boss, "# Cloud workers\n\nOne page.", plan_id=pid, base="r1", sections=revised)
+
+    [auth, api, point], p = _anchors(db, pid)
+    assert (auth["node"], auth.get("removed"), auth["state"]) == ("Auth", True, "current")
+    assert not api.get("removed")
+    assert (point.get("changed"), point.get("removed")) == (True, None)
+    said = plan_docs.pending(db, p)[0]
+    assert "on node `Auth` in Figure 1 (it is no longer in the diagram): Why not SSO?" in said[0]
+    assert "(the drawing has changed since)" in said[2]
+
+
+@pytest.mark.parametrize("anchor", [
+    {"node": "Auth", "point": {"x": 1, "y": 1}},                    # never both
+    {"node": "has space"}, {"node": "x" * 65}, {"node": 7},
+    {"point": {"x": 1}}, {"point": {"x": 1, "y": float("inf")}}, {"point": {"x": True, "y": 1}},
+    {"point": [1, 2]},
+])
+def test_a_malformed_diagram_pin_is_refused(db, session, anchor):
+    boss, _ = session
+    pid = _plan(db, boss)
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "arch", **anchor}, "?")
+    assert refused.value.code == "invalid"
+
+
+def test_a_pin_on_a_node_the_diagram_does_not_have_is_stale(db, session):
+    boss, _ = session
+    pid = _plan(db, boss)
+    with pytest.raises(ServiceError) as refused:
+        plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "arch", "node": "Nope"}, "?")
+    assert refused.value.code == "stale"
