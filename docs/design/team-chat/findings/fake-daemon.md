@@ -68,7 +68,7 @@ sqlite3.OperationalError: malformed JSON
 - suspected cause: app/src/test/fakeDaemon.ts FakeDaemon.chatRoute: no `/chat/agents` or `/chat/requests`
   branch, so the screens' tests stub these client methods with `vi.fn` instead
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -103,7 +103,7 @@ None: a fixture comparison, no run.
 - suspected cause: app/src/test/fakeDaemon.ts FakeDaemon.chatRoute: no `files`, `/chat/files`, `/chat/library` or
   `ask-teammate` branch
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -135,7 +135,7 @@ None: a fixture comparison, no run.
 - suspected cause: app/src/test/fakeDaemon.ts FakeDaemon.chatRoute: no `order`, `/chat/suggestions`,
   `/chat/proposals` or `/chat/rules` branch
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -168,7 +168,7 @@ None: a fixture comparison, no run.
 - evidence: tests/fixtures/fake_daemon_contract/chatSessionTag.json and the other routes below, against fake.json
 - suspected cause: app/src/test/fakeDaemon.ts FakeDaemon.chatRoute: only `/chat/sessions/.../log` is served
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -198,7 +198,7 @@ None: a fixture comparison, no run.
 - evidence: tests/fixtures/fake_daemon_contract/chatSlack.json and the other routes below, against fake.json
 - suspected cause: app/src/test/fakeDaemon.ts FakeDaemon.chatRoute: no `/chat/slack` or conversation `slack` branch
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -234,7 +234,7 @@ None: a fixture comparison, no run.
   add `mentions`, `unread` and `muted` only when they change them) and the screens' `channelRow()`, which the
   fake answers as it is
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -323,7 +323,7 @@ None: a fixture comparison, no run.
 - suspected cause: app/src/test/fakeDaemon.ts FakeDaemon.chatRoute answers `data.chat.state` and the profile as
   the tests seed them, and the screens' tests seed neither `settings` nor `why_off`
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -359,7 +359,7 @@ None: a fixture comparison, no run.
   screens' `message()` gives only `id`, `seq`, `at`, `by`, `text` and `kind`; the real daemon sends every field,
   null when unset, and `by` with `handle`, `name` and `session` null (`by.device` set)
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -431,7 +431,7 @@ None: a fixture comparison, no run.
 - evidence: tests/fixtures/fake_daemon_contract/chatPost.json, chatEdit.json and chatDelete.json, against fake.json
 - suspected cause: app/src/test/fakeDaemon.ts FakeDaemon.chatRoute's `queued` rows
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -463,7 +463,7 @@ None: a fixture comparison, no run.
   they are; the real daemon sends `goal`, `owner`, `size` and `tag` on every row (null where they don't apply),
   and `member` on a picker row. The real recording's picker had no team, so its `size` was only ever null
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -514,7 +514,7 @@ None: a fixture comparison, no run.
   are; the real daemon's session rows always carry `blocked_on`, `milestone`, `plan` and `root_id`, and the log's
   events are the uploader's, with `v`, `masked`, `ts` and an assistant turn's `stop_reason`
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -534,6 +534,72 @@ Active work's session rows and the log's events with the real daemon's fields.
 - `chatSessionLog: missing in fake: events[].stop_reason`
 - `chatSessionLog: missing in fake: events[].ts`
 - `chatSessionLog: missing in fake: events[].v`
+
+### Log
+
+None: a fixture comparison, no run.
+
+## F-fake-daemon-13: a person's messages are shown under their sub, not their name
+
+- UC: UC-12, UC-21
+- journey: fake-daemon
+- browser: none
+- step: c1 message rows and search hits (ChatPostDTO `by`, ChatHitDTO `by`)
+- evidence: tests/fixtures/fake_daemon_contract/chatMessages.json, chatThread.json and chatSearch.json (every
+  person's `by` has `handle` and `name` null, `sub` and `device` set); app/src/screens/Chat/MessageRow.tsx
+  `byName`, used by MessageRow, SearchBar.tsx and ReplyBox.tsx
+- suspected cause: the real daemon sends a person's `by` without their handle or name, and nothing resolves the
+  sub to the name the members and people rows carry: src/brindle/daemon/routes_chat.py `_post` answers `by` as
+  the server sent it, and MessageRow.tsx `byName` falls back to `by.sub`. The fake hid it: the screens' tests
+  seed `by.handle`, so `byName` shows `@maya` there
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. Two people in a channel; one sends a message.
+2. The other opens the channel, its thread, or searches for the message.
+
+### Expected
+
+The message, its thread replies and its search hit are shown under the sender's name (or `@handle`), as the
+channel's members and the people picker name them.
+
+### Actual
+
+The real daemon answers the sender as `{"kind": "person", "sub": "<sub>", "device": "<device>", "handle": null,
+"name": null, "session": null}`, so the app shows the opaque sub (`u_…`) as the author's name and avatar
+label. fakeDaemonContract.test.ts now seeds `by` as the real daemon sends it; Chat.test.tsx still seeds
+`by.handle`, and the fix of this finding changes that seed with it.
+
+### Log
+
+None: a fixture comparison, no run.
+
+## F-fake-daemon-14: the contract has no recorded team row
+
+- UC: UC-21, UC-22
+- journey: fake-daemon
+- browser: none
+- step: c1 picker rows (ChatPrincipalDTO with kind team)
+- evidence: tests/fixtures/fake_daemon_contract/chatPeople.json (persons only; `size` only ever null)
+- suspected cause: scripts/record_daemon_contract.py records against an org with no team, so the real daemon's
+  team row (its `size`, `handle`, `member`) was never recorded and the contract cannot check the fake's
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. `uv run python scripts/record_daemon_contract.py`, then read `chatPeople.json`.
+
+### Expected
+
+The recording holds a team row from the picker, so the contract test compares the fake's team rows with it.
+
+### Actual
+
+The recorded picker has persons only. fakeDaemonContract.test.ts leaves the team row out of its seed until a
+recording has one: re-record with a team in the org, then seed the team again.
 
 ### Log
 
