@@ -426,3 +426,85 @@ Received: 0
 ### Log
 
 Nothing relevant: the dismiss is accepted.
+
+## F-inbox-supervisors-15: sometimes the member's open Inbox does not show the owner's second direct message (intermittent)
+
+- UC: UC-27
+- journey: inbox-supervisors
+- browser: chromium
+- step: UC-27 [inbox] the owner's direct messages are one row in the member's Inbox: a second message keeps one row, now with the newest message and a count of two
+- evidence: trace app/e2e/out-real/chromium-inbox-supervisors-1/inbox-supervisors.real.ts--b173b--message-and-a-count-of-two-chromium/trace.zip, run folder /private/var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-yg0l_v5q; screenshots member.png and owner.png beside the trace
+- suspected cause: unknown. The first message reached the member's open Inbox live, but the second never did. The member's live update for the direct message seems to be lost, either in the server's push to the member or in the app's merge of a second event into an existing row. This looks like the same family as F-inbox-supervisors-10 and -11, where an open page misses a live change.
+- repo: both
+- state: open
+
+### Steps to reproduce
+
+1. `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_browser_journey.py --journey inbox-supervisors --browser chromium --keep`, part 1.
+2. The owner sends the member a direct message, and the member's Inbox shows its row.
+3. The member stays on the Inbox while the owner sends a second message in the same direct message.
+
+It is intermittent. The step passed in this branch's own Chromium and WebKit runs, and failed once, in a Chromium run of every journey back to back. The step carries no finding mark: a mark would make every run where it passes an error. A failure leaves this entry open and fails the run, so look at the trace.
+
+### Expected
+
+spec.md UC-27, and mock.html's `inbox` screen (a direct message's row under From the team): one row per direct message. When a second message arrives, the open Inbox updates that row in place to the newest message, with a count of two, and the sidebar's number follows.
+
+### Actual
+
+After 30 seconds the member's row still showed the first message, "I told your index supervisor fta3jj", with no count, and the Inbox and the sidebar still said 1. The owner's conversation shows that both messages were sent (owner.png).
+
+```text
+Error: expect(locator).toContainText(expected) failed
+
+Locator: locator('[data-testid="chat-row"][data-kind="chat_direct"][data-key*="ba782003bb121a500446ab79f3a5db47"]')
+Expected substring: "about the version byte pq5k5n"
+Received string:    "O@owner sent you a message in a direct messageI told your index supervisor fta3jjjust nowShowOpen"
+Timeout: 30000ms
+
+Call log:
+  - Expect "toContainText" locator('[data-testid="chat-row"][data-kind="chat_direct"][data-key*="ba782003bb121a500446ab79f3a5db47"]') with timeout 30000ms
+  - waiting for locator('[data-testid="chat-row"][data-kind="chat_direct"][data-key*="ba782003bb121a500446ab79f3a5db47"]')
+    64 × locator resolved to <div data-part="team" data-from="person" class="iq-item new" data-state="unread" data-testid="chat-row" data-kind="chat_direct" aria-label="@owner in a direct message" data-key="chat_direct:chat-dm:ba782003bb121a500446ab79f3a5db47:">…</div>
+       - unexpected value "O@owner sent you a message in a direct messageI told your index supervisor fta3jjjust nowShowOpen"
+```
+
+### Log
+
+```text
+==> server.log <==
+seeded; serving http://127.0.0.1:62134
+StreamableHTTP session manager started
+{"_aws": {"Timestamp": 1797086942943, "CloudWatchMetrics": [{"Namespace": "Brindle/Chat", "Dimensions": [["ChatTable"]], "Metrics": [{"Name": "chat_threads_in_use", "Unit": "Count"}, {"Name": "chat_calls_waiting", "Unit": "Count"}, {"Name": "default_threads_in_use", "Unit": "Count"}, {"Name": "default_calls_waiting", "Unit": "Count"}, {"Name": "connections", "Unit": "Count"}]}]}, "ChatTable": "local", "chat_threads_in_use": 0, "chat_calls_waiting": 0, "default_threads_in_use": 0, "default_calls_waiting": 0, "connections": 2}
+{"_aws": {"Timestamp": 1797087002946, "CloudWatchMetrics": [{"Namespace": "Brindle/Chat", "Dimensions": [["ChatTable"]], "Metrics": [{"Name": "chat_threads_in_use", "Unit": "Count"}, {"Name": "chat_calls_waiting", "Unit": "Count"}, {"Name": "default_threads_in_use", "Unit": "Count"}, {"Name": "default_calls_waiting", "Unit": "Count"}, {"Name": "connections", "Unit": "Count"}]}]}, "ChatTable": "local", "chat_threads_in_use": 0, "chat_calls_waiting": 0, "default_threads_in_use": 0, "default_calls_waiting": 0, "connections": 2}
+{"_aws": {"Timestamp": 1797087062950, "CloudWatchMetrics": [{"Namespace": "Brindle/Chat", "Dimensions": [["ChatTable"]], "Metrics": [{"Name": "chat_threads_in_use", "Unit": "Count"}, {"Name": "chat_calls_waiting", "Unit": "Count"}, {"Name": "default_threads_in_use", "Unit": "Count"}, {"Name": "default_calls_waiting", "Unit": "Count"}, {"Name": "connections", "Unit": "Count"}]}]}, "ChatTable": "local", "chat_threads_in_use": 0, "chat_calls_waiting": 0, "default_threads_in_use": 0, "default_calls_waiting": 0, "connections": 2}
+==> daemon-owner.log <==
+brindle: snapshot read waited 0.00s, rendered in 0.02s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+daemon sweep summary at=1797086947.116 tmux_panes cpu_ms=155.8 process_cpu_ms=180.6 wall_ms=343.3 subprocesses=35 runs=35 | event_feed cpu_ms=35.4 process_cpu_ms=178.5 wall_ms=310.4 subprocesses=0 runs=215 | daemon_health cpu_ms=27.9 process_cpu_ms=27.9 wall_ms=228.6 subprocesses=0 runs=11 | share_invites cpu_ms=20.5 process_cpu_ms=31.0 wall_ms=23.6 subprocesses=0 runs=11 | org_status cpu_ms=18.5 process_cpu_ms=48.6 wall_ms=50.7 subprocesses=0 runs=2
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+daemon sweep summary at=1797087007.118 tmux_panes cpu_ms=320.6 process_cpu_ms=359.4 wall_ms=691.3 subprocesses=75 runs=75 | event_feed cpu_ms=73.6 process_cpu_ms=371.8 wall_ms=639.2 subprocesses=0 runs=450 | daemon_health cpu_ms=58.8 process_cpu_ms=58.9 wall_ms=259.6 subprocesses=0 runs=23 | share_invites cpu_ms=46.3 process_cpu_ms=73.6 wall_ms=54.4 subprocesses=0 runs=23 | readiness cpu_ms=35.5 process_cpu_ms=35.9 wall_ms=36.1 subprocesses=0 runs=23
+daemon sweep summary at=1797087067.121 tmux_panes cpu_ms=510.6 process_cpu_ms=549.9 wall_ms=1067.3 subprocesses=113 runs=113 | event_feed cpu_ms=105.8 process_cpu_ms=567.2 wall_ms=981.9 subprocesses=0 runs=686 | daemon_health cpu_ms=88.4 process_cpu_ms=88.7 wall_ms=289.4 subprocesses=0 runs=35 | share_invites cpu_ms=70.3 process_cpu_ms=113.6 wall_ms=82.4 subprocesses=0 runs=35 | readiness cpu_ms=53.7 process_cpu_ms=54.4 wall_ms=54.4 subprocesses=0 runs=35
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+==> daemon-member.log <==
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+daemon sweep summary at=1797086950.110 tmux_panes cpu_ms=169.6 process_cpu_ms=195.9 wall_ms=378.0 subprocesses=38 runs=38 | event_feed cpu_ms=35.7 process_cpu_ms=182.4 wall_ms=327.5 subprocesses=0 runs=216 | daemon_health cpu_ms=34.7 process_cpu_ms=34.8 wall_ms=35.0 subprocesses=0 runs=11 | share_invites cpu_ms=23.4 process_cpu_ms=34.8 wall_ms=26.2 subprocesses=0 runs=11 | org_status cpu_ms=21.6 process_cpu_ms=59.9 wall_ms=58.9 subprocesses=0 runs=2
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+daemon sweep summary at=1797087010.114 tmux_panes cpu_ms=368.5 process_cpu_ms=434.2 wall_ms=822.2 subprocesses=81 runs=81 | event_feed cpu_ms=74.1 process_cpu_ms=412.5 wall_ms=720.4 subprocesses=0 runs=447 | daemon_health cpu_ms=73.8 process_cpu_ms=74.4 wall_ms=74.7 subprocesses=0 runs=23 | share_invites cpu_ms=52.6 process_cpu_ms=84.0 wall_ms=61.2 subprocesses=0 runs=23 | readiness cpu_ms=43.4 process_cpu_ms=44.0 wall_ms=44.2 subprocesses=0 runs=23
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+daemon sweep summary at=1797087070.117 tmux_panes cpu_ms=567.3 process_cpu_ms=647.5 wall_ms=1253.6 subprocesses=124 runs=124 | event_feed cpu_ms=111.3 process_cpu_ms=624.1 wall_ms=1102.8 subprocesses=0 runs=683 | daemon_health cpu_ms=108.6 process_cpu_ms=109.3 wall_ms=115.1 subprocesses=0 runs=35 | share_invites cpu_ms=79.0 process_cpu_ms=128.0 wall_ms=91.9 subprocesses=0 runs=35 | readiness cpu_ms=63.9 process_cpu_ms=65.0 wall_ms=64.9 subprocesses=0 runs=35
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+```
