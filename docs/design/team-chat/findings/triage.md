@@ -22,3 +22,18 @@ Verdict: 31 are real and 1 needs a decision (threads-attachments-3). Of the real
 ## Open decision
 
 threads-attachments-3: spec.md (Inbox, "Level, mute and pause are applied in the app") says the level drops Inbox rows. UC-14 and the mock say "Threads you follow" shows in the Inbox at the default level. Proposed reading: the level applies to notifications, not to the Inbox listing.
+
+## inbox-supervisors (triaged after phase 1)
+
+All are real except F-6 (harness) and F-15 (intermittent, cause unknown). F-7 is not-a-bug and F-13 was deleted (a harness bug, fixed).
+
+| Batch | Findings | Repo |
+|---|---|---|
+| server (one pawdelta-web worker) | chips: `_send_body` fills a supervisor post's tag, goal and owner (settings-off-5, inbox-3/4); person events for a settings change (settings-off-1/2), a request's state change (inbox-10/11) and the Inbox bump of thread replies and DMs (threads-attachments-1, inbox-15); a mention of a session whose owner isn't in the channel (inbox-12); request_access (library-rules-7) | web |
+| chips-people (app) | settings-off-6, inbox-3/4 click-through, fake-daemon-13 (sub to name) | brindle |
+| supervisors-ui | inbox-1, 2, 12 (composer), 14 | brindle |
+| supervisors-delivery | inbox-8, 9 | brindle |
+| live-updates (app) | inbox-5, 10, 11, 15; settings-off-1/2 (fetch the bootstrap again on the person event) | brindle, after server |
+| small | threads-attachments-3 (the level decides notifications only) | brindle |
+| attachments | threads-attachments-4, 5 | brindle |
+| harness | inbox-6 (a local stand-in for github.com/acme/search that leaves get-url unchanged) | brindle |
