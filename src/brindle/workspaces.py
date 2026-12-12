@@ -105,12 +105,13 @@ def _dependency_venv(repo_root: str, session_root: str) -> Path:
 
 
 def setup_deps_env(ws: Workspace, cfg: RepoConfig | None = None, *,
-                   session_root: str | None = None) -> dict[str, str]:
+                   session_root: str | None = None, for_launch: bool = False) -> dict[str, str]:
     root = session_root or ws.session_root
     if not root:
         return {}
     venv = _dependency_venv(ws.repo_root, root)
-    if not (venv / ".brindle-ready").is_file():
+    ready = (venv / ".brindle-ready").is_file()
+    if not ready and not for_launch:
         return {}
     try:
         if not (cfg or workspace_config(ws)).setup_deps:
@@ -118,7 +119,16 @@ def setup_deps_env(ws: Workspace, cfg: RepoConfig | None = None, *,
     except ValueError:
         return {}  # configuration errors are reported outside environment setup
     bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
-    return {"VIRTUAL_ENV": str(venv), "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", os.defpath)}
+    # A running pane can find Python on its next command once the directory appears.
+    path = [str(bin_dir)]
+    local_bin = Path(ws.path) / ".venv" / bin_dir.name
+    if not ready and local_bin.is_dir():
+        path.append(str(local_bin))
+    path.append(os.environ.get("PATH", os.defpath))
+    env = {"PATH": os.pathsep.join(path)}
+    if ready:
+        env["VIRTUAL_ENV"] = str(venv)
+    return env
 
 
 def _dependency_sources(checkout: Path) -> list[str]:
@@ -134,41 +144,94 @@ def _dependency_sources(checkout: Path) -> list[str]:
             for arg in ("-r", path.name)]
 
 
-def run_dependency_setup(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) -> SetupResult:
-    """Prepare one environment per session in this repo before starting its workers."""
-    if not ws.session_root or not cfg.setup_deps:
+def _dependency_checkout(db: DB | None, ws: Workspace, root: str) -> Path:
+    branch = None
+    if db is not None:
+        from brindle import repos
+
+        branch = repos.session_branch(db, root, ws.repo_root)
+        if not branch and (owner := db.get_agent(root)):
+            home = db.get_workspace(owner.workspace_id)
+            if home and paths.same(home.repo_root, ws.repo_root):
+                branch = home.branch
+    source = branch or ws.base_branch
+    if not source or source == ws.branch:
+        return Path(ws.path)
+    checkout = git.worktree_for_branch(ws.repo_root, source)
+    if checkout is None and branch:
+        raise ValueError(f"dependency source branch {branch!r} has no checkout")
+    return Path(checkout or ws.path)
+
+
+def _dependency_fingerprint(checkout: Path) -> bytes:
+    digest = hashlib.sha256()
+    for path in [checkout / "pyproject.toml", *sorted(checkout.glob("requirements*.txt"))]:
+        if path.is_file():
+            content = hashlib.sha256(path.read_bytes()).hexdigest()
+            digest.update(f"{path.name}\0{content}\0".encode())
+    return digest.hexdigest().encode()
+
+
+def run_dependency_setup(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False,
+                         db: DB | None = None) -> SetupResult:
+    """Prepare one environment per session from its current dependency sources."""
+    root = ws.session_root
+    if not root or not cfg.setup_deps:
         return SetupResult(True, "")
-    venv = _dependency_venv(ws.repo_root, ws.session_root)
+    venv = _dependency_venv(ws.repo_root, root)
     ready = venv / ".brindle-ready"
     try:
         with filelock.locked(venv.parent / "install.lock"):
-            if ready.is_file():
+            checkout = _dependency_checkout(db, ws, root)
+            fingerprint = _dependency_fingerprint(checkout)
+            if ready.is_file() and ready.read_bytes() == fingerprint:
                 return SetupResult(True, "")
-            sources = _dependency_sources(Path(ws.path))
+            ready.unlink(missing_ok=True)
+            sources = _dependency_sources(checkout)
             if not sources:
                 return SetupResult(True, "")
             result = setup_admitted(
                 [["uv", "venv", "--clear", str(venv)], ["uv", "pip", "install", "--python", str(venv), *sources]],
-                ws.path, workspace_env(ws, cfg), ws.repo_root, anyway=anyway,
+                str(checkout), workspace_env(ws, cfg), ws.repo_root, anyway=anyway,
             )
             if result.waiting:
                 return SetupResult(False, f"{result.waiting}; dependency installation did not run", result.waiting)
             if not result.ok:
                 return SetupResult(False, f"dependency installation failed:\n{result.log}")
-            ready.touch()
+            if _dependency_fingerprint(checkout) != fingerprint:
+                return SetupResult(False, "dependency sources changed during installation")
+            marker = ready.with_suffix(".pending")
+            marker.write_bytes(fingerprint)
+            marker.replace(ready)
             return result
-    except (OSError, ValueError) as e:
+    except (git.GitError, OSError, ValueError) as e:
         return SetupResult(False, f"dependency installation failed: {e}")
 
 
-def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) -> SetupResult:
+def refresh_session_dependencies(db: DB, ws: Workspace) -> None:
+    """Update each session environment using the checkout just merged into."""
+    from brindle import session_sync
+
+    try:
+        cfg = load_repo_config(ws.repo_root, branch=ws.branch)
+    except (OSError, ValueError) as e:
+        log.warning("brindle: couldn't read dependency setup config for %s: %s", ws.branch, e)
+        return
+    if cfg.setup_deps:
+        for owner in session_sync.supervisors(db, ws):
+            result = run_dependency_setup(replace(ws, session_root=owner.id), cfg, db=db)
+            if not result.ok:
+                log.warning("brindle: dependency setup after merging into %s: %s", ws.branch, result.log)
+
+
+def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False, db: DB | None = None) -> SetupResult:
     """Run ``cfg.setup`` in a new worktree, cloning node_modules from a base
     checkout instead of installing where the lockfile matches (build_caches).
     Held while free disk is low, as ``setup_admitted`` is, unless ``anyway``."""
     why = None if anyway or not cfg.setup else disk.low_disk(ws.repo_root)
     if why is not None:
         return SetupResult(False, f"{why}; setup not run (`brindle setup --anyway` runs it now)", why)
-    deps = run_dependency_setup(ws, cfg, anyway=anyway)
+    deps = run_dependency_setup(ws, cfg, anyway=anyway, db=db)
     if not deps.ok or not cfg.setup:
         return deps
     bases = [ws.repo_root]
@@ -580,7 +643,7 @@ def create(
                 existing.workspace = replace(existing.workspace, session_root=session_root)
 
                 def finish_existing() -> SetupResult:
-                    return run_dependency_setup(existing.workspace, cfg, anyway=setup_anyway)
+                    return run_dependency_setup(existing.workspace, cfg, anyway=setup_anyway, db=db)
 
                 if defer_setup:
                     existing.finish = finish_existing
@@ -707,15 +770,15 @@ def create(
             services.up(ws, cfg)  # before setup, so setup commands can reach them
         if claimed is None:
             if run_setup and (cfg.setup or setup_deps):
-                return run_setup_commands(ws, cfg, anyway=setup_anyway)
+                return run_setup_commands(ws, cfg, anyway=setup_anyway, db=db)
             return None
         from brindle import pool
 
         setup = None
         if cfg.setup and pool.fingerprint(repo_root, start_sha, cfg) != claimed.fingerprint:
-            setup = run_setup_commands(ws, cfg, anyway=setup_anyway)
+            setup = run_setup_commands(ws, cfg, anyway=setup_anyway, db=db)
         elif setup_deps:
-            setup = run_dependency_setup(ws, cfg, anyway=setup_anyway)
+            setup = run_dependency_setup(ws, cfg, anyway=setup_anyway, db=db)
         pool.fill_in_background(repo_root)
         return setup
 
@@ -1549,4 +1612,6 @@ def merge_back(db: DB, ws: Workspace, squash: bool = False) -> str:
         landed = None
     if landed:      # where a plan worker's merge landed, kept past its workspace (never raises)
         plan_ownership.keep_work(db, ws, landed)
+    if home := db.workspace_by_path(target):
+        refresh_session_dependencies(db, replace(home, branch=base))
     return target

@@ -12,8 +12,8 @@ from typer.testing import CliRunner
 
 import brindle
 from brindle import cli
-from brindle import (agents, bus, disk, gates, git, mcp_server, permission_asks, providers, services, session_sync,
-                     visuals, workspaces)
+from brindle import (agents, bus, disk, gates, git, jobs_executor, mcp_server, permission_asks, providers, services,
+                     session_sync, visuals, workspaces)
 from brindle.config import load_repo_config
 from brindle.daemon import session_review
 from brindle.db import OWNED_JOB_KEY_PREFIX, Agent, LearnedRule, Task, Workspace
@@ -347,6 +347,60 @@ def test_setup_deps_off_by_default(db, repo, monkeypatch):
     created = workspaces.create(db, str(repo), "first", session_root="session")
     assert created.setup is None
     assert "VIRTUAL_ENV" not in workspaces.workspace_env(created.workspace)
+
+
+def test_setup_deps_late_is_available_at_launch(db, repo, monkeypatch):
+    session = workspaces.create(db, str(repo), "session").workspace
+    write_config(Path(session.path), setup_deps=True)
+    sh("git add -f .brindle/config.json && git commit -qm enable-setup-deps", session.path)
+    add(db, session, "lead", "interactive", "supervisor")
+    worker = workspaces.create(db, str(repo), "worker", session.branch, session_root="lead").workspace
+    agent = Agent("worker", worker.id, "developer", "shell", "lead", "assign", "idle", "%fake-worker", None, 1.0)
+    db.add_agent(agent)
+    assert "VIRTUAL_ENV" not in workspaces.workspace_env(worker)
+
+    project = Path(session.path, "pyproject.toml")
+    project.write_text('[project]\nname = "example"\nversion = "1.0"\ndependencies = ["packaging"]\n')
+    sh("git add pyproject.toml && git commit -qm deps", session.path)
+    installs = []
+
+    def install(commands, cwd, env):
+        create, _ = commands
+        venv = Path(create[-1])
+        venv.mkdir(exist_ok=True)
+        installs.append(Path(cwd, project.name).read_text())
+        return workspaces.SetupResult(True, "")
+
+    launched_envs = []
+
+    def launch(db, agent, ws, **kwargs):
+        launched_envs.append(workspaces.workspace_env(ws))
+
+    monkeypatch.setattr(workspaces, "run_commands", install)
+    monkeypatch.setattr(agents, "_launch_resolved", launch)
+    agents._launch_checked(db, agent, worker, prompt=None, resume=None, watch_pane=False)
+    venv = Path(launched_envs[-1]["VIRTUAL_ENV"])
+    marker = venv / ".brindle-ready"
+    first_fingerprint = marker.read_text()
+    initial = project.read_text()
+    assert installs == [initial]
+
+    sh(f"git merge --ff-only {session.branch}", worker.path)
+    revised = initial.replace("packaging", "pytest")
+    Path(worker.path, project.name).write_text(revised)
+    sh("git add pyproject.toml && git commit -qm updated-deps", worker.path)
+    workspaces.merge_back(db, worker)
+    assert installs == [initial, revised]
+    assert marker.read_text() != first_fingerprint
+
+    checkout = dataclasses.replace(worker, session_root=None)
+    command = jobs_executor.build_job_environment(db, agent, checkout, ["python"])
+    assert Path(command.env["VIRTUAL_ENV"]) == venv
+
+    reviewer = dataclasses.replace(agent, id="reviewer", mode="review")
+    agents._launch_checked(db, reviewer, worker, prompt=None, resume=None, watch_pane=False)
+    assert Path(launched_envs[-1]["VIRTUAL_ENV"]) == venv
+    assert len(installs) == 2
 
 
 def test_setup_deps_failed_install_is_reported_and_environment_is_hidden(db, repo, monkeypatch):
