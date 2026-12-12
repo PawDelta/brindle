@@ -166,6 +166,7 @@ def test_a_journey_checkouts_github_origin_is_fetched_from_a_local_bare_reposito
     try:
         root = journey.checkout(tmp_path, "search", "github.com/acme/search")
         assert git.out(["remote", "get-url", "origin"], root) == "https://github.com/acme/search.git"
+        session_sync.fresh_start(str(root))     # what Accept does: refused when origin can't be fetched
         bare = tmp_path / "origins/github.com/acme/search.git"
         newer = git.out(["-c", "user.name=O", "-c", "user.email=o@example.com", "commit-tree", "main^{tree}",
                          "-p", "main", "-m", "Newer"], bare)     # only a fetch can bring this to the checkout
