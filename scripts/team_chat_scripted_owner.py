@@ -69,7 +69,7 @@ def stand_in_origin(repo: Path, address: str, work: Path) -> None:
     prints. Without the helper a fetch fails on this machine."""
     bare = work / ORIGINS / f"{address}.git"
     if not bare.exists():
-        # Built aside and renamed into place: no request, and no retry after a failure, sees half of one.
+        # Built aside and renamed into place: neither another request nor a build after a failed one sees half.
         built = bare.with_name(f"{bare.name}.{uuid.uuid4().hex}")
         built.mkdir(parents=True)
         try:
