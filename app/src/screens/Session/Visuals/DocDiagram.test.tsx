@@ -38,6 +38,23 @@ it("sizes an svg diagram in px so it scales with the plan's zoom, and scrolls wh
   expect(container.querySelector<HTMLElement>("[data-diagram-scroll]")!.style.overflowX).toBe("auto");
 });
 
+/* A viewBox is the drawing's own units, not px: a small one still fills the column, in a box sized
+   as a share of the column times the plan's zoom, so it grows with the zoom too. */
+it("fills the column with an svg diagram whose viewBox is small, scaling with the plan's zoom", () => {
+  const { container } = render(<Diagram section={section("svg", `<svg viewBox="0 0 100 60"><rect width="10" height="10"/></svg>`)} figure={1} source={SOURCE} />);
+  expect(container.querySelector("svg")!.style.width).toBe("100%");
+  const box = container.querySelector<HTMLElement>("[data-diagram-scroll]")!.firstElementChild as HTMLElement;
+  expect(box.style.width).toContain("100% * var(--doc-zoom");
+  expect(box.classList.contains("w-fit")).toBe(false);
+});
+
+it("can be exported once a later revision fixes a broken diagram", () => {
+  const { rerender } = render(<Diagram section={section("svg", "not a drawing")} figure={1} source={SOURCE} />);
+  expect(screen.queryByRole("button", { name: "Download SVG" })).toBeNull();
+  rerender(<Diagram section={section("svg", SVG)} figure={1} source={SOURCE} />);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Download SVG" }).disabled).toBe(false);
+});
+
 it("sizes a mermaid diagram in px, over the svg's own inline max-width", async () => {
   const { container } = render(<Diagram section={section("mermaid", "flowchart LR\n  A-->B")} figure={1} source={SOURCE} />);
   await waitFor(() => expect(container.querySelector("svg")).toBeTruthy());

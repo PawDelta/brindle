@@ -6,7 +6,7 @@
    section is drawn by mermaid (loaded on first use, in strict mode, with HTML labels off) in the
    app's light or dark tokens; if it can't be drawn, its source is shown as written. */
 
-import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { createElement, isValidElement, useEffect,useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PlanSectionDTO } from "../../../api/schema";
 import { useAppTheme } from "../../../components/useAppTheme";
 import { button } from "../../../components/ui";
@@ -23,6 +23,11 @@ const camel = (name: string) => (/^(aria|data)-/.test(name) ? name : name.replac
    column scrolls inside its figure. */
 const MAX_WIDTH = 720;
 const drawnWidth = (natural: number) => `${Math.min(natural > 0 ? natural : MAX_WIDTH, MAX_WIDTH)}px`;
+/* An svg section's viewBox is in its own units, not px, so a small one also fills the column (up to
+   the same width): the width of the box holding it, a share of the column times the plan's zoom
+   (DocZoom.tsx) so that it still grows. Not container units: WebKit resolves those without the zoom. */
+const fillWidth = (natural: number) => (natural > 0 && natural < MAX_WIDTH
+  ? `max(${drawnWidth(natural)}, min(${MAX_WIDTH}px, calc(100% * var(--doc-zoom, 1))))` : undefined);
 const viewBoxWidth = (viewBox: string | null | undefined) => parseFloat((viewBox ?? "").trim().split(/[\s,]+/)[2] ?? "");
 
 function build(el: Element, prefix: string, key: string, root = false): ReactNode {
@@ -41,7 +46,8 @@ function build(el: Element, prefix: string, key: string, root = false): ReactNod
     // Sized by the drawing's own proportions, not by its width and height attributes or the column.
     const [w, h] = [el.getAttribute("width"), el.getAttribute("height")].map((v) => parseFloat(v ?? ""));
     if (!props.viewBox && w > 0 && h > 0) props.viewBox = `0 0 ${w} ${h}`;
-    Object.assign(props, { role: "img", className: "block h-auto max-w-none shrink-0 fill-current text-ink-3", style: { width: drawnWidth(viewBoxWidth(props.viewBox as string | undefined)) } });
+    const natural = viewBoxWidth(props.viewBox as string | undefined);
+    Object.assign(props, { role: "img", className: "block h-auto max-w-none shrink-0 fill-current text-ink-3", style: { width: fillWidth(natural) ? "100%" : drawnWidth(natural) } });
   }
   const kids = [...el.childNodes].map((node, i) => (node.nodeType === 3 ? node.textContent : node.nodeType === 1 ? build(node as Element, prefix, String(i)) : null));
   return createElement(el.localName, props, ...kids);
@@ -172,13 +178,15 @@ function DiagramActions({ figure, name, footer, numberable, drawn }: { figure: R
 const fileName = (section: PlanSectionDTO) => (section.caption || section.title || section.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "diagram";
 
 /* A section's drawing (svg or mermaid), or null when there is none to show: the figure then shows
-   its source. `failed`: mermaid couldn't draw it. */
-export function useDrawing(section: PlanSectionDTO): { node: ReactNode; failed: boolean } {
+   its source. `failed`: mermaid couldn't draw it. `width`: the box the drawing fills, else the box
+   fits the drawing. */
+export function useDrawing(section: PlanSectionDTO): { node: ReactNode; failed: boolean; width?: string } {
   const drawn = useMemo(() => (section.kind === "svg" ? drawing(section.markdown, `${section.id}-`) : null), [section.kind, section.markdown, section.id]);
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [section.markdown]);
   const node = section.kind === "mermaid" && !failed ? <MermaidDrawing source={section.markdown} onFail={() => setFailed(true)} /> : drawn;
-  return { node, failed };
+  const width = isValidElement<{ viewBox?: string }>(drawn) ? fillWidth(viewBoxWidth(drawn.props.viewBox)) : undefined;
+  return { node, failed, width };
 }
 
 /* A comment pinned to part of a diagram (an anchor's node or point, brindle/plan_docs.py), numbered as
@@ -242,8 +250,11 @@ export function pinSpots(svg: Element | null, pins: DiagramPin[]): PinSpot[] {
 export function useDrawingGeometry(holder: RefObject<HTMLElement | null>, pins: DiagramPin[]): { drawn: boolean; box: ViewBox | null; spots: PinSpot[] } {
   const [geometry, setGeometry] = useState<{ drawn: boolean; box: ViewBox | null; spots: PinSpot[] }>({ drawn: false, box: null, spots: [] });
   const key = JSON.stringify(pins);
+  // The holder mounts only when there is a drawing to hold (a broken one may be fixed by a later
+  // revision), so it is looked for after every render.
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setEl(holder.current));
   useLayoutEffect(() => {
-    const el = holder.current;
     if (!el) return;
     const measure = () => {
       const svg = el.querySelector("svg");
@@ -257,7 +268,7 @@ export function useDrawingGeometry(holder: RefObject<HTMLElement | null>, pins: 
     sized?.observe(el);
     return () => { drawn.disconnect(); sized?.disconnect(); };
     // `key` stands for the pins.
-  }, [holder, key]);
+  }, [el, key]);
   return geometry;
 }
 
@@ -303,7 +314,7 @@ export function Diagram({ section, figure, source, children, pins = [], onOpen, 
   onPinHover?(id: number | null): void;
   onPinShow?(id: number): void;
 }) {
-  const { node, failed } = useDrawing(section);
+  const { node, failed, width } = useDrawing(section);
   const frame = useRef<HTMLElement>(null);
   const drawingRef = useRef<HTMLDivElement>(null);
   const { drawn, spots } = useDrawingGeometry(drawingRef, pins);
@@ -313,7 +324,7 @@ export function Diagram({ section, figure, source, children, pins = [], onOpen, 
     <figure ref={frame} className="m-0 grid gap-2" data-diagram={section.id}>
       {node ? (
         <div data-diagram-scroll style={{ overflowX: "auto" }}>
-          <div className={`relative w-fit ${open ? "cursor-zoom-in" : ""}`} onClick={open} title={open ? "Open full window" : undefined}>
+          <div className={`relative ${width ? "" : "w-fit"} ${open ? "cursor-zoom-in" : ""}`} style={width ? { width } : undefined} onClick={open} title={open ? "Open full window" : undefined}>
             <div ref={drawingRef} className="[&_svg]:block">{node}</div>
             <PinLayer spots={spots} small active={activePin} onHover={onPinHover} onShow={onPinShow} />
           </div>
