@@ -3949,7 +3949,12 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     identity_lock.ensure(agent)
     if person:
         _note_person_message(db, agent, body, fold_visuals=fold_visuals)
-    if not person and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
+    from brindle import wake
+
+    # A teammate's note (Team chat) is not one of the session's own agents' reports: it arrives as its
+    # own delivered line, tagged with the teammate, even in pull mode (spec.md UC-66).
+    remote = wake.remote_name(sender_id) is not None
+    if not person and not remote and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
         claimed = db.claim_notice(agent.id)
