@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionDTO } from "../../api/schema";
 import { SessionsProvider } from "../../store/sessions";
 import { createAppStore } from "../../store/store";
@@ -12,7 +12,12 @@ import { REPO } from "../../test/fixtures";
 import { KnowledgeScreen } from ".";
 import { MessageRow } from "../Chat/MessageRow";
 
-afterEach(cleanup);
+// These read the Library's list: the person picked List (it opens on its board otherwise, UC-45).
+beforeEach(() => localStorage.setItem("brindle.library.view", "list"));
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem("brindle.library.view");
+});
 
 const decision = (id: string, topic: string, body: string, scope: string[], rationale = ""): DecisionDTO => ({
   id: id.padEnd(32, "0"),

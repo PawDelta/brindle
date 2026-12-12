@@ -386,6 +386,15 @@ print(json.dumps(out))
             return got
 
         tc.look(f"the member's daemon to read the plan at {stage}", read, step=tc.SERVER_STEP)
+        if stage == "building" and body.get("conv"):
+            # The session building it names the plan in its status at the owner's daemon's next pass after the
+            # share (session_log.Uploader): the channel's work the board and Active work read names it then.
+            def named() -> dict | None:
+                status, got = self._lr_daemon(member, "GET", f"/chat/conversations/{body['conv']}/work")
+                return next((s for p in (got or {}).get("people") or [] for s in p.get("sessions") or []
+                             if s.get("session") == made["root"] and s.get("plan") == doc), None) if status == 200 else None
+
+            tc.look("the building session's status to name the plan in the channel's work", named, step=tc.SERVER_STEP)
         return {"doc": doc, "plan": plan, "title": title, "root": made["root"], "address": made["address"]}
 
     def lr_rules(self, body: dict) -> dict:

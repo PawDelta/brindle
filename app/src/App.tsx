@@ -261,7 +261,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "inbox":
       return <InboxScreen client={client} refresh={refresh} onOpen={openSession} onNavigate={navigate} session={route.session ?? null} onShowAll={() => navigate({ screen: "inbox" })} onOpenRule={(rule) => navigate({ screen: "settings", section: "permissions", rule, ask: ++providerAsks })} appUpdates={appUpdates} openUrl={openUrl} />;
     case "chat":
-      return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} navigate={navigate} />;
+      return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} work={route.work} navigate={navigate} />;
     case "chat-request":
       return <WorkRequestPage key={route.request} client={client} request={route.request} navigate={navigate} />;
     case "chat-log":

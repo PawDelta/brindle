@@ -130,6 +130,18 @@ def _milestone(db: DB, root_id: str) -> str | None:
     return passed[-1][:200] if passed else None
 
 
+def plan_of(db: DB, root_id: str) -> str | None:
+    """The plan the session builds, as Active work names it (server.md's ``Work.plan``, UC-17): the Library
+    document of its newest live plan shared with the team, or None. Only a shared plan is named: a teammate
+    can open nothing else, and the board matches a Building card to its session by this id (UC-51)."""
+    found = db.conn.execute(
+        "SELECT sh.doc_id FROM plans p JOIN plan_shares sh ON sh.plan_id=p.id"
+        " WHERE p.root_id=? AND sh.doc_id IS NOT NULL AND p.state IN ('open','redirected','approved')"
+        " AND NOT EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=sh.doc_id)"
+        " ORDER BY p.created_at DESC LIMIT 1", (root_id,)).fetchone()
+    return str(found[0])[:128] if found else None
+
+
 def _slug(text: str) -> str:
     slug = re.sub(r"[^a-z0-9-]+", "-", text.lower()).strip("-")
     return slug[:16].strip("-")
@@ -170,6 +182,8 @@ def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
     ap = db.get_autopilot(root_id)
     if ap is not None and ap.question:
         body["blocked_on"] = " ".join(ap.question.split())[:200]
+    if plan := plan_of(db, root_id):
+        body["plan"] = plan
     return body
 
 
@@ -195,7 +209,8 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
     if owner is None:
         return False
     body = status_body(db, root_id, event)
-    sent = {"state": body["state"], "milestone": body.get("milestone"), "finished": event == "finish"}
+    sent = {"state": body["state"], "milestone": body.get("milestone"), "plan": body.get("plan"),
+            "finished": event == "finish"}
     with db.tx() as c:
         _queue(db, found["org"], owner, root_id, "/status", body)
         _save(c, root_id, sent=sent, status_at=now if now is not None else time.time(),
@@ -552,7 +567,8 @@ class Uploader:
             state, milestone = state_of(db, root_id), _milestone(db, root_id)
             if milestone != sent.get("milestone"):
                 queue_status(db, root_id, "milestone", now)
-            elif state != sent.get("state"):
+            elif state != sent.get("state") or plan_of(db, root_id) != sent.get("plan"):
+                # A plan shared after the session's start is named at the next pass (UC-17).
                 queue_status(db, root_id, "state", now)
             elif now - float((row(db, root_id) or {}).get("status_at") or 0) >= RENEW_SECONDS:
                 queue_status(db, root_id, "renew", now)

@@ -12,7 +12,7 @@ import type { Route } from "../../routes";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
-import { asksTeammate, BOARD_STAGES, builderRoute, buildersOf, changedAgo, isPlanDoc, latestRows, moveCard, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type Builder, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
+import { asksTeammate, BOARD_STAGES, builderRoute, buildersOf, changedAgo, isPlanDoc, latestRows, moveCard, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type Builder, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
@@ -207,7 +207,26 @@ function OrderArrows({ title, first, last, onMove }: { title: string; first: boo
   );
 }
 
-export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, builders, navigate, card: focus, proposals: proposing }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+/* r2 (UC-46): whose order the board shows, as a channel's name, and the channels it may show instead. */
+export type BoardChannelProps = { conv: string; name: string; channels: BoardChannel[]; pick(conv: string): void };
+
+function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
+  return (
+    <label className="flex items-center gap-1.5" data-testid="board-channel" data-conv={channel.conv}>
+      <span>Order of</span>
+      {channel.channels.length > 1 ? (
+        <select className="rounded border border-line bg-canvas px-1 py-0.5 text-xs text-ink" aria-label="Channel whose order the board shows"
+          value={channel.conv} onChange={(e) => channel.pick(e.target.value)}>
+          {channel.channels.map((c) => <option key={c.conv} value={c.conv}># {c.name}</option>)}
+        </select>
+      ) : <span className="font-medium text-ink"># {channel.name}</span>}
+    </label>
+  );
+}
+
+export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+  /* r2: the channel the order is, with its switcher (absent without one, or while Team chat is off). */
+  channel?: BoardChannelProps | null;
   /* UC-84: outside agents' proposals, Drafting cards marked with the agent's name (absent while Team chat is off). */
   proposals?: BoardProposalsProps | null;
   /* Plan ownership on approved shared plans (DocsView's useOwnership): absent on a daemon without its routes. */
@@ -252,7 +271,7 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
   const builtBy = (d: AnalysisDoc): ReactNode => {
     const b = (builders ?? board.builders)?.get(d.id);
     if (!b || !navigate) return null;
-    return <button type="button" className="text-[11.5px] text-ink-2 hover:underline" data-testid="card-builder" onClick={() => navigate(builderRoute(b))}>Built by {b.tag}</button>;
+    return <button key="builder" type="button" className="text-[11.5px] text-ink-2 hover:underline" data-testid="card-builder" onClick={() => navigate(builderRoute(b))}>Built by {b.tag}</button>;
   };
   const withFooter = (got: { owner?: ReactNode; mine?: boolean; footer?: ReactNode }, ...more: ReactNode[]) => {
     const extra = more.filter(Boolean);
@@ -261,13 +280,18 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
   };
   const changer = board.order?.changed_by;
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {(board.note || changer) && (
-        <p role={board.note ? "alert" : undefined} className="border-t border-line px-3 py-1.5 text-xs text-ink-3" data-testid="board-order-note">
-          {board.note ?? `Order last changed by ${changer}${board.order?.changed_at ? `, ${changedAgo(board.order.changed_at)}` : ""}.`}
-        </p>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="library-board">
+      {(channel || board.note || changer) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-1.5 text-xs text-ink-3">
+          {channel && <BoardChannelPick channel={channel} />}
+          {(board.note || changer) && (
+            <p role={board.note ? "alert" : undefined} data-testid="board-order-note">
+              {board.note ?? `Order last changed by ${changer}${board.order?.changed_at ? `, ${changedAgo(board.order.changed_at)}` : ""}.`}
+            </p>
+          )}
+        </div>
       )}
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(5,minmax(244px,1fr))] overflow-auto border-t border-line" data-testid="library-board">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(5,minmax(244px,1fr))] overflow-auto border-t border-line">
         {BOARD_STAGES.map((column) => {
           const inColumn = sorted.filter((d) => stageOf(d.id, queue, records.get(d.id)) === column.id);
           const key = ORDER_COLUMNS[column.id];

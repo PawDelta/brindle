@@ -1442,6 +1442,8 @@ describe("App", () => {
       { doc_id: "a4", title: "Asked of me", updated_at: 40, design: { rev: 1, ready: false, reviewers: [{ sub: "me", required: true }], sign_offs: [] } },
     ];
     const asked = { kind: "review_requested", reason: "Review requested", doc: "a4" };
+    // The stage's designs are read from the list: the person picked List (the Library opens on its board otherwise).
+    localStorage.setItem("brindle.library.view", "list");
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [plan, asked], libraryDocs });
     const store = createAppStore();
     const client = daemon.client();

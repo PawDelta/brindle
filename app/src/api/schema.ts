@@ -1370,6 +1370,7 @@ export interface ChatWorkRowDTO {
   milestone?: string | null;
   mine?: boolean;
   plan?: string | null;
+  plan_title?: string | null;
   repo?: string | null;
   root_id?: string | null;
   session: string;

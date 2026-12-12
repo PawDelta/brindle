@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnalysisDoc, FolderGroup } from "../../api/client";
-import type { ChatOrderDTO, ChatWorkDTO } from "../../store/chat";
-import { builderRoute, buildersOf, moveCard, orderedColumn, planCardRoute } from "./libraryStages";
+import type { ChatConvDTO, ChatOrderDTO, ChatWorkDTO } from "../../store/chat";
+import { boardChannel, boardChannels, builderRoute, buildersOf, moveCard, orderedColumn, planCardRoute } from "./libraryStages";
 import { docQueue, folderTree, groupDocs, latestRows, loadRecords, loadWorkItems, openItems, placedFolders, stageCounts, stageOf, versionLine, type DesignRecord } from "./libraryStages";
 
 const task = (id: string, state: string) => ({ id, title: id, state });
@@ -231,5 +231,40 @@ describe("board order", () => {
     // That row's plan opens the same card on the channel's board, in Building.
     const back = planCardRoute(builder.conv, "plan-7");
     expect(back).toMatchObject({ screen: "knowledge", stage: "building", conv: "c-billing", card: "plan-7" });
+  });
+
+  it("r2 the board's order is a channel that links this repository, never the last one opened for another", () => {
+    const convs: Record<string, ChatConvDTO> = {
+      "c-billing": { conv: "c-billing", type: "channel", name: "billing", links: [{ address: "github.com/acme/billing", repo_root: "/src/billing" }] },
+      "c-search": { conv: "c-search", type: "channel", name: "search", links: [{ address: "github.com/acme/search", repo_root: "/src/search" }] },
+    };
+    const order = ["c-billing", "c-search"];
+    const forSearch = boardChannels(convs, order, "/src/search");
+    expect(forSearch.map((c) => c.conv)).toEqual(["c-search"]);
+    // #billing was opened last, but the Library is search's: its order is #search's.
+    expect(boardChannel(null, null, "c-billing", forSearch)).toBe("c-search");
+    // A repository no channel links: no order at all.
+    expect(boardChannel(null, null, "c-billing", boardChannels(convs, order, "/src/docs"))).toBeNull();
+  });
+
+  it("r2 a channel picked in the switcher stops counting once the Library is another repository's", () => {
+    const convs: Record<string, ChatConvDTO> = {
+      "c-a1": { conv: "c-a1", type: "channel", name: "a1", links: [{ address: "github.com/acme/a", repo_root: "/src/a" }] },
+      "c-a2": { conv: "c-a2", type: "channel", name: "a2", links: [{ address: "github.com/acme/a", repo_root: "/src/a" }] },
+      "c-b": { conv: "c-b", type: "channel", name: "b", links: [{ address: "github.com/acme/b", repo_root: "/src/b" }] },
+    };
+    const order = ["c-a1", "c-a2", "c-b"];
+    // In repository A the person picks #a2.
+    expect(boardChannel("c-a2", null, null, boardChannels(convs, order, "/src/a"))).toBe("c-a2");
+    // The sidebar then picks repository B: #a2 no longer orders this board, B's own channel does.
+    expect(boardChannel("c-a2", null, null, boardChannels(convs, order, "/src/b"))).toBe("c-b");
+  });
+
+  it("r2 a Library with no repository shows no channel's order, unless opened from that channel", () => {
+    const convs: Record<string, ChatConvDTO> = {
+      "c-billing": { conv: "c-billing", type: "channel", name: "billing", links: [{ address: "github.com/acme/billing", repo_root: "/src/billing" }] },
+    };
+    expect(boardChannel(null, null, "c-billing", boardChannels(convs, ["c-billing"], undefined))).toBeNull();
+    expect(boardChannel(null, "c-billing", null, boardChannels(convs, ["c-billing"], undefined))).toBe("c-billing");
   });
 });
