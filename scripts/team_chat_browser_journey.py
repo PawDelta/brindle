@@ -196,10 +196,13 @@ def _steps(report_file: Path) -> list[dict]:
 
 def journey(engine: str, keep: bool) -> list[tuple[str, str, str]]:
     """One engine's journey against a run of its own (server, store, daemons, ports): ``(outcome, step,
-    detail)`` per step, a failed or skipped one, or one missing from the run, a FAIL."""
+    detail)`` per step, a failed or skipped one, or one missing from the run, a FAIL. The server counts its
+    per-address limit per caller (team_chat_e2e.SERVER_LAUNCHER): two people's screens in one run, at a
+    machine's pace, together pass 120 signed-in calls a minute on the one local address, which each person,
+    on an address of their own, stays under."""
     results: list[tuple[str, str, str]] = []
     try:
-        with tc.Run(keep) as run:
+        with tc.Run(keep, per_caller=True) as run:
             for d in run.daemons.values():
                 tc.wait_link_settled(d, "connect, subscribe and catch up")
             httpd = Driver(run).serve()
