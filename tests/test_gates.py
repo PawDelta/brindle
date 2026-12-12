@@ -10,6 +10,15 @@ from brindle import autopilot, codemap, gates, spawn, workspaces
 from brindle.db import Agent
 
 
+def _script(name):
+    """A fresh load of ``scripts/<name>.py``."""
+    path = Path(__file__).resolve().parent.parent / f"scripts/{name}.py"
+    spec = importlib.util.spec_from_file_location(f"{name}_for_gates", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_pre_pr_on_a_tree_that_passed_in_full_runs_nothing_again(db, repo, monkeypatch):
     """The scoped run before a PR reuses the full pass the same tree already
     has (here from a gate run), rather than running its narrower command."""
@@ -87,10 +96,7 @@ def test_slow_baseline_is_not_taken_from_a_run_that_did_no_work(db, repo, monkey
                  marks=pytest.mark.variant("changed tests were repeated: their duration is a real one")),
 ])
 def test_slow_baseline_new_tests_script_says_when_nothing_was_in_scope(monkeypatch, capsys, selected):
-    script = Path(__file__).resolve().parent.parent / "scripts/check_new_tests.py"
-    spec = importlib.util.spec_from_file_location("check_new_tests_scope", script)
-    check = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(check)
+    check = _script("check_new_tests")
     monkeypatch.setattr(check, "new_tests", lambda base: {})
     monkeypatch.setattr(check, "selected_python", lambda base, added: selected)
     monkeypatch.setattr(check, "changed_vitest", lambda base: [])
@@ -99,6 +105,16 @@ def test_slow_baseline_new_tests_script_says_when_nothing_was_in_scope(monkeypat
     assert check.main(["--scoped", "--base", "x"]) == 0
 
     assert gates.did_no_work(capsys.readouterr().out) is (not selected)
+
+
+def test_slow_baseline_is_not_taken_from_a_skipped_repo_check(monkeypatch, capsys):
+    check = _script("repo_check")
+    monkeypatch.setenv("BRINDLE_BASE_BRANCH", "main")
+    monkeypatch.setattr(check, "unchanged", lambda paths: True)
+
+    assert check.app_unit() == 0
+
+    assert gates.did_no_work(capsys.readouterr().out)
 
 
 @pytest.mark.parametrize("branch, repo_wide, baseline, factor", [
