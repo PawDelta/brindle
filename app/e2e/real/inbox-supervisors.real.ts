@@ -435,7 +435,7 @@ step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; t
 
 /* ---- Part 3: supervisors in the channel ---- */
 
-step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's channel as the supervisor's: an update, under its chip with its tag and its owner; the owner's channel shows the same (F-inbox-supervisors-3)", async () => {
+step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's channel as the supervisor's: an update, under its chip with its tag and its owner; the owner's channel shows the same", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const update = `every segment swap publishes a generation number ${tag()}`;

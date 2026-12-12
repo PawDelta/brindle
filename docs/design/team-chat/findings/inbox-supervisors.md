@@ -85,7 +85,7 @@ Nothing relevant: the app has no such control.
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-3/inbox-supervisors.real.ts--a1eb8-er-s-channel-shows-the-same-chromium/member.png (the update under the owner's own name)
 - suspected cause: the server's chat send (pawdelta-web backend, the `_send_body` path for a post made `as` a session) stores the message's session as `{"id"}` with no `tag`, and the app's MessageRow shows the SupervisorChip only when `message.session?.tag` is set and the sender is a supervisor; one of the two drops it
 - repo: both
-- state: open
+- state: fixed (the server batch on pawdelta-web session-4 keeps the session's tag; UC-39 passed in the journey against it)
 
 ### Steps to reproduce
 
