@@ -155,6 +155,8 @@ def phase_reasons(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> l
     out = [f"milestone {m.position} ({m.title}) hasn't passed its check" for m in ms if m.status != "passed"]
     if not ms:
         out.append(f"the goal has no phase {phase!r} any more")
+    if not autopilot.landing_on(db, root.id):
+        out.append("phase landing is off (the repo's phase_prs setting)")
     if not ws.base_branch or ws.branch in ("", "HEAD"):
         out.append("the session isn't on a branch with a base to open a PR against")
     elif status_cache.tracked_dirty(ws.path):

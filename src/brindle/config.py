@@ -166,6 +166,9 @@ class RepoConfig:
     # A small request goes straight to one light/medium worker: no goal, milestones
     # or completion audit; one light review and the checks, then the merge (assign(fast_path=true)).
     fast_path: bool = True
+    # brindle lands each completed goal phase itself (pushes the session branch, opens or
+    # updates its PR) only when this is on. See autopilot.phase_landing.
+    phase_prs: bool = False
     # The supervisor works from a compact goal state brindle keeps (brindle.supervisor_state):
     # Automatic restarts require an enterprise admin's dangerous org-policy opt-in.
     supervisor_state: bool = True
@@ -553,7 +556,7 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                 "usage_limit", "limit_headroom", "pool_size", "graphify", "graphify_auto_refresh", "stale_after", "stall_alert_after", "pipeline",
                 "long_command_alert_after", "waiting_state", "wait_ceiling_minutes",
                 "idle_supervisor_days", "superseded_after",
-                "review_rounds", "review_stall_stop", "review_start_delay", "fable_escalation", "fable_for_design_only", "goal_audit", "fast_path",
+                "review_rounds", "review_stall_stop", "review_start_delay", "fable_escalation", "fable_for_design_only", "goal_audit", "fast_path", "phase_prs",
                 "supervisor_state", "supervisor_restart_tokens", "prompt_cache_prefix", "overlap",
                 "overlap_granularity", "coordinator", "local_models", "merge_into",
                 "auto_merge_default_branch", "auto_merge_session_prs", "delete_merged_branches", "shared_cargo_target", "delegation", "max_weight", "sidebar", "pr_footer", "plan_first", "learning",
