@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Plan, PlanAnchor, VisualDTO } from "../../../api/client";
+import type { PlanAnchor, VisualDTO } from "../../../api/client";
 import type { PlanSectionDTO } from "../../../api/schema";
 import { atPhase, versionSteps } from "../../../test/planSteps";
 import { DiagramViewer } from "./DiagramViewer";
