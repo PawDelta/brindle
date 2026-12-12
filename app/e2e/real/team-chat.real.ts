@@ -78,19 +78,30 @@ async function choose(picker: Locator, sub: string, search: string) {
   await picker.getByRole("button", { name: "Add" }).click();
 }
 
+/* The journey runs in two parts, each against a server and daemons of its own (E2E_PART, from the script):
+   the server allows an address 120 signed-in calls a minute, and the whole journey at a machine's pace is
+   more than one person's screens make in a minute. Unset, both parts run here. */
+const PART = process.env.E2E_PART ?? "";
+function step(part: 1 | 2, title: string, body: () => Promise<void>) {
+  if (!PART || PART === String(part)) test(title, body);
+}
+
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async ({ browser }, info) => {
   made.channel = `journey-${info.project.name}-${Math.random().toString(36).slice(2, 6)}`;
+  // The second part starts from what the first made on screen: the owner's private channel with the member.
+  if (PART === "2") made.conv = (await drive<{ conv: string }>("channel", { name: made.channel })).conv;
   people.owner = await open(browser, "owner");
   people.member = await open(browser, "member");
+  if (PART === "2") for (const who of ["owner", "member"] as const) await expect(sidebarRow(who, made.conv!)).toHaveCount(1);
 });
 
 test.afterAll(async () => {
   for (const who of ["owner", "member"] as const) await people[who]?.context.close();
 });
 
-test("UC-11, UC-12 [sidebar, members] the owner creates a private channel and adds the member from Members; it shows in the member's sidebar", async () => {
+step(1, "UC-11, UC-12 [sidebar, members] the owner creates a private channel and adds the member from Members; it shows in the member's sidebar", async () => {
   const owner = page("owner");
   await owner.getByRole("button", { name: "Create a channel" }).click();
   const form = owner.getByTestId("create-channel");
@@ -115,7 +126,7 @@ test("UC-11, UC-12 [sidebar, members] the owner creates a private channel and ad
   await sheet.getByRole("button", { name: "Close sheet" }).click();
 });
 
-test("UC-13 [channel, thread] the owner's message reaches the member, whose reply in its thread reaches the owner's thread panel", async () => {
+step(1, "UC-13 [channel, thread] the owner's message reaches the member, whose reply in its thread reaches the owner's thread panel", async () => {
   const said = `the cache warms at nine ${tag()}`;
   await send(page("owner"), said);
 
@@ -143,7 +154,7 @@ test("UC-13 [channel, thread] the owner's message reaches the member, whose repl
   await member.getByRole("button", { name: "Close thread" }).click();
 });
 
-test("UC-35 [dm] the owner starts a direct conversation with the member; it is under the member's Direct messages with the message", async () => {
+step(1, "UC-35 [dm] the owner starts a direct conversation with the member; it is under the member's Direct messages with the message", async () => {
   const owner = page("owner");
   await owner.getByRole("button", { name: "New message" }).click();
   const form = owner.getByTestId("create-channel");
@@ -167,7 +178,7 @@ test("UC-35 [dm] the owner starts a direct conversation with the member; it is u
   await expect(row).toHaveAttribute("data-mark", "none");
 });
 
-test("UC-20, UC-28 [picker, inbox] the owner @mentions the member from the picker; the member's Inbox has the row, Show opens it and Open goes to the message", async () => {
+step(1, "UC-20, UC-28 [picker, inbox] the owner @mentions the member from the picker; the member's Inbox has the row, Show opens it and Open goes to the message", async () => {
   const owner = page("owner");
   await sidebarRow("owner", made.conv!).click();
   const box = owner.getByTestId("composer").locator("textarea");
@@ -195,7 +206,7 @@ test("UC-20, UC-28 [picker, inbox] the owner @mentions the member from the picke
   await expect(messageRow(member, words)).toBeInViewport();
 });
 
-test("UC-60 [sidebar] the owner's new message marks the channel bold on the member's sidebar; opening it clears the mark", async () => {
+step(1, "UC-60 [sidebar] the owner's new message marks the channel bold on the member's sidebar; opening it clears the mark", async () => {
   const member = page("member");
   await member.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
   const row = sidebarRow("member", made.conv!);
@@ -213,7 +224,7 @@ test("UC-60 [sidebar] the owner's new message marks the channel bold on the memb
   await expect(row).toHaveAttribute("data-mark", "none");
 });
 
-test("UC-15 [search] the member searches the channel from its header and finds the owner's message, and jumps to it", async () => {
+step(1, "UC-15 [search] the member searches the channel from its header and finds the owner's message, and jumps to it", async () => {
   const member = page("member");
   const header = member.getByTestId("channel-header");
   await header.getByRole("button", { name: "Search" }).click();
@@ -228,8 +239,9 @@ test("UC-15 [search] the member searches the channel from its header and finds t
   await header.getByRole("button", { name: "Search" }).click();
 });
 
-test("UC-16, UC-19 [active-work, tell] the owner's session shows in the member's Active work; the member's Tell reaches the owner's channel", async () => {
+step(2, "UC-16, UC-19 [active-work, tell] the owner's session shows in the member's Active work; the member's Tell reaches the owner's channel", async () => {
   const session = await drive<{ session: string; tag: string; address: string }>("session", { conv: made.conv });
+  for (const who of ["owner", "member"] as const) await sidebarRow(who, made.conv!).click();
   const member = page("member");
   await member.getByTestId("active-work-toggle").click();
   const work = member.locator(`[data-testid="work-row"][data-session="${session.session}"]`);
@@ -248,8 +260,9 @@ test("UC-16, UC-19 [active-work, tell] the owner's session shows in the member's
   await member.getByRole("button", { name: "Close Active work" }).click();
 });
 
-test("UC-38, UC-36 [channel, library-link] the owner links a Library document into a message; the member's screen shows its card with the title", async () => {
+step(2, "UC-38, UC-36 [channel, library-link] the owner links a Library document into a message; the member's screen shows its card with the title", async () => {
   const doc = await drive<{ doc: string; title: string }>("decision", { topic: "cache plan" });
+  for (const who of ["owner", "member"] as const) await sidebarRow(who, made.conv!).click();
   const owner = page("owner");
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   const pick = owner.getByRole("combobox", { name: "Library document to link" });
@@ -264,7 +277,7 @@ test("UC-38, UC-36 [channel, library-link] the owner links a Library document in
   await expect(card).toContainText(doc.title);
 });
 
-test("UC-31, UC-42 [inbox, a2a] an outside agent's work request reaches the member, who rejects it with a reason; the owner's screen shows it rejected", async () => {
+step(2, "UC-31, UC-42 [inbox, a2a] an outside agent's work request reaches the member, who rejects it with a reason; the owner's screen shows it rejected", async () => {
   const title = `Add a changelog entry ${tag()}`;
   const { request } = await drive<{ request: string }>("work-request", { conv: made.conv, title });
 
@@ -289,7 +302,7 @@ test("UC-31, UC-42 [inbox, a2a] an outside agent's work request reaches the memb
   await expect(opened.getByTestId("request-exchange")).toContainText(reason);
 });
 
-test("UC-04, UC-12 [members, sidebar] the owner removes the member from Members; the channel leaves the member's screen", async () => {
+step(2, "UC-04, UC-12 [members, sidebar] the owner removes the member from Members; the channel leaves the member's screen", async () => {
   const owner = page("owner");
   await sidebarRow("owner", made.conv!).click();
   await owner.getByTestId("channel-header").getByRole("button", { name: "Members" }).click();

@@ -43,9 +43,29 @@ CONFIG = "playwright.real.config.ts"
 JOURNEY = "app/e2e/real/team-chat.real.ts"
 ENGINES = ("chromium", "webkit")
 STEPS = 10                      # the journey's steps, each run in every engine
+PARTS = ("1", "2")              # the spec's E2E_PART: steps 1-6, then 7-10, each against a run of its own
 SECTION = "## Browser journey (real daemons)"
 # A step's title: "<UC ids> [<mock-up screens>] <what is checked>" (spec.md section 1 names both).
 TITLE = re.compile(r"^(?P<ucs>UC-\d+(?:, UC-\d+)*) \[(?P<screens>[^\]]+)\] (?P<what>.+)$")
+# What the journey found, stated beside the table (spec section 1: every difference, and why).
+NOTES = [
+    "**brindle, fixed.** Opening a thread asked the server for 200 replies a page, past the server's largest page "
+    "(100): the server answered 422, so a reply another member posted never showed in the thread panel (UC-13). "
+    "The thread read now asks for the server's page size "
+    "(`tests/test_routes_chat.py::test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced`).",
+    "**Server, fixed.** A work request's `Message` came without `request`, which server.md gives it "
+    "(`\"request\"?`): `message_view` did not copy the row's `req`. The app draws a request's card, with Accept "
+    "and Reject, only from `request`, so the member saw the agent's request as a plain message (UC-31, UC-42). "
+    "The server's `message_view` now carries it (server branch `fix/chat-message-request`).",
+    "**A local run.** The server allows an address 120 signed-in calls a minute (`bearer_ip`). Every device "
+    "here is 127.0.0.1, so this run counts that limit per caller (`team_chat_e2e.SERVER_LAUNCHER`), as separate "
+    "devices' own addresses would; both people's screens together made about 235 calls in 40 seconds. And the "
+    "whole journey at a machine's pace is more than one person's screens make in a minute (the owner's, about "
+    "130 calls in 40 seconds), so it runs in two parts, steps 1-6 and 7-10, each against a server and daemons "
+    "of its own, as the sections above do. Neither is a difference from the spec.",
+    "**Not drawn by the spec.** A direct message's title is \"Direct message\" on both screens, not the other "
+    "person's name (`convTitle` in `ChannelHeader.tsx`); spec.md names no title for one.",
+]
 
 
 def checkout(work: Path, name: str, address: str) -> Path:
@@ -141,9 +161,18 @@ class Driver:
             raise tc.Failed(f"the agent's send_work_request: HTTP {status} {got}")
         return {"request": got["request"]["id"].removeprefix("request:"), "agent": made["agent"]}
 
+    def channel(self, body: dict) -> dict:
+        """The second part's starting point, which the first part made on screen (UC-11): the owner's private
+        channel ``name`` with the member in it, made through the owner's daemon."""
+        made = self.owner.api("POST", "/chat/conversations", {"type": "channel", "name": body["name"],
+                                                              "visibility": "private",
+                                                              "members": [{"kind": "person", "id": "member"}]})
+        return {"conv": made["conv"]}
+
     def serve(self) -> ThreadingHTTPServer:
         """A local address the journey posts to: ``/<action>`` with a JSON body, answered with JSON."""
-        actions = {"/session": self.session, "/decision": self.decision, "/work-request": self.work_request}
+        actions = {"/session": self.session, "/decision": self.decision, "/work-request": self.work_request,
+                   "/channel": self.channel}
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:      # noqa: N802 (http.server's name)
@@ -194,33 +223,44 @@ def _steps(report_file: Path) -> list[dict]:
     return found
 
 
+def _part(engine: str, part: str, keep: bool) -> list[dict]:
+    """One part of the journey (the spec's E2E_PART) in ``engine``, against a run of its own: its steps as
+    the Playwright report gives them."""
+    with tc.Run(keep, per_caller=True) as run:
+        for d in run.daemons.values():
+            tc.wait_link_settled(d, "connect, subscribe and catch up")
+        httpd = Driver(run).serve()
+        try:
+            with tempfile.TemporaryDirectory(prefix="team-chat-journey-") as tmp:
+                report_file = Path(tmp) / "playwright.json"
+                env = {**tc._child_env(), "PLAYWRIGHT_JSON_OUTPUT_NAME": str(report_file), "E2E_PART": part,
+                       "E2E_ENGINE": f"{engine}-{part}", "E2E_DRIVER": f"http://{tc.LOCAL}:{httpd.server_address[1]}"}
+                for name, d in run.daemons.items():
+                    env[f"E2E_{name.upper()}_DAEMON"] = f"http://{tc.LOCAL}:{d.port}"
+                    env[f"E2E_{name.upper()}_TOKEN"] = d.token
+                subprocess.run(["npx", "playwright", "test", "-c", CONFIG, f"--project={engine}",
+                                "--reporter=list,json"], cwd=str(APP), env=env, check=False)
+                return _steps(report_file)
+        finally:
+            httpd.shutdown()
+
+
 def journey(engine: str, keep: bool) -> list[tuple[str, str, str]]:
-    """One engine's journey against a run of its own (server, store, daemons, ports): ``(outcome, step,
-    detail)`` per step, a failed or skipped one, or one missing from the run, a FAIL. The server counts its
-    per-address limit per caller (team_chat_e2e.SERVER_LAUNCHER): two people's screens in one run, at a
-    machine's pace, together pass 120 signed-in calls a minute on the one local address, which each person,
-    on an address of their own, stays under."""
+    """One engine's journey, each of its PARTS against a run of its own (server, store, daemons, ports):
+    ``(outcome, step, detail)`` per step, a failed or skipped one, or one missing from the run, a FAIL.
+
+    The server allows an address 120 signed-in calls a minute (``bearer_ip``). Here every device is
+    127.0.0.1, so the server counts that limit per caller (team_chat_e2e.SERVER_LAUNCHER), as separate
+    devices' own addresses would. And the whole journey at a machine's pace is more than a person's screens
+    make in a minute (the owner's, about 130 calls in 40 seconds), so it runs in two parts, as
+    team_chat_e2e.py runs each section against a server of its own."""
     results: list[tuple[str, str, str]] = []
-    try:
-        with tc.Run(keep, per_caller=True) as run:
-            for d in run.daemons.values():
-                tc.wait_link_settled(d, "connect, subscribe and catch up")
-            httpd = Driver(run).serve()
-            try:
-                with tempfile.TemporaryDirectory(prefix="team-chat-journey-") as tmp:
-                    report_file = Path(tmp) / "playwright.json"
-                    env = {**tc._child_env(), "PLAYWRIGHT_JSON_OUTPUT_NAME": str(report_file),
-                           "E2E_DRIVER": f"http://{tc.LOCAL}:{httpd.server_address[1]}"}
-                    for name, d in run.daemons.items():
-                        env[f"E2E_{name.upper()}_DAEMON"] = f"http://{tc.LOCAL}:{d.port}"
-                        env[f"E2E_{name.upper()}_TOKEN"] = d.token
-                    subprocess.run(["npx", "playwright", "test", "-c", CONFIG, f"--project={engine}",
-                                    "--reporter=list,json"], cwd=str(APP), env=env, check=False)
-                    steps = _steps(report_file)
-            finally:
-                httpd.shutdown()
-    except tc.Failed as e:
-        return [("FAIL", f"{engine}: setup", str(e))]
+    steps: list[dict] = []
+    for part in PARTS:
+        try:
+            steps += _part(engine, part, keep)
+        except tc.Failed as e:
+            results.append(("FAIL", f"{engine}: part {part} setup", str(e)))
     for s in steps:
         outcome = "PASS" if s["status"] == "expected" else "FAIL"
         detail = "passed" if outcome == "PASS" else (s["status"] + (f": {s['error'].splitlines()[0]}" if s["error"] else ""))
@@ -245,8 +285,8 @@ def write_report(results: list[tuple[str, str, str]]) -> None:
         SECTION,
         "",
         f"The journey's screens in a real browser, over two real daemons and the server's code (`{JOURNEY}`, "
-        f"run by `scripts/team_chat_browser_journey.py`, config `app/{CONFIG}`): no fake daemon. Each engine runs "
-        "against a server and two daemons of its own; the owner and the member each have a browser context on their "
+        f"run by `scripts/team_chat_browser_journey.py`, config `app/{CONFIG}`): no fake daemon. Each engine's "
+        "two parts run against a server and two daemons of their own; the owner and the member each have a browser context on their "
         "own daemon, and each step is checked on the other person's screen. Each step names its use cases and the "
         "mock-up screens (spec.md section 1).",
         "",
@@ -258,6 +298,10 @@ def write_report(results: list[tuple[str, str, str]]) -> None:
         "| Result | Engine | UC | Screens | Step | Detail |",
         "|---|---|---|---|---|---|",
         *rows,
+        "",
+        "### What the run found",
+        "",
+        *[f"- {note}" for note in NOTES],
         "",
     ])
     text = tc.REPORT.read_text() if tc.REPORT.exists() else ""

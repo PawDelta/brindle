@@ -41,7 +41,8 @@ const app = (who: (typeof PEOPLE)[number]) => `http://127.0.0.1:${process.env[`E
 export default defineConfig({
   testDir: "e2e/real",
   testMatch: "*.real.ts",
-  outputDir: "e2e/out-real",
+  // One folder per engine and part: the script runs each on its own, and a run empties its folder first.
+  outputDir: `e2e/out-real/${process.env.E2E_ENGINE ?? "run"}`,
   reporter: "list",
   // One journey, its steps in order, two people at once: one worker.
   workers: 1,

@@ -153,3 +153,40 @@ Every use case of `spec.md` section 1, the steps that cover it, and their result
 ## Not covered by any step
 
 None.
+
+## Browser journey (real daemons)
+
+The journey's screens in a real browser, over two real daemons and the server's code (`app/e2e/real/team-chat.real.ts`, run by `scripts/team_chat_browser_journey.py`, config `app/playwright.real.config.ts`): no fake daemon. Each engine's two parts run against a server and two daemons of their own; the owner and the member each have a browser context on their own daemon, and each step is checked on the other person's screen. Each step names its use cases and the mock-up screens (spec.md section 1).
+
+- Run on 2026-12-11; brindle at `637cb5b2`, the server at `a79ffc8`. 20 of 20 steps passed.
+- Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_browser_journey.py --write-report`.
+
+| Result | Engine | UC | Screens | Step | Detail |
+|---|---|---|---|---|---|
+| PASS | chromium | UC-11, UC-12 | sidebar, members | the owner creates a private channel and adds the member from Members; it shows in the member's sidebar | passed |
+| PASS | chromium | UC-13 | channel, thread | the owner's message reaches the member, whose reply in its thread reaches the owner's thread panel | passed |
+| PASS | chromium | UC-35 | dm | the owner starts a direct conversation with the member; it is under the member's Direct messages with the message | passed |
+| PASS | chromium | UC-20, UC-28 | picker, inbox | the owner @mentions the member from the picker; the member's Inbox has the row, Show opens it and Open goes to the message | passed |
+| PASS | chromium | UC-60 | sidebar | the owner's new message marks the channel bold on the member's sidebar; opening it clears the mark | passed |
+| PASS | chromium | UC-15 | search | the member searches the channel from its header and finds the owner's message, and jumps to it | passed |
+| PASS | chromium | UC-16, UC-19 | active-work, tell | the owner's session shows in the member's Active work; the member's Tell reaches the owner's channel | passed |
+| PASS | chromium | UC-38, UC-36 | channel, library-link | the owner links a Library document into a message; the member's screen shows its card with the title | passed |
+| PASS | chromium | UC-31, UC-42 | inbox, a2a | an outside agent's work request reaches the member, who rejects it with a reason; the owner's screen shows it rejected | passed |
+| PASS | chromium | UC-04, UC-12 | members, sidebar | the owner removes the member from Members; the channel leaves the member's screen | passed |
+| PASS | webkit | UC-11, UC-12 | sidebar, members | the owner creates a private channel and adds the member from Members; it shows in the member's sidebar | passed |
+| PASS | webkit | UC-13 | channel, thread | the owner's message reaches the member, whose reply in its thread reaches the owner's thread panel | passed |
+| PASS | webkit | UC-35 | dm | the owner starts a direct conversation with the member; it is under the member's Direct messages with the message | passed |
+| PASS | webkit | UC-20, UC-28 | picker, inbox | the owner @mentions the member from the picker; the member's Inbox has the row, Show opens it and Open goes to the message | passed |
+| PASS | webkit | UC-60 | sidebar | the owner's new message marks the channel bold on the member's sidebar; opening it clears the mark | passed |
+| PASS | webkit | UC-15 | search | the member searches the channel from its header and finds the owner's message, and jumps to it | passed |
+| PASS | webkit | UC-16, UC-19 | active-work, tell | the owner's session shows in the member's Active work; the member's Tell reaches the owner's channel | passed |
+| PASS | webkit | UC-38, UC-36 | channel, library-link | the owner links a Library document into a message; the member's screen shows its card with the title | passed |
+| PASS | webkit | UC-31, UC-42 | inbox, a2a | an outside agent's work request reaches the member, who rejects it with a reason; the owner's screen shows it rejected | passed |
+| PASS | webkit | UC-04, UC-12 | members, sidebar | the owner removes the member from Members; the channel leaves the member's screen | passed |
+
+### What the run found
+
+- **brindle, fixed.** Opening a thread asked the server for 200 replies a page, past the server's largest page (100): the server answered 422, so a reply another member posted never showed in the thread panel (UC-13). The thread read now asks for the server's page size (`tests/test_routes_chat.py::test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced`).
+- **Server, fixed.** A work request's `Message` came without `request`, which server.md gives it (`"request"?`): `message_view` did not copy the row's `req`. The app draws a request's card, with Accept and Reject, only from `request`, so the member saw the agent's request as a plain message (UC-31, UC-42). The server's `message_view` now carries it (server branch `fix/chat-message-request`).
+- **A local run.** The server allows an address 120 signed-in calls a minute (`bearer_ip`). Every device here is 127.0.0.1, so this run counts that limit per caller (`team_chat_e2e.SERVER_LAUNCHER`), as separate devices' own addresses would; both people's screens together made about 235 calls in 40 seconds. And the whole journey at a machine's pace is more than one person's screens make in a minute (the owner's, about 130 calls in 40 seconds), so it runs in two parts, steps 1-6 and 7-10, each against a server and daemons of its own, as the sections above do. Neither is a difference from the spec.
+- **Not drawn by the spec.** A direct message's title is "Direct message" on both screens, not the other person's name (`convTitle` in `ChannelHeader.tsx`); spec.md names no title for one.
