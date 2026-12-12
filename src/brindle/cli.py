@@ -2536,12 +2536,12 @@ def rules_suggest(
 
 @rules_app.command("accept")
 def rules_accept(key: str = typer.Argument(..., help="The suggestion's key (or its start).")) -> None:
-    """Add a suggested rule to .brindle/rules/learned.md, which every profile in the repo uses."""
+    """Add a suggested rule to this checkout's .brindle/rules/learned.md, which every profile in the repo uses."""
     from brindle import learned_rules
 
     repo = _rules_repo()
     try:
-        r, path = learned_rules.accept(DB(), repo, key)
+        r, path = learned_rules.accept(DB(), repo, key, checkout=git.toplevel(os.getcwd()))
     except learned_rules.LearnedRulesError as e:
         _fail(str(e))
     typer.echo(f"✓ added rule {r.key} to {path}")

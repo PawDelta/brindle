@@ -194,7 +194,8 @@ Rules for every supervisor in a repo go in the `rules` config key:
 
 With brindle Pro, when reviewers keep asking for the same change,
 `brindle rules suggest` offers it as a rule, `brindle rules accept ID` adds it
-to `.brindle/rules/learned.md` (a pack every profile in the repo picks up), and
+to `.brindle/rules/learned.md` (a pack every profile in the repo picks up) in the
+checkout you run it in, and
 `brindle rules reject ID` dismisses it for good.
 
 ## Hosted learning can change the choice

@@ -333,3 +333,37 @@ def test_rules_cli(db, repo, monkeypatch, pro):
     monkeypatch.setattr(license, "has", lambda feature: False)
     res = runner.invoke(app, ["rules", "suggest"])
     assert res.exit_code == 1 and "brindle Pro" in res.output
+
+
+def test_rules_accept_worktree_writes_the_checkout_it_runs_in(db, repo, tmp_path, monkeypatch, pro):
+    """Run from a subdirectory of a linked worktree: its learned.md gets the
+    one accepted rule, everything already there stays byte for byte, and the
+    main checkout's file isn't touched."""
+    from typer.testing import CliRunner
+
+    from brindle.cli import app
+
+    main_pack = learned_pack_path(repo)
+    main_pack.parent.mkdir(parents=True)
+    main_pack.write_bytes((PACK_HEAD + "Intro.\n- old rule\n").encode())
+    git.out(["add", "-f", ".brindle/rules/learned.md"], repo)
+    git.out(["commit", "-m", "rules"], repo)
+    tree = tmp_path / "session"
+    git.add_worktree(repo, tree, "session", "main")
+    tree_pack = learned_pack_path(tree)
+    tree_pack.write_bytes(tree_pack.read_bytes() + b"- session-only rule\n")
+    before, main_before = tree_pack.read_bytes(), main_pack.read_bytes()
+    s = suggest_one(db, git.main_repo_root(str(repo)),
+                    lambda ids: [{"title": "bare except", "rule": "Name the exception.", "findings": ids}])
+
+    (tree / "sub").mkdir()
+    monkeypatch.chdir(tree / "sub")
+    res = CliRunner().invoke(app, ["rules", "accept", s.key])
+
+    assert res.exit_code == 0, res.output
+    assert main_pack.read_bytes() == main_before
+    after = tree_pack.read_bytes()
+    assert after.startswith(before)
+    [added] = after[len(before):].decode().splitlines()
+    assert added.startswith("- Name the exception.") and f"rule {s.key}" in added
+    assert not (tree / "sub" / ".brindle").exists()
