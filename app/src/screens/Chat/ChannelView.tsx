@@ -6,7 +6,9 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
+import { quiet } from "../../components/ui";
 import type { ChatConvDTO, ChatHitDTO, ChatNotice } from "../../store/chat";
+import { saveLastConv } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftText, type ComposerSend } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
@@ -29,6 +31,8 @@ export interface ChannelViewProps {
   conv: string;
   thread?: number;
   at?: number;
+  /* r2 (UC-51): a session whose row Active work opens on (a Building card's builder). */
+  work?: string;
   navigate(route: Route): void;
 }
 
@@ -36,7 +40,7 @@ export function ChannelView(props: ChannelViewProps): ReactElement {
   return <ChatScope client={props.client}><Channel key={props.conv} {...props} /></ChatScope>;
 }
 
-function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): ReactElement {
+function Channel({ client, conv, thread, at, work, navigate }: ChannelViewProps): ReactElement {
   const row = useAppState((s) => s.chat.convs[conv]);
   const chat = useAppState((s) => s.chat.on);
   const whyOff = useAppState((s) => s.chat.whyOff);
@@ -52,12 +56,12 @@ function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): Reac
   }
   return (
     <div ref={setHost} className={`flex min-h-0 min-w-0 flex-1 ${folded ? "flex-col" : "flex-row"}`} data-testid="channel-view" data-state="open">
-      <Open client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
+      <Open client={client} row={row} thread={thread} at={at} work={work} navigate={navigate} folded={folded} />
     </div>
   );
 }
 
-function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
+function Open({ client, row, thread, at, work, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; work?: string; navigate(route: Route): void; folded: boolean }) {
   const store = useStore();
   const conv = row.conv;
   const me = useAppState((s) => s.chat.me?.sub ?? "");
@@ -69,7 +73,17 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
   const send = async (s: ComposerSend) => { await post(s); setLinked(null); };
   const [members, setMembers] = useState(false);
   const [searching, setSearching] = useState(false);
-  const [working, setWorking] = useState(false);   // s3: Active work open beside the messages
+  const [working, setWorking] = useState(!!work);   // s3: Active work open beside the messages
+  // r2: a builder's link opens Active work on its session's row, also on a channel already open.
+  const [seenWork, setSeenWork] = useState(work);
+  if (work !== seenWork) {
+    setSeenWork(work);
+    if (work) setWorking(true);
+  }
+  // The Library board opened from the sidebar shows this channel's order (UC-46): the last channel opened.
+  useEffect(() => {
+    if (row.type === "channel") saveLastConv(conv);
+  }, [conv, row.type]);
   const [conflict, setConflict] = useState<{ was: ChatConvDTO; now: ChatConvDTO } | null>(null);
   // The thread open beside the channel, and the message brought into view; the route's when it changes.
   const [root, setRoot] = useState(thread);
@@ -133,6 +147,8 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
           slots={<>
             <MuteToggle conv={row} onMute={mute} />
             {row.type === "channel" && <ActiveWorkToggle open={working} onToggle={() => setWorking((now) => !now)} />}
+            {/* UC-45: the channel's board, in this channel's order. */}
+            {row.type === "channel" && <button type="button" className={quiet} data-testid="channel-library" onClick={() => navigate({ screen: "knowledge", view: "docs", conv })}>Library</button>}
           </>}
           note={conflict && <div className="mt-1"><ConflictNote was={conflict.was} now={conflict.now} /></div>} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
@@ -162,7 +178,7 @@ function Open({ client, row, thread, at, navigate, folded }: { client: DaemonCli
             addSlot={<LibraryLink client={client} linked={linked} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
       </section>
-      {working && row.type === "channel" && <ActiveWorkPanel client={client} conv={conv} navigate={navigate} onClose={() => setWorking(false)} />}
+      {working && row.type === "channel" && <ActiveWorkPanel client={client} conv={conv} navigate={navigate} focus={work} onClose={() => setWorking(false)} />}
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} onClose={closeThread} folded={folded} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)}
         onGroup={(made) => {

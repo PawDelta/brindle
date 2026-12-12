@@ -9,9 +9,11 @@ Request and reply bodies are the ``Chat*DTO`` classes each card adds to ``servic
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -602,7 +604,48 @@ def chat_work(db: DB, params: Params, body: Body) -> dict:
     people = [{**p, "sessions": [r for r in map(row, p.get("sessions") or []) if r]}
               for p in got.get("people") or [] if isinstance(p, dict) and isinstance(p.get("sub"), str)]
     finished = [r for r in map(row, got.get("finished") or []) if r]
+    titles = {doc: _plan_title(db, doc, (org, sub)) for doc in {r["plan"] for r in (*(s for p in people for s in p["sessions"]),
+                                                                    *finished) if isinstance(r.get("plan"), str)}}
+    for r in (*(s for p in people for s in p["sessions"]), *finished):
+        r["plan_title"] = titles.get(r.get("plan")) if isinstance(r.get("plan"), str) else None
     return ChatWorkDTO.model_validate({"people": people, "finished": finished}).to_json()
+
+
+PLAN_TITLE_TTL = 300.0      # seconds a teammate's plan title read from the Library is reused
+_plan_titles: dict[tuple[Any, Any, str], tuple[str | None, float]] = {}
+_plan_titles_lock = threading.Lock()
+
+
+def _plan_title(db: DB, doc: str, who: tuple[Any, Any]) -> str | None:
+    """The title of the plan an Active work row builds (its ``plan``, a Library document id; UC-17): this
+    machine's own plan's, else the Library's as the person may read it, reused for ``PLAN_TITLE_TTL``. None
+    when the person may not read it or the Library can't be asked now: the row then names no title. ``who``:
+    the account's (org, sub), so a title read for one account is never shown to another signed in after it."""
+    from brindle import plans
+    from brindle.pro import analysis_docs
+
+    local = db.conn.execute("SELECT p.markdown FROM plans p JOIN plan_shares sh ON sh.plan_id=p.id WHERE sh.doc_id=?"
+                            " ORDER BY p.created_at DESC LIMIT 1", (doc,)).fetchone()
+    if local and (title := plans._title(local[0] or "")):
+        return title
+    now, key = time.monotonic(), (*who, doc)
+    with _plan_titles_lock:
+        kept = _plan_titles.get(key)
+    if kept and now - kept[1] < PLAN_TITLE_TTL:
+        return kept[0]
+    try:
+        got = analysis_docs.api("GET", analysis_docs._doc_path(doc))
+    except analysis_docs.Refused as e:
+        if e.status not in (403, 404):
+            return None
+        got = {}
+    except Exception:  # noqa: BLE001 - Active work still answers; the row names no title this time
+        logging.getLogger(__name__).debug("brindle: couldn't read the title of plan %s", doc, exc_info=True)
+        return None
+    title = str(got.get("title") or "").strip() or None
+    with _plan_titles_lock:
+        _plan_titles[key] = (title, now)
+    return title
 
 
 def chat_session_get(db: DB, params: Params, body: Body) -> dict:
@@ -937,12 +980,18 @@ def chat_put_order(db: DB, params: Params, body: Body) -> Any:
     return ChatOrderDTO.model_validate(got).to_json()
 
 
+def _rule_field(field: str) -> str:
+    """SQL for a cached message's ``rule.<field>``: NULL for a deleted message, whose row keeps an empty
+    ``message`` (chat_cache), which is not JSON: a bare json_extract over it fails the whole query."""
+    return f"CASE WHEN deleted=0 AND json_valid(message) THEN json_extract(message, '$.rule.{field}') END"
+
+
 def _suggestion_rule(db: DB, org: str, conv: str, suggestion: str, field: str = "suggestion") -> dict:
     """The cached suggestion card's ``rule`` (``{suggestion, text, repo, branches, people}``), or {}. With
     ``field`` "proposal", an outside agent's proposal card (``{proposal, area, title, text, proposed_by,
     scope?, repo?, what?}``, server.md "The propose body per area")."""
     row = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND "
-                          f"json_extract(message, '$.rule.{field}')=? LIMIT 1",
+                          f"{_rule_field(field)}=? LIMIT 1",
                           (org, conv, suggestion)).fetchone()
     rule = (json.loads(row[0]) if row and row[0] else {}).get("rule")
     return rule if isinstance(rule, dict) else {}
@@ -1010,7 +1059,7 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
         _conv(db, org, {"conv": conv})
     rows = db.conn.execute(
         "SELECT conv, seq, at, message FROM chat_messages WHERE org=? AND (? IS NULL OR conv=?) AND "
-        "json_extract(message, '$.rule.proposal') IS NOT NULL AND json_extract(message, '$.rule.area')='library' "
+        f"{_rule_field('proposal')} IS NOT NULL AND {_rule_field('area')}='library' "
         "ORDER BY at DESC, seq DESC LIMIT ?", (org, conv, conv, PROPOSALS_SHOWN)).fetchall()
     from brindle.pro.chat_link import ChatError
 

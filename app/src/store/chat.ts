@@ -258,7 +258,8 @@ export interface ChatWorkRow {
   repo?: string;
   milestone?: string | null;
   blocked_on?: string | null;
-  plan?: string | null;
+  plan?: string | null;                      // the Library document id of the plan it builds
+  plan_title?: string | null;                // its title, when the person may read it (the daemon's)
   mine?: boolean;
   root_id?: string;
   /* s3: whose session, on which machine, and since when (a log read names owner and device). */
