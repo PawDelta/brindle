@@ -220,6 +220,16 @@ export interface ChatRepoDTO {
   address: string;
 }
 
+/* The search bar's filters (UC-15), as `GET /v1/chat/search` takes them: the channel, the sender's
+   sub, a date range in epoch seconds (`after` inclusive) and replies in threads only or none. */
+export interface ChatSearchFilters {
+  conv?: string;
+  sender?: string;
+  after?: number;
+  before?: number;
+  thread?: "only" | "none";
+}
+
 export interface ChatHitDTO {
   conv?: string;
   seq?: number;

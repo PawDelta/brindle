@@ -308,7 +308,7 @@ Nothing in the member daemon's log (a refusal it passes on); the page's network 
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-6/library-rules.real.ts-UC-5-3ee45--of-them-F-library-rules-8--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-6/library-rules.real.ts-UC-5-3ee45--of-them-F-library-rules-8--webkit/trace.zip; the final WebKit run pressed Try again 7 times in the other rules steps, Chromium none
 - suspected cause: src/brindle/pro/_files.py write_private names its temp file `.<name>.<pid>.tmp`, the same for every thread of the daemon; GET /v1/chat/rules (src/brindle/daemon/routes_chat.py chat_rules) runs in a worker thread and calls org_profiles.fetch_library, which saves the library with save_cached -> write_private, so two reads at once unlink, create (O_EXCL) and replace the same temp file: one fails with FileExistsError or FileNotFoundError and is answered 500. The temp name must be unique per write. And app/src/screens/Knowledge/TeamRules.tsx sends two GET /v1/chat/rules for one open (the same family of repeated reads as F-library-rules-6); the screen keeps only the later answer, so it shows "Team rules couldn't be loaded" whenever the later read is the one that failed
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 

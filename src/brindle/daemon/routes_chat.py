@@ -473,11 +473,15 @@ def chat_repos(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_search(db: DB, params: Params, body: Body) -> dict:
-    """Search on the device: the cache and nothing else (spec.md 5.4)."""
+    """Search on the device: the cache and nothing else (spec.md 5.4), with the search bar's filters
+    (UC-15): ``conv``, ``sender``, ``after`` and ``before`` (epoch seconds) and ``thread``."""
     org, _sub, _link_ = _account(db)
     limit = max(1, min(_int(params, "limit", 20) or 20, 100))
+    thread = params.get("thread") or None
+    if thread is not None and thread not in chat_cache.SEARCH_THREAD:
+        raise ServiceError("invalid", f"thread must be one of {', '.join(chat_cache.SEARCH_THREAD)}")
     hits = chat_cache.search(db, org, params.get("q", ""), params.get("conv") or None, params.get("sender") or None,
-                             limit)
+                             limit, after=_int(params, "after"), before=_int(params, "before"), thread=thread)
     return {"hits": [ChatHitDTO.model_validate(h).to_json() for h in hits], "source": "device"}
 
 
@@ -642,6 +646,11 @@ def _plan_title(db: DB, doc: str, who: tuple[Any, Any]) -> str | None:
     with _plan_titles_lock:
         _plan_titles[key] = (title, now)
     return title
+
+
+def chat_session_get(db: DB, params: Params, body: Body) -> dict:
+    """The person's own session as Team chat holds it: its tag, private switch and state (``ChatSessionDTO``)."""
+    return _session_dto(db, _session_root(db, params))
 
 
 def chat_session_private(db: DB, params: Params, body: Body) -> dict:
@@ -1536,6 +1545,7 @@ CHAT_ROUTES = [
     # s2
     _r(f"{CONV}/work", chat_work, "GET"),
     _r("/sessions/{owner}/{device}/{session}/log", chat_session_log, "GET"),
+    _r(SESSION, chat_session_get, "GET"),
     _r(f"{SESSION}/private", chat_session_private, "PUT"),
     _r(f"{SESSION}/tag", chat_session_tag, "PATCH"),
     _r(f"{SESSION}/tell", chat_session_tell, "POST"),

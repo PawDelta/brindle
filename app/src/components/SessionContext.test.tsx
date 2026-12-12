@@ -1,0 +1,32 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { FakeDaemon } from "../test/fakeDaemon";
+import { connectDaemon, inTestContext } from "../test/harness";
+import { REPO, root } from "../test/fixtures";
+import { SessionContext } from "./SessionContext";
+
+describe("SessionContext chat tag", () => {
+  it("shows the session's tag as the server kept it before any rename (F-settings-off-7)", async () => {
+    const session = (id: string) => ({ id, workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship ls --json" });
+    const daemon = new FakeDaemon({
+      repos: [{ repo_root: REPO, name: "proj" }],
+      workspaces: [root],
+      sessions: [session("sup1"), session("sup2")],
+      chat: {
+        state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] },
+        messages: {}, threads: {}, pending: [], members: {}, people: [],
+        sessions: { sup1: { root_id: "sup1", tag: "cache2" }, sup2: { root_id: "sup2", tag: "review" } },
+      },
+    });
+    const client = daemon.client();
+    const { store } = connectDaemon(daemon, client);
+    store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] } });
+    const shown = (root: string) => (
+      <SessionContext session={{ root, repo: REPO }} route={{ screen: "session", root, repo: REPO }} navigate={() => {}} refresh={async () => {}} />
+    );
+    const { rerender } = render(inTestContext(shown("sup1"), { client, store }, { daemon: true, sessions: true }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Rename chat tag" }).textContent).toContain("cache2"));
+    rerender(inTestContext(shown("sup2"), { client, store }, { daemon: true, sessions: true }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Rename chat tag" }).textContent).toContain("review"));
+  });
+});

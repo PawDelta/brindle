@@ -224,3 +224,11 @@ export const GearIcon = (p: Props) => (
     <path d="M12 2.7v2.4M12 18.9v2.4M2.7 12h2.4M18.9 12h2.4M5.4 5.4l1.7 1.7M16.9 16.9l1.7 1.7M5.4 18.6l1.7-1.7M16.9 7.1l1.7-1.7" />
   </Icon>
 );
+
+/* Notifications paused: a bell with a slash through it. */
+export const BellOffIcon = (p: Props) => (
+  <Icon {...p}>
+    <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" />
+    <path d="M10 20.5a2 2 0 0 0 4 0M3.5 3.5l17 17" />
+  </Icon>
+);

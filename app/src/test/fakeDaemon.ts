@@ -44,10 +44,11 @@ import type {
   CloudOptionsDTO,
 } from "../api/schema";
 import { LOGIN_PROVIDERS } from "../api/client";
-import type { ChatConvDTO, ChatMeDTO, ChatMemberDTO, ChatPageDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatSendDTO, ChatStateDTO, ChatWorkDTO } from "../store/chat";
+import type { ChatAgentDTO, ChatConvDTO, ChatGrantsDTO, ChatMeDTO, ChatMemberDTO, ChatOrderDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatRequestDTO, ChatSendDTO, ChatSessionDTO, ChatStateDTO, ChatWorkDTO, ChatWorkRow } from "../store/chat";
+import { stageOf, type DesignRecord } from "../screens/Library/libraryStages";
 import { threadKey } from "../store/chat";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
-import type { DocFormat, DocFormatView } from "../api/client";
+import type { ChatSlackState, DocFormat, DocFormatView, TeamRulesDTO } from "../api/client";
 import type { AccountInfo, ConnectionReady, Cost, DebugEntry, ProviderConnection, DebugState, Diff, DoctorCheck, KbHit, KbSource, KeyInfo, KindExtras, Meta, NativeLead, PreflightItem, ProfileDetail, ProviderInstalled, Repo, RoutingPut, RoutingScope, RulePackInfo, Usage, UserSettings } from "../api/client";
 
 export const BASE_URL = "http://127.0.0.1:47321";
@@ -233,12 +234,68 @@ export interface FakeChat {
   addresses?: Record<string, string | null>;
   /* c1: each team's people by the team's id (a team row is in `people` with kind "team"). */
   teams?: Record<string, string[]>;
+  /* a3: the work requests the server holds as it answers them (`mine`, `actions` are worked out from the
+     person's sub), and the organization's outside agents. */
+  requests?: ChatRequestDTO[];
+  agents?: ChatAgentDTO[];
+  /* l2: a file's text by its id, for a file a message carries (a staged upload keeps its own bytes). */
+  files?: Record<string, string>;
+  /* r2: each channel's board order by conv, and the org's team rules. */
+  orders?: Record<string, ChatOrderDTO>;
+  rules?: TeamRulesDTO;
+  /* s2: the person's own sessions on this machine as Team chat sees them, by root agent id. */
+  sessions?: Record<string, ChatSessionDTO>;
+  /* b2: the organization's Slack connection, and each Slack channel's name by id. */
+  slack?: ChatSlackState;
+  slackChannels?: Record<string, string>;
 }
 
 /* A checkout's chat address, as GET /chat/repos and the links route answer it. */
 function chatAddress(chat: FakeChat, root: string): string | null {
   return chat.addresses && root in chat.addresses ? chat.addresses[root] : root.replace(/^.*\//, "github.com/acme/");
 }
+
+/* The real daemon answers every field of a chat DTO (service/dto.py's to_json), null, false, 0 or empty
+   where it has nothing. A test seeds only the fields it cares about: these fill the rest on the way out, so
+   the fake's answers have the real daemon's shape (tests/test_fake_daemon_contract.py). A field the seed
+   gives is answered as given. */
+function filled(defaults: Record<string, unknown>, row: object): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...defaults };
+  for (const [k, v] of Object.entries(row)) if (v !== undefined) out[k] = v;
+  return out;
+}
+const chatByOut = (by: object) => filled({ kind: "person", sub: null, device: null, session: null, handle: null, name: null }, by);
+const chatPartyOut = (party: object | undefined) =>
+  filled({ kind: "person", sub: null, agent: null, session: null, handle: null, name: null }, party ?? {});
+const chatPrincipalOut = (p: ChatPrincipalDTO) =>
+  filled({ kind: "person", sub: null, handle: null, name: null, tag: null, goal: null, member: null, owner: null, size: null }, p);
+const chatPendingOut = (p: ChatPendingDTO) => filled({ root: null, text: "", state: "waiting", code: null, at: null }, p);
+const chatGrantsOut = (g: ChatGrantsDTO | undefined) =>
+  filled({ channels: [], chat: false, work_requests: false, library: "none", rules: "none", learnings: "none" }, g ?? {});
+const chatOrderOut = (o: ChatOrderDTO | undefined) =>
+  filled({ columns: { drafting: [], in_review: [], approved: [] }, version: 0, changed_by: null, changed_at: null }, o ?? {});
+/* A team rule's scope as the org library keeps it: an org rule has no repositories. */
+const chatRulesOut = (r: TeamRulesDTO | undefined) => filled({ rules: [], version: 0, updated_by: null, updated_at: null }, {
+  ...r, rules: (r?.rules ?? []).map((rule) => ({ ...rule, scope: { ...rule.scope, repos: rule.scope.repos ?? [] } })) });
+/* Settings the org has not changed, as the server's chat settings start. */
+const CHAT_SETTINGS = { team_chat: true, transcripts: false, slack: false, outside_agents: false, agent_work_requests: false,
+  private_channels: true, create_channels: "everyone", retention_days: null };
+/* A message as routes_chat._post answers it: `mine` when this person (or their supervisor) wrote it. */
+function chatPostOut(m: ChatPostDTO, me: string | undefined): Record<string, unknown> {
+  const by = m.by;
+  return filled({ id: null, root: null, at: null, by: null, to: [], text: "", kind: null, mentions: [], session: null, files: [],
+    library: [], replies: 0, last_reply_at: null, edited_at: null, deleted: false, via: null, request: null, client_id: null,
+    mine: !!by && !!me && by.sub === me && (by.kind === "person" || by.kind === "supervisor"), notices: [], rule: null }, {
+    ...m,
+    by: by && chatByOut(by),
+    mentions: m.mentions?.map((x) => filled({ session: null, tag: null }, x)),
+    files: m.files?.map((f) => filled({ name: null, type: null, size: null, state: null, masked: false }, f)),
+    library: m.library?.map((l) => filled({ title: null, kind: null, stage: null, access: null }, l)),
+  });
+}
+const chatWorkRowOut = (row: ChatWorkRow, me: string | undefined) => filled({ sub: null, device: null, tag: null, goal: null,
+  repo: null, branch: null, state: null, milestone: null, blocked_on: null, plan: null, since: null,
+  mine: !!me && row.sub === me, root_id: null }, row);
 
 /* permissions.PRESETS, a few rules each (the engine's are longer): the
    routine allows, a credential deny, the destructive deny and the push
@@ -3426,36 +3483,96 @@ export class FakeDaemon {
   chatFollows: { conv: string; root: number; on: boolean }[] = [];
   /* s3: the messages the app posted, with their mentions (a Tell is one that mentions a session). */
   chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]>; library?: string | null }[] = [];
+  /* l2: what the app asked a teammate to take (UC-48), and the files it staged, by their key. */
+  chatAsks: { conv: string; to: string; doc: string; title: string; client_id: string }[] = [];
+  chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
+  /* r2: each decision on a rule suggestion or an outside agent's proposal (POST /chat/suggestions/{id}/decide). */
+  chatDecisions: { suggestion: string; action: string; scope?: string; conv: string }[] = [];
+  /* s2: each message passed to one of the person's own sessions (POST /chat/sessions/{root}/tell). */
+  chatTells: { root: string; conv: string; seq: number; thread?: number; as: string }[] = [];
+  /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
+  private chatJoining = new Set<string>();
+
+  /* The server's member events for the conversations this device made: until they arrive a made
+     conversation has no joined_at, as the real daemon's cache has none (chat_cache.keep_created). */
+  chatJoin(): void {
+    const chat = this.data.chat;
+    for (const conv of this.chatJoining) {
+      const row = chat?.state.conversations?.find((c) => c.conv === conv);
+      if (row) row.joined_at = Date.now() / 1000;
+      if (chat) this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "conv", conv } });
+    }
+    this.chatJoining.clear();
+  }
+
+  /* A conversation as routes_chat._conv_dto answers it: every field, `unread` from its head and read marker,
+     and each link with this machine's checkout of it (repo_root) when the machine has one. */
+  private chatConvOut(chat: FakeChat, c: ChatConvDTO): Record<string, unknown> {
+    const known = (address: string) => (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null;
+    return filled({ type: null, visibility: null, name: null, topic: null, state: null, head: 0, floor: 0, read_seq: 0,
+      mentions: 0, muted: false, joined_at: null, ended_at: null, slack: false, slack_channel: null, version: null,
+      unread: (c.head ?? 0) > (c.read_seq ?? 0), behind: false }, {
+      ...c, links: (c.links ?? []).map((l) => ({ address: l.address, repo_root: l.repo_root ?? known(l.address) })) });
+  }
+
+  /* A work request as routes_chat._request_dto answers it: the person's part in it (`mine`) and what they may
+     do with it now (`actions`), worked out from their sub as the daemon does. */
+  private chatRequestOut(r: ChatRequestDTO, me: string | undefined): Record<string, unknown> {
+    const assignee = !!me && r.to?.sub === me;
+    const mine = assignee ? "assignee" : !!me && r.from?.sub === me ? "sender" : null;
+    return filled({ kind: "work", state: "submitted", conv: "", seq: 0, title: "", text: "", about: {}, created_at: null,
+      waited: 0, open_question: false, version: null, preset: null, session: null }, {
+      ...r, from: chatPartyOut(r.from), to: chatPartyOut(r.to), allow: { write_files: false, ...r.allow },
+      exchange: (r.exchange ?? []).map((e) => filled({ at: null, type: "", text: "" }, { ...e, by: chatPartyOut(e.by) })),
+      mine, actions: assignee && (r.state ?? "submitted") === "submitted" && !r.session ? ["accept", "reject"] : [] });
+  }
 
   /* Team chat's routes (routes_chat.py, c1): reads from `data.chat`, writes into its outbox. */
   private chatRoute(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
     const chat = this.data.chat;
-    if (path === "/chat" && method === "GET") return json(chat?.state ?? { on: false, why_off: "signed_out", link: "offline" });
+    if (path === "/chat" && method === "GET") {
+      if (!chat) return json({ on: false, why_off: "signed_out", link: "offline", org: null, me: null, settings: null, conversations: [] });
+      const s = chat.state;
+      const on = s.on;
+      return json(filled({ why_off: null, link: "offline", org: null, me: null, settings: null, conversations: [] }, {
+        ...s, me: s.me && filled({ sub: null, handle: null, name: null, notify: "all", pause_until: null, told_notify: "always" }, s.me),
+        settings: on ? { ...CHAT_SETTINGS, ...s.settings } : s.settings,
+        conversations: on ? (s.conversations ?? []).filter((c) => !c.ended_at).map((c) => this.chatConvOut(chat, c)) : [] }));
+    }
     if (!chat || !chat.state.on) return error("chat_off", "Team chat needs a brindle Pro account signed in", 403);
     const convs = chat.state.conversations ?? (chat.state.conversations = []);
-    const page = (rows: ChatPostDTO[], conv: string, root: number | null, head: number): ChatPageDTO => {
+    const me = chat.state.me?.sub;
+    const org = chat.state.org ?? "";
+    const now = () => Date.now() / 1000;
+    const page = (rows: ChatPostDTO[], conv: string, root: number | null, head: number) => {
       const before = Number(query.before) || Infinity;
       const after = Number(query.after) || 0;
       const limit = Number(query.limit) || 50;
       const window = rows.filter((m) => m.seq < before && m.seq > after);
       const shown = after ? window.slice(0, limit) : window.slice(-limit);
-      return { messages: shown, more: (shown[0]?.seq ?? Infinity) > (rows[0]?.seq ?? Infinity),
-        pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root),
+      return { messages: shown.map((m) => chatPostOut(m, me)), more: (shown[0]?.seq ?? Infinity) > (rows[0]?.seq ?? Infinity),
+        pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root).map(chatPendingOut),
         have: head, head, floor: 0, stale: false };
     };
     const queued = (pending: ChatPendingDTO) => {
       if (!chat.pending.some((p) => p.client_id === pending.client_id)) chat.pending.push(pending);
-      this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "pending", conv: pending.conv,
+      this.publish("chat.changed", { payload: { org, what: "pending", conv: pending.conv,
         client_id: pending.client_id } });
-      return json(chat.pending.find((p) => p.client_id === pending.client_id), 202);
+      return json(chatPendingOut(chat.pending.find((p) => p.client_id === pending.client_id) ?? pending), 202);
     };
-    const asConv = (c: ChatConvDTO) => json(c);
+    const asConv = (c: ChatConvDTO) => json(this.chatConvOut(chat, c));
+    const conflict = (message: string, extra: Record<string, unknown>) => json({ error: { code: "conflict", message, ...extra } }, 409);
 
     if (path === "/chat/conversations" && method === "POST") {
       const conv = `c_${(body.name as string | undefined) ?? `dm${convs.length + 1}`}`;
-      const row: ChatConvDTO = { conv, type: body.type === "dm" ? "dm" : "channel", name: (body.name as string) ?? "",
-        visibility: (body.visibility as "open" | "private") ?? "open", state: "active", head: 0, read_seq: 0, version: 1, links: [] };
+      const dm = body.type === "dm";
+      // A direct conversation has no visibility; neither has a topic yet, nor joined_at until the server's
+      // member event (chatJoin).
+      const row: ChatConvDTO = { conv, type: dm ? "dm" : "channel", name: (body.name as string) ?? "",
+        visibility: dm ? undefined : (body.visibility as "open" | "private") ?? "open", topic: "", state: "active", head: 0,
+        read_seq: 0, version: 1, links: [] };
       convs.push(row);
+      this.chatJoining.add(conv);
       chat.messages[conv] = [];
       // Its members: the person and the people or teams named (the server's own members list).
       const named = ((body.members as { kind: string; id: string }[]) ?? []).filter((w) => w.id !== chat.state.me?.sub);
@@ -3469,11 +3586,14 @@ export class FakeDaemon {
         return json({ error: { code: "handle_taken", message: `@${body.handle} is taken`, suggest: `${body.handle}-2` } }, 409);
       }
       chat.state.me = { ...(chat.state.me ?? {}), ...(body as ChatMeDTO) };
-      return json(chat.state.me);
+      return json(filled({ sub: null, handle: null, name: null, notify: "all", pause_until: null, told_notify: "always" }, chat.state.me));
     }
     if (path === "/chat/people" && method === "GET") {
+      // With `conv`, each person's row says whether that one is in it (the server's `member`); a team's is null.
       const q = (query.q ?? "").toLowerCase();
-      return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q)) });
+      const inConv = query.conv ? new Set((chat.members[query.conv] ?? []).map((p) => p.sub)) : null;
+      return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q))
+        .map((p) => chatPrincipalOut(p.kind === "team" ? p : { ...p, member: p.member ?? (inConv ? inConv.has(p.sub) : undefined) })) });
     }
     if (path === "/chat/repos" && method === "GET") {
       return json({ repos: (this.data.repos ?? []).flatMap((r) => {
@@ -3482,11 +3602,15 @@ export class FakeDaemon {
       }) });
     }
     if (path === "/chat/search" && method === "GET") {
-      // The cache alone: what was synced, never the outbox.
+      // The cache alone: what was synced, never the outbox; with the search bar's filters (UC-15).
       const words = (query.q ?? "").toLowerCase().match(/\w+/g) ?? [];
+      const kept = (conv: string, m: ChatPostDTO) => (!query.conv || query.conv === conv)
+        && (!query.sender || m.by?.sub === query.sender)
+        && (!query.after || (m.at ?? 0) >= Number(query.after)) && (!query.before || (m.at ?? 0) < Number(query.before))
+        && (query.thread !== "only" || !!m.root) && (query.thread !== "none" || !m.root);
       const hits = Object.entries(chat.messages).flatMap(([conv, rows]) => rows
-        .filter((m) => (!query.conv || query.conv === conv) && words.some((w) => (m.text ?? "").toLowerCase().includes(w)))
-        .map((m) => ({ conv, seq: m.seq, root: null, snippet: m.text ?? "", at: m.at, by: m.by })));
+        .filter((m) => kept(conv, m) && words.some((w) => (m.text ?? "").toLowerCase().includes(w)))
+        .map((m) => ({ conv, seq: m.seq, root: m.root ?? null, snippet: m.text ?? "", at: m.at ?? null, by: m.by ? chatByOut(m.by) : null })));
       return json({ hits, source: "device" });
     }
     const outbox = path.match(/^\/chat\/outbox\/([^/]+)(\/send)?$/);
@@ -3500,11 +3624,12 @@ export class FakeDaemon {
       }
       if (method === "POST" && outbox[2]) {
         Object.assign(row, { state: "waiting", code: null });
-        return json(row, 202);
+        return json(chatPendingOut(row), 202);
       }
     }
 
-    // s3: a teammate's session log, read through a channel (`via`) the person is in; read-only.
+    // s3: a teammate's session log, read through a channel (`via`) the person is in; read-only. Its events
+    // are the uploader's (session_log.upload: each one versioned and masked).
     const log = path.match(/^\/chat\/sessions\/([^/]+)\/([^/]+)\/([^/]+)\/log$/);
     if (log && method === "GET") {
       const via = query.via ?? "";
@@ -3512,18 +3637,300 @@ export class FakeDaemon {
       const events = chat.logs?.[log.slice(1, 4).map(decodeURIComponent).join("/")];
       if (!events) return error("not_found", "no such session log", 404);
       const after = Number(query.after) || 0;
-      const rows = events.filter((e) => Number(e.seq) > after);
+      const rows = events.filter((e) => Number(e.seq) > after).map((e) => filled({ v: 1, masked: 1 }, e));
       return json({ events: rows, head: Number(events[events.length - 1]?.seq ?? 0), more: false, read_only: true });
     }
-    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links|read|prefs|work)(?:\/([^/]+))?)?$/);
+    const inConv = (c: string) => convs.find((x) => x.conv === c && !x.ended_at);
+    const notMember = () => error("not_a_member", "you are not in this conversation", 403);
+    // Every cached message of the person's conversations, threads' replies too, with its conversation.
+    const cached = () => convs.filter((c) => !c.ended_at).flatMap((c) => [...(chat.messages[c.conv] ?? []),
+      ...Object.entries(chat.threads).filter(([k]) => k.startsWith(`${c.conv}:`)).flatMap(([, rows]) => rows)]
+      .map((message) => ({ conv: c.conv, message })));
+    // This machine's checkout of a repository address, as routes_chat._repo_roots finds it.
+    const checkout = (address: unknown) =>
+      typeof address === "string" ? (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null : null;
+
+    // s2: the person's own session on this machine (a root agent): its tag, private switch and tell.
+    const own = path.match(/^\/chat\/sessions\/([^/]+)(?:\/(tag|private|tell))?$/);
+    if (own) {
+      const id = decodeURIComponent(own[1]);
+      const found = this.data.sessions.find((s) => s.id === id)
+        ?? this.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === id && !a.parent_id);
+      if (!found) return error("not_found", "no session of yours on this machine has that id", 404);
+      const sessions = chat.sessions ?? (chat.sessions = {});
+      const kept = sessions[id] ?? (sessions[id] = { root_id: id });
+      const answer = () => json(filled({ tag: null, private: !kept.conv, conv: null,
+        state: found.status === "processing" ? "working" : "idle", request: null, preset: null }, kept));
+      if (!own[2] && method === "GET") return answer();
+      if (own[2] === "tag" && method === "PATCH") {
+        if (typeof body.tag !== "string" || !/^[a-z0-9][a-z0-9-]{0,15}$/.test(body.tag)) return error("invalid", "a tag is up to 16 lowercase letters, digits or -", 422);
+        kept.tag = body.tag;
+        return answer();
+      }
+      if (own[2] === "private" && method === "PUT") {
+        if (typeof body.private !== "boolean") return error("invalid", "private is true or false", 422);
+        kept.private = body.private;
+        return answer();
+      }
+      if (own[2] === "tell" && method === "POST") {
+        const tellConv = String(body.conv ?? "");
+        if (!inConv(tellConv)) return notMember();
+        const thread = Number(body.root) || 0;
+        const rows = thread ? chat.threads[threadKey(tellConv, thread)] ?? [] : chat.messages[tellConv] ?? [];
+        if (!rows.some((x) => x.seq === Number(body.seq) && x.text)) return error("not_found", "that message isn't on this machine", 404);
+        this.chatTells.push({ root: id, conv: tellConv, seq: Number(body.seq), ...(thread ? { thread } : {}),
+          as: body.as === "instruction" ? "instruction" : "information" });
+        return json({ queued: true });
+      }
+    }
+
+    // l2: a file a message carries (or one this device staged), as bytes.
+    const file = path.match(/^\/chat\/files\/([^/]+)$/);
+    if (file && method === "GET") {
+      const id = decodeURIComponent(file[1]);
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) return error("invalid", "that is not a file id", 422);
+      const staged = this.chatStaged.get(id);
+      const carried = staged ? null : cached().flatMap(({ message }) => message.files ?? []).find((f) => f.file === id);
+      if (!staged && !carried) return error("not_found", "no message in your conversations carries that file", 404);
+      const name = staged?.name ?? carried?.name ?? "file";
+      return new Response(staged?.bytes ?? new TextEncoder().encode(chat.files?.[id] ?? ""), { status: 200, headers: {
+        "content-type": "application/octet-stream", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}` } });
+    }
+    // l2: a Library item as linked into the person's conversations: the linking message's snapshot, with the
+    // Library's own title, kind and stage when the person may read it there.
+    const library = path.match(/^\/chat\/library\/([^/]+)\/links$/);
+    if (library && method === "GET") {
+      const doc = decodeURIComponent(library[1]);
+      const snapshot = cached().flatMap(({ message }) => message.library ?? []).find((l) => l.doc === doc);
+      if (!snapshot) return json({ links: [] });
+      const readable = this.data.libraryDocs?.find((d) => d.doc_id === doc);
+      const stage = readable ? stageOf(doc, new Map(), { design: readable.design } as unknown as DesignRecord) : snapshot.stage;
+      return json({ links: [{ doc, title: readable?.title || snapshot.title || null, kind: readable?.kind || snapshot.kind || null,
+        stage: stage ?? null, access: !!readable }] });
+    }
+    // r2: the outside agents' Library proposals still waiting on a person, newest first (UC-84).
+    const settled = (id: string) => this.chatDecisions.some((d) => d.suggestion === id)
+      || (chat.requests ?? []).some((r) => r.request === id && (r.state ?? "submitted") !== "submitted");
+    if (path === "/chat/proposals" && method === "GET") {
+      if (query.conv && !inConv(query.conv)) return notMember();
+      const cards = cached().filter(({ conv: c, message }) => (!query.conv || c === query.conv) && !message.root
+        && message.rule?.proposal && message.rule.area === "library" && !settled(message.rule.proposal))
+        .sort((a, b) => (b.message.at ?? 0) - (a.message.at ?? 0) || b.message.seq - a.message.seq);
+      return json({ proposals: cards.map(({ conv: c, message }) => ({ proposal: message.rule!.proposal, conv: c, seq: message.seq,
+        at: message.at ?? null, area: "library", what: message.rule!.what ?? null, title: message.rule!.title ?? "",
+        text: message.rule!.text ?? "", proposed_by: message.rule!.proposed_by ?? null })) });
+    }
+    const putRule = (name: string, text: string, scope: TeamRulesDTO["rules"][number]["scope"]) => {
+      const rules = chat.rules ?? (chat.rules = { rules: [], version: 0 });
+      rules.rules = [...rules.rules.filter((r) => r.name !== name), { name, text, scope }].sort((a, b) => a.name.localeCompare(b.name));
+      Object.assign(rules, { version: rules.version + 1, updated_by: me ?? null, updated_at: now() });
+      return { name, version: rules.version };
+    };
+    // r2: a rule suggestion's decision (Add, with a scope, or Not now), or an outside agent's proposal's (Add
+    // accepts it, Not now rejects it). What lands in a checkout (scope repo, a learning) needs one here.
+    const decide = path.match(/^\/chat\/suggestions\/([^/]+)\/decide$/);
+    if (decide && method === "POST") {
+      const id = decodeURIComponent(decide[1]);
+      const where = String(body.conv ?? "");
+      if (!inConv(where)) return notMember();
+      const action = body.action === "not_now" ? "not_now" : body.action === "add" ? "add" : null;
+      if (!action) return error("invalid", "action is add or not_now", 422);
+      const rows = chat.messages[where] ?? [];
+      const proposal = rows.find((x) => x.rule?.proposal === id)?.rule;
+      const suggestion = proposal ? undefined : rows.find((x) => x.rule?.suggestion === id)?.rule;
+      if (!proposal && !suggestion) return error("not_found", "no such suggestion in this conversation", 404);
+      const scope = proposal ? proposal.scope : (body.scope as string | undefined);
+      if (suggestion && action === "add" && !scope) return error("invalid", "adding a rule names its scope", 422);
+      const inRepo = action === "add" && (proposal ? proposal.area === "learnings" || (proposal.area === "rules" && scope === "repo") : scope === "repo");
+      const root = inRepo ? checkout((proposal ?? suggestion)!.repo) : null;
+      if (inRepo && !root) return error("no_checkout", "this machine has no checkout of that repository: open it here to decide this", 409);
+      this.chatDecisions.push({ suggestion: id, action, ...(scope ? { scope } : {}), conv: where });
+      const request = chat.requests?.find((r) => r.request === id);
+      if (request) request.state = action === "add" ? "accepted" : "rejected";
+      const text = String(body.text ?? "") || (proposal ?? suggestion)!.text || "";
+      const rule = action === "add" && !inRepo && (proposal ? proposal.area === "rules" : true)
+        ? putRule(`team/${id.toLowerCase()}`, text, { kind: "org" }) : null;
+      return json({ decided: proposal ? (action === "add" ? "accepted" : "rejected") : action === "add" ? "added" : "not_now",
+        rule, committed: root ? `${root}/.brindle/rules/learned.md` : null,
+        library: proposal?.area === "library" && action === "add" ? (proposal.title || "Proposal").slice(0, 120) : null });
+    }
+    // r1: the org's team rules (the org library's), written whole and read back.
+    const rules = path.match(/^\/chat\/rules(?:\/(.+))?$/);
+    if (rules) {
+      if (!rules[1] && method === "GET") return json(chatRulesOut(chat.rules));
+      const name = rules[1] ? rules[1].split("/").map(decodeURIComponent).join("/") : "";
+      if (name && method === "PUT") {
+        const scope = body.scope as TeamRulesDTO["rules"][number]["scope"] | undefined;
+        const text = typeof body.text === "string" ? body.text : "";
+        if (!/^[a-z0-9][a-z0-9._-]{0,63}(\/[a-z0-9][a-z0-9._-]{0,63}){0,3}$/.test(name) || !text || text.length > 2000
+          || !scope || (scope.kind !== "org" && scope.kind !== "repos")) return error("invalid", "a team rule needs a name, its text and a scope", 422);
+        putRule(name, text, scope);
+        return json(chatRulesOut(chat.rules));
+      }
+      if (name && method === "DELETE") {
+        const kept = chat.rules ?? (chat.rules = { rules: [], version: 0 });
+        kept.rules = kept.rules.filter((r) => r.name !== name);
+        Object.assign(kept, { version: kept.version + 1, updated_by: me ?? null, updated_at: now() });
+        return json(chatRulesOut(chat.rules));
+      }
+    }
+    // a3: work requests. Each is the server's; the daemon works out the person's part in it.
+    const requests = path.match(/^\/chat\/requests(?:\/([^/]+)(\/act)?)?$/);
+    if (requests) {
+      const all = chat.requests ?? (chat.requests = []);
+      if (!requests[1] && method === "GET") {
+        const role = query.role || "assignee";
+        if (role !== "assignee" && role !== "sender") return error("invalid", "role is assignee or sender", 422);
+        const open = query.open === "true" || query.open === "1";
+        return json({ requests: all.map((r) => this.chatRequestOut(r, me))
+          .filter((r) => r.mine === role && (!open || r.state === "submitted" || r.state === "working")), more: false, cursor: null });
+      }
+      const request = requests[1] ? all.find((r) => r.request === decodeURIComponent(requests[1])) : undefined;
+      if (!request) return error("not_found", "no such request", 404);
+      if (!requests[2] && method === "GET") return json(this.chatRequestOut(request, me));
+      if (requests[2] && method === "POST") {
+        const action = body.action;
+        if (action !== "accept" && action !== "reject") return error("invalid", "action is accept or reject", 422);
+        if (request.to?.sub !== me) return error("forbidden", `${action} is not yours to take on this request`, 403);
+        const state = request.state ?? "submitted";
+        if (state !== (body.expect ?? "submitted")) return json({ error: { code: "request_settled", message: `the request is ${state}`, state } }, 409);
+        const plan = !!request.about?.plan;
+        if (action === "accept" && !plan && !body.repo && !checkout(request.about?.repo)) {
+          return error("repo_needed", "pick the checkout on this machine to work on this request in", 422);
+        }
+        // Accepting a work request starts a session for it here; a teammate's plan request is the answer only.
+        const session = action === "accept" && !plan ? `req-${request.request}` : null;
+        Object.assign(request, { state: action === "reject" ? "rejected" : plan ? "accepted" : "working", version: (request.version ?? 0) + 1,
+          session, exchange: [...(request.exchange ?? []), { at: now(), by: { kind: "person", sub: me ?? "" },
+            type: action === "reject" ? "rejected" : "accepted", text: action === "reject" ? String(body.reason ?? "") : "" }] });
+        this.publish("chat.changed", { payload: { org, what: "request", request: request.request } });
+        return json({ request: this.chatRequestOut(request, me), session, provider: session ? "claude" : null, pending: false });
+      }
+    }
+    // a3: the organization's outside agents. A token is answered once, by create and rotate.
+    const agents = path.match(/^\/chat\/agents(?:\/([^/]+)(\/rotate)?)?$/);
+    if (agents) {
+      const all = chat.agents ?? (chat.agents = []);
+      const agentOut = (a: ChatAgentDTO, token: string | null = null) => filled({ name: "", callback_url: null, created_by: null,
+        created_at: null, last_used_at: null, version: null }, { ...a, grants: chatGrantsOut(a.grants), token });
+      const changed = () => this.publish("chat.changed", { payload: { org, what: "agents" } });
+      if (!agents[1] && method === "GET") return json({ agents: all.map((a) => agentOut(a)) });
+      if (!agents[1] && method === "POST") {
+        const name = typeof body.name === "string" ? body.name : "";
+        if (!name || name.length > 100) return error("invalid", "an agent needs a name of up to 100 characters", 422);
+        const made: ChatAgentDTO = { agent: `ag_${this.nextId++}`, name, grants: chatGrantsOut(body.grants as ChatGrantsDTO) as ChatGrantsDTO,
+          callback_url: (body.callback_url as string | undefined) ?? null, created_by: me ?? null, created_at: now(), last_used_at: null, version: 1 };
+        all.push(made);
+        changed();
+        return json(agentOut(made, `bat_${made.agent}_${this.nextId++}`));
+      }
+      const agent = agents[1] ? all.find((a) => a.agent === decodeURIComponent(agents[1])) : undefined;
+      if (!agent) return error("not_found", "no such agent", 404);
+      if (!agents[2] && method === "PATCH") {
+        if (typeof body.if_version !== "number" || body.if_version < 1) return error("invalid", "if_version is the version you read", 422);
+        if (body.if_version !== agent.version) return conflict("the agent changed; read it again", {});
+        if ("grants" in body) agent.grants = chatGrantsOut(body.grants as ChatGrantsDTO) as ChatGrantsDTO;
+        if ("callback_url" in body) agent.callback_url = (body.callback_url as string | null) ?? null;
+        agent.version = (agent.version ?? 1) + 1;
+        changed();
+        return json(agentOut(agent));
+      }
+      if (!agents[2] && method === "DELETE") {
+        // Revoking it removes the requests it sent that nobody has taken.
+        chat.agents = all.filter((a) => a !== agent);
+        const theirs = (chat.requests ?? []).filter((r) => (r.from as { agent?: string } | undefined)?.agent === agent.agent
+          && (r.state ?? "submitted") === "submitted");
+        chat.requests = (chat.requests ?? []).filter((r) => !theirs.includes(r));
+        changed();
+        return json({ revoked: true, requests_removed: theirs.length });
+      }
+      if (agents[2] && method === "POST") {
+        changed();
+        return json(agentOut(agent, `bat_${agent.agent}_${this.nextId++}`));
+      }
+    }
+    // b2: the organization's Slack connection, and the person's own Slack user. Slack's sign-ins open in the
+    // browser at the address answered; a test that has signed in seeds `slack`.
+    if (path.startsWith("/chat/slack")) {
+      const slack = () => filled({ connected: false, team: null, connected_by: null, connected_at: null, user_linked: false }, chat.slack ?? {});
+      if (path === "/chat/slack" && method === "GET") return json(slack());
+      if (path === "/chat/slack/connect" && method === "POST") return json({ url: "https://slack.com/oauth/v2/authorize?state=fake-install" });
+      if (path === "/chat/slack/users/link" && method === "POST") return json({ url: "https://slack.com/openid/connect/authorize?state=fake-user" });
+      if (path === "/chat/slack/users/me" && method === "DELETE") {
+        chat.slack = { ...(chat.slack ?? { connected: false }), user_linked: false };
+        return json({ unlinked: true });
+      }
+      if (path === "/chat/slack" && method === "DELETE") {
+        // Disconnecting removes every channel link (server.md, "Settle 8").
+        chat.slack = { connected: false, team: null, connected_by: null, connected_at: null, user_linked: chat.slack?.user_linked ?? false };
+        for (const c of convs.filter((x) => x.slack || x.slack_channel)) {
+          Object.assign(c, { slack: false, slack_channel: null });
+          this.publish("chat.changed", { payload: { org, what: "conv", conv: c.conv } });
+        }
+        return json({ disconnected: true });
+      }
+    }
+    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links|read|prefs|work|files|ask-teammate|order|slack)(?:\/([^/]+))?)?$/);
     if (!m) return error("not_found", `no route ${path}`, 404);
     const [, conv, part, item] = m;
-    const row = convs.find((c) => c.conv === conv && !c.ended_at);
-    if (!row) return error("not_a_member", "you are not in this conversation", 403);
+    const row = inConv(conv);
+    if (!row) return notMember();
+    // l2: a file staged for a message, which names it by the answered key; uploaded before that message.
+    if (part === "files" && !item && method === "POST") {
+      const name = typeof body.name === "string" ? body.name.replace(/^.*[\\/]/, "") : typeof body.path === "string" ? body.path.replace(/^.*[\\/]/, "") : "";
+      let bytes: Uint8Array<ArrayBuffer>;
+      if (typeof body.data_base64 === "string" && name) bytes = Uint8Array.from(atob(body.data_base64), (ch) => ch.charCodeAt(0));
+      else if (typeof body.path === "string" && chat.files?.[body.path] !== undefined) bytes = new TextEncoder().encode(chat.files[body.path]);
+      else return error("invalid", "give path, or name and data_base64", 422);
+      if (!bytes.length) return error("invalid", `${name} is empty`, 422);
+      if (bytes.length > 8 * 1024 * 1024) return error("too_large", `${name} is too large for Team chat`, 413);
+      const key = `f${this.nextId++}`;
+      this.chatStaged.set(key, { conv, name, bytes });
+      this.publish("chat.changed", { payload: { org, what: "pending", conv, client_id: key } });
+      const types: Record<string, string> = { txt: "text/plain", md: "text/markdown", json: "application/json", png: "image/png",
+        jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", pdf: "application/pdf", csv: "text/csv", log: "text/plain" };
+      return json({ file: key, name, type: types[name.replace(/^.*\./, "").toLowerCase()] ?? "application/octet-stream",
+        size: bytes.length, state: "queued", masked: false });
+    }
+    // l2: ask a teammate to take a Library plan (UC-48): a work request through the outbox, answered at once.
+    if (part === "ask-teammate" && !item && method === "POST") {
+      const to = String(body.to ?? ""), doc = String(body.doc ?? ""), title = String(body.title ?? "").trim().slice(0, 200);
+      const clientId = String(body.client_id ?? "");
+      if (!to || !doc || doc.length > 128 || !title) return error("invalid", "to, doc and title are required", 422);
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(clientId)) return error("invalid", "client_id is 8 to 64 letters, digits, _ or -", 422);
+      this.chatAsks.push({ conv, to, doc, title, client_id: clientId });
+      this.publish("chat.changed", { payload: { org, what: "pending", conv, client_id: clientId } });
+      return json({ client_id: clientId, conv, state: "waiting" }, 202);
+    }
+    // r2: the channel's board order, saved whole from the version read (409 carries the order as it is now).
+    if (part === "order" && !item) {
+      const orders = chat.orders ?? (chat.orders = {});
+      if (method === "GET") return json(chatOrderOut(orders[conv]));
+      if (method === "PUT") {
+        if ((Number(body.version) || 0) !== (orders[conv]?.version ?? 0)) {
+          return conflict("another member moved a card first", { order: chatOrderOut(orders[conv]) });
+        }
+        orders[conv] = { columns: { drafting: [], in_review: [], approved: [], ...(body.columns as ChatOrderDTO["columns"]) },
+          version: (orders[conv]?.version ?? 0) + 1, changed_by: me, changed_at: now() };
+        this.publish("chat.changed", { payload: { org, what: "order", conv } });
+        return json(chatOrderOut(orders[conv]));
+      }
+    }
+    // b2: the channel's Slack link; the server answers the channel with its new version.
+    if (part === "slack" && !item && (method === "PUT" || method === "DELETE")) {
+      if (method === "PUT") {
+        const id = typeof body.slack_channel === "string" ? body.slack_channel.trim() : "";
+        if (!id || id.length > 40) return error("invalid", "slack_channel is the Slack channel's id", 422);
+        Object.assign(row, { slack: true, slack_channel: { id, name: chat.slackChannels?.[id] ?? id.toLowerCase() } });
+      } else Object.assign(row, { slack: false, slack_channel: null });
+      row.version = (row.version ?? 1) + 1;
+      this.publish("chat.changed", { payload: { org, what: "conv", conv } });
+      return asConv(row);
+    }
     if (!part && method === "PATCH") {
       // A versioned change: the version the app was showing, else the current one.
       if (body.if_version !== undefined && body.if_version !== row.version) {
-        return json({ error: { code: "conflict", message: "the conversation changed; read it again", conversation: row } }, 409);
+        return conflict("the conversation changed; read it again", { conversation: this.chatConvOut(chat, row) });
       }
       for (const k of ["name", "topic", "state"] as const) if (body[k] !== undefined) Object.assign(row, { [k]: body[k] });
       row.version = (row.version ?? 1) + 1;
@@ -3551,7 +3958,12 @@ export class FakeDaemon {
       const replies = chat.threads[threadKey(conv, Number(item))] ?? [];
       return json(page(replies, conv, Number(item), replies[replies.length - 1]?.seq ?? 0));
     }
-    if (part === "work" && method === "GET") return json(chat.work?.[conv] ?? { people: [], finished: [] });
+    if (part === "work" && method === "GET") {
+      const work = chat.work?.[conv];
+      return json({ people: (work?.people ?? []).map((p) => filled({ handle: null, name: null }, {
+        ...p, sessions: p.sessions.map((r) => chatWorkRowOut(r, me)) })),
+      finished: (work?.finished ?? []).map((r) => chatWorkRowOut(r, me)) });
+    }
     if (part === "messages" && !item && method === "POST") {
       this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [],
         ...(body.library ? { library: body.library as string } : {}) });
@@ -3564,7 +3976,12 @@ export class FakeDaemon {
     }
     if (part === "members") {
       const list = chat.members[conv] ?? (chat.members[conv] = []);
-      if (method === "GET" && !item) return json({ members: list });
+      // The server's members rows: each person with their handle and name.
+      const out = (rows: ChatMemberDTO[]) => ({ members: rows.map((p) => {
+        const known = chat.people.find((x) => x.sub === p.sub);
+        return chatPrincipalOut({ ...p, handle: p.handle ?? known?.handle, name: p.name ?? known?.name, member: p.member ?? true });
+      }) });
+      if (method === "GET" && !item) return json(out(list));
       if (method === "POST" && !item) {
         if (row.type !== "channel") return error("invalid_request", "a direct conversation has a fixed set of people", 422);
         // A team is added as its people (the server's require_named_teams), each a member of their own.
@@ -3574,7 +3991,7 @@ export class FakeDaemon {
           if (!list.some((p) => p.sub === sub)) list.push({ kind: "person", sub, member: true,
             ...chat.people.find((p) => p.sub === sub), });
         }
-        return json({ members: list });
+        return json(out(list));
       }
       if (method === "DELETE" && item) {
         chat.members[conv] = list.filter((p) => p.sub !== item);
@@ -3582,14 +3999,18 @@ export class FakeDaemon {
           row.ended_at = Date.now() / 1000;
           return json({ members: [] });
         }
-        return json({ members: chat.members[conv] });
+        return json(out(chat.members[conv]));
       }
     }
+    // The server keeps each link's address; the answer names this machine's checkout of it, if it has one.
     if (part === "links" && method === "PUT") {
       if (body.if_version !== undefined && body.if_version !== row.version) {
-        return json({ error: { code: "conflict", message: "the conversation changed; read it again", conversation: row } }, 409);
+        return conflict("the conversation changed; read it again", { conversation: this.chatConvOut(chat, row) });
       }
-      row.links = ((body.repos as string[]) ?? []).map((r) => ({ address: chatAddress(chat, r) ?? r, repo_root: r }));
+      const roots = (body.repos as string[]) ?? [];
+      const missing = roots.find((r) => !chatAddress(chat, r));
+      if (missing) return error("invalid", `${missing} has no remote Team chat can link`, 422);
+      row.links = roots.map((r) => ({ address: chatAddress(chat, r)! }));
       row.version = (row.version ?? 1) + 1;
       return asConv(row);
     }

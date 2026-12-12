@@ -39,7 +39,7 @@ Nothing in the server or daemon logs: no error, only the missing event.
 - evidence: screenshots app/e2e/out-real/chromium-threads-attachments/threads-attachments.real.t-bdf2a-ce-F-threads-attachments-2--chromium/member.png (the step's folder; each run writes them again)
 - suspected cause: app/src/screens/Chat/SearchBar.tsx renders only the search box and the scope select ("Where to search"); the daemon's `/v1/chat/search` already takes `sender`, but nothing on screen sets it, and there is no channel, date or thread filter
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
