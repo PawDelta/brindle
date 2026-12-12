@@ -197,3 +197,228 @@ Accept is enabled, as it should be. The step stops there: clicking it makes the 
 ### Log
 
 None: nothing is sent.
+
+## F-inbox-supervisors-7: the owner's daemon does not see the org grants the journey saves, so the card has no Allow
+
+- UC: UC-24
+- journey: inbox-supervisors
+- browser: chromium
+- step: UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on
+- evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--c2bbb-once-lets-the-session-go-on-chromium/owner.png (the card "brindle asks to allow pushes into main @ staging": Deny, Allow once, Dismiss; "org …'s policy sets no permission_grants")
+- suspected cause: the driver saves the org's permission_grants through the owner's daemon (`PUT /v1/org-permissions/policy`, as an admin does in the org's permissions) before the session starts, yet the card still reads the policy as having none: the daemon reads the org policy from its cached copy (brindle.pro.team_policy.load_cached), which that save may not refresh. Not yet told apart from a product bug
+- repo: harness
+- state: open
+
+### Steps to reproduce
+
+1. The driver's `/migration`: the org's policy saved to let members keep approvals, then the owner's scripted Claude Code session asks to `git push staging HEAD:main` (held for the owner's answer).
+2. The owner opens their Inbox and looks at the card.
+
+### Expected
+
+spec.md UC-24 and mock.html's `permission` screen: the card offers Deny, Allow once and Allow, with Later setting it aside.
+
+### Actual
+
+Deny and Allow once are there, and no Allow: the card says the org's policy sets no permission_grants. The step checks Allow softly and drives the rest (Later, then Allow once), which passes.
+
+### Log
+
+The owner daemon's log has no error for the policy save (HTTP 200).
+
+## F-inbox-supervisors-8: a teammate's note to the owner's Claude Code session never reaches its terminal
+
+- UC: UC-66
+- journey: inbox-supervisors
+- browser: chromium
+- step: UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member
+- evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--3e2ff-line-tagged-with-the-member-chromium/pane.txt (the session's terminal: brindle's own notices, no line from the member); the owner daemon's inbox table: the note queued as `held` (for read_messages), `noticed_at` empty
+- suspected cause: the owner's daemon queues a teammate's note to a Claude Code session in pull mode (`DB.enqueue_held`, `message.queued` with `held: true`) and, with an earlier notice of unread mail outstanding, sends no new notice, so nothing about the note shows in the terminal; spec.md asks for the note itself as one delivered line tagged with the teammate
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The owner has a Claude Code session in a checkout the channel links, at its prompt.
+2. The member, in that channel's Active work, uses Tell on the session and sends a note.
+3. Look at the session's terminal.
+
+### Expected
+
+spec.md UC-66: the note arrives in the session's terminal as one delivered line tagged with the member (`@member`), and the session takes it as its next turn. mock.html's `session` screen shows that line.
+
+### Actual
+
+The note is posted in the channel (the member sees it) and queued on the owner's daemon for the session as held mail; the terminal shows no line from the member, and no notice of it.
+
+### Log
+
+The owner daemon's events: `message.queued` for the session, `sender_id` `remote:person:member`, `held: true`; no delivery after it.
+
+## F-inbox-supervisors-9: the member's answer to a supervisor's thread question is not passed to that supervisor
+
+- UC: UC-40
+- journey: inbox-supervisors
+- browser: chromium
+- step: UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches that supervisor as information and shows in the owner's thread
+- evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--e1761-shows-in-the-owner-s-thread-chromium/pane.txt (the session's terminal: no answer); the owner daemon's inbox table has no row for the answer
+- suspected cause: unknown. The question is posted as the session (the owner's Claude Code session, through the driver as s2's question verb would); the answer in its thread is not queued for that session on the owner's daemon at all (src/brindle/pro/chat_link.py routes answers to a session's question)
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The owner's Claude Code session posts an update in the channel, then a question to the member in that update's thread (expects an answer).
+2. The member opens the question from their Inbox and answers it in the thread.
+3. Look at the session's terminal and the owner daemon's queued mail for it.
+
+### Expected
+
+spec.md UC-40 ("answering it in the thread reaches that supervisor as information"): the answer is delivered to the session that asked, as information.
+
+### Actual
+
+The question waits in the member's Inbox and Open goes to the thread; the answer shows in both people's threads. Nothing is queued for the session and its terminal shows no answer.
+
+### Log
+
+The owner daemon's events have no `message.queued` for the session after the answer.
+
+## F-inbox-supervisors-10: the member's open channel does not show planner-bot's withdrawal until it is opened again
+
+- UC: UC-43
+- journey: inbox-supervisors
+- browser: chromium
+- step: UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do
+- evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--5b4af-awn-with-nothing-left-to-do-chromium/member.png (the card still "submitted" 30 seconds after the withdrawal)
+- suspected cause: the work-request card (app/src/screens/Chat/WorkRequest.tsx) takes its state when the channel loads and nothing updates it when the request changes on the server (no chat event for a request's state reaches the open channel, or the app ignores it)
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. planner-bot sends the member a work request in a channel; the member has the channel open and sees the card, waiting.
+2. planner-bot withdraws it (A2A CancelTask; the task is then TASK_STATE_CANCELED).
+3. Watch the member's card; then leave the channel and open it again.
+
+### Expected
+
+spec.md UC-43: "The sender deletes its request; the card shows it was withdrawn". mock.html's `a2a` screen: the card withdrawn, with nothing left to do.
+
+### Actual
+
+The open card stays "submitted" (still waiting on the member) for 30 seconds. Opened again, the card shows it withdrawn (the rest of the step passes).
+
+```text
+Error: expect(locator).toHaveAttribute(expected) failed
+Locator:  locator('[data-testid="work-request"][data-request="wr_…"]')
+Expected: "canceled"
+Received: "submitted"
+```
+
+### Log
+
+Nothing in the logs: A2A CancelTask answers TASK_STATE_CANCELED.
+
+## F-inbox-supervisors-11: the member's open request page does not show planner-bot's answer until it is opened again
+
+- UC: UC-44
+- journey: inbox-supervisors
+- browser: chromium
+- step: UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list
+- evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--03f79-r-show-in-the-exchange-list-chromium/member.png (the exchange list with the question and no answer)
+- suspected cause: as F-inbox-supervisors-10: the request page's exchange list (app/src/screens/Chat/WorkRequest.tsx) is read once and not updated when planner-bot answers
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. planner-bot sends the member a work request; the member's supervisor asks it a clarifying question (the task is then TASK_STATE_INPUT_REQUIRED); the member has the request's page open.
+2. planner-bot answers (A2A SendMessage; the task is TASK_STATE_SUBMITTED again).
+3. Watch the page's exchange list; then open the channel and the request again.
+
+### Expected
+
+spec.md UC-44: "A clarifying question from the supervisor and the sender's answer show in the exchange list". mock.html's `a2a` screen shows both.
+
+### Actual
+
+The open page shows the question and not the answer for 30 seconds; opened again, the answer is there (the rest of the step passes).
+
+```text
+Error: expect(locator).toContainText(expected) failed
+Locator: getByTestId('work-request-page').getByTestId('request-exchange').locator('[data-exchange="answer"]')
+Error: element(s) not found
+```
+
+### Log
+
+Nothing in the logs: the answer is accepted (the task moves to TASK_STATE_SUBMITTED).
+
+## F-inbox-supervisors-12: a mention of a supervisor whose owner is not in the channel is plain text: no offer to add its owner
+
+- UC: UC-22
+- journey: inbox-supervisors
+- browser: chromium
+- step: UC-22 [channel] mentioning a supervisor whose owner is not in the channel offers to add its owner, the member, who is then told of the message
+- evidence: app/e2e/out-real/chromium-inbox-supervisors-2/inbox-supervisors.real.ts--0b288-is-then-told-of-the-message-chromium/owner.png (the owner's message "@member.layout-… the reader expects v2 …" sent, with no line under it); trace.zip in the same folder
+- suspected cause: the composer makes a mention only from the picker's options, and the picker offers only sessions offered in this channel (a session is offered only in channels its owner is in), so `@member.<tag>` typed out goes as plain text and the server, seeing no mention of a session, adds no `owner_not_member` notice (MessageRow.tsx renders that notice when it comes)
+- repo: both
+- state: open
+
+### Steps to reproduce
+
+1. The member has a supervisor (tag `layout-…`) offered in a channel they share with the owner.
+2. The owner makes a private channel linking the same repository, without the member, and sends "@member.layout-… the reader expects v2" there (typing `@member.` offers nothing, so the handle is typed out).
+3. Look under the owner's message.
+
+### Expected
+
+spec.md UC-22: "Mentioning a supervisor whose owner is not in the channel offers the owner instead". mock.html's `channel` screen: under the message, a line saying the session's owner is not in the conversation, with Add.
+
+### Actual
+
+```text
+Error: expect(locator).toHaveCount(expected) failed
+
+Locator:  getByRole('log', { name: 'Messages' }).locator('li[data-notice="owner_not_member"]')
+Expected: 1
+Received: 0
+Timeout:  30000ms
+
+Call log:
+  - Expect "toHaveCount" getByRole('log', { name: 'Messages' }).locator('li[data-notice="owner_not_member"]') with timeout 30000ms
+  - waiting for getByRole('log', { name: 'Messages' }).locator('li[data-notice="owner_not_member"]')
+    64 × locator resolved to 0 elements
+       - unexpected value "0"
+```
+
+### Log
+
+```text
+==> server.log <==
+seeded; serving http://127.0.0.1:56565
+StreamableHTTP session manager started
+{"_aws": {"Timestamp": 1797078952706, "CloudWatchMetrics": [{"Namespace": "Brindle/Chat", "Dimensions": [["ChatTable"]], "Metrics": [{"Name": "chat_threads_in_use", "Unit": "Count"}, {"Name": "chat_calls_waiting", "Unit": "Count"}, {"Name": "default_threads_in_use", "Unit": "Count"}, {"Name": "default_calls_waiting", "Unit": "Count"}, {"Name": "connections", "Unit": "Count"}]}]}, "ChatTable": "local", "chat_threads_in_use": 0, "chat_calls_waiting": 0, "default_threads_in_use": 0, "default_calls_waiting": 0, "connections": 2}
+==> daemon-owner.log <==
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.02s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+daemon sweep summary at=1797078957.038 tmux_panes cpu_ms=120.1 process_cpu_ms=174.8 wall_ms=388.8 subprocesses=37 runs=37 | daemon_health cpu_ms=27.3 process_cpu_ms=27.4 wall_ms=235.0 subprocesses=0 runs=11 | codex_hook cpu_ms=25.6 process_cpu_ms=93.3 wall_ms=188.4 subprocesses=3 runs=1 | event_feed cpu_ms=24.1 process_cpu_ms=149.6 wall_ms=323.7 subprocesses=0 runs=210 | org_status cpu_ms=23.3 process_cpu_ms=74.2 wall_ms=73.3 subprocesses=0 runs=2
+brindle: snapshot read waited 0.00s, rendered in 0.02s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+==> daemon-member.log <==
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.03s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+daemon sweep summary at=1797078959.802 tmux_panes cpu_ms=129.7 process_cpu_ms=217.7 wall_ms=427.7 subprocesses=39 runs=39 | daemon_health cpu_ms=29.0 process_cpu_ms=29.1 wall_ms=38.4 subprocesses=0 runs=11 | codex_hook cpu_ms=28.8 process_cpu_ms=234.4 wall_ms=403.9 subprocesses=3 runs=1 | event_feed cpu_ms=23.4 process_cpu_ms=146.1 wall_ms=313.2 subprocesses=0 runs=201 | org_status cpu_ms=22.5 process_cpu_ms=76.4 wall_ms=70.8 subprocesses=0 runs=2
+brindle: snapshot read waited 0.00s, rendered in 0.02s
+brindle: snapshot read waited 0.00s, rendered in 0.01s
+```

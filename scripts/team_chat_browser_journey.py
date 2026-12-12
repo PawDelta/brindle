@@ -383,7 +383,10 @@ class Driver:
             conv = self.room({"name": f"is-migrate-{uuid.uuid4().hex[:6]}"})["conv"]
             got = scripted.claude_session(self.owner, {"conv": conv, "prompt": "Run the migration on staging"})
             self.fetchable(Path(got["repo"]))
-            # Its script waits for a line typed into its pane, so it pushes only once staging is there.
+            # Its script waits for a line typed into its pane, so it pushes only once staging is there; typed
+            # once it waits for one (keys sent before it reads are lost).
+            tc.look("the scripted session waiting for staging",
+                    lambda: "Ready when staging is." in self.pane({"agent": got["agent"]})["text"])
             window = self.owner.api("GET", f"/agents/{got['agent']}")["window"]
             subprocess.run(["tmux", "-L", self.owner.tmux, "send-keys", "-t", window, "Staging is ready", "Enter"],
                            check=True, capture_output=True)

@@ -381,7 +381,7 @@ step(2, "UC-22 [channel] mentioning the member in a private channel they are not
   await expect(chatRow(member, "chat_mention", words)).toHaveCount(1);
 });
 
-step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the channel offers to add its owner, the member, who is then told of the message", async () => {
+step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the channel offers to add its owner, the member, who is then told of the message (F-inbox-supervisors-12)", async () => {
   const home = await room();
   const layout = await supervisor({ who: "member", conv: home, tag: "layout", goal: "Lay out the search page" });
   // A channel that links the same repository, without the member.
@@ -390,10 +390,10 @@ step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the chann
   const words = `the reader expects v2 ${tag()}`;
   const box = owner.getByTestId("composer").locator("textarea");
   await box.click();
-  // The member's supervisors, though the member is not in this channel.
-  await box.pressSequentially("@member.");
-  await sessionOption(owner.getByTestId("mention-list"), layout).click();
-  await box.pressSequentially(words);
+  // The member's supervisor by its handle, typed out: the picker offers only sessions offered in this channel,
+  // and the member (not in it) offers none here.
+  await box.pressSequentially(`@member.${layout.tag} ${words}`);
+  await box.press("Escape");
   await box.press("Enter");
   const line = owner.getByRole("log", { name: "Messages" }).locator('li[data-notice="owner_not_member"]');
   await expect(line).toHaveCount(1);
@@ -659,12 +659,15 @@ step(5, "UC-24 [permission, inbox] a supervisor waiting on the owner's yes reads
   await expect(member.locator('[data-kind="permission"]').filter({ hasText: HELD })).toHaveCount(0);
 });
 
-step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on", async () => {
+step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on (F-inbox-supervisors-7)", async () => {
   const { conv, agent } = await migration();
   const owner = await toInbox("owner");
   const card = permissionCard(owner);
   await expect(card).toHaveCount(1);
-  for (const name of ["Deny", "Allow once", "Allow"]) await expect(card.getByRole("button", { name, exact: true })).toHaveCount(1);
+  for (const name of ["Deny", "Allow once"]) await expect(card.getByRole("button", { name, exact: true })).toHaveCount(1);
+  // Allow (keep the approval) shows only where the org's policy lets members keep one; checked softly so the
+  // rest of the card is still driven.
+  await expect.soft(card.getByRole("button", { name: "Allow", exact: true })).toHaveCount(1);
   const before = Number(await owner.getByTestId("waiting-count").textContent());
   // The quiet control that sets it aside (the mock-up's Later).
   await card.getByRole("button", { name: /^(Later|Dismiss)$/ }).click();
@@ -684,7 +687,7 @@ step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has De
   await member.getByRole("button", { name: "Close Active work" }).click();
 });
 
-step(5, "UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member", async () => {
+step(5, "UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member (F-inbox-supervisors-8)", async () => {
   const { conv, agent } = await migration();
   // Past its held command (the step before answers it on screen; here only if that did not).
   await drive("allow", { agent });
@@ -705,7 +708,7 @@ step(5, "UC-66 [session] the member's note to the owner's Claude Code session ar
   await expect(owner.getByTestId("terminal")).toBeVisible();
 });
 
-step(5, "UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches that supervisor as information and shows in the owner's thread", questionInThread);
+step(5, "UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches that supervisor as information and shows in the owner's thread (F-inbox-supervisors-9)", questionInThread);
 
 /* A session waiting on its owner's yes for a command: its log, as a native lead records the request. */
 const ASKS = (command: string) => [
@@ -780,7 +783,7 @@ step(4, "UC-42 [a2a, inbox] Reject asks why; the reason goes back to planner-bot
   expect(JSON.stringify((task as { status?: unknown }).status ?? task)).toMatch(/REJECTED/);
 });
 
-step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do", async () => {
+step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do (F-inbox-supervisors-10)", async () => {
   const conv = await room();
   const title = `Rename the flag ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title });
@@ -800,7 +803,7 @@ step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows 
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="deleted"]')).toHaveCount(1);
 });
 
-step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list", async () => {
+step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list (F-inbox-supervisors-11)", async () => {
   const conv = await room();
   const title = `Upgrade the tokenizer ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title });
