@@ -118,7 +118,7 @@ export interface ChatPostDTO {
   text?: string;
   kind?: string;
   mentions?: ChatMention[];
-  session?: { tag?: string; goal?: string } | null;
+  session?: { id?: string; tag?: string; goal?: string } | null;
   files?: ChatFileDTO[];
   library?: ChatLibraryLinkDTO[];
   replies?: number;

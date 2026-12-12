@@ -116,7 +116,7 @@ The server's log has no error: the post is accepted (HTTP 200).
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-3/inbox-supervisors.real.ts--7ac2d-essage-opens-its-transcript-chromium/member.png
 - suspected cause: the same as F-inbox-supervisors-3: with no supervisor chip on the message there is no name to click (MessageRow's SupervisorChip is the link to the transcript)
 - repo: both
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
