@@ -33,7 +33,7 @@ export async function picturePlan(root: HTMLElement, scale = 2): Promise<Blob> {
   const width = Math.ceil(Math.max(box.width, root.scrollWidth));
   const height = Math.ceil(Math.max(box.height, root.scrollHeight));
   if (!width || !height) throw new Error("The plan isn't on screen.");
-  const s = Math.min(scale, MAX_SIDE / width, MAX_SIDE / height, Math.sqrt(MAX_AREA / (width * height)));
+  const s = fit(width, height, scale);
   const origin = { x: box.left - root.scrollLeft, y: box.top - root.scrollTop };
   const at = (r: { left: number; top: number; width: number; height: number }): Rect => ({ x: r.left - origin.x, y: r.top - origin.y, w: r.width, h: r.height });
 
@@ -49,16 +49,10 @@ export async function picturePlan(root: HTMLElement, scale = 2): Promise<Blob> {
   ctx.fillStyle = backdrop(root);
   ctx.fillRect(0, 0, width, height);
   ops.forEach((op, i) => paint(ctx, op, images[i]));
-  return new Promise<Blob>((resolve, reject) => {
-    try {
-      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The picture came out empty."))), "image/png");
-    } catch (e) {
-      reject(e);
-    }
-  });
+  return encode(canvas);
 
   function walk(el: Element, alpha: number, top = false) {
-    if (SKIP.has(el.localName)) return;
+    if (SKIP.has(el.localName) || el.hasAttribute("data-no-picture")) return;
     const style = getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden") return;
     const opacity = style.opacity === "" ? 1 : px(style.opacity);
@@ -147,6 +141,18 @@ export async function picturePlan(root: HTMLElement, scale = 2): Promise<Blob> {
   }
 }
 
+const fit = (width: number, height: number, scale: number) => Math.min(scale, MAX_SIDE / width, MAX_SIDE / height, Math.sqrt(MAX_AREA / (width * height)));
+
+function encode(canvas: HTMLCanvasElement) {
+  return new Promise<Blob>((resolve, reject) => {
+    try {
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The picture came out empty."))), "image/png");
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
 const font = (style: CSSStyleDeclaration) => [style.fontStyle, style.fontWeight, style.fontSize || "16px", style.fontFamily || "sans-serif"].filter(Boolean).join(" ");
 
 function transform(text: string, how: string) {
@@ -218,21 +224,83 @@ function paint(ctx: CanvasRenderingContext2D, op: Op, image: CanvasImageSource |
 /* A diagram as an image of its own: its paint written into each element (the page's CSS doesn't
    reach an image), sized as shown, with no foreign content. */
 function svgImage(svg: SVGSVGElement, r: Rect): Promise<CanvasImageSource> {
+  return load(new Image(), dataUrl(standaloneSvg(svg, r.w, r.h)));
+}
+
+const dataUrl = (source: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
+
+/* A theme colour as the page resolves it now: `currentColor` and `var(--x)` mean nothing outside the page. */
+function resolved(value: string, el: Element, style: CSSStyleDeclaration) {
+  return value
+    .replace(/currentcolor/gi, style.color || "#000000")
+    .replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)/g, (_, name: string, fallback?: string) =>
+      getComputedStyle(el).getPropertyValue(name).trim() || getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback?.trim() || "");
+}
+
+/* A diagram as a file that stands alone: its paint written into each element as resolved colours (the
+   page's CSS and theme variables don't reach a file), a viewBox, a size, and no foreign content. */
+export function standaloneSvg(svg: SVGSVGElement, width: number, height: number, background?: string): string {
   const copy = svg.cloneNode(true) as SVGSVGElement;
   const from = [svg, ...svg.querySelectorAll("*")];
   const to = [copy, ...copy.querySelectorAll("*")];
   from.forEach((el, i) => {
     const style = getComputedStyle(el);
-    const paint = PAINT.map((p) => [p, style.getPropertyValue(p)] as const).filter(([, v]) => v).map(([p, v]) => `${p}:${v}`).join(";");
+    const paint = PAINT.map((p) => [p, resolved(style.getPropertyValue(p), el, style)] as const).filter(([, v]) => v).map(([p, v]) => `${p}:${v}`).join(";");
     if (paint) to[i].setAttribute("style", paint);
     else to[i].removeAttribute("style");
+    // A colour given as an attribute (fill="currentColor") is resolved the same way.
+    for (const attr of ["fill", "stroke", "stop-color", "color"]) {
+      const value = to[i].getAttribute(attr);
+      if (value) to[i].setAttribute(attr, resolved(value, el, style));
+    }
   });
   copy.querySelectorAll("foreignObject, script, image, a").forEach((el) => el.remove());
   copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  copy.setAttribute("width", String(r.w));
-  copy.setAttribute("height", String(r.h));
-  const img = new Image();
-  return load(img, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`);
+  if (!copy.getAttribute("viewBox")) {
+    const [w, h] = [svg.getAttribute("width"), svg.getAttribute("height")].map((v) => parseFloat(v ?? ""));
+    if (w > 0 && h > 0) copy.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  }
+  copy.setAttribute("width", String(width));
+  copy.setAttribute("height", String(height));
+  if (background) {
+    const [x, y, w, h] = (copy.getAttribute("viewBox") ?? `0 0 ${width} ${height}`).trim().split(/[\s,]+/).map(Number);
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    for (const [name, value] of Object.entries({ x, y, width: w, height: h, fill: background })) rect.setAttribute(name, String(value));
+    copy.insertBefore(rect, copy.firstChild);
+  }
+  return new XMLSerializer().serializeToString(copy);
+}
+
+/* A diagram at its natural size (its viewBox, else its own width and height, else as shown), on the page's backdrop. */
+function diagramSize(svg: SVGSVGElement) {
+  const box = (svg.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
+  const attrs = [svg.getAttribute("width"), svg.getAttribute("height")].map((v) => parseFloat(v ?? ""));
+  const shown = svg.getBoundingClientRect();
+  const [width, height] = box.length === 4 && box[2] > 0 && box[3] > 0 ? [box[2], box[3]] : attrs[0] > 0 && attrs[1] > 0 ? attrs : [shown.width, shown.height];
+  if (!(width > 0 && height > 0)) throw new Error("The diagram isn't on screen.");
+  return { width, height };
+}
+
+export function diagramSvg(svg: SVGSVGElement): string {
+  const { width, height } = diagramSize(svg);
+  return standaloneSvg(svg, width, height, backdrop(svg));
+}
+
+/* A diagram as a PNG at `scale` pixels per CSS pixel. */
+export async function pictureDiagram(svg: SVGSVGElement, scale = 2): Promise<Blob> {
+  const { width, height } = diagramSize(svg);
+  const s = fit(width, height, scale);
+  const image = await load(new Image(), dataUrl(standaloneSvg(svg, width, height)));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width * s));
+  canvas.height = Math.max(1, Math.round(height * s));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("This window can't draw a picture.");
+  ctx.scale(s, s);
+  ctx.fillStyle = backdrop(svg);
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(image, 0, 0, width, height);
+  return encode(canvas);
 }
 
 /* A picture from somewhere else would taint the canvas: only the page's own, data: and blob: ones are drawn. */

@@ -6,9 +6,12 @@
    section is drawn by mermaid (loaded on first use, in strict mode, with HTML labels off) in the
    app's light or dark tokens; if it can't be drawn, its source is shown as written. */
 
-import { createElement, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createElement, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { PlanSectionDTO } from "../../../api/schema";
 import { useAppTheme } from "../../../components/useAppTheme";
+import { button } from "../../../components/ui";
+import { save } from "../../Knowledge/ExportMenu";
+import { diagramSvg, pictureDiagram } from "./planPicture";
 
 const ELEMENTS = new Set(["svg", "g", "defs", "title", "desc", "symbol", "use", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
   "text", "tspan", "textPath", "marker", "linearGradient", "radialGradient", "stop", "clipPath", "mask", "pattern"]);
@@ -110,19 +113,66 @@ function MermaidDrawing({ source, onFail }: { source: string; onFail(): void }) 
   return <div role="img" aria-label="Diagram" style={{ width: drawnWidth(natural) }} className="shrink-0 [&_svg]:h-auto! [&_svg]:w-full! [&_svg]:max-w-none!" dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
+/* Copy image, Download PNG and Download SVG, for the drawing the figure shows (svg or mermaid). The
+   PNG is the reader's Export rasterizer (planPicture.ts) and the file is saved as Export saves one. */
+function DiagramActions({ figure, name }: { figure: RefObject<HTMLElement | null>; name: string }) {
+  const [said, setSaid] = useState("");
+  const [busy, setBusy] = useState(false);
+  const run = async (what: string, work: (svg: SVGSVGElement) => Promise<string>) => {
+    const svg = figure.current?.querySelector("svg");
+    if (!svg || busy) return;
+    setBusy(true);
+    try {
+      setSaid(await work(svg as SVGSVGElement));
+    } catch (e) {
+      setSaid(`${what} failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const copy = () => run("Copy", async (svg) => {
+    const write = navigator.clipboard?.write;
+    if (!write || typeof ClipboardItem === "undefined") throw new Error("This window can't copy a picture.");
+    // The picture is handed over as a promise so the click's permission to write isn't used up while it is drawn.
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": pictureDiagram(svg) })]);
+    return "Copied the diagram as an image.";
+  });
+  const png = () => run("Download", async (svg) => {
+    save(await pictureDiagram(svg), "image/png", `${name}.png`);
+    return `Exported PNG to your download location: ${name}.png.`;
+  });
+  const file = () => run("Download", async (svg) => {
+    save(diagramSvg(svg), "image/svg+xml", `${name}.svg`);
+    return `Exported SVG to your download location: ${name}.svg.`;
+  });
+  const cls = `${button} px-1.5 py-0 text-xs`;
+  return (
+    <span data-no-picture className="flex items-center gap-1" data-testid="diagram-actions">
+      <button type="button" className={cls} disabled={busy} onClick={() => void copy()}>Copy image</button>
+      <button type="button" className={cls} disabled={busy} onClick={() => void png()}>Download PNG</button>
+      <button type="button" className={cls} disabled={busy} onClick={() => void file()}>Download SVG</button>
+      {said && <span role="status" className="text-ink-3">{said}</span>}
+    </span>
+  );
+}
+
+const fileName = (section: PlanSectionDTO) => (section.caption || section.title || section.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "diagram";
+
 export function Diagram({ section, figure, children }: { section: PlanSectionDTO; figure: number; children?: ReactNode }) {
   const drawn = useMemo(() => (section.kind === "svg" ? drawing(section.markdown, `${section.id}-`) : null), [section.kind, section.markdown, section.id]);
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [section.markdown]);
   const mermaid = section.kind === "mermaid" && !failed;
+  const frame = useRef<HTMLElement>(null);
   return (
-    <figure className="m-0 grid gap-2" data-diagram={section.id}>
+    <figure ref={frame} className="m-0 grid gap-2" data-diagram={section.id}>
       {mermaid ? <div data-diagram-scroll style={{ overflowX: "auto" }}><MermaidDrawing source={section.markdown} onFail={() => setFailed(true)} /></div>
         : drawn ? <div data-diagram-scroll style={{ overflowX: "auto" }}>{drawn}</div>
         : <pre className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">{section.markdown}</pre>}
       <figcaption className="flex flex-wrap items-center gap-x-2 font-sans text-xs text-ink-3">
         <span>{`Figure ${figure}${section.caption ? ` · ${section.caption}` : ""}`}</span>
         {failed && <span className="text-ink-3">· couldn't draw this diagram</span>}
+        {(mermaid || drawn) && <DiagramActions figure={frame} name={fileName(section)} />}
         {children}
       </figcaption>
     </figure>

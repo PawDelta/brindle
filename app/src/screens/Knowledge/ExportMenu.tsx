@@ -61,7 +61,7 @@ type Running = "md" | "docx" | "zip" | "png" | "google" | "sites" | "sharepoint"
 /* The picture of the page couldn't be taken: worth another go, so the menu stays open. */
 class SnapshotFailed extends Error {}
 
-const save = (bytes: BlobPart, mime: string, filename: string) => {
+export const save = (bytes: BlobPart, mime: string, filename: string) => {
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
   const a = document.createElement("a");
   a.href = url;
