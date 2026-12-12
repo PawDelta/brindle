@@ -538,7 +538,8 @@ def test_phase_landing_once_per_completed_phase(db, phase_landing_session, monke
 @pytest.mark.parametrize("landing, queued", [
     pytest.param(True, [("API", "sha1", "pending")],
                  marks=pytest.mark.variant("gap 2: the PR carries the commit the phase passed on, not the branch tip")),
-    (False, []),        # phase_prs off, the default: nothing is pushed
+    pytest.param(False, [], marks=pytest.mark.variant(
+        "regression: with phase_prs off, the default, a passed phase is never queued for a push")),
 ])
 def test_phase_pr_pins_the_commit_the_phase_passed_on(db, phase_landing_session, monkeypatch, landing, queued):
     """With phase_prs on, a completed phase with later milestones left is queued for brindle to land
