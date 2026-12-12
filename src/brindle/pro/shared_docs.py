@@ -1392,6 +1392,8 @@ def _anchor(raw: Any, cur: dict | None) -> dict | None:
             if isinstance(point, dict) and all(isinstance(point.get(k), (int, float)) and not isinstance(point.get(k), bool)
                                                for k in ("x", "y")):
                 out["point"] = {"x": float(point["x"]), "y": float(point["y"])}
+                if isinstance(raw.get("src"), str):
+                    out["src"] = raw["src"]     # the drawing the point was put on, to tell later if it changed
             out.update({flag: True for flag in ("removed", "changed") if raw.get(flag) is True})
         return out
     if kind == "decision" and isinstance(raw.get("decision"), str):
