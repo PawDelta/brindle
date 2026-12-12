@@ -14,9 +14,17 @@ const ELEMENTS = new Set(["svg", "g", "defs", "title", "desc", "symbol", "use", 
   "text", "tspan", "textPath", "marker", "linearGradient", "radialGradient", "stop", "clipPath", "mask", "pattern"]);
 const camel = (name: string) => (/^(aria|data)-/.test(name) ? name : name.replace(/[-:]([a-z])/g, (_, c: string) => c.toUpperCase()));
 
+/* A diagram is drawn at its own width (up to this many px), in CSS px, not as a share of the column:
+   the plan's zoom is CSS `zoom` on the column, which scales px with the text but shrinks the column's
+   layout width, so a diagram sized to the column would stay the same size on screen. One wider than the
+   column scrolls inside its figure. */
+const MAX_WIDTH = 720;
+const drawnWidth = (natural: number) => `${Math.min(natural > 0 ? natural : MAX_WIDTH, MAX_WIDTH)}px`;
+const viewBoxWidth = (viewBox: string | null | undefined) => parseFloat((viewBox ?? "").trim().split(/[\s,]+/)[2] ?? "");
+
 function build(el: Element, prefix: string, key: string, root = false): ReactNode {
   if (!ELEMENTS.has(el.localName)) return null;
-  const props: Record<string, string> = { key };
+  const props: Record<string, unknown> = { key };
   for (const { name, value } of [...el.attributes]) {
     const local = name.replace(/^xlink:/, "");
     if (/^on/i.test(local) || local === "style" || name.startsWith("xmlns") || (root && (local === "width" || local === "height"))) continue;
@@ -27,10 +35,10 @@ function build(el: Element, prefix: string, key: string, root = false): ReactNod
     else props[camel(local)] = value.replace(/url\(\s*(['"]?)#/g, `url($1#${prefix}`);
   }
   if (root) {
-    // Sized by the doc's column, not by the drawing's own width and height.
+    // Sized by the drawing's own proportions, not by its width and height attributes or the column.
     const [w, h] = [el.getAttribute("width"), el.getAttribute("height")].map((v) => parseFloat(v ?? ""));
     if (!props.viewBox && w > 0 && h > 0) props.viewBox = `0 0 ${w} ${h}`;
-    Object.assign(props, { role: "img", className: "block h-auto w-full max-w-[720px] fill-current text-ink-3" });
+    Object.assign(props, { role: "img", className: "block h-auto max-w-none shrink-0 fill-current text-ink-3", style: { width: drawnWidth(viewBoxWidth(props.viewBox as string | undefined)) } });
   }
   const kids = [...el.childNodes].map((node, i) => (node.nodeType === 3 ? node.textContent : node.nodeType === 1 ? build(node as Element, prefix, String(i)) : null));
   return createElement(el.localName, props, ...kids);
@@ -96,7 +104,10 @@ function MermaidDrawing({ source, onFail }: { source: string; onFail(): void }) 
     };
     // The theme is a redraw trigger only; onFail is the parent's state setter.
   }, [source, theme]);
-  return svg === null ? <div aria-busy="true" className="h-24" /> : <div role="img" aria-label="Diagram" className="max-w-[720px] [&_svg]:h-auto [&_svg]:max-w-full" dangerouslySetInnerHTML={{ __html: svg }} />;
+  if (svg === null) return <div aria-busy="true" className="h-24" />;
+  // mermaid's svg carries its own inline max-width and a 100% width: the box is sized instead, in px.
+  const natural = viewBoxWidth(/viewBox="([^"]*)"/.exec(svg)?.[1]) || parseFloat(/max-width:\s*([\d.]+)px/.exec(svg)?.[1] ?? "");
+  return <div role="img" aria-label="Diagram" style={{ width: drawnWidth(natural) }} className="shrink-0 [&_svg]:h-auto! [&_svg]:w-full! [&_svg]:max-w-none!" dangerouslySetInnerHTML={{ __html: svg }} />;
 }
 
 export function Diagram({ section, figure, children }: { section: PlanSectionDTO; figure: number; children?: ReactNode }) {
@@ -106,8 +117,9 @@ export function Diagram({ section, figure, children }: { section: PlanSectionDTO
   const mermaid = section.kind === "mermaid" && !failed;
   return (
     <figure className="m-0 grid gap-2" data-diagram={section.id}>
-      {mermaid ? <MermaidDrawing source={section.markdown} onFail={() => setFailed(true)} />
-        : drawn ?? <pre className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">{section.markdown}</pre>}
+      {mermaid ? <div data-diagram-scroll style={{ overflowX: "auto" }}><MermaidDrawing source={section.markdown} onFail={() => setFailed(true)} /></div>
+        : drawn ? <div data-diagram-scroll style={{ overflowX: "auto" }}>{drawn}</div>
+        : <pre className="overflow-x-auto rounded-md bg-surface-2 px-3.5 py-3 font-mono text-[12.5px] leading-[1.6] text-ink-2">{section.markdown}</pre>}
       <figcaption className="flex flex-wrap items-center gap-x-2 font-sans text-xs text-ink-3">
         <span>{`Figure ${figure}${section.caption ? ` · ${section.caption}` : ""}`}</span>
         {failed && <span className="text-ink-3">· couldn't draw this diagram</span>}
