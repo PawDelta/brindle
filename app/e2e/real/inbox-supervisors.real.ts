@@ -611,9 +611,9 @@ step(5, "UC-65 [session] the member's note to the owner's native session is a To
    the scripted stand-in (journeys.json's scripted_claude, tests/fixtures/scripted_claude/inbox-supervisors.json),
    which asks to run HELD, held by brindle's hook for the owner's answer, then waits for teammates' notes.
    One for the part (the driver's /migration), started by the first step that needs it. */
-// A push to the protected branch: what the owner's preset (autonomous) still asks about. Its origin is a
-// local bare copy (the driver's /migration), so letting it run pushes nowhere real.
-const HELD = "git push origin HEAD:main";
+// A push to a remote's default branch: what the owner's preset (autonomous) still asks about. The remote,
+// staging, is a local bare copy (the driver's /migration): letting it run pushes nowhere real.
+const HELD = "git push staging HEAD:main";
 /* Whether `note` is a delivered line of the pane, tagged with the member, and the session answered it in the
    turn it started (the script's "Noted." after each delivered note). */
 function toldAndAnswered(pane: string, note: string): boolean {
@@ -828,7 +828,7 @@ step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-b
   await expect(shown.getByTestId("request-open-question")).toHaveCount(0);
 });
 
-step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished", async () => {
+step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished (F-inbox-supervisors-6)", async () => {
   // planner-bot asks the owner, whose machine has a checkout the channel links (a Claude Code session of
   // theirs there, the scripted stand-in), to start the session in.
   const { conv } = await migration();
@@ -838,6 +838,10 @@ step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the 
   await messageRow(owner, title).getByRole("button", { name: "Open" }).click();
   const accept = owner.getByTestId("work-request-page").getByTestId("work-request").getByRole("button", { name: "Accept" });
   await expect(accept).toBeEnabled();
+  // Accept starts the session from origin/main as just fetched, and origin is github.com/acme/search (the
+  // address the channel links): a journey goes to no network, so the step stops here until the harness can
+  // serve that address locally (F-inbox-supervisors-6). The rest is the step as it then runs.
+  throw new Error("Accept would fetch github.com/acme/search: the journey stays off the network");
   await accept.click();
   // Accept opens the session it started; planner-bot sees its task worked on.
   await expect(owner.getByTestId("work-request-page")).toHaveCount(0);

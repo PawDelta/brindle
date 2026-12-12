@@ -169,3 +169,31 @@ Received: 0
 ### Log
 
 Nothing relevant: the app sends no delete.
+
+## F-inbox-supervisors-6: the harness cannot let Accept start a session: it would fetch origin from github.com
+
+- UC: UC-41
+- journey: inbox-supervisors
+- browser: chromium, webkit
+- step: UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished
+- evidence: the step stops before Accept on purpose (`app/e2e/real/inbox-supervisors.real.ts`); an earlier run that clicked it: the owner's request page showed "couldn't fetch origin/main, and a new session branch starts only from it as just fetched" (app/e2e/out-real/chromium-inbox-supervisors-4/, the UC-41 step's owner.png)
+- suspected cause: the journey's checkouts have origin github.com/acme/search, the address the channel's link names; Accept starts the session from origin/main as just fetched, and journeys go to no network. Serving that address locally without changing what `git remote get-url origin` says needs a harness design (git's url.insteadOf rewrites get-url too)
+- repo: harness
+- state: open
+
+### Steps to reproduce
+
+1. planner-bot asks the owner for work in a channel whose linked checkout is on the owner's machine (the driver's `/migration` session).
+2. The owner opens the request and clicks Accept.
+
+### Expected
+
+spec.md UC-41: accepting starts a session under the restricted preset; the exchange list follows it to finished.
+
+### Actual
+
+Accept is enabled, as it should be. The step stops there: clicking it makes the owner's daemon fetch github.com/acme/search, which the journey must not do (and which fails: "couldn't fetch origin/main").
+
+### Log
+
+None: nothing is sent.

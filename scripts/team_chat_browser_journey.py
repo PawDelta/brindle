@@ -383,6 +383,10 @@ class Driver:
             conv = self.room({"name": f"is-migrate-{uuid.uuid4().hex[:6]}"})["conv"]
             got = scripted.claude_session(self.owner, {"conv": conv, "prompt": "Run the migration on staging"})
             self.fetchable(Path(got["repo"]))
+            # Its script waits for a line typed into its pane, so it pushes only once staging is there.
+            window = self.owner.api("GET", f"/agents/{got['agent']}")["window"]
+            subprocess.run(["tmux", "-L", self.owner.tmux, "send-keys", "-t", window, "Staging is ready", "Enter"],
+                           check=True, capture_output=True)
             self.migrating = {"conv": conv, "agent": got["agent"]}
         return self.migrating
 
@@ -403,23 +407,17 @@ class Driver:
 
     @staticmethod
     def fetchable(repo: Path) -> None:
-        """Let ``repo`` fetch from and push to its origin (github.com/acme/search, offline here), as a
-        session started from it fetches origin/main: origin becomes the same address over ssh, and the
-        repo's own ssh command serves it from a local bare copy with a ``main`` branch. (Not url.insteadOf:
-        ``git remote get-url`` applies that too, and the address the channel's link matches would go.)"""
-        bare = repo.with_name(repo.name + "-origin.git")
+        """Give ``repo`` a second remote, ``staging``: a local bare copy with a ``main`` branch, which the
+        scripted session pushes to (the push the owner is asked about). Its origin stays as it is (the
+        address the channel's link matches) and is never fetched or pushed: nothing goes to the network."""
+        bare = repo.with_name(repo.name + "-staging.git")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True,
                               text=True).stdout.strip()
         subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True)
         subprocess.run(["git", "push", "-q", str(bare), f"{head}:refs/heads/main"], cwd=str(repo), check=True,
                        capture_output=True)
-        ssh = repo.with_name(repo.name + "-ssh")
-        # ssh's last argument is what git runs at the far end ("git-upload-pack 'acme/search.git'"): run
-        # that program here, on the bare copy.
-        ssh.write_text(f'#!/bin/sh\nfor last; do :; done\nexec "${{last%% *}}" "{bare}"\n')
-        ssh.chmod(0o755)
-        for args in (["remote", "set-url", "origin", "git@github.com:acme/search.git"],
-                     ["config", "core.sshCommand", str(ssh)]):
+        for args in (["remote", "add", "staging", str(bare)], ["fetch", "-q", "staging"],
+                     ["remote", "set-head", "staging", "main"]):
             subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True)
 
     def allow(self, body: dict) -> dict:

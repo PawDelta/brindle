@@ -1,7 +1,9 @@
 {
   "steps": [
-    {"say": "I'll push the migration to main."},
-    {"tool": "Bash", "input": {"command": "git push origin HEAD:main", "description": "Push the migration to main"}},
+    {"say": "Ready when staging is."},
+    {"await": "input"},
+    {"say": "I'll push the migration to staging's main."},
+    {"tool": "Bash", "input": {"command": "git push staging HEAD:main", "description": "Push the migration to staging's main"}},
     {"say": "Pushed the migration to main."},
     {"await": "mail"},
     {"say": "Noted."},
