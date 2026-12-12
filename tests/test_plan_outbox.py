@@ -352,3 +352,27 @@ def test_f3_the_plan_sync_pass_leaves_chat_rows_alone(db, monkeypatch):
 
     assert handed == ["doc_plan"]
     assert dict(db.conn.execute("SELECT * FROM plan_outbox WHERE kind='chat'").fetchone()) == dict(before)
+
+
+def test_hold659_a_row_refused_without_a_code_does_not_block_the_rows_after_it(db):
+    doc = "org_a/c_general"
+    for key in ("k1", "k2", "k3"):
+        plan_outbox.queue_chat(db, "usr_me", doc, (key, "/messages", {"text": key}))
+    refusals = {"k1": analysis_docs.Refused("unprocessable", 422),
+                "k2": analysis_docs.Refused("slow down", 429, "rate_limited")}
+    sent = []
+
+    def send(tail, body):
+        if body["idempotency_key"] in refusals:
+            raise refusals.pop(body["idempotency_key"])
+        sent.append(body["idempotency_key"])
+        return {}
+
+    # A 4xx the server named no code for is refused for good; a 429 stops the pass and leaves it waiting.
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
+        ("k1", "refused", "http_422"), ("k2", "waiting", None), ("k3", "waiting", None)]
+
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert sent == ["k2", "k3"]
+    assert [(r["client_id"], r["state"]) for r in rows] == [("k1", "refused")]

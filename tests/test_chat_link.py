@@ -221,6 +221,46 @@ def test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted():
     assert cached(db, "c_refused") == []
 
 
+class HeldBootstrapApi(FakeApi):
+    """The bootstrap is read, then held inside the server call until the test lets it answer."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.asked, self.answer = threading.Event(), threading.Event()
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        self.asked.set()
+        self.answer.wait()
+        return boot
+
+
+def test_hold659_a_bootstrap_read_before_a_removal_does_not_bring_the_conversation_back():
+    convs = {c: [message(c, 1, c)] for c in ("c_general", "c_gone")}
+    api = HeldBootstrapApi(convs=convs)
+    db = DB()
+    for conv in convs:
+        chat_cache.apply_events(db, ORG, conv, convs[conv], head=1)
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        # The bootstrap still lists c_gone; the removal is applied before its answer is saved.
+        refresh = asyncio.create_task(link.refresh())
+        await asyncio.to_thread(api.asked.wait)
+        await link.on_person_event({"seq": 1, "t": "member", "conv": "c_gone", "change": "removed"})
+        api.answer.set()
+        await refresh
+        assert chat_cache.conv_row(db, ORG, "c_gone") is None
+        assert link.members == {"c_general"}
+
+        # A bootstrap read after the removal is the newer word: the person was added back.
+        await link.refresh()
+        assert chat_cache.conv_row(db, ORG, "c_gone") is not None
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
 def test_c1_an_edit_event_reads_its_message_again_and_the_cache_takes_the_new_text():
     # The server's edit event names the message and carries no text; the row changed in place there.
     edit = {"t": "edit", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_maya"}, "target": 1}

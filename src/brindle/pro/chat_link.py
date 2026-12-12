@@ -643,16 +643,22 @@ class ChatLink:
         """Read the bootstrap: every conversation it no longer lists (or lists as ended) is deleted from
         the cache before anything is fetched for it, the rest are saved, and when the socket is up the
         new ones are subscribed to and caught up. Registers the device once per sign-in and key."""
+        # A removal applied while the bootstrap is in flight is newer than it: the save and the members
+        # below leave that conversation out.
+        read_at = await self._db(chat_cache.removals, self.org)
+        epochs = dict(self._epoch)
         boot = await self._server(self.api.bootstrap)
         self.off = None
         self.me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
         self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
         rows = [r for r in boot.get("conversations") or [] if isinstance(r, dict) and isinstance(r.get("conv"), str)]
-        members = {r["conv"] for r in rows if not r.get("ended_at")}
+        members = {r["conv"] for r in rows if not r.get("ended_at")
+                   and self._epoch.get(r["conv"], 0) == epochs.get(r["conv"], 0)}
         for conv in self.members - members:
             self._moved_on(conv)
         self.members = members
-        for conv in await self._db(self._save, boot):
+        for conv in await self._db(self._save, boot, read_at):
+            self.members.discard(conv)
             await self._unsubscribe(conv)
         await self._register_device()
         await self._retain()
@@ -664,8 +670,8 @@ class ChatLink:
                     if int(row["head"]) > int(row["have"]):
                         self._kick(row["conv"])
 
-    def _save(self, db: DB, boot: dict) -> list[str]:
-        gone = chat_cache.save_bootstrap(db, self.org, boot)
+    def _save(self, db: DB, boot: dict, read_at: int | None = None) -> list[str]:
+        gone = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at)
         if chat_cache.person(db, self.org, "on_since") is None:
             # s2: when chat came on here; a session started before it is private without a switch (5.11).
             chat_cache.set_person(db, self.org, "on_since", self._clock())
