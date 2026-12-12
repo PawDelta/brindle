@@ -2,6 +2,8 @@
 keyword arguments (Team chat's ``limits=``) must reach the real limiter, not raise TypeError."""
 import sys
 import types
+
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -9,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import team_chat_e2e  # noqa: E402
 
 
+@pytest.mark.variant("SERVER_LAUNCHER is a string the server's interpreter executes, so coverage can't see its lines; "
+                     "this test is the only one that runs the per-caller wrapper, and it failed on the limits= TypeError")
 def test_the_per_caller_limiter_passes_the_servers_keyword_arguments_on(monkeypatch):
     seen = []
 
