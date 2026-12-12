@@ -189,6 +189,8 @@ def test_the_base_tests_collect_against_the_base_source_worth_committing(tmp_pat
     assert gate.tests_at("HEAD", ["tests/test_a.py"]) == {"tests/test_a.py::test_base": None}
 
 
+@pytest.mark.variant("regression: a session branch judged against a stale local main counted origin's "
+                     "later tests as its own; this file loads the gate by path, which --cov=scripts doesn't see")
 def test_a_local_base_behind_origin_does_not_count_origins_tests_as_new(tmp_path, monkeypatch):
     # brindle's checkout keeps a local main nobody fast-forwards; a session branch
     # that merged origin/main must not have origin's later tests judged as its own
