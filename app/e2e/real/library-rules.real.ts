@@ -557,35 +557,36 @@ step(3, "UC-49 [backlog] a request to take a plan: the member rejects it with a 
 });
 
 step(4, "UC-46, UC-52 [backlog] a card's arrows move it to the top of Approved; the order stays after reload and the member sees it with who changed it", async () => {
-  // The older plan is the one moved: a column with no order yet lists the newest first, so "Billing cutover"
-  // starts below "Nightly check" and has to move to be first.
-  const billing = await plan("approved", "Billing cutover");
+  const first = await plan("approved", "Billing cutover");
   const nightly = await plan("approved", "Nightly check");
   const mine = await board("owner");
   // Opened from the sidebar, the board shows the order of the channel it picked, and names it.
   await expect(mine.getByTestId("board-channel")).toContainText(made.channel!);
-  await expect(card(mine, "approved", billing.title)).toHaveCount(1);
+  await expect(card(mine, "approved", first.title)).toHaveCount(1);
   await expect(card(mine, "approved", nightly.title)).toHaveCount(1);
-  const up = mine.getByRole("button", { name: `Move ${billing.title} up` });
-  await expect(up).toBeVisible();
   const titles = async (b: Locator) => column(b, "approved").locator("[data-card]").allInnerTexts();
-  expect((await titles(mine))[0]).not.toContain(billing.title);
+  // The plan moved is whichever of the two is not the column's first card now (two made within a second can
+  // list either way first), so the arrows have to move it.
+  const moved = (await titles(mine))[0].includes(first.title) ? nightly : first;
+  const up = mine.getByRole("button", { name: `Move ${moved.title} up` });
+  await expect(up).toBeVisible();
+  expect((await titles(mine))[0]).not.toContain(moved.title);
   // Up, from the keyboard, until it is the column's first card.
-  for (let n = (await titles(mine)).length; n > 0 && !(await titles(mine))[0].includes(billing.title); n--) {
+  for (let n = (await titles(mine)).length; n > 0 && !(await titles(mine))[0].includes(moved.title); n--) {
     await up.focus();
     await up.press("Enter");
   }
-  expect((await titles(mine))[0]).toContain(billing.title);
+  expect((await titles(mine))[0]).toContain(moved.title);
   await page("owner").reload();
   const reloaded = await board("owner");
-  await expect(card(reloaded, "approved", billing.title)).toHaveCount(1);
-  expect((await titles(reloaded))[0]).toContain(billing.title);
+  await expect(card(reloaded, "approved", moved.title)).toHaveCount(1);
+  expect((await titles(reloaded))[0]).toContain(moved.title);
   await expect(mine.getByTestId("board-order-note")).toContainText("owner");
 
   const theirs = await board("member");
   await expect(theirs.getByTestId("board-channel")).toContainText(made.channel!);
-  await expect(card(theirs, "approved", billing.title)).toHaveCount(1);
-  expect((await titles(theirs))[0]).toContain(billing.title);
+  await expect(card(theirs, "approved", moved.title)).toHaveCount(1);
+  expect((await titles(theirs))[0]).toContain(moved.title);
   await expect(theirs.getByTestId("board-order-note")).toContainText("owner");
 });
 
