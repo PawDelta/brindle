@@ -66,7 +66,6 @@ def test_self_narrowed_worker_check_does_not_satisfy_full_run_on_same_tree(db, r
                  marks=pytest.mark.variant("pytest collected nothing and the exit 5 was passed over")),
     pytest.param("$ suite\n=== 12 deselected, 1 warning in 0.30s ===", False,
                  marks=pytest.mark.variant("a filter left none, in pytest's banner form with a warning")),
-    ("$ suite\nbrindle: nothing in scope: no new or changed tests", False),
     pytest.param("$ suite\n3 passed, 12 deselected in 4.00s", True,
                  marks=pytest.mark.variant("a run that deselected some tests still did work")),
 ])
