@@ -47,6 +47,8 @@ class FakeServer:
         self.emails: dict = {}      # sub -> email
         self.orgs: dict = {}        # org id -> {name, members: {sub: role}, settings, version}
         self.invites: dict = {}     # code -> (org id, email)
+        self.convs: dict = {}       # conversation id -> {members: set, links: list, version}
+        self.agents: set = set()
         self.approvals: list = []
         self.plan = True            # whether a new organization has a plan with Team chat
 
@@ -113,10 +115,10 @@ class FakeServer:
                 self.orgs[org]["members"][sub] = "member"
                 return 200, {}
             case _, ["orgs", org, *rest]:
-                return self.org_route(method, self.orgs[org], org, rest, form)
+                return self.org_route(method, self.orgs[org], org, rest, form, sub)
         return 404, {"error": "not_found"}
 
-    def org_route(self, method: str, held: dict, org: str, rest: list, form) -> tuple[int, dict]:
+    def org_route(self, method: str, held: dict, org: str, rest: list, form, sub: str) -> tuple[int, dict]:
         match method, rest:
             case "GET", ["chat", "settings"]:
                 return 200, {"settings": held["settings"], "version": held["version"]}
@@ -138,7 +140,24 @@ class FakeServer:
                 return 200, {"invite_code": code}
             case "POST", ["chat", "conversations"]:
                 assert all(m["id"] in held["members"] for m in form["members"])
-                return 200, {"conversation": {"conv": f"conv_{next(self.count)}"}}
+                conv = f"conv_{next(self.count)}"
+                self.convs[conv] = {"members": {sub, *(m["id"] for m in form["members"])}, "links": [], "version": 1}
+                return 200, {"conversation": {"conv": conv}}
+            case "GET", ["chat", "conversations"]:
+                return 200, {"conversations": [{"conv": i, "type": "channel", "links": c["links"], "version": c["version"]}
+                                               for i, c in self.convs.items() if sub in c["members"]]}
+            case "PUT", ["chat", "conversations", conv, "links"]:
+                assert form["if_version"] == self.convs[conv]["version"]
+                self.convs[conv].update(links=form["repos"], version=form["if_version"] + 1)
+                return 200, {}
+            case "DELETE", ["chat", "conversations", conv, "members", who]:
+                self.convs[conv]["members"].remove(who)
+                return 200, {}
+            case "GET", ["chat", "agents"]:
+                return 200, {"agents": [{"agent": a} for a in sorted(self.agents)]}
+            case "DELETE", ["chat", "agents", agent]:
+                self.agents.remove(agent)
+                return 200, {}
         return 404, {"error": "not_found"}
 
 
@@ -180,15 +199,28 @@ def test_the_org_member_and_channel_are_seeded_through_the_servers_api(server, t
     if os.name == "posix":
         assert accounts.stat().st_mode & 0o777 == 0o600
 
-    # The next section, after the journey added the outsider: the same organization and passwords, the
-    # outsider out again, and no new browser sign-in for the driver.
-    held["members"][server.sub("outsider")] = "member"
+
+    # The next section, after one that added the outsider, linked a repository and registered an agent: the
+    # same organization with none of that left, and an outsider who was never in it.
+    before, gone = seed["chat"]["conv"], server.sub("outsider")
+    held["members"][gone] = "member"
+    held["settings"]["outside_agents"] = True
+    server.convs[before]["links"] = ["github.com/acme-search/search-infra"]
+    server.agents.add("planner-bot")
     second = start(server, tmp_path, pool)
     assert second.seed["chat"]["org"] == org and len(server.orgs) == 1
-    assert second.seed["chat"]["conv"] != seed["chat"]["conv"]
-    assert server.sub("outsider") not in held["members"]
-    assert [r["Password"] for command, r in pool if command == "admin-set-user-password"][3:] == sent
-    assert len(server.approvals) == 3
+    assert second.seed["chat"]["conv"] != before
+    assert not server.convs[before]["links"] and server.sub("member") not in server.convs[before]["members"]
+    assert not server.agents and held["settings"] == remote.SETTINGS
+    new = second.seed["users"]["outsider"]
+    assert gone not in held["members"] and new["sub"] != gone and new["email"] != seed["users"]["outsider"]["email"]
+    assert len(server.approvals) == 4          # only the new outsider signed in through the browser again
+
+    # The end of a section leaves no agent's token or switch behind on a server that stays up.
+    server.agents.add("planner-bot")
+    held["settings"]["agent_work_requests"] = True
+    second.stop()
+    assert not server.agents and held["settings"] == remote.SETTINGS
 
 
 def test_a_daemon_signs_in_by_the_device_flow_into_the_seeded_org(server, tmp_path):
@@ -288,6 +320,10 @@ def test_a_failed_browser_sign_in_never_quotes_the_password(monkeypatch):
     with pytest.raises(remote.RemoteError) as raised:
         remote.approve_in_browser("https://pawdelta.test", "ABCD-EFGH", {"email": "o@x.test", "password": "s3cret-pw"})
     assert "s3cret-pw" not in str(raised.value) and raised.value.__suppress_context__
+    # A browser that won't start ends the same way: a setup failure, not a traceback.
+    playwright.return_value.__enter__.return_value.chromium.launch.side_effect = RuntimeError("no executable")
+    with pytest.raises(remote.RemoteError):
+        remote.approve_in_browser("https://pawdelta.test", "ABCD-EFGH", {"email": "o@x.test", "password": "s3cret-pw"})
 
 
 def test_a_dry_run_calls_nothing_and_a_local_only_card_is_never_a_pass(monkeypatch, tmp_path):

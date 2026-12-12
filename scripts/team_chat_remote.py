@@ -11,6 +11,10 @@ The API can't give the new organization a plan: the first run stops and says so.
 Enterprise plan (the server repository's ``scripts/brindle_owner.py``, pointed at the deployment's tables),
 then run again.
 
+Every section reuses that one organization (the plan is granted by hand), where the local run has a fresh
+server each. So each start clears what earlier sections left, and a section that invited the outsider costs
+a new outsider account in the pool.
+
 It needs the AWS CLI (profile ``pawdelta-dev``) and Playwright for Python:
 
     uv run --with playwright playwright install chromium
@@ -43,7 +47,7 @@ SETTINGS = {"team_chat": True, "transcripts": False, "slack": False, "outside_ag
 LOCAL_ONLY = {"b2": "it drives the fake Slack workspace inside the local server"}
 OUTSIDE = "a test of this checkout against fakes and local server code, not of a deployed server"
 CODE_FIELD = "input[name=user_code]"
-SIGNED_IN: dict = {}                     # (base, person): the driver's own sign-in, kept between sections
+SIGNED_IN: dict = {}                     # (base, email): the driver's own sign-in, kept between sections
 
 
 class RemoteError(Exception):
@@ -92,9 +96,13 @@ def aws_cognito(command: str, request: dict, allowed: str = "") -> None:
                       f"(is `aws sts get-caller-identity --profile {PROFILE}` working?)")
 
 
-def ensure_accounts(path: Path, cognito=aws_cognito) -> dict:
-    """The three accounts, in the pool with the passwords ``path`` holds."""
+def ensure_accounts(path: Path, cognito=aws_cognito, renew: str = "") -> dict:
+    """The three accounts, in the pool with the passwords ``path`` holds. ``renew``: the person who gets a
+    new account, one no earlier section has seen."""
     accounts = load_accounts(path)
+    if renew:
+        accounts[renew] = {"email": f"{renew}-{secrets.token_hex(4)}@{DOMAIN}",
+                           "password": secrets.token_urlsafe(24) + "aA1!"}
     for name in PEOPLE:
         accounts.setdefault(name, {"email": f"{name}@{DOMAIN}", "password": secrets.token_urlsafe(24) + "aA1!"})
     save_accounts(path, accounts)       # before the pool takes them: a password it holds is never lost
@@ -145,20 +153,21 @@ def approve_in_browser(uri: str, code: str, account: dict) -> None:
     except ImportError:
         raise RemoteError("Playwright for Python is missing: run with `uv run --with playwright ...`, after "
                           "`uv run --with playwright playwright install chromium`") from None
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        try:
-            page = browser.new_page()
+    page = None
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
             try:
+                page = browser.new_page()
                 drive_sign_in(page, uri, code, account)
-            except RemoteError:
-                raise
-            except Exception as e:
-                # Playwright's message quotes what it was typing, the password too: only the kind and place.
-                where = page.url.split("?")[0]
-                raise RemoteError(f"sign-in did not complete ({type(e).__name__} at {where})") from None
-        finally:
-            browser.close()
+            finally:
+                browser.close()
+    except RemoteError:
+        raise
+    except Exception as e:
+        # Playwright's message quotes what it was typing, the password too: only the kind and place.
+        where = page.url.split("?")[0] if page else "browser start (is `playwright install chromium` done?)"
+        raise RemoteError(f"sign-in did not complete ({type(e).__name__} at {where})") from None
 
 
 # -- the deployment, through its HTTP API ----------------------------------------------------------
@@ -178,17 +187,18 @@ def signing_key(client: auth.Client) -> tuple[str, str]:
 def driver_token(client: auth.Client, name: str, account: dict, approve) -> str:
     """An access token (15 minutes) for the driver's own calls as ``name``: the kept sign-in refreshed,
     else a device flow of its own."""
-    kept = SIGNED_IN.get((client.base, name))
+    who = client.base, account["email"]
+    kept = SIGNED_IN.get(who)
     if kept:
         status, got = client.post("/token/refresh", {"grant_type": "refresh_token", "client_id": auth.CLIENT_ID,
                                                      "refresh_token": kept["refresh_token"]})
         if status == 200:
-            SIGNED_IN[client.base, name] = got
+            SIGNED_IN[who] = got
             return got["access_token"]
     flow = auth.start_device_flow(client)
     approve(flow.verification_uri, flow.user_code, account)
-    SIGNED_IN[client.base, name] = auth.poll_device_token(client, flow)
-    return SIGNED_IN[client.base, name]["access_token"]
+    SIGNED_IN[who] = auth.poll_device_token(client, flow)
+    return SIGNED_IN[who]["access_token"]
 
 
 def ask(client: auth.Client, people: dict, name: str, method: str, path: str, body: dict | None = None) -> dict:
@@ -201,30 +211,63 @@ def ask(client: auth.Client, people: dict, name: str, method: str, path: str, bo
     return got
 
 
-def seed_org(client: auth.Client, people: dict) -> tuple[str, str]:
+def reset_org(client: auth.Client, people: dict, org: str) -> None:
+    """The organization's switches as a new server has them, and no outside agent (revoking one also cancels
+    the requests it still has waiting)."""
+    got = ask(client, people, "owner", "GET", f"/orgs/{org}/chat/settings")
+    change = {k: v for k, v in SETTINGS.items() if got["settings"].get(k) != v}
+    if change:
+        ask(client, people, "owner", "PUT", f"/orgs/{org}/chat/settings", {**change, "if_version": got["version"]})
+    for agent in ask(client, people, "owner", "GET", f"/orgs/{org}/chat/agents")["agents"]:
+        ask(client, people, "owner", "DELETE", f"/orgs/{org}/chat/agents/{agent['agent']}")
+
+
+def channels(client: auth.Client, people: dict, name: str, org: str) -> list[dict]:
+    """The channels ``name`` is in now."""
+    got = ask(client, people, name, "GET", f"/orgs/{org}/chat/conversations")
+    return [c for c in got["conversations"] if c["type"] == "channel"]
+
+
+def clear_channels(client: auth.Client, people: dict, org: str) -> None:
+    """Earlier sections' channels stop counting: the owner's lose their repository links (the journey expects
+    a repository no channel links yet), and the member leaves theirs, which hides those channels' rows from
+    their Inbox (a work request's row stays there even once the request is settled)."""
+    for c in channels(client, people, "owner", org):
+        if c["links"]:
+            ask(client, people, "owner", "PUT", f"/orgs/{org}/chat/conversations/{c['conv']}/links",
+                {"repos": [], "if_version": c["version"]})
+    for c in channels(client, people, "member", org):
+        ask(client, people, "member", "DELETE",
+            f"/orgs/{org}/chat/conversations/{c['conv']}/members/{people['member']['sub']}")
+
+
+def seed_org(client: auth.Client, people: dict, new_outsider) -> tuple[str, str]:
     """(org, conv): the owner's organization (made once) with Team chat on and the member in it, and a new
-    channel of theirs. The outsider is left out of the organization: the journey invites them."""
+    channel of theirs. The outsider is left out of the organization: the journey invites them.
+    ``new_outsider`` signs in an account no section has seen."""
     orgs = ask(client, people, "owner", "GET", "/orgs")["orgs"]
     owned = [o for o in orgs if o["name"] == ORG and o["role"] == "owner"]
     org = (owned[0] if owned else ask(client, people, "owner", "POST", "/orgs", {"name": ORG}))["org_id"]
     try:
-        got = ask(client, people, "owner", "GET", f"/orgs/{org}/chat/settings")
-        change = {k: v for k, v in SETTINGS.items() if got["settings"].get(k) != v}
-        if change:
-            ask(client, people, "owner", "PUT", f"/orgs/{org}/chat/settings", {**change, "if_version": got["version"]})
-        present = {m["sub"] for m in ask(client, people, "owner", "GET", f"/orgs/{org}/members")["members"]}
-        if people["outsider"]["sub"] in present:
-            ask(client, people, "owner", "DELETE", f"/orgs/{org}/members/{people['outsider']['sub']}")
-        if people["member"]["sub"] not in present:
-            invite = ask(client, people, "owner", "POST", f"/orgs/{org}/invites", {"email": people["member"]["email"]})
-            ask(client, people, "member", "POST", "/invites/accept", {"invite_code": invite["invite_code"]})
-        made = ask(client, people, "owner", "POST", f"/orgs/{org}/chat/conversations",
-                   {"type": "channel", "name": f"general-{uuid.uuid4().hex[:6]}",
-                    "members": [{"kind": "person", "id": people["member"]["sub"]}]})
+        reset_org(client, people, org)
     except RemoteError as e:
         raise RemoteError(f"{e}\nDoes the organization {org} ({ORG}) have a Team or Enterprise plan? The API "
                           "can't grant one: use the server repository's scripts/brindle_owner.py on the "
                           "deployment's tables, then run again.") from None
+    present = {m["sub"] for m in ask(client, people, "owner", "GET", f"/orgs/{org}/members")["members"]}
+    old = people["outsider"]["sub"]
+    if old in present:
+        # A section invited them. Leaving ends their direct conversations for good (a direct conversation's
+        # people are fixed), so the next section takes someone who was never there.
+        people["outsider"] = new_outsider()
+        ask(client, people, "owner", "DELETE", f"/orgs/{org}/members/{old}")
+    if people["member"]["sub"] not in present:
+        invite = ask(client, people, "owner", "POST", f"/orgs/{org}/invites", {"email": people["member"]["email"]})
+        ask(client, people, "member", "POST", "/invites/accept", {"invite_code": invite["invite_code"]})
+    clear_channels(client, people, org)
+    made = ask(client, people, "owner", "POST", f"/orgs/{org}/chat/conversations",
+               {"type": "channel", "name": f"general-{uuid.uuid4().hex[:6]}",
+                "members": [{"kind": "person", "id": people["member"]["sub"]}]})
     return org, made["conversation"]["conv"]
 
 
@@ -232,21 +275,27 @@ def prepare(client: auth.Client, accounts: Path, approve, cognito) -> dict:
     """The seed the journey's sections read, in the local server's shape, with each person's ``sub``."""
     made = ensure_accounts(accounts, cognito)
     kid, public_key = signing_key(client)
-    people = {}
-    for name in PEOPLE:
-        token = driver_token(client, name, made[name], approve)
+
+    def person(name: str, account: dict) -> dict:
+        token = driver_token(client, name, account, approve)
         status, me = client.get("/me", token)
         if status != 200 or not me.get("sub"):
             raise RemoteError(f"{name}'s GET /me: HTTP {status}")
-        people[name] = {"access_token": token, "sub": me["sub"], "email": made[name]["email"]}
-    org, conv = seed_org(client, people)
+        return {"access_token": token, "sub": me["sub"], "email": account["email"]}
+
+    def new_outsider() -> dict:
+        return person("outsider", ensure_accounts(accounts, cognito, renew="outsider")["outsider"])
+
+    people = {name: person(name, made[name]) for name in PEOPLE}
+    org, conv = seed_org(client, people, new_outsider)
     return {"base": client.base, "kid": kid, "public_key_hex": public_key, "users": people,
             "chat": {"org": org, "conv": conv}}
 
 
 class Server:
     """What the journey's run has in place of its local server: ``start`` makes the deployment ready, and
-    there is nothing to stop. ``failed``: the journey's exception, raised for anything that goes wrong."""
+    ``stop`` leaves it with no outside agent. ``failed``: the journey's exception, raised for anything that
+    goes wrong before the section runs."""
 
     def __init__(self, url: str, work: Path, failed: type[Exception] = RemoteError, *, transport=None,
                  accounts: Path | None = None, approve=approve_in_browser, cognito=aws_cognito) -> None:
@@ -269,7 +318,17 @@ class Server:
         pass
 
     def stop(self) -> None:
-        pass
+        """A local run's server is thrown away; this one stays up, so no agent's token or switch a section
+        turned on is left on it. A failure is said, not raised: it must not hide the section's results."""
+        if not self.seed:
+            return
+        try:
+            client = auth.Client(self.url, transport=self.transport)
+            owner = load_accounts(self.accounts or accounts_file())["owner"]
+            token = driver_token(client, "owner", owner, self.approve)       # a section can outlast the token
+            reset_org(client, {"owner": {"access_token": token}}, self.seed["chat"]["org"])
+        except (RemoteError, auth.AuthError, OSError, KeyError, TypeError) as e:
+            print(f"warning: outside agents and switches may be left on {self.url}: {e}", file=sys.stderr)
 
     def sign_in(self, daemon) -> None:
         got = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(self.seed_path), daemon.name],
@@ -343,7 +402,8 @@ def plan(url: str, cards: list[str], outside: list[str]) -> list[str]:
         f"2. Pin the server's signing key for this run (GET {base}/keys)",
         "3. Sign each account in by the device flow, approved in a headless browser",
         f"4. As the owner: the organization {ORG!r} (made once; needs a Team or Enterprise plan), Team chat on, "
-        "the member invited and accepting, a new channel",
+        "what earlier runs left cleared (outside agents, channel links, the member's channels), the member "
+        "invited and accepting, a new channel",
         "5. Two local brindle daemons (owner, member) sign in by the device flow and run: "
         f"{', '.join(runnable(cards)) or 'nothing'}",
         *not_run(cards, outside),
