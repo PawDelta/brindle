@@ -393,9 +393,12 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 if row["kind"] == "file":
                     files[row["client_id"]] = ("refused", None)
                 continue
-            # The text now lives in the cache; a file row keeps the id the server gave it, and a message the
-            # notices the server answered (a mentioned person who is not in the conversation: card c2).
+            # The text now lives in the cache; a file row keeps the id the server gave it (and, masked, its
+            # name, for the message that names it to say so), and a message the notices the server
+            # answered (a mentioned person who is not in the conversation: card c2).
             kept = {"id": reply["id"]} if row["kind"] == "file" and isinstance(reply.get("id"), str) else {}
+            if kept and body.get("masked"):
+                kept |= {"masked": True, "name": body.get("name")}
             if row["tail"] == "/messages" and isinstance(reply.get("notices"), list) and reply["notices"]:
                 kept = {"notices": reply["notices"]}
             conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=? WHERE seq=?",

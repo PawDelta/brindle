@@ -657,7 +657,7 @@ test("UC-71 [channel] a supervisor's update shows its chip with tag, owner and g
   await expect(messageRow(page("member"), said).getByTestId("supervisor-chip")).toHaveCount(0);
 });
 
-test("UC-71 [channel] a person's name on a message opens the person card, with their handle and Message (F-settings-off-6)", async () => {
+test("UC-71 [channel] a person's name on a message opens the person card, with their handle and Message", async () => {
   const { conv } = await channel();
   const owner = page("owner"), member = page("member");
   await sidebarRow("owner", conv).click();

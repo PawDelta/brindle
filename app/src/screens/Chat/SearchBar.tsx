@@ -11,7 +11,27 @@ import { field } from "../../components/ui";
 import type { ChatConvDTO, ChatHitDTO, ChatPrincipalDTO, ChatSearchFilters } from "../../store/chat";
 import { useAppState } from "../../store/useStore";
 import { convTitle } from "./ChannelHeader";
-import { byName, when } from "./MessageRow";
+import { when } from "./MessageRow";
+import { byName, usePerson } from "./people";
+
+/* A hit's sender: their avatar and, after it, the line that names them. */
+function Hit({ hit, where }: { hit: ChatHitDTO; where?: string }): ReactElement {
+  const name = byName(hit, usePerson(hit.by?.sub));
+  return (
+    <>
+      <PersonAvatar name={name} sub={hit.by?.sub} size="sm" />
+      <span className="min-w-0 flex-1">
+        <span className="flex gap-2 text-[12px] text-ink-3">
+          <b className="font-medium text-ink-2">{name}</b>
+          {where && <span>{where}</span>}
+          {hit.root ? <span data-in="thread">in a thread</span> : null}
+          <span>{when(hit.at)}</span>
+        </span>
+        <span className="block truncate text-[13px] text-ink">{hit.snippet}</span>
+      </span>
+    </>
+  );
+}
 
 export interface SearchBarProps {
   client: DaemonClient;
@@ -119,16 +139,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
             return (
               <li key={`${h.conv}:${h.root ?? 0}:${h.seq}`}>
                 <button type="button" className="flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-surface-2" onClick={() => onOpen(h)}>
-                  <PersonAvatar name={byName(h)} sub={h.by?.sub} size="sm" />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex gap-2 text-[12px] text-ink-3">
-                      <b className="font-medium text-ink-2">{byName(h)}</b>
-                      {scope === "all" && row && <span>{label(row)}</span>}
-                      {h.root ? <span data-in="thread">in a thread</span> : null}
-                      <span>{when(h.at)}</span>
-                    </span>
-                    <span className="block truncate text-[13px] text-ink">{h.snippet}</span>
-                  </span>
+                  <Hit hit={h} where={scope === "all" && row ? label(row) : undefined} />
                 </button>
               </li>
             );
