@@ -1,0 +1,56 @@
+{
+ "method": "GET",
+ "path": "/chat/library/{doc}/links",
+ "route": "chatLibraryLinks",
+ "shape": {
+  "fields": {
+   "links": {
+    "items": {
+     "fields": {
+      "access": {
+       "optional": false,
+       "types": [
+        "boolean"
+       ]
+      },
+      "doc": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "kind": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "stage": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "title": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}
