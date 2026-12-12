@@ -50,24 +50,27 @@ export interface ChatPrefs {
   pauseUntil?: number | null;
 }
 
-/* Whether a chat row shows in the Inbox. A row someone is stopped on (an open question, work request or
-   permission) always shows. A muted conversation keeps only a mention of the person; the level "mentions"
-   (direct messages, mentions and @here) and "nothing" leave out replies in followed threads. Every other
-   row is not a chat row and shows. */
+/* Whether a chat row shows in the Inbox. The level never hides a row (spec 5.9: the level decides
+   notifications only); a row someone is stopped on always shows, and a muted conversation keeps only a
+   mention of the person. Every other row is not a chat row and shows. */
 export function chatShown(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean {
   const chat = item.chat;
   if (!chat || !prefs || chat.waiting) return true;
   if (prefs.muted?.has(chat.conv)) return item.kind === "chat_mention";
-  if (prefs.notify === "mentions" || prefs.notify === "nothing") return item.kind !== "chat_thread_reply";
   return true;
 }
 
+/* Whether a chat row's level lets it notify: "nothing" never does, "mentions" (direct messages, mentions and
+   @here) leaves out replies in followed threads, and any other level notifies. */
+const levelNotifies = (item: InboxItemDTO, prefs: ChatPrefs) =>
+  prefs.notify === "nothing" ? false : prefs.notify === "mentions" ? item.kind !== "chat_thread_reply" : true;
+
 /* Whether a new row raises a system notification: a non-chat row always; a chat row that shows (in a muted
-   conversation, only a mention of the person does), unless the level is "nothing". The pause is applied by
+   conversation, only a mention of the person does) and whose level lets it notify. The pause is applied by
    watchInbox, which holds it. */
 export function chatNotifies(item: InboxItemDTO, prefs?: ChatPrefs | null): boolean {
   if (!item.chat || !prefs) return true;
-  return chatShown(item, prefs) && prefs.notify !== "nothing";
+  return chatShown(item, prefs) && levelNotifies(item, prefs);
 }
 
 /* Whether notifications for chat rows are paused at `now` (ms). */
