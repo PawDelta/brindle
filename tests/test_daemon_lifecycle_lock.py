@@ -188,8 +188,7 @@ def test_bind_unix_identity_capture_failure_preserves_exception(monkeypatch, tmp
 
 
 @pytest.mark.skipif(pidctl.WINDOWS, reason="Unix sockets do not exist on Windows")
-@pytest.mark.parametrize("identity", [None])
-def test_bind_unix_missing_identity_closes_and_never_returns(monkeypatch, tmp_path, identity):
+def test_bind_unix_missing_identity_closes_and_never_returns(monkeypatch, tmp_path):
     path = tmp_path / "daemon.sock"
 
     class FakeSocket:
@@ -204,33 +203,27 @@ def test_bind_unix_missing_identity_closes_and_never_returns(monkeypatch, tmp_pa
 
     fake = FakeSocket()
     monkeypatch.setattr(lifecycle.socket, "socket", lambda *args, **kwargs: fake)
-    monkeypatch.setattr(lifecycle, "_socket_identity", lambda sock_path: identity)
+    monkeypatch.setattr(lifecycle, "_socket_identity", lambda sock_path: None)
 
     with pytest.raises(OSError, match="ownership identity is unknown"):
         lifecycle._bind_unix_with_identity(path)
     assert fake.closed
 
 
-@pytest.mark.parametrize("failure", ["setsockopt"])
-def test_bind_tcp_closes_descriptor_on_failure(monkeypatch, failure):
+def test_bind_tcp_closes_descriptor_on_failure(monkeypatch):
     class FakeSocket:
         def __init__(self):
             self.closed = False
 
         def setsockopt(self, *args):
-            if failure == "setsockopt":
-                raise RuntimeError("setsockopt failed")
-
-        def bind(self, *args):
-            if failure == "bind":
-                raise OSError("bind failed")
+            raise RuntimeError("setsockopt failed")
 
         def close(self):
             self.closed = True
 
     fake = FakeSocket()
     monkeypatch.setattr(lifecycle.socket, "socket", lambda *args, **kwargs: fake)
-    with pytest.raises((RuntimeError, OSError)):
+    with pytest.raises(RuntimeError, match="setsockopt failed"):
         lifecycle.bind_tcp()
     assert fake.closed
 
@@ -336,7 +329,6 @@ def test_prepare_roll_back_does_not_delete_replacement_after_bind(monkeypatch, b
     try:
         path = Path(socket_dir.name) / "daemon.sock"
         monkeypatch.setattr(lifecycle, "running", lambda: None)
-        real_bind_with_identity = lifecycle._bind_unix_with_identity
         real_socket_identity = lifecycle._socket_identity
         identity_calls = []
 
@@ -345,11 +337,7 @@ def test_prepare_roll_back_does_not_delete_replacement_after_bind(monkeypatch, b
             identity_calls.append(identity)
             return identity
 
-        def bind_and_capture(sock_path):
-            return real_bind_with_identity(sock_path)
-
         monkeypatch.setattr(lifecycle, "_socket_identity", capture_identity)
-        monkeypatch.setattr(lifecycle, "_bind_unix_with_identity", bind_and_capture)
 
         class StartupError(Exception):
             pass

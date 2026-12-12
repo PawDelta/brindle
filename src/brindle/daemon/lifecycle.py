@@ -268,6 +268,13 @@ def _unlink_socket_if_identity(path: Path, identity: tuple[int, int] | None) -> 
     return True
 
 
+def _close_socket(sock: socket.socket, original_exc: BaseException, context: str) -> None:
+    try:
+        sock.close()
+    except BaseException as cleanup_exc:
+        original_exc.add_note(f"failed to close {context}: {cleanup_exc!r}")
+
+
 def _bind_unix_with_identity(path: Path) -> tuple[socket.socket, tuple[int, int]]:
     _private_dir(path.parent)
     path.unlink(missing_ok=True)    # a dead daemon's; a live one is refused before this
@@ -277,33 +284,21 @@ def _bind_unix_with_identity(path: Path) -> tuple[socket.socket, tuple[int, int]
     try:
         sock.bind(str(path))
     except BaseException as exc:
-        try:
-            sock.close()
-        except BaseException as cleanup_exc:
-            exc.add_note(f"failed to close Unix socket descriptor: {cleanup_exc!r}")
+        _close_socket(sock, exc, "Unix socket descriptor")
         raise
     try:
         identity = _socket_identity(path)
     except BaseException as exc:
-        try:
-            sock.close()
-        except BaseException as cleanup_exc:
-            exc.add_note(f"failed to close Unix socket descriptor: {cleanup_exc!r}")
+        _close_socket(sock, exc, "Unix socket descriptor")
         raise
     if identity is None:
         exc = OSError(f"Unix socket ownership identity is unknown for {path}")
-        try:
-            sock.close()
-        except BaseException as cleanup_exc:
-            exc.add_note(f"failed to close Unix socket descriptor: {cleanup_exc!r}")
+        _close_socket(sock, exc, "Unix socket descriptor")
         raise exc
     try:
         os.chmod(path, 0o600)
     except BaseException as exc:
-        try:
-            sock.close()
-        except BaseException as cleanup_exc:
-            exc.add_note(f"failed to close Unix socket descriptor: {cleanup_exc!r}")
+        _close_socket(sock, exc, "Unix socket descriptor")
         try:
             _unlink_socket_if_identity(path, identity)
         except BaseException as cleanup_exc:
@@ -328,10 +323,7 @@ def bind_tcp(port: int = 0) -> socket.socket:
         sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
         sock.bind((HOST, port))
     except BaseException as exc:
-        try:
-            sock.close()
-        except BaseException as cleanup_exc:
-            exc.add_note(f"failed to close TCP socket descriptor: {cleanup_exc!r}")
+        _close_socket(sock, exc, "TCP socket descriptor")
         raise
     return sock
 
@@ -387,10 +379,7 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
             _write_private(info_path(), json.dumps(info, indent=2) + "\n")
         except BaseException as startup_exc:
             for s in socks:
-                try:
-                    s.close()
-                except BaseException as cleanup_exc:
-                    startup_exc.add_note(f"failed to close startup socket: {cleanup_exc!r}")
+                _close_socket(s, startup_exc, "startup socket")
             if unix and unix_identity is not None:
                 try:
                     _unlink_socket_if_identity(path, unix_identity)
