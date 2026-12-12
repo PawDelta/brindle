@@ -3,7 +3,11 @@ an unmarked failure gets, and the coverage check of the mock-screen use cases. N
 
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -124,3 +128,38 @@ def test_coverage_fails_for_each_mock_screen_use_case_with_no_step(repo):
     partial = {"journeys": {"a": PLAN["journeys"]["a"]}}
     assert any("UC-83" in detail for outcome, name, detail in journey.coverage_rows(partial, specs)
                if name == "coverage: journeys.json")
+
+
+@pytest.mark.slow("a real daemon launches the session in tmux, and each of its hooks is a brindle process")
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in's launchers are shell scripts; no tmux")
+def test_the_scripted_owners_session_raises_a_local_hold_the_daemon_reports_and_takes_the_answer():
+    """The owner's daemon, its socket on, launches a session whose Claude Code is the scripted stand-in;
+    its Bash call's PermissionRequest hook holds the request with the daemon, which reports it in its
+    Inbox, and the person's answer there reaches the stand-in, which runs the command."""
+    import team_chat_e2e as tc
+    import team_chat_scripted_owner as scripted
+
+    work = Path(tempfile.mkdtemp(prefix="tcj-"))     # short: the daemon's socket path must fit
+    server = os.environ["BRINDLE_TMUX_SOCKET"]       # the test's own tmux server, reaped after it too
+    owner = scripted.ScriptedOwner("owner", None, work, "permission", tmux=server)
+    try:
+        owner.start()
+        owner.ready()
+        with scripted.app_on_stream(owner):
+            agent = scripted.claude_session(owner, {"prompt": "Run the migration on staging"})["agent"]
+
+            def held():
+                return next((i["permission"] for i in owner.api("GET", "/inbox")
+                             if i.get("kind") == "permission" and i.get("agent_id") == agent
+                             and (i.get("permission") or {}).get("via") == "hook"), None)
+
+            hold = tc.look("the stand-in's Bash call held for the app", held)
+            assert (hold["tool"], hold["target"]) == ("Bash", "echo migrated staging")
+            owner.api("POST", f"/inbox/{agent}/permission",
+                      {"request": hold["request_id"], "digest": hold["digest"], "choice": "allow_once"})
+            window = owner.api("GET", f"/agents/{agent}")["window"]
+            tc.look("the allowed command's output in the pane", lambda: "⎿ migrated staging" in subprocess.run(
+                ["tmux", "-L", server, "capture-pane", "-p", "-t", window], capture_output=True, text=True).stdout)
+    finally:
+        owner.stop()
+        shutil.rmtree(work, ignore_errors=True)

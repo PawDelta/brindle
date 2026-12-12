@@ -22,6 +22,12 @@ What no screen does is done here, on request from the journey, through the same 
 machine for the Library, and an outside agent's work request. A failed or skipped step, or a step missing
 from the run, makes the script exit non-zero.
 
+A spec that needs a real session on the owner's machine (a hook's permission hold, a delivered note in its
+terminal) names a script of tests/fixtures/scripted_claude/ in journeys.json's ``scripted_claude``, e.g.
+``"scripted_claude": {"app/e2e/real/permission-card.real.ts": "permission"}``, and starts the session with
+the driver's ``/claude-session``: its owner daemon then has its socket on and Claude Code replaced by
+scripts/scripted_claude.py (scripts/team_chat_scripted_owner.py).
+
 The journeys record bugs instead of fixing them (docs/design/team-chat/findings/README.md). A failed step
 with no finding mark gets a draft finding in its journey's file, with its error, trace and log lines, and
 its run folder is kept; a draft fails the run until it is triaged. A step whose title ends with an open
@@ -49,6 +55,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import team_chat_e2e as tc  # noqa: E402
+import team_chat_scripted_owner as scripted  # noqa: E402
 
 ROOT = tc.ROOT
 APP = ROOT / "app"
@@ -195,6 +202,8 @@ class Driver:
         """A local address the journey posts to: ``/<action>`` with a JSON body, answered with JSON."""
         actions = {"/session": self.session, "/decision": self.decision, "/work-request": self.work_request,
                    "/channel": self.channel}
+        # A real session on the owner's daemon, its Claude Code scripted (team_chat_scripted_owner).
+        actions["/claude-session"] = lambda body: scripted.claude_session(self.owner, body)
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:      # noqa: N802 (http.server's name)
@@ -269,11 +278,12 @@ def _tails(work: Path) -> str:
     return "\n".join(out)
 
 
-def _part(engine: str, spec: Path, part: str, keep: bool) -> list[dict]:
+def _part(engine: str, spec: Path, part: str, keep: bool, script: str | None = None) -> list[dict]:
     """One part of ``spec`` (its E2E_PART; "" for a spec that runs whole) in ``engine``, against a run of its
     own: its steps as the Playwright report gives them. A step that failed with no finding mark keeps the
-    run's folder, and carries the folder and its logs' last lines for its draft finding."""
-    with tc.Run(keep, per_caller=True) as run:
+    run's folder, and carries the folder and its logs' last lines for its draft finding. ``script``: the
+    owner's Claude Code script (journeys.json's ``scripted_claude``), for a spec that starts a session."""
+    with tc.Run(keep, per_caller=True, make=scripted.daemons(script)) as run:
         for d in run.daemons.values():
             tc.wait_link_settled(d, "connect, subscribe and catch up")
         httpd = Driver(run).serve()
@@ -555,7 +565,7 @@ def journey(engine: str, spec: Path, keep: bool, allow_known: bool, plan: dict) 
     steps: list[dict] = []
     for part in plan.get("parts", {}).get(_rel(spec), [""]):
         try:
-            steps += _part(engine, spec, part, keep)
+            steps += _part(engine, spec, part, keep, plan.get("scripted_claude", {}).get(_rel(spec)))
         except tc.Failed as e:
             results.append(("FAIL", f"{engine}: {_rel(spec)} part {part or 'whole'} setup", str(e)))
     return results + judge(engine, spec, steps, expected, allow_known, plan)
