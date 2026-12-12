@@ -403,12 +403,17 @@ export function boardChannels(convs: Record<string, ChatConvDTO>, order: string[
     .map((c) => ({ conv: c.conv, name: c.name || c.conv }));
 }
 
-/* Which channel's order the board shows: the one asked for (the person's pick, or the channel it was opened
-   from), else the last channel opened on this device when it links a repository, else the first that does;
-   null when none does (the board then has no order: no arrows, no note). */
-export function boardChannel(asked: string | null | undefined, last: string | null, channels: BoardChannel[]): string | null {
-  if (asked) return asked;
-  if (last && channels.some((c) => c.conv === last)) return last;
+/* Which channel's order the board shows (`channels`: those linking this Library's repository): the person's
+   pick in the switcher while it is one of them (a pick made for another repository no longer counts), else the
+   channel the board was opened from (`opened`, its header or Active work, shown whatever it links), else the
+   last channel opened on this device when it is one of them, else the first; null when there is none (the board
+   then has no order: no arrows, no note). */
+export function boardChannel(picked: string | null | undefined, opened: string | null | undefined, last: string | null,
+  channels: BoardChannel[]): string | null {
+  const among = (conv: string | null | undefined) => !!conv && channels.some((c) => c.conv === conv);
+  if (among(picked)) return picked!;
+  if (opened) return opened;
+  if (among(last)) return last;
   return channels[0]?.conv ?? null;
 }
 

@@ -317,6 +317,24 @@ def test_uc84_a_channel_with_a_deleted_message_still_lists_its_library_proposals
         assert [p["proposal"] for p in got.json()["proposals"]] == ["req_fuzz"]
 
 
+def test_uc17_a_plan_title_read_for_one_account_is_not_shown_to_the_next_one_signed_in(db, monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.pro import analysis_docs
+
+    monkeypatch.setattr(routes_chat, "_plan_titles", {})
+    readers = iter(["first", "second"])
+
+    def library(method: str, path: str, *a, **kw) -> dict:
+        # The Library answers the first account; the second may not read the plan.
+        if next(readers) == "first":
+            return {"title": "Acquire Initech"}
+        raise analysis_docs.Refused("not found", 404)
+
+    monkeypatch.setattr(analysis_docs, "api", library)
+    assert routes_chat._plan_title(db, "doc_secret", ("org_a", "usr_a")) == "Acquire Initech"
+    assert routes_chat._plan_title(db, "doc_secret", ("org_b", "usr_b")) is None
+
+
 def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, monkeypatch):
     """Spec 5.15 and UC-92: once the server says Team chat is off, every chat route refuses with
     chat_off (the state route says it is off), and an offered session's seven verbs are gone."""

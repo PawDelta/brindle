@@ -505,7 +505,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const { convs: chatConvs, channels } = useBoardChannels(inRepo ?? repo);
   const [pickedChannel, setPickedChannel] = useState<string | null>(null);
   const [lastChannel] = useState(lastConv);
-  const boardConv = boardChannel(pickedChannel ?? conv, lastChannel, channels);
+  const boardConv = boardChannel(pickedChannel, conv, lastChannel, channels);
   const boardChannelOf = boardConv ? {
     conv: boardConv,
     name: chatConvs[boardConv]?.name || channels.find((c) => c.conv === boardConv)?.name || boardConv,
