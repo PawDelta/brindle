@@ -13,6 +13,7 @@ from brindle.daemon.app import build_app
 from brindle.redact import REDACTED
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials, doc_questions, review_queue
+from brindle.pro import shared_docs as sd, shared_reader
 from brindle.service import inbox
 from pro_fixtures import backend, claims, fixed_identity, pro_env, sign, signing_key  # noqa: F401
 from test_plans import AUTH, TOKEN
@@ -319,3 +320,15 @@ def test_ask_the_supervisor_goes_by_doc_and_thread_after_the_reply(lib, app, mon
                                               "repo": "/my/repo"}).json()
     assert got["threads"][1]["question"] is True
     assert asked[-1] == {"doc_id": DOC, "thread_id": 2, "owner": "user_1", "repo_root": "/my/repo"}
+
+
+@pytest.mark.parametrize("pin", [
+    {"node": "Auth"},
+    {"point": {"x": 12.0, "y": 3.5}, "changed": True},
+    {"node": "Gone", "removed": True},
+], ids=["node", "point", "removed node"])
+def test_a_pinned_diagram_anchor_survives_the_library_and_the_reader(pin):
+    # A teammate's pin on a figure: the Library's wire shape, pulled here and read by the author.
+    wire = {"kind": "diagram", "section": "flow", **pin}
+    pulled = sd._anchor(wire, None)
+    assert shared_reader._anchor(pulled) == wire

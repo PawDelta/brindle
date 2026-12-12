@@ -33,7 +33,8 @@ from brindle.service.dto import SharedDesignDTO, SharePeopleDTO
 from brindle.service.errors import ServiceError
 
 THREAD_ACTIONS = ("resolve", "reopen")
-ANCHOR_FIELDS = ("kind", "section", "start", "end", "quote", "decision", "option", "state")
+ANCHOR_FIELDS = ("kind", "section", "start", "end", "quote", "decision", "option", "state",
+                 "node", "point", "removed", "changed")
 ANCHOR_KINDS = ("text", "diagram", "decision", "section")
 REVISION_SOURCES = ("proposal", "edit", "suggestion")
 UNTITLED = "Plan"

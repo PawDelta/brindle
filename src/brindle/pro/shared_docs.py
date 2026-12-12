@@ -1384,7 +1384,16 @@ def _anchor(raw: Any, cur: dict | None) -> dict | None:
         return None
     kind = raw.get("kind")
     if kind in ("diagram", "section") and isinstance(raw.get("section"), str):
-        return {"kind": kind, "section": raw["section"]}
+        out = {"kind": kind, "section": raw["section"]}
+        if kind == "diagram":       # the part of the figure the comment points at, and whether it still shows
+            if isinstance(raw.get("node"), str):
+                out["node"] = raw["node"]
+            point = raw.get("point")
+            if isinstance(point, dict) and all(isinstance(point.get(k), (int, float)) and not isinstance(point.get(k), bool)
+                                               for k in ("x", "y")):
+                out["point"] = {"x": float(point["x"]), "y": float(point["y"])}
+            out.update({flag: True for flag in ("removed", "changed") if raw.get(flag) is True})
+        return out
     if kind == "decision" and isinstance(raw.get("decision"), str):
         return {"kind": kind, "decision": raw["decision"], "option": raw.get("option")}
     section, start, quote = raw.get("section"), raw.get("start"), raw.get("quote")
