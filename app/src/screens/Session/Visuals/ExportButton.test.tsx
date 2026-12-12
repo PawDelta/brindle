@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ExportButton } from "./ExportButton";
+import { picturePlan } from "./planPicture";
 import { ReaderChrome } from "./VisualReader";
 import type { VisualFrameProps } from "./frame";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
@@ -64,4 +65,76 @@ it("keeps a plan and its Markdown export confirmation visible after closing the 
   expect(screen.getByRole("article")).toBe(page);
   expect(screen.queryByTestId("export-menu")).toBeNull();
   expect(screen.getByRole("status").textContent).toContain("Plan.md");
+});
+
+/* jsdom lays nothing out and has no canvas: every box (and every range of text) is 400 by 300, the
+   canvas is a recorder, and an image loads as soon as it is given its source. */
+function drawing() {
+  const box = { left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300, x: 0, y: 0 } as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(box);
+  vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([box] as unknown as DOMRectList);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [box] });
+  onTestFinished(() => { delete (Range.prototype as Partial<Range>).getClientRects; });
+  const ctx = new Proxy({ measureText: () => ({ width: 40, fontBoundingBoxDescent: 4 }) } as Record<string, unknown>, {
+    get: (target, key) => (target[key as string] ??= vi.fn()),
+  });
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as never);
+  const toBlob = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob(["png"], { type: "image/png" })));
+  const images: string[] = [];
+  vi.stubGlobal("Image", class {
+    onload?: () => void;
+    set src(src: string) { images.push(decodeURIComponent(src)); queueMicrotask(() => this.onload?.()); }
+  });
+  return { ctx, canvas, toBlob, images };
+}
+
+function PlanPage({ api }: { api: ExportClient }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <ExportButton client={api} source={{ kind: "plan", id: "p1", rev: 1, markdown: "# Plan" }} open={open} onOpenChange={setOpen}
+        picture={() => picturePlan(screen.getByRole("article"))} />
+      <article>
+        <h1>Plan</h1>
+        <svg viewBox="0 0 10 10"><rect width="10" height="10" /><foreignObject><p>label</p></foreignObject></svg>
+      </article>
+    </>
+  );
+}
+
+it("downloads a PNG of the plan as shown, its diagram included, at twice its size", async () => {
+  const api = client();
+  vi.mocked(api.exportVisual!).mockResolvedValue({ filename: "Plan.md", mime: "text/markdown", content_b64: btoa("# Plan") });
+  const { ctx, canvas, images } = drawing();
+  render(<PlanPage api={api} />);
+  await act(async () => fireEvent.click(screen.getByTestId("visual-export")));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "PNG image" })));
+  await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Plan.png"));
+  expect(api.exportVisual).toHaveBeenCalledWith("p1", 1, "", "download", "# Plan");
+  const drawn = canvas.mock.contexts[0] as HTMLCanvasElement;
+  expect([drawn.width, drawn.height]).toEqual([800, 600]);
+  expect(ctx.fillText).toHaveBeenCalledWith("Plan", expect.any(Number), expect.any(Number), expect.any(Number));
+  expect(ctx.drawImage).toHaveBeenCalled();
+  expect(images).toHaveLength(1);
+  expect(images[0]).toContain("<rect");
+  expect(images[0]).not.toMatch(/foreignObject/i);
+  const saved = vi.mocked(HTMLAnchorElement.prototype.click).mock.contexts[0] as HTMLAnchorElement;
+  expect(saved.download).toBe("Plan.png");
+});
+
+it("keeps the menu open with Try again when the snapshot fails, and saves the PNG on the next go", async () => {
+  const api = client();
+  vi.mocked(api.exportVisual!).mockResolvedValue({ filename: "Plan.md", mime: "text/markdown", content_b64: btoa("# Plan") });
+  const { toBlob } = drawing();
+  // What WebKit does once a canvas is tainted.
+  toBlob.mockImplementationOnce(() => { throw new DOMException("The operation is insecure.", "SecurityError"); });
+  render(<PlanPage api={api} />);
+  await act(async () => fireEvent.click(screen.getByTestId("visual-export")));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "PNG image" })));
+  const again = await screen.findByRole("button", { name: "Try again" });
+  expect(screen.getByTestId("export-menu")).toBeTruthy();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(again));
+  await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Plan.png"));
+  expect(screen.queryByTestId("export-menu")).toBeNull();
 });

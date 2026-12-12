@@ -62,6 +62,7 @@ import { names } from "./DocFreeze";
 import { DocStatus } from "./DocStatus";
 import { DocText, changeBetween, selectedRange, toPoints, toUnits, type Mark } from "./DocText";
 import { ExportButton } from "./ExportButton";
+import { picturePlan } from "./planPicture";
 import { ShareLinkSection, planLinkTarget, useShareLink, type ShareLinkTarget } from "./ShareLink";
 import { Decision, Tasks, displayName, overlaps, passChip, personName, shortName, useAccount } from "./PlanCards";
 import { Annotated, DecisionCard, type MarginItem, MarginNote, MarginNotes, ResolvedMarginNotes, type OwnAnswers, Menu, ModeMenu, SectionText, ThreadHover, decisionsInOrder, docLayout, menuRow, menuTitle, onSpine, placeDecisions, spineParts } from "./PlanDesignDoc";
@@ -364,6 +365,13 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
     return () => { live = false; };
   }, [client, viewed]);
   const exportClient = client.exportVisual && client.exportDoc && client.docPolicy && client.docExportConfig ? (client as ExportClient) : undefined;
+  const reader = useRef<HTMLDivElement>(null);
+  // The PNG is of the plan's page as it is shown: its whole scrolled content, margin notes included.
+  const picture = useCallback(async () => {
+    const page = reader.current?.querySelector<HTMLElement>("[data-testid='plan-doc']");
+    if (!page) throw new Error("The plan isn't open.");
+    return picturePlan(page);
+  }, []);
   // A decided plan is read, not edited; the engine takes a suggestion until it is approved. A
   // version's text is frozen (a new draft changes it), and an earlier version is only read.
   const allowed = (m: Mode) => m === "viewing" || (!viewed && !!shown && (m === "editing" ? shown.state === "open" && !isFrozen(shown) : shown.state !== "approved"));
@@ -383,13 +391,13 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
     <div className="flex max-w-full shrink-0 items-center gap-2">
       {client.keepVisual && client.unkeepVisual && <KeepButton client={client as Required<Pick<ReaderClient, "keepVisual" | "unkeepVisual">>} visual={visual} onKept={onChanged} />}
       {exportClient && shown && (
-        <ExportButton key={`${shown.id}:${shown.rev}`} client={exportClient} repo={repo} open={exporting} onOpenChange={setExporting} source={{ kind: "plan", id: shown.id, rev: shown.rev, markdown: shown.markdown }} />
+        <ExportButton key={`${shown.id}:${shown.rev}`} client={exportClient} repo={repo} open={exporting} onOpenChange={setExporting} source={{ kind: "plan", id: shown.id, rev: shown.rev, markdown: shown.markdown }} picture={picture} />
       )}
     </div>
   );
   return (
     <ReaderClientContext.Provider value={client}>
-    <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="plan-reader">
+    <div ref={reader} className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`} data-testid="plan-reader">
       {shown && viewed && !viewed.doc ? (
         <>
           <ReaderBar lead={lead} title={visual.title} version={<span className="whitespace-nowrap text-xs text-ink-3" data-testid="plan-version" data-version={viewed.version} data-state="archived" data-readonly>{`Version ${viewed.version}`}</span>} actions={actions} />

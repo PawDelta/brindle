@@ -6,7 +6,10 @@
    Download shows; for a visual or a plan off Pro (the policy answers 402), the
    two online destinations show greyed with a Pro badge. The two online
    destinations sign the person in for this session (ExportSession). Docs upload
-   Word; visuals upload inert HTML and plans upload Markdown.
+   Word; visuals upload inert HTML and plans upload Markdown. A plan's reader
+   also downloads a PNG of the plan as shown (`picture`): the engine checks it as
+   it checks the Markdown, and a snapshot that fails keeps the menu open with
+   Try again.
 
    One panel, one row per destination: an icon, the name, a line on what it
    makes. SharePoint opens a step under its row to find the site and folder. */
@@ -41,6 +44,8 @@ export interface ExportMenuProps {
   status?: string;
   /* Where the tokens of this session live; the menu's own by default. */
   session?: ExportSession;
+  /* A plan's reader: a PNG of the plan as it is shown. */
+  picture?(): Promise<Blob>;
 }
 
 /* The panel the menu (and the reader's "Preparing" state) draws in: it floats in look, but sits in
@@ -51,9 +56,21 @@ const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e)
 
 const bytesOf = (b64: string | undefined) => Uint8Array.from(atob(b64 ?? ""), (c) => c.charCodeAt(0));
 
-type Running = "md" | "docx" | "zip" | "google" | "sites" | "sharepoint";
+type Running = "md" | "docx" | "zip" | "png" | "google" | "sites" | "sharepoint";
 
-export function ExportMenu({ client, id, source, title, repo, pickFolder, onSaid, onComplete, status, session }: ExportMenuProps) {
+/* The picture of the page couldn't be taken: worth another go, so the menu stays open. */
+class SnapshotFailed extends Error {}
+
+const save = (bytes: BlobPart, mime: string, filename: string) => {
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+export function ExportMenu({ client, id, source, title, repo, pickFolder, onSaid, onComplete, status, session, picture }: ExportMenuProps) {
   const src = source ?? { kind: "doc" as const, id: id! };
   const isDoc = src.kind === "doc";
   const formatName = src.kind === "plan" ? "Markdown" : "HTML";
@@ -62,6 +79,7 @@ export function ExportMenu({ client, id, source, title, repo, pickFolder, onSaid
   const [config, setConfig] = useState<DocExportConfig | null>(null);
   const [running, setRunning] = useState<Running | null>(null);
   const busy = running !== null;
+  const [snapshotFailed, setSnapshotFailed] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [sites, setSites] = useState<SharePointSite[] | null>(null);
   const [search, setSearch] = useState("");
@@ -115,15 +133,22 @@ export function ExportMenu({ client, id, source, title, repo, pickFolder, onSaid
     if (active.current) return;
     active.current = true;
     setRunning(what);
+    setSnapshotFailed(false);
+    let stay = what === "sites";
     try {
       const said = await run();
       if (current.current === context) onSaid(said);
     } catch (e) {
-      if (current.current === context) onSaid(!isDoc && what !== "sites" ? `Export failed: ${message(e)}` : message(e));
+      stay ||= e instanceof SnapshotFailed;
+      if (current.current !== context) return;
+      if (e instanceof SnapshotFailed) {
+        setSnapshotFailed(true);
+        onSaid(`Couldn't take a snapshot of the plan: ${message(e)}`);
+      } else onSaid(!isDoc && what !== "sites" ? `Export failed: ${message(e)}` : message(e));
     } finally {
       active.current = false;
       setRunning(null);
-      if (current.current === context && what !== "sites") onComplete?.();
+      if (current.current === context && !stay) onComplete?.();
     }
   };
 
@@ -137,13 +162,26 @@ export function ExportMenu({ client, id, source, title, repo, pickFolder, onSaid
       }
       const got = await file("download", format);
       checkCurrent();
-      const url = URL.createObjectURL(new Blob([got.bytes], { type: got.mime }));
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = got.filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      save(got.bytes, got.mime, got.filename);
       return isDoc ? `Exported ${got.filename}.` : `Exported ${formatName} to your download location: ${got.filename}.`;
+    });
+
+  /* The engine checks the plan as for its Markdown (the version is current, nothing secret in it)
+     and names the file; the picture itself is taken here, of the page as shown. */
+  const downloadPicture = () =>
+    act("png", async () => {
+      const checked = await file("download");
+      checkCurrent();
+      let image: Blob;
+      try {
+        image = await picture!();
+      } catch (e) {
+        throw new SnapshotFailed(e instanceof Error ? e.message : String(e));
+      }
+      checkCurrent();
+      const filename = `${checked.name}.png`;
+      save(image, "image/png", filename);
+      return `Exported PNG to your download location: ${filename}.`;
     });
 
   const file = async (destination: ExportDestination, format: "md" | "docx" | "zip" = "docx") => {
@@ -204,6 +242,9 @@ export function ExportMenu({ client, id, source, title, repo, pickFolder, onSaid
       {showDownload && !isDoc && (
         <Item name="Download" hint={src.kind === "plan" ? "A Markdown file" : "A self-contained .html file"} icon={<DownloadIcon />} disabled={busy} running={running === "md"} onClick={() => void download("md")} />
       )}
+      {showDownload && src.kind === "plan" && picture && (
+        <Item name="PNG image" hint="A picture of the plan as shown" icon={<FileIcon />} disabled={busy} running={running === "png"} onClick={() => void downloadPicture()} />
+      )}
       {showDownload && isDoc && formats.map((x) => <Item key={x.f} name={x.name} hint={x.hint} icon={x.icon} disabled={busy} running={running === x.f} onClick={() => void download(x.f)} />)}
       {(google || microsoft || proOnly) && <div className="mx-2.5 my-1 h-px bg-line" role="separator" />}
       {(google || proOnly) && (
@@ -251,6 +292,11 @@ export function ExportMenu({ client, id, source, title, repo, pickFolder, onSaid
         <p role="status" className="mt-1 break-words border-t border-line px-2.5 pb-1 pt-2 text-xs text-ink-2">
           {status}
         </p>
+      )}
+      {snapshotFailed && (
+        <button type="button" className={`${button} mx-2.5 mb-1.5 self-start px-2 text-xs`} disabled={busy} onClick={() => void downloadPicture()}>
+          Try again
+        </button>
       )}
     </div>
   );

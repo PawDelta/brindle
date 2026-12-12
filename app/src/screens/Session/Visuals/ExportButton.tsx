@@ -7,7 +7,7 @@ import { ChevronDownIcon, ShareIcon } from "../../../components/icons";
 import { button } from "../../../components/ui";
 import { ExportMenu, exportPanel, type ExportClient, type ExportSource } from "../../Knowledge/ExportMenu";
 
-export function ExportButton({ client, source, snapshotFailed = false, repo, open, onOpenChange, onRequestSnapshot }: {
+export function ExportButton({ client, source, snapshotFailed = false, repo, open, onOpenChange, onRequestSnapshot, picture }: {
   client: ExportClient;
   source: ExportSource | null;
   /* No source: the page said its snapshot can't come (too big, or its post failed), or the shell
@@ -17,6 +17,8 @@ export function ExportButton({ client, source, snapshotFailed = false, repo, ope
   open: boolean;
   onOpenChange(open: boolean): void;
   onRequestSnapshot?(): void;
+  /* A plan's reader: a PNG of the plan as shown, which adds the menu's PNG row. */
+  picture?(): Promise<Blob>;
 }) {
   const [said, setSaid] = useState("");
   const toggle = useRef<HTMLButtonElement>(null);
@@ -41,7 +43,7 @@ export function ExportButton({ client, source, snapshotFailed = false, repo, ope
       {open && (
         <div data-popover className="absolute right-0 top-full z-20 pt-1.5" onKeyDown={esc}>
           {source ? (
-            <ExportMenu key={`${source.kind}:${source.id}:${"rev" in source ? source.rev : ""}`} client={client} source={source} repo={repo} onSaid={setSaid} status={said}
+            <ExportMenu key={`${source.kind}:${source.id}:${"rev" in source ? source.rev : ""}`} client={client} source={source} repo={repo} onSaid={setSaid} status={said} picture={picture}
               onComplete={() => { onOpenChange(false); }} />
           ) : snapshotFailed ? (
             <div role="alert" className={`${exportPanel} items-start gap-2 px-3 py-3 text-sm text-ink-2`} data-testid="visual-export-failed">
