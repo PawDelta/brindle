@@ -12,7 +12,7 @@ import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DesignVersion, DocSc
 import type { DesignTaskDTO, InboxItemDTO, RepoDTO } from "../../api/schema";
 import type { LibraryStage, Route } from "../../routes";
 import { speaksOwnership } from "../../api/engine";
-import type { ChatOrderDTO, ChatWorkDTO } from "../../store/chat";
+import type { ChatConvDTO, ChatOrderDTO, ChatWorkDTO } from "../../store/chat";
 
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
@@ -390,6 +390,23 @@ export type Builder = { conv: string; session: string; tag: string };
 export const planCardRoute = (conv: string, plan: string): Route => ({ screen: "knowledge", view: "docs", stage: "building", conv, card: plan });
 
 export const builderRoute = (b: Builder): Route => ({ screen: "chat", conv: b.conv, work: b.session });
+
+/* r2 (UC-46): the board's order is a channel's. The channels a board can show the order of: the person's live
+   channels that link a repository, in the sidebar's order. */
+export type BoardChannel = { conv: string; name: string };
+export function boardChannels(convs: Record<string, ChatConvDTO>, order: string[]): BoardChannel[] {
+  return order.map((id) => convs[id]).filter((c): c is ChatConvDTO => !!c && c.type === "channel" && !c.ended_at
+    && c.state !== "archived" && (c.links?.length ?? 0) > 0).map((c) => ({ conv: c.conv, name: c.name || c.conv }));
+}
+
+/* Which channel's order the board shows: the one asked for (the person's pick, or the channel it was opened
+   from), else the last channel opened on this device when it links a repository, else the first that does;
+   null when none does (the board then has no order: no arrows, no note). */
+export function boardChannel(asked: string | null | undefined, last: string | null, channels: BoardChannel[]): string | null {
+  if (asked) return asked;
+  if (last && channels.some((c) => c.conv === last)) return last;
+  return channels[0]?.conv ?? null;
+}
 
 /* Who builds each plan, from the channels' Active work: the first live session naming it. */
 export function buildersOf(works: { conv: string; work: ChatWorkDTO }[]): Map<string, Builder> {

@@ -31,7 +31,10 @@ straight from its seed is missing there because the screens' tests leave it out.
 - suspected cause: src/brindle/daemon/routes_chat.py chat_proposals: `json_extract(message, '$.rule.proposal')`
   over every cached row of the channel, where a deleted message's row keeps `message` as `''`, which is not JSON
 - repo: brindle
-- state: open
+- state: fixed
+- fix: routes_chat `_rule_field` reads `rule.<field>` only from a live row whose message is JSON, for both
+  chat_proposals and `_suggestion_rule`; tests/test_routes_chat.py
+  test_uc84_a_channel_with_a_deleted_message_still_lists_its_library_proposals
 
 ### Steps to reproduce
 

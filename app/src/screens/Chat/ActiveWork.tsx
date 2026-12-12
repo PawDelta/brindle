@@ -12,6 +12,7 @@ import { Sheet } from "../../components/Sheet";
 import { Dot } from "../../components/Sidebar";
 import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
+import { planCardRoute } from "../Library/libraryStages";
 import type { ChatMention, ChatWorkDTO, ChatWorkRow } from "../../store/chat";
 import { useStore } from "../../store/useStore";
 import type { NativeEvent } from "../Session/Native/events";
@@ -37,7 +38,7 @@ export function tellMention(row: ChatWorkRow, owner: string): ChatMention {
    that mentions the session (the server delivers it to the session as information from you, UC-19);
    Check status answers from records, the row and the session's log, and sends nothing (UC-18). A row's
    tag opens its transcript (UC-32). */
-export function ActiveWorkPanel({ client, conv, navigate, onClose }: { client: DaemonClient; conv: string; navigate(route: Route): void; onClose(): void }): ReactElement {
+export function ActiveWorkPanel({ client, conv, navigate, onClose, focus }: { client: DaemonClient; conv: string; navigate(route: Route): void; onClose(): void; focus?: string }): ReactElement {
   const [telling, setTelling] = useState<{ row: ChatWorkRow; owner: string } | null>(null);
   const [checking, setChecking] = useState<{ row: ChatWorkRow; owner: string } | null>(null);
   const owners = useRef(new Map<string, string>());
@@ -51,7 +52,7 @@ export function ActiveWorkPanel({ client, conv, navigate, onClose }: { client: D
       <div className="flex justify-end">
         <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} aria-label="Close Active work" onClick={onClose}>✕</button>
       </div>
-      <ActiveWork client={client} conv={conv} navigate={navigate} onOwners={(m) => { owners.current = m; }}
+      <ActiveWork client={client} conv={conv} navigate={navigate} focus={focus} onOwners={(m) => { owners.current = m; }}
         onTell={(row) => setTelling({ row, owner: ownerOf(row) })}
         onStatus={(row) => setChecking({ row, owner: ownerOf(row) })}
         onOpenLog={openLog} />
@@ -138,7 +139,7 @@ function StatusSheet({ client, conv, row, owner, onOpenLog, onClose }: { client:
         <dt className="text-ink-3">Milestone</dt>
         <dd data-field="milestone">{row.milestone || "None yet"}</dd>
         {row.blocked_on && <><dt className="text-ink-3">Blocked on</dt><dd className="text-sap" data-field="blocked">{row.blocked_on}</dd></>}
-        {row.plan && <><dt className="text-ink-3">Building</dt><dd>{row.plan}</dd></>}
+        {row.plan && <><dt className="text-ink-3">Building</dt><dd>{planName(row)}</dd></>}
       </dl>
       <h3 className="mt-4 text-[12.5px] font-medium text-ink-2">Last turn</h3>
       <div className="mt-1 text-[13px]" data-testid="status-last" data-state={last.state}>
@@ -159,11 +160,17 @@ export interface ActiveWorkProps {
   navigate(route: Route): void;
   /* Each loaded session's owner handle, by session id (the panel's sheets address it by it). */
   onOwners?(owners: Map<string, string>): void;
+  /* r2 (UC-51): the session whose row is brought into view, from a Building card's builder. */
+  focus?: string;
 }
+
+/* What a row building a plan names: its title as the daemon read it, else "a plan" (one the person may not
+   read, or a title the Library didn't give just now). */
+const planName = (row: ChatWorkRow) => row.plan_title || "a plan";
 
 type Load = { conv: string; state: "loading" } | { conv: string; state: "loaded"; work: ChatWorkDTO } | { conv: string; state: "failed"; error: string };
 
-export function ActiveWork({ client, conv, onTell, onStatus, onOpenLog, navigate, onOwners }: ActiveWorkProps): ReactElement {
+export function ActiveWork({ client, conv, onTell, onStatus, onOpenLog, navigate, onOwners, focus }: ActiveWorkProps): ReactElement {
   const [load, setLoad] = useState<Load>({ conv, state: "loading" });
   const asked = useRef(0);
   const tellOwners = useRef(onOwners);
@@ -191,9 +198,10 @@ export function ActiveWork({ client, conv, onTell, onStatus, onOpenLog, navigate
   const shown = load.conv === conv ? load : { conv, state: "loading" as const };
   const people = shown.state === "loaded" ? (shown.work.people ?? []).filter((p) => (p.sessions ?? []).length > 0) : [];
   const finished = shown.state === "loaded" ? shown.work.finished ?? [] : [];
+  // A plan's name opens its card on this channel's board (UC-17).
   const row = (s: ChatWorkRow, owner: string) => (
-    <WorkRow key={s.session} row={s} owner={owner} onTell={() => onTell(s)} onStatus={() => onStatus(s)} onOpenLog={() => onOpenLog(s)}
-      onPlan={() => navigate({ screen: "knowledge", stage: "building" })} />
+    <WorkRow key={s.session} row={s} owner={owner} focused={!!focus && s.session === focus} onTell={() => onTell(s)} onStatus={() => onStatus(s)} onOpenLog={() => onOpenLog(s)}
+      onPlan={() => s.plan && navigate(planCardRoute(conv, s.plan))} />
   );
   const ownerOf = (s: ChatWorkRow) => shown.state === "loaded" ? (shown.work.people ?? []).find((p) => p.sub === s.sub)?.handle ?? "" : "";
 
@@ -202,7 +210,7 @@ export function ActiveWork({ client, conv, onTell, onStatus, onOpenLog, navigate
       <div className="flex items-center gap-2">
         <h2 className="text-[13px] font-semibold text-ink">Active work</h2>
         <span className="flex-1" />
-        <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} onClick={() => navigate({ screen: "knowledge", stage: "building" })}>Library</button>
+        <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} onClick={() => navigate({ screen: "knowledge", view: "docs", conv })}>Library</button>
         <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={shown.state === "loading"} onClick={fetchWork}>Refresh</button>
       </div>
       {shown.state === "loading" && <p className="text-[12.5px] text-ink-3" role="status">Loading…</p>}
@@ -237,10 +245,14 @@ export function ActiveWork({ client, conv, onTell, onStatus, onOpenLog, navigate
 
 /* One supervisor session: its repository first (UC-86), then tag, state, goal, branch, milestone and
    what it waits on; Tell and Check status, and the tag opens its transcript (UC-32). */
-function WorkRow({ row, owner, onTell, onStatus, onOpenLog, onPlan }: { row: ChatWorkRow; owner: string; onTell(): void; onStatus(): void; onOpenLog(): void; onPlan(): void }) {
+function WorkRow({ row, owner, focused, onTell, onStatus, onOpenLog, onPlan }: { row: ChatWorkRow; owner: string; focused: boolean; onTell(): void; onStatus(): void; onOpenLog(): void; onPlan(): void }) {
   const done = row.state === "finished";
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focused) box.current?.scrollIntoView?.({ block: "nearest" });
+  }, [focused]);
   return (
-    <div className="flex flex-col gap-0.5 rounded-card border border-line px-3 py-2" data-testid="work-row" data-session={row.session} data-state={row.state ?? undefined} data-mine={row.mine || undefined}>
+    <div ref={box} className={`flex flex-col gap-0.5 rounded-card border px-3 py-2 ${focused ? "border-branch" : "border-line"}`} data-testid="work-row" data-session={row.session} data-state={row.state ?? undefined} data-mine={row.mine || undefined} data-focused={focused || undefined}>
       {row.repo && <div className="truncate font-mono text-[11px] text-ink-3" data-field="repo">{row.repo}</div>}
       <div className="flex min-w-0 items-center gap-2">
         <Dot tone={workTone(row.state)} className="shrink-0" />
@@ -257,7 +269,7 @@ function WorkRow({ row, owner, onTell, onStatus, onOpenLog, onPlan }: { row: Cha
         {row.milestone && <span data-field="milestone">· {row.milestone}</span>}
         {row.blocked_on && <span className="text-sap" data-field="blocked">· blocked on {row.blocked_on}</span>}
         {row.plan && (
-          <button type="button" className="text-ink-2 hover:underline" data-testid="work-plan" onClick={onPlan}>· builds {row.plan}</button>
+          <button type="button" className="text-ink-2 hover:underline" data-testid="work-plan" onClick={onPlan}>· builds {planName(row)}</button>
         )}
       </div>
       {!done && (

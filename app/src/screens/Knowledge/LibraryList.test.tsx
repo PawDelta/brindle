@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { DaemonClient, type FolderGroup, type Plan, type VisualDTO } from "../../api/client";
 import { AppRoot } from "../../components/AppRoot";
 import { LibraryRail } from "../../components/LibraryRail";
@@ -13,6 +13,8 @@ import { stageCounts } from "../Library/libraryStages";
 import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 import { DocsView } from "./DocsView";
 
+// The list's folders: the person picked List (the Library opens on its board otherwise, UC-45).
+beforeEach(() => localStorage.setItem("brindle.library.view", "list"));
 afterEach(() => {
   cleanup();
   localStorage.removeItem("brindle.library.view");
