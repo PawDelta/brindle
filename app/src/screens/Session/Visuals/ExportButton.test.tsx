@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ExportButton } from "./ExportButton";
 import { picturePlan } from "./planPicture";
+import { PinLayer } from "./DocDiagram";
 import { ReaderChrome } from "./VisualReader";
 import type { VisualFrameProps } from "./frame";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
@@ -92,10 +93,11 @@ function PlanPage({ api }: { api: ExportClient }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <ExportButton client={api} source={{ kind: "plan", id: "p1", rev: 1, markdown: "# Plan" }} open={open} onOpenChange={setOpen}
-        picture={() => picturePlan(screen.getByRole("article"))} />
+      <ExportButton client={api} source={{ kind: "plan", id: "p1", rev: 4, markdown: "# Plan" }} open={open} onOpenChange={setOpen} title="The plan"
+        picture={(footer) => picturePlan(screen.getByRole("article"), 2, footer)} />
       <article>
         <h1>Plan</h1>
+        <PinLayer spots={[{ pin: { id: 1, node: "A" }, at: null }]} />
         <svg viewBox="0 0 10 10"><rect width="10" height="10" /><foreignObject><p>label</p></foreignObject></svg>
       </article>
     </>
@@ -110,14 +112,23 @@ it("downloads a PNG of the plan as shown, its diagram included, at twice its siz
   await act(async () => fireEvent.click(screen.getByTestId("visual-export")));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "PNG image" })));
   await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Plan.png"));
-  expect(api.exportVisual).toHaveBeenCalledWith("p1", 1, "", "download", "# Plan");
+  expect(api.exportVisual).toHaveBeenCalledWith("p1", 4, "", "download", "# Plan");
   const drawn = canvas.mock.contexts[0] as HTMLCanvasElement;
-  expect([drawn.width, drawn.height]).toEqual([800, 600]);
+  // The page at twice its size, with the source footer's band under it.
+  expect(drawn.width).toBe(800);
+  expect(drawn.height).toBeGreaterThan(600);
   expect(ctx.fillText).toHaveBeenCalledWith("Plan", expect.any(Number), expect.any(Number), expect.any(Number));
   expect(ctx.drawImage).toHaveBeenCalled();
-  expect(images).toHaveLength(1);
+  // Two images: the diagram, and the footer, which names the revision and, being a plan's, no figure.
+  expect(images).toHaveLength(2);
   expect(images[0]).toContain("<rect");
   expect(images[0]).not.toMatch(/foreignObject/i);
+  const footer = new DOMParser().parseFromString(images[1].replace(/^data:image\/svg\+xml;charset=utf-8,/, ""), "text/html").querySelector("[data-export-footer]")!;
+  expect(footer.getAttribute("data-revision")).toBe("4");
+  expect(footer.hasAttribute("data-figure")).toBe(false);
+  // The comment pins over the page are left out of the picture.
+  expect(screen.getByTestId("diagram-pins")).toBeTruthy();
+  expect(ctx.fillText).not.toHaveBeenCalledWith("1", expect.any(Number), expect.any(Number), expect.any(Number));
   const saved = vi.mocked(HTMLAnchorElement.prototype.click).mock.contexts[0] as HTMLAnchorElement;
   expect(saved.download).toBe("Plan.png");
 });

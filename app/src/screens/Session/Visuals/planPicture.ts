@@ -26,19 +26,76 @@ const PAINT = ["color", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-w
   "stroke-linecap", "stroke-linejoin", "opacity", "font-family", "font-size", "font-weight", "font-style", "text-anchor", "dominant-baseline", "visibility", "display"];
 const SKIP = new Set(["script", "style", "template", "noscript", "head", "canvas", "video", "iframe", "object", "embed"]);
 
+/* What an exported image names as its source: "plan title · Figure N · revision R" in a footer under
+   the picture. A plan's own PNG has no figure. */
+export interface ExportFooter {
+  title: string;
+  rev: number;
+  figure?: number;
+}
+
+/* What a diagram export adds to the drawing: its source footer, and (`number`) 1..n over its mermaid
+   nodes. Comment pins are never part of either: they are not in the svg. */
+export interface DiagramExport {
+  footer?: ExportFooter;
+  number?: boolean;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+// The footer's height in CSS px, below the picture.
+const FOOTER = 22;
+const clip = (text: string) => (text.length > 90 ? `${text.slice(0, 89)}…` : text);
+const footerLine = (f: ExportFooter) => [clip(f.title), f.figure ? `Figure ${f.figure}` : "", `revision ${f.rev}`].filter(Boolean).join(" · ");
+
+/* The footer, as a group in the units of the drawing it sits under: `unit` is one CSS px in them. */
+function footerGroup(f: ExportFooter, x: number, y: number, unit: number, color: string): SVGGElement {
+  const g = document.createElementNS(SVG_NS, "g");
+  g.setAttribute("data-export-footer", "");
+  g.setAttribute("data-revision", String(f.rev));
+  if (f.figure) g.setAttribute("data-figure", String(f.figure));
+  const text = document.createElementNS(SVG_NS, "text");
+  text.setAttribute("x", String(x + 8 * unit));
+  text.setAttribute("y", String(y + 15 * unit));
+  text.setAttribute("fill", color);
+  text.setAttribute("font-family", "sans-serif");
+  text.setAttribute("font-size", String(11 * unit));
+  text.textContent = footerLine(f);
+  g.appendChild(text);
+  return g;
+}
+
+/* The plan's footer as an image of its own, `width` px wide, to be drawn under the picture. */
+function footerImage(f: ExportFooter, width: number, color: string, background: string): Promise<CanvasImageSource> {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("xmlns", SVG_NS);
+  svg.setAttribute("viewBox", `0 0 ${width} ${FOOTER}`);
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(FOOTER));
+  const back = document.createElementNS(SVG_NS, "rect");
+  for (const [name, value] of Object.entries({ width, height: FOOTER, fill: background })) back.setAttribute(name, String(value));
+  svg.append(back, footerGroup(f, 0, 0, 1, color));
+  return load(new Image(), dataUrl(new XMLSerializer().serializeToString(svg)));
+}
+
 /* The plan inside `root` (its whole scrolled content, not just what is on screen), as a PNG at
-   `scale` pixels per CSS pixel. */
-export async function picturePlan(root: HTMLElement, scale = 2): Promise<Blob> {
+   `scale` pixels per CSS pixel, with its source footer under it. */
+export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportFooter): Promise<Blob> {
   const box = root.getBoundingClientRect();
   const width = Math.ceil(Math.max(box.width, root.scrollWidth));
-  const height = Math.ceil(Math.max(box.height, root.scrollHeight));
-  if (!width || !height) throw new Error("The plan isn't on screen.");
+  const content = Math.ceil(Math.max(box.height, root.scrollHeight));
+  if (!width || !content) throw new Error("The plan isn't on screen.");
+  const height = content + (footer ? FOOTER : 0);
   const s = fit(width, height, scale);
   const origin = { x: box.left - root.scrollLeft, y: box.top - root.scrollTop };
   const at = (r: { left: number; top: number; width: number; height: number }): Rect => ({ x: r.left - origin.x, y: r.top - origin.y, w: r.width, h: r.height });
 
   const ops: Op[] = [];
   walk(root, 1, true);
+  const ground = backdrop(root);
+  if (footer) {
+    const r = { x: 0, y: content, w: width, h: FOOTER };
+    ops.push({ k: "image", image: footerImage(footer, width, getComputedStyle(root).color || "#000000", ground), r, alpha: 1 });
+  }
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width * s));
   canvas.height = Math.max(1, Math.round(height * s));
@@ -46,7 +103,7 @@ export async function picturePlan(root: HTMLElement, scale = 2): Promise<Blob> {
   if (!ctx) throw new Error("This window can't draw a picture.");
   const images = await Promise.all(ops.map((op) => (op.k === "image" ? op.image : null)));
   ctx.scale(s, s);
-  ctx.fillStyle = backdrop(root);
+  ctx.fillStyle = ground;
   ctx.fillRect(0, 0, width, height);
   ops.forEach((op, i) => paint(ctx, op, images[i]));
   return encode(canvas);
@@ -239,7 +296,7 @@ function resolved(value: string, el: Element, style: CSSStyleDeclaration) {
 
 /* A diagram as a file that stands alone: its paint written into each element as resolved colours (the
    page's CSS and theme variables don't reach a file), a viewBox, a size, and no foreign content. */
-export function standaloneSvg(svg: SVGSVGElement, width: number, height: number, background?: string): string {
+export function standaloneSvg(svg: SVGSVGElement, width: number, height: number, background?: string, extra: DiagramExport = {}): string {
   const copy = svg.cloneNode(true) as SVGSVGElement;
   const from = [svg, ...svg.querySelectorAll("*")];
   const to = [copy, ...copy.querySelectorAll("*")];
@@ -254,6 +311,7 @@ export function standaloneSvg(svg: SVGSVGElement, width: number, height: number,
       if (value) to[i].setAttribute(attr, resolved(value, el, style));
     }
   });
+  if (extra.number) numberBoxes(svg, copy);
   copy.querySelectorAll("foreignObject, script, image, a").forEach((el) => el.remove());
   copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   if (!copy.getAttribute("viewBox")) {
@@ -262,13 +320,43 @@ export function standaloneSvg(svg: SVGSVGElement, width: number, height: number,
   }
   copy.setAttribute("width", String(width));
   copy.setAttribute("height", String(height));
+  if (extra.footer) {
+    // `height` already includes the footer's band: the viewBox grows by the same share of its own units.
+    const [x, y, w, h] = (copy.getAttribute("viewBox") ?? `0 0 ${width} ${height - FOOTER}`).trim().split(/[\s,]+/).map(Number);
+    const unit = w / width;
+    copy.setAttribute("viewBox", `${x} ${y} ${w} ${h + FOOTER * unit}`);
+    copy.appendChild(footerGroup(extra.footer, x, y + h, unit, getComputedStyle(svg).color || "#000000"));
+  }
   if (background) {
     const [x, y, w, h] = (copy.getAttribute("viewBox") ?? `0 0 ${width} ${height}`).trim().split(/[\s,]+/).map(Number);
-    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    const rect = document.createElementNS(SVG_NS, "rect");
     for (const [name, value] of Object.entries({ x, y, width: w, height: h, fill: background })) rect.setAttribute(name, String(value));
     copy.insertBefore(rect, copy.firstChild);
   }
   return new XMLSerializer().serializeToString(copy);
+}
+
+/* 1..n over a mermaid drawing's nodes, in the order they are drawn, each at its box's top left, so
+   "Fig 2, box 3" names one box. Added to the copy only; the page's drawing is untouched. */
+function numberBoxes(svg: SVGSVGElement, copy: SVGSVGElement) {
+  const from = [...svg.querySelectorAll<SVGGraphicsElement>("g.node")];
+  const to = [...copy.querySelectorAll("g.node")];
+  from.forEach((node, i) => {
+    // The node's box in its own units (its group's transform places it); a drawing that isn't laid out gets a corner.
+    const box = typeof node.getBBox === "function" ? node.getBBox() : null;
+    const [x, y] = box && (box.width || box.height) ? [box.x, box.y] : [-12, -12];
+    const badge = document.createElementNS(SVG_NS, "g");
+    badge.setAttribute("data-export-box", String(i + 1));
+    const id = node.getAttribute("data-id");
+    if (id) badge.setAttribute("data-node", id);
+    const disc = document.createElementNS(SVG_NS, "circle");
+    for (const [name, value] of Object.entries({ cx: x, cy: y, r: 9, fill: "#2563eb", stroke: "#ffffff", "stroke-width": 1.5 })) disc.setAttribute(name, String(value));
+    const label = document.createElementNS(SVG_NS, "text");
+    for (const [name, value] of Object.entries({ x, y: y + 3.5, fill: "#ffffff", "text-anchor": "middle", "font-family": "sans-serif", "font-size": 10, "font-weight": 700 })) label.setAttribute(name, String(value));
+    label.textContent = String(i + 1);
+    badge.append(disc, label);
+    to[i]?.appendChild(badge);
+  });
 }
 
 /* A diagram at its natural size (its viewBox, else its own width and height, else as shown), on the page's backdrop. */
@@ -281,16 +369,20 @@ function diagramSize(svg: SVGSVGElement) {
   return { width, height };
 }
 
-export function diagramSvg(svg: SVGSVGElement): string {
+/* A diagram as a file: with its source footer under it, and its boxes numbered if asked. The footer's
+   band is added to the drawing's height. */
+export function diagramSvg(svg: SVGSVGElement, extra: DiagramExport = {}): string {
   const { width, height } = diagramSize(svg);
-  return standaloneSvg(svg, width, height, backdrop(svg));
+  return standaloneSvg(svg, width, height + (extra.footer ? FOOTER : 0), backdrop(svg), extra);
 }
 
-/* A diagram as a PNG at `scale` pixels per CSS pixel. */
-export async function pictureDiagram(svg: SVGSVGElement, scale = 2): Promise<Blob> {
-  const { width, height } = diagramSize(svg);
+/* A diagram as a PNG at `scale` pixels per CSS pixel; the drawing is the same standalone svg as the file. */
+export async function pictureDiagram(svg: SVGSVGElement, scale = 2, extra: DiagramExport = {}): Promise<Blob> {
+  const size = diagramSize(svg);
+  const { width } = size;
+  const height = size.height + (extra.footer ? FOOTER : 0);
   const s = fit(width, height, scale);
-  const image = await load(new Image(), dataUrl(standaloneSvg(svg, width, height)));
+  const image = await load(new Image(), dataUrl(standaloneSvg(svg, width, height, undefined, extra)));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width * s));
   canvas.height = Math.max(1, Math.round(height * s));

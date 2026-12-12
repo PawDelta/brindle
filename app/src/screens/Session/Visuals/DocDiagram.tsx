@@ -11,7 +11,7 @@ import type { PlanSectionDTO } from "../../../api/schema";
 import { useAppTheme } from "../../../components/useAppTheme";
 import { button } from "../../../components/ui";
 import { save } from "../../Knowledge/ExportMenu";
-import { diagramSvg, pictureDiagram } from "./planPicture";
+import { diagramSvg, pictureDiagram, type ExportFooter } from "./planPicture";
 
 const ELEMENTS = new Set(["svg", "g", "defs", "title", "desc", "symbol", "use", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
   "text", "tspan", "textPath", "marker", "linearGradient", "radialGradient", "stop", "clipPath", "mask", "pattern"]);
@@ -115,9 +115,14 @@ function MermaidDrawing({ source, onFail }: { source: string; onFail(): void }) 
 
 /* Copy image, Download PNG and Download SVG, for the drawing the figure shows (svg or mermaid). The
    PNG is the reader's Export rasterizer (planPicture.ts) and the file is saved as Export saves one. */
-function DiagramActions({ figure, name }: { figure: RefObject<HTMLElement | null>; name: string }) {
+function DiagramActions({ figure, name, footer, numberable }: { figure: RefObject<HTMLElement | null>; name: string; footer: ExportFooter;
+  /* A mermaid drawing has boxes to number. */
+  numberable: boolean }) {
   const [said, setSaid] = useState("");
   const [busy, setBusy] = useState(false);
+  const [number, setNumber] = useState(false);
+  // Every export names its source; the numbers are the reader's choice.
+  const extra = { footer, number: numberable && number };
   const run = async (what: string, work: (svg: SVGSVGElement) => Promise<string>) => {
     const svg = figure.current?.querySelector("svg");
     if (!svg || busy) return;
@@ -134,15 +139,15 @@ function DiagramActions({ figure, name }: { figure: RefObject<HTMLElement | null
     const write = navigator.clipboard?.write;
     if (!write || typeof ClipboardItem === "undefined") throw new Error("This window can't copy a picture.");
     // The picture is handed over as a promise so the click's permission to write isn't used up while it is drawn.
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": pictureDiagram(svg) })]);
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": pictureDiagram(svg, 2, extra) })]);
     return "Copied the diagram as an image.";
   });
   const png = () => run("Download", async (svg) => {
-    save(await pictureDiagram(svg), "image/png", `${name}.png`);
+    save(await pictureDiagram(svg, 2, extra), "image/png", `${name}.png`);
     return `Exported PNG to your download location: ${name}.png.`;
   });
   const file = () => run("Download", async (svg) => {
-    save(diagramSvg(svg), "image/svg+xml", `${name}.svg`);
+    save(diagramSvg(svg, extra), "image/svg+xml", `${name}.svg`);
     return `Exported SVG to your download location: ${name}.svg.`;
   });
   const cls = `${button} px-1.5 py-0 text-xs`;
@@ -151,6 +156,12 @@ function DiagramActions({ figure, name }: { figure: RefObject<HTMLElement | null
       <button type="button" className={cls} disabled={busy} onClick={() => void copy()}>Copy image</button>
       <button type="button" className={cls} disabled={busy} onClick={() => void png()}>Download PNG</button>
       <button type="button" className={cls} disabled={busy} onClick={() => void file()}>Download SVG</button>
+      {numberable && (
+        <label className="flex items-center gap-1 text-ink-3">
+          <input type="checkbox" data-testid="diagram-number-boxes" checked={number} onChange={(e) => setNumber(e.target.checked)} />
+          Number the boxes
+        </label>
+      )}
       {said && <span role="status" className="text-ink-3">{said}</span>}
     </span>
   );
@@ -279,7 +290,9 @@ export function PinLayer({ spots, small = false, active, onHover, onShow }: { sp
   );
 }
 
-export function Diagram({ section, figure, children, pins = [], onOpen, activePin, onPinHover, onPinShow }: { section: PlanSectionDTO; figure: number; children?: ReactNode;
+export function Diagram({ section, figure, source, children, pins = [], onOpen, activePin, onPinHover, onPinShow }: { section: PlanSectionDTO; figure: number; children?: ReactNode;
+  /* The plan the figure is in, named in the footer of every export of it. */
+  source: { title: string; rev: number };
   /* Comments pinned to parts of it, drawn as small markers. */
   pins?: DiagramPin[];
   /* Open the drawing full-window (DiagramViewer.tsx). */
@@ -308,7 +321,7 @@ export function Diagram({ section, figure, children, pins = [], onOpen, activePi
         <span>{`Figure ${figure}${section.caption ? ` · ${section.caption}` : ""}`}</span>
         {failed && <span className="text-ink-3">· couldn't draw this diagram</span>}
         {node && open && <button data-no-picture type="button" className={`${button} px-1.5 py-0 text-xs`} data-testid="diagram-open" onClick={onOpen}>Open</button>}
-        {node && <DiagramActions figure={frame} name={fileName(section)} />}
+        {node && <DiagramActions figure={frame} name={fileName(section)} footer={{ ...source, figure }} numberable={section.kind === "mermaid"} />}
         {children}
       </figcaption>
     </figure>
