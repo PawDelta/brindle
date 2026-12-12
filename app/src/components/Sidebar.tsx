@@ -1165,7 +1165,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       </nav>
       </div>
       <div className="flex shrink-0 flex-col gap-2 border-t border-line px-s1 pt-s1" data-testid="sidebar-foot">
-        <div className="flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+        <div className="@container/foot flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
           <AccountButton route={route} navigate={navigate} reading={reading} warning={warning} failed={usageError != null} checking={checkingUsage} />
           <PauseMarker />
           <span className="flex-1" />
@@ -1173,7 +1173,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
             <GearIcon size={15} />
           </button>
           <LibraryButton open={libraryOpen} waiting={plansWaiting} onToggle={toggleLibrary} />
-          <TerminalToggle />
+          <TerminalToggle footLabel />
         </div>
       </div>
     </aside>
