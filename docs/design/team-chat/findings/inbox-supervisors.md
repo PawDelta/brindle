@@ -6,7 +6,7 @@ The inbox-supervisors journey's findings (`app/e2e/real/inbox-supervisors.real.t
 
 - UC: UC-20
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-20 [picker] typing @member. opens the picker on the member's supervisors with what a mention of one does; picking one tells it, in the member's Inbox
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-2/inbox-supervisors.real.ts--2860a-ls-it-in-the-member-s-Inbox-chromium/owner.png (the picker open on `@member.`: two supervisor rows, no explanation)
 - suspected cause: app/src/screens/Chat (the composer's mention list) renders only the option rows, with no explanation block for supervisors
@@ -41,7 +41,7 @@ Nothing in the server's or daemons' logs: the app renders no explanation.
 
 - UC: UC-23
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-23 [inbox] the member tells one of the owner's sessions something; the owner's Inbox card offers to pass it on, as information by default or as an instruction, and the channel says which
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-2/inbox-supervisors.real.ts--f42ef--and-the-channel-says-which-chromium/owner.png (the card "@member told your session in #…", Show and Open only)
 - suspected cause: app/src/screens/Inbox/ChatRows.tsx renders a `chat_told` row like any chat row; nothing in app/src offers passing a note on as information or as an instruction
@@ -76,7 +76,7 @@ Nothing relevant: the app has no such control.
 
 - UC: UC-39
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-39 [channel] the owner's supervisor's update reads in the member's channel as the supervisor's: an update, under its chip with its tag and its owner; the owner's channel shows the same
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-3/inbox-supervisors.real.ts--a1eb8-er-s-channel-shows-the-same-chromium/member.png (the update under the owner's own name)
 - suspected cause: the server's chat send (pawdelta-web backend, the `_send_body` path for a post made `as` a session) stores the message's session as `{"id"}` with no `tag`, and the app's MessageRow shows the SupervisorChip only when `message.session?.tag` is set and the sender is a supervisor; one of the two drops it
@@ -111,7 +111,7 @@ The server's log has no error: the post is accepted (HTTP 200).
 
 - UC: UC-32
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-32 [transcript, channel] clicking a supervisor's name on its message opens its transcript
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-3/inbox-supervisors.real.ts--7ac2d-essage-opens-its-transcript-chromium/member.png
 - suspected cause: the same as F-inbox-supervisors-3: with no supervisor chip on the message there is no name to click (MessageRow's SupervisorChip is the link to the transcript)
@@ -139,7 +139,7 @@ Nothing relevant.
 
 - UC: UC-53
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-53 [channel] the owner deletes their supervisor's work request to the member from its card; the member's card shows it withdrawn
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--49074-r-s-card-shows-it-withdrawn-chromium/owner.png (the owner's card: no Delete)
 - suspected cause: app/src/screens/Chat/WorkRequest.tsx offers the card's actions to the assignee (Accept, Reject) and none to the sender, though the server takes `delete` from the sender while the request is submitted (backend/pro_api/chat_requests.py)
@@ -202,7 +202,7 @@ None: nothing is sent.
 
 - UC: UC-24
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--c2bbb-once-lets-the-session-go-on-chromium/owner.png (the card "brindle asks to allow pushes into main @ staging": Deny, Allow once, Dismiss; "org …'s policy sets no permission_grants")
 - suspected cause: the driver saves the org's permission_grants through the owner's daemon (`PUT /v1/org-permissions/policy`, as an admin does in the org's permissions) before the session starts, yet the card still reads the policy as having none: the daemon reads the org policy from its cached copy (brindle.pro.team_policy.load_cached), which that save may not refresh. Not yet told apart from a product bug
@@ -230,7 +230,7 @@ The owner daemon's log has no error for the policy save (HTTP 200).
 
 - UC: UC-66
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--3e2ff-line-tagged-with-the-member-chromium/pane.txt (the session's terminal: brindle's own notices, no line from the member); the owner daemon's inbox table: the note queued as `held` (for read_messages), `noticed_at` empty
 - suspected cause: the owner's daemon queues a teammate's note to a Claude Code session in pull mode (`DB.enqueue_held`, `message.queued` with `held: true`) and, with an earlier notice of unread mail outstanding, sends no new notice, so nothing about the note shows in the terminal; spec.md asks for the note itself as one delivered line tagged with the teammate
@@ -259,7 +259,7 @@ The owner daemon's events: `message.queued` for the session, `sender_id` `remote
 
 - UC: UC-40
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches that supervisor as information and shows in the owner's thread
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--e1761-shows-in-the-owner-s-thread-chromium/pane.txt (the session's terminal: no answer); the owner daemon's inbox table has no row for the answer
 - suspected cause: unknown. The question is posted as the session (the owner's Claude Code session, through the driver as s2's question verb would); the answer in its thread is not queued for that session on the owner's daemon at all (src/brindle/pro/chat_link.py routes answers to a session's question)
@@ -288,7 +288,7 @@ The owner daemon's events have no `message.queued` for the session after the ans
 
 - UC: UC-43
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--5b4af-awn-with-nothing-left-to-do-chromium/member.png (the card still "submitted" 30 seconds after the withdrawal)
 - suspected cause: the work-request card (app/src/screens/Chat/WorkRequest.tsx) takes its state when the channel loads and nothing updates it when the request changes on the server (no chat event for a request's state reaches the open channel, or the app ignores it)
@@ -324,7 +324,7 @@ Nothing in the logs: A2A CancelTask answers TASK_STATE_CANCELED.
 
 - UC: UC-44
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--03f79-r-show-in-the-exchange-list-chromium/member.png (the exchange list with the question and no answer)
 - suspected cause: as F-inbox-supervisors-10: the request page's exchange list (app/src/screens/Chat/WorkRequest.tsx) is read once and not updated when planner-bot answers
@@ -359,7 +359,7 @@ Nothing in the logs: the answer is accepted (the task moves to TASK_STATE_SUBMIT
 
 - UC: UC-22
 - journey: inbox-supervisors
-- browser: chromium
+- browser: chromium, webkit
 - step: UC-22 [channel] mentioning a supervisor whose owner is not in the channel offers to add its owner, the member, who is then told of the message
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-2/inbox-supervisors.real.ts--0b288-is-then-told-of-the-message-chromium/owner.png (the owner's message "@member.layout-… the reader expects v2 …" sent, with no line under it); trace.zip in the same folder
 - suspected cause: the composer makes a mention only from the picker's options, and the picker offers only sessions offered in this channel (a session is offered only in channels its owner is in), so `@member.<tag>` typed out goes as plain text and the server, seeing no mention of a session, adds no `owner_not_member` notice (MessageRow.tsx renders that notice when it comes)
