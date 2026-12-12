@@ -1,7 +1,7 @@
 # Where each learned rule went
 
 `.brindle/rules/learned.md` is in every agent's prompt. It was cut from 72
-items to 23 rules plus the 5 mechanical checks. This maps every old item to
+items to 25 rules (counting the opening paragraph) plus the 5 mechanical checks. This maps every old item to
 where its lesson is now. Old learned rules are named by their id; full old
 text is in git history.
 
@@ -14,31 +14,35 @@ the code it guards, not to another pack.
 
 ## The rules now in learned.md
 
-| Name | Rule |
+The names are used by this map only; find a rule by how it starts.
+
+| Name | Rule starts with |
 | --- | --- |
-| Intro | What needs a test |
-| T1 | Extend tests first; never test wording, constants, mock arguments |
-| T2 | Every test catches a distinct bug |
-| T3 | Fast tests with fakes |
-| T4 | Reproduce before fixing |
-| T5 | The test really catches the bug |
-| T6 | Keep failure-path tests when trimming |
-| T7 | Mock newly added calls |
-| C1 | Optional filters and double triggers |
-| C2 | Guards on every path |
-| C3 | Atomic check and claim |
-| C4 | Stale results |
-| C5 | Fail closed |
-| C6 | Destructive actions |
-| C7 | Don't remove what pending actions need |
-| C8 | Atomic file replacement |
-| C9 | Multi-step delivery and promised work |
-| C10 | No secrets in errors |
-| W1 | Use the cross-platform helpers |
-| W2 | What Windows runs and prints |
-| P1 | Check every requested item |
-| P2 | Run requested checks, don't infer |
-| P3 | Doc claims match the code |
+| Intro | "Full coverage is not a goal" |
+| T1 | "Extend an existing test or parametrize table first" |
+| T2 | "Every added test or row must catch a distinct bug" |
+| T3 | "Test functions directly with database rows and fakes" |
+| T4 | "Reproduce before fixing" |
+| T5 | "Make sure the test really catches the bug" |
+| T6 | "When trimming tests" |
+| T7 | "When a function gains a call" |
+| C1 | "With an optional filter" |
+| C2 | "Apply a new guard or predicate to every path" |
+| C3 | "Check state and claim the transition" |
+| C4 | "A result computed from an earlier snapshot" |
+| C5 | "Deny by default" |
+| C6 | "A failed computation or lookup is unknown" |
+| C7 | "Just before a kill, stop, delete or reap" |
+| C8 | "Don't delete, move or reset" |
+| C9 | "Replace a file through a unique temp file" |
+| C10 | "In a multi-step delivery" |
+| C11 | "Commit work a reply promises" |
+| C12 | "Never put keys, tokens or other secrets" |
+| W1 | "brindle runs on Windows too" |
+| W2 | "Repo checks and done_when run under cmd.exe" |
+| P1 | "Before reporting done" |
+| P2 | "Run every requested probe or check" |
+| P3 | "Check a doc's claims" |
 
 ## Testing rules (not from reviews)
 
@@ -75,17 +79,17 @@ the code it guards, not to another pack.
 | 58312e78 | Stale response handling in web chat | Merged into C4 |
 | c784ecbb | Stale snapshot overwrites concurrent edits | Merged into C4 |
 | c12d66a1 | Failed hook exit treated as allow | Merged into C5 |
-| fcf5f071 | Failed git or overlap check reads as empty result | Merged into C5 |
-| 2a006c37 | Failed recheck keeps stale negative state | Merged into C5 |
 | 2bbd4c30 | Managed-device resolver drops denied member policy | Merged into C5 |
-| 801c9de5 | Destructive action on stale or unguarded state | Merged into C6 |
-| e428ea32 | Termination inferred from a missing marker | Merged into C6 |
-| 3ced0494 | Cleanup removes state that later actions still need | Kept as C7 |
-| 43fdb4cd | Failure-safe mutation incomplete | Merged into C8 |
-| 22abfd5e | Concurrent write to config file causes race | Merged into C8 |
-| 6efef4af | Partial multi-step delivery stranded after failure | Merged into C9 |
-| a6cd1967 | Work released before the reply is delivered | Merged into C9 |
-| 1150b51d | Secret exposure in credential error | Kept as C10 |
+| fcf5f071 | Failed git or overlap check reads as empty result | Merged into C6 |
+| 2a006c37 | Failed recheck keeps stale negative state | Merged into C6 |
+| 801c9de5 | Destructive action on stale or unguarded state | Merged into C7 |
+| e428ea32 | Termination inferred from a missing marker | Merged into C7 |
+| 3ced0494 | Cleanup removes state that later actions still need | Kept as C8 |
+| 43fdb4cd | Failure-safe mutation incomplete | Merged into C9 |
+| 22abfd5e | Concurrent write to config file causes race | Merged into C9 |
+| 6efef4af | Partial multi-step delivery stranded after failure | Kept as C10 |
+| a6cd1967 | Work released before the reply is delivered | Kept as C11 |
+| 1150b51d | Secret exposure in credential error | Kept as C12 |
 | cf9c7227 | Missing parameterized test case | Merged into P1 |
 | 226b9029 | Docs deliverable ignores the brief's requirements | Merged into P1 |
 | 8f43abb2 | Incomplete coverage of an enumerated set | Merged into P1 |
