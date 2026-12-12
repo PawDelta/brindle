@@ -222,6 +222,7 @@ def test_an_edited_cache_file_is_not_trusted(backend, lib, repo):
     assert org_profiles.items("profile") == {}
 
 
+@pytest.mark.variant("concurrency: two threads writing one path at once collided on a temp name shared per process")
 def test_two_threads_saving_the_cache_at_once_both_succeed(monkeypatch):
     """F-library-rules-8: the daemon answers two rules reads in two threads, and each
     saves the library cache. Both writes hold their temp file at once (a barrier
