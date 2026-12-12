@@ -1217,6 +1217,27 @@ def test_syncing_only_an_author_pick_refreshes_the_library_count(db, parts):
     assert not bus.tail(db, event["id"], kinds=("visual.plan_changed",))
 
 
+def test_a_point_pin_on_a_figure_reaches_the_library_with_its_drawing_digest(db, session, tmp_path, backend):
+    boss, _ = session
+    store = credentials.FileStore(tmp_path / "pro")
+    login_as(backend, store, features=TEAM_LOGIN)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    flow = "flowchart TD\nA-->B"
+    pid = plans.propose(db, boss, "# Cloud workers", [{**DECISIONS[0], "section": "summary"}],
+                        sections=[{"id": "summary", "title": "Summary", "markdown": SUMMARY},
+                                  {"id": "flow", "title": "Flow", "kind": "mermaid", "markdown": flow}])["id"]
+    net = {"client": auth.Client(None, backend), "store": store}
+    Library(backend)
+    sd.share(db, pid, TEAM, **net)
+    sd.sync(db, pid, **net)
+    plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "flow", "point": {"x": 1.0, "y": 2.0}}, "Too tight.")
+    sd.sync(db, pid, **net)
+
+    [pinned] = [body for body in sent(backend, f"POST {DESIGN}/comments") if body["text"] == "Too tight."]
+    assert pinned["anchor"] == {"kind": "diagram", "section": "flow", "point": {"x": 1.0, "y": 2.0},
+                                "src": plan_docs._digest(flow)}
+
+
 def test_what_the_person_does_on_the_doc_reaches_the_library_once(db, parts, backend):
     pid, lib, net = parts
     plan_docs.comment(db, pid, 1, {"kind": "section", "section": "summary"}, "Just for me.")
