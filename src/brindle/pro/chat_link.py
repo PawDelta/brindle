@@ -1004,7 +1004,13 @@ class ChatLink:
         if got:
             row = chat_cache.conv_row(db, self.org, conv) or {}
             self._publish(db, "message", conv=conv, seq=row.get("have"))
-            self._mail(db, conv, [e for e in events if have < e["seq"] <= int(row.get("have") or 0)])
+            new = [e for e in events if have < e["seq"] <= int(row.get("have") or 0)]
+            # A request's card shows in its channel to everyone there, not only its two parties, whose
+            # person log names it too: the conversation's own event is what tells everyone else's open card.
+            for request in dict.fromkeys(e.get("request") for e in new if e.get("t") == "request"):
+                if isinstance(request, str):
+                    self._publish(db, "request", request=request, conv=conv)
+            self._mail(db, conv, new)
         return got
 
     def _mail(self, db: DB, conv: str, events: list[dict]) -> None:
@@ -1126,7 +1132,8 @@ class ChatLink:
             await asyncio.to_thread(self._read_inbox)
         elif kind == "settings":
             await self.settings_changed()
-        elif kind == "request":
+        elif kind == "request" and conv not in self.members:
+            # A conversation held here tells its open cards from its own `request` event (_apply).
             await self._db(self._publish, "request", request=event.get("request"), conv=conv)
         elif kind == "profile":
             await self._db(self._publish, "state")

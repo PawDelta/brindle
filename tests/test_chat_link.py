@@ -314,6 +314,36 @@ def test_b2_a_conv_event_reads_the_conversation_again_and_the_cache_takes_its_sl
     assert [c for c in api.calls if c[0] == "conversation"] == [("conversation", "c_general")]
 
 
+def test_uc41_a_request_event_in_the_conversation_tells_an_open_card_of_a_request_this_person_is_no_party_to():
+    # The owner completes planner-bot's request to them: the member, in the channel but neither its sender nor
+    # its assignee, has no person event for it, only the conversation's `request` event.
+    from brindle import bus
+
+    done = {"t": "request", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_owner"},
+            "request": "wr_1", "state": "completed", "action": "complete", "req": "wr_1"}
+    api = FakeApi(convs={"c_general": [message("c_general", 1, "the changelog entry"), done]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+
+    def told() -> list[tuple]:
+        return [(e["payload"].get("request"), e["payload"].get("conv")) for e in bus.tail(db, kinds=("chat.changed",))
+                if e["payload"].get("what") == "request"]
+
+    async def scenario() -> None:
+        await link.resume()
+        assert told() == [("wr_1", "c_general")]
+        # A party's person log names it too: for a conversation the link holds, that is the same news, and an
+        # open card told twice reads the request twice from the server.
+        await link.on_person_event({"seq": 1, "t": "request", "request": "wr_1", "state": "completed",
+                                    "conv": "c_general", "action": "complete"})
+        await link.on_person_event({"seq": 2, "t": "request", "request": "wr_2", "state": "submitted",
+                                    "conv": "c_elsewhere", "action": "create"})
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert told() == [("wr_1", "c_general"), ("wr_2", "c_elsewhere")]
+
+
 def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_feed(monkeypatch):
     # The server's word on a mention (spec.md 5.7, 5.9): a `read` event with the new count at the same
     # marker, and an `inbox` event, which has the Inbox feed read at once rather than at the next poll.
