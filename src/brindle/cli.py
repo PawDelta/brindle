@@ -3192,10 +3192,13 @@ def sync(
     merge: bool = typer.Option(False, "--merge", help="Merge base in instead of rebasing."),
 ) -> None:
     """Bring the base branch's latest commits into this workspace."""
-    ws = _ws(DB(), workspace)
+    db = DB()
+    ws = _ws(db, workspace)
     if git.dirty_files(ws.path):
         _fail("uncommitted changes; commit or stash first")
     ref = _run(git.sync, ws.path, workspaces.require_base(ws), "merge" if merge else "rebase")
+    if merge:
+        workspaces.refresh_session_dependencies(db, ws)
     typer.echo(f"✓ {ws.branch} is up to date with {ref}")
 
 

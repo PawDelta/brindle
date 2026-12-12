@@ -537,6 +537,10 @@ def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False) -> O
     except git.GitError:
         log.exception("brindle: couldn't sync %s with origin/%s", ws.branch, default)
         return None
+    if out.state == "synced":
+        from brindle import workspaces
+
+        workspaces.refresh_session_dependencies(db, ws)
     if out.state == "synced" and checks:
         from brindle import autopilot
 

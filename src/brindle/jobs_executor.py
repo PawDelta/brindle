@@ -7,7 +7,7 @@ Task 6 owns the wrapper probe, restart reconciliation, and one-step group termin
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from brindle.db import Agent, DB, Workspace
 from brindle.jobs import Job
@@ -250,7 +250,17 @@ def build_job_environment(
             ):
                 clean_env[k] = str(v)
 
-    workspace_env = workspaces.workspace_env(workspace, cfg)
+    session_root = workspace.session_root
+    env_cfg = cfg
+    if cfg is not None and (session_root or agent.parent_id):
+        try:
+            setup_deps = workspaces.config_for(db, workspace).setup_deps
+        except ValueError:
+            setup_deps = False
+        if setup_deps and not session_root:
+            session_root = autopilot.root_of(db, agent.id)
+        env_cfg = replace(cfg, setup_deps=setup_deps)
+    workspace_env = workspaces.workspace_env(workspace, env_cfg, session_root=session_root)
     for k, v in workspace_env.items():
         if not _is_forbidden_job_env(k, provider_creds):
             clean_env[k] = str(v)

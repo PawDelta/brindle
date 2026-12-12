@@ -1519,6 +1519,8 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
     # reach the pane, kept or not.
     env = (agent_env(ws, agent.id, agent, m, identity=False) if _reading_environment.get() is not None
            else agent_env(ws, agent.id, agent, m))
+    if ws.session_root and "VIRTUAL_ENV" not in env:
+        env.update(workspaces.setup_deps_env(ws, for_launch=True))
     credentials = _launch_credentials(agent, ws, agent.profile)
     # Keys stored with `brindle keys` reach this window's env only (never the
     # tmux server's), unless the environment already has the name or an org's
@@ -2314,6 +2316,17 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         if agent.config_home is not None:
             db.update_agent(agent.id, config_home=agent.config_home)
     with update_gate(agent.provider), provider_homes.using(agent.provider, agent.config_home), ExitStack() as hold:
+        if ws.session_root or agent.parent_id:
+            cfg = workspaces.config_for(db, ws)
+            if cfg.setup_deps:
+                from brindle import autopilot
+
+                root = ws.session_root or autopilot.root_of(db, agent.id)
+                ws = replace(ws, session_root=root)
+                result = workspaces.run_dependency_setup(ws, cfg, db=db)
+                if not result.ok:
+                    raise AgentError(f"workspace setup failed:\n{result.log}")
+                agent.__dict__.pop("_pane_environment", None)
         _launch_resolved(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
                          background_setup=background_setup, model_checked=model_checked, hold=hold,
                          prompt_sender=prompt_sender)
@@ -2433,7 +2446,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     with _launch_step("window_env_s"):
         chrome_chosen = (providers.claude_chrome_chosen(_window_environment(agent, ws, m)[0])
                          if provider.name == "claude" else None)
-        dependency_env = workspaces.setup_deps_env(ws) if provider.name == "codex" else None
+        dependency_env = workspaces.setup_deps_env(ws, for_launch=True) if provider.name == "codex" else None
     try:
         with _launch_step("command_s"):
             argv = provider.command(LaunchContext(agent.id, profile, prompt, resume=resume, cwd=ws.path,
@@ -5808,7 +5821,7 @@ def delegate(
         ws = caller_ws
         if session_root and (cfg := workspaces.config_for(db, ws)).setup_deps:
             ws = replace(ws, session_root=session_root)
-            setup = workspaces.run_dependency_setup(ws, cfg, anyway=not admit)
+            setup = workspaces.run_dependency_setup(ws, cfg, anyway=not admit, db=db)
             if not setup.ok:
                 raise AgentError(f"workspace setup failed:\n{setup.log}")
         agent = start_worker(ws)
