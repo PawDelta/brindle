@@ -14,8 +14,6 @@ import re
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("record_daemon_contract", ROOT / "scripts/record_daemon_contract.py")
 contract = importlib.util.module_from_spec(spec)
@@ -68,13 +66,11 @@ def all_differences(real: dict[str, dict], fakes: dict[str, dict]) -> set[str]:
     return {f"{route}: {d}" for route in contract.ROUTES for d in contract.differences(real[route], fakes[route])}
 
 
-def test_the_recording_and_the_fake_answer_every_route():
-    assert set(recorded()) == set(contract.ROUTES), "record again: uv run python scripts/record_daemon_contract.py"
-    assert set(fake()) == set(contract.ROUTES), "call the route in app/src/test/fakeDaemonContract.test.ts and run it with -u"
-
-
 def test_every_difference_from_the_real_daemon_is_an_open_finding():
-    found, listed = all_differences(recorded(), fake()), known()
+    real, fakes = recorded(), fake()
+    assert set(real) == set(contract.ROUTES), "record again: uv run python scripts/record_daemon_contract.py"
+    assert set(fakes) == set(contract.ROUTES), "call the route in app/src/test/fakeDaemonContract.test.ts and run it with -u"
+    found, listed = all_differences(real, fakes), known()
     unlisted, gone = sorted(found - listed), sorted(listed - found)
     assert not unlisted, ("the fake daemon differs from the real one where no open finding in "
                           f"{FINDINGS.relative_to(ROOT)} says so:\n" + "\n".join(unlisted))
@@ -82,27 +78,9 @@ def test_every_difference_from_the_real_daemon_is_an_open_finding():
                       "the line out):\n" + "\n".join(gone))
 
 
-def _field(node: dict, name: str, value, optional: bool = False) -> dict:
-    node = copy.deepcopy(node)
-    node["fields"][name] = dict(contract.shape(value), optional=optional)
-    return node
-
-
-@pytest.mark.parametrize("change, expected", [
-    # The real daemon sends a field the fake never does.
-    ("real", "missing in fake: contract_probe"),
-    # The fake sends a field the real daemon never did (how it drifted: a work request's `request`).
-    ("fake", "only in fake: contract_probe"),
-    # The fake leaves out, sometimes, a field the real daemon always sends.
-    ("fake-sometimes", "optional in fake: on"),
-])
-def test_a_changed_answer_is_a_difference_no_finding_lists(change, expected):
-    real, fakes = recorded()["chatState"], fake()["chatState"]
-    if change == "real":
-        real = dict(real, shape=_field(real["shape"], "contract_probe", "x"))
-    elif change == "fake":
-        fakes = dict(fakes, shape=_field(fakes["shape"], "contract_probe", "x"))
-    else:
-        fakes = contract.merge_answers(fakes, contract.answer_shape(200, {"link": "live"}))
-    assert expected in contract.differences(real, fakes)
-    assert f"chatState: {expected}" not in known()
+def test_a_field_only_the_fake_sends_is_a_difference():
+    """How the fake drifted before: it sent a work request's `request` where the real daemon never did. No
+    recorded answer has such a field today, so the main test can't show it is caught."""
+    real, fakes = recorded()["chatState"], copy.deepcopy(fake()["chatState"])
+    fakes["shape"]["fields"]["request"] = dict(contract.shape("wr_1"), optional=False)
+    assert "only in fake: request" in contract.differences(real, fakes)
