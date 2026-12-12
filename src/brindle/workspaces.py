@@ -151,6 +151,8 @@ def _dependency_sources(checkout: Path, *, use_uv: bool) -> list[str]:
         if project.get("dependencies") or "dependencies" in dynamic or extra:
             if use_uv:
                 return ["-r", pyproject.name, *(["--extra", extra] if extra else [])]
+            # pip installs the project and its extra together. An editable install would
+            # point every worker sharing the venv at the session's source checkout.
             return [f".[{extra}]" if extra else "."]
     return [arg for path in sorted(checkout.glob("requirements*.txt")) if path.is_file()
             for arg in ("-r", path.name)]
@@ -227,6 +229,7 @@ def run_dependency_setup(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False
                     commands = [[python, "-m", "venv", "--clear", str(venv)], [str(pip), "install", *sources]]
                 result = setup_admitted(commands, str(checkout), workspace_env(ws, cfg), ws.repo_root, anyway=anyway)
                 if result.waiting:
+                    # Disk admission skipped the install, so a later launch can try when space returns.
                     return SetupResult(False, f"{result.waiting}; dependency installation did not run", result.waiting,
                                        dependency_failure=True)
                 if not result.ok:
@@ -267,7 +270,7 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False, 
     if why is not None:
         return SetupResult(False, f"{why}; setup not run (`brindle setup --anyway` runs it now)", why)
     deps = run_dependency_setup(ws, cfg, anyway=anyway, db=db)
-    if not deps.ok or not cfg.setup:
+    if not cfg.setup:
         return deps
     bases = [ws.repo_root]
     if ws.base_branch:
@@ -277,7 +280,7 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False, 
             found = None
         if found:
             bases.insert(0, found)
-    env = workspace_env(ws, cfg)
+    env = workspace_env(ws if deps.ok else replace(ws, session_root=None), cfg)
     log: list[str] = [deps.log] if deps.log else []
     for cmd in cfg.setup:
         cloned = build_caches.clone_node_modules(cmd, ws.path, bases)
@@ -288,7 +291,7 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False, 
         log.append(result.log)
         if not result.ok:
             return SetupResult(False, "\n".join(log).strip())
-    return SetupResult(True, "\n".join(log).strip())
+    return replace(deps, log="\n".join(log).strip())
 
 
 @contextmanager

@@ -452,19 +452,23 @@ def test_setup_deps_no_uv(db, repo, monkeypatch):
 def test_setup_deps_failure_starts_worker_and_reviewer(db, repo, monkeypatch):
     (repo / "requirements.txt").write_text("packaging\n")
     sh("git add requirements.txt && git commit -qm deps", repo)
-    write_config(repo, setup_deps=True)
+    write_config(repo, setup_deps=True, setup=["echo ready > prepared.txt"])
     session = workspaces.adopt_root(db, str(repo))
     add(db, session, "lead", "interactive", "supervisor")
     installs = []
     launches = []
+    run_commands = workspaces.run_commands
 
     def install(commands, cwd, env):
+        if isinstance(commands[0], str):
+            return run_commands(commands, cwd, env)
         Path(commands[0][-1]).mkdir(exist_ok=True)
         installs.append(Path(cwd, "requirements.txt").read_text())
         return workspaces.SetupResult(False, "installer output")
 
     def launch(db, agent, ws, **kwargs):
         launches.append(agent.mode)
+        assert Path(ws.path, "prepared.txt").is_file()
         env = agents._effective_window_env(agent, ws, None)
         assert "VIRTUAL_ENV" not in env
         assert str(venv) not in env.get("PATH", "")
