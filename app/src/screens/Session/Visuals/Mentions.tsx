@@ -331,6 +331,10 @@ export function useChatMentions({ people, here, value, onText, box }: {
           </li>,
         ];
       })}
+      {/* UC-20: what a mention of a supervisor does (mock.html's picker). */}
+      {rows.some((r) => r.group === "supervisor") && (
+        <li role="presentation" className="px-[7px] pb-1 pt-1.5 text-[11px] leading-[1.4] text-ink-3">The supervisor of a teammate takes your message as information. Only its owner can direct it.</li>
+      )}
     </ul>
   );
   return { list: list || null, onKeyDown, onCaret, close: () => setToken(null) };

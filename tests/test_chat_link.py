@@ -276,6 +276,29 @@ def test_c1_an_edit_event_reads_its_message_again_and_the_cache_takes_the_new_te
     assert [c for c in api.calls if c[0] == "around"] == [("around", "c_general", 1)]
 
 
+def test_uc23_an_edit_event_on_a_reply_reads_that_reply_again():
+    # A pass-on of a thread reply is signalled as an edit of it (target, under its root).
+    edit = {"t": "edit", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_me"}, "target": 1, "root": 1}
+    api = FakeApi(convs={"c_general": [message("c_general", 1, "the reader")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(FakeConnection([]), FakeConnection([])), clock=FakeClock())
+
+    async def scenario():
+        await link.resume()
+        reply = {**message("c_general", 1, "expects v2"), "root": 1}
+        chat_cache.apply_thread(db, ORG, "c_general", 1, {"replies": [reply]})
+        passed = [{"handle": "david", "session": "s1", "as": "information"}]
+        api.thread = lambda conv, root, after=0, limit=50: {"replies": [{**reply, "passed": passed}]}
+        api.log["c_general"].append(edit)
+        await link.resume()
+        await link.stop()
+
+    asyncio.run(scenario())
+
+    [cached] = chat_cache.messages(db, ORG, "c_general", thread=1)
+    assert cached["message"]["passed"][0]["as"] == "information"
+
+
 def test_b2_a_conv_event_reads_the_conversation_again_and_the_cache_takes_its_slack_link():
     # Linking a channel to Slack appends a conv event that names what changed, never the new value.
     linked = {"t": "conv", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_admin"}, "changed": ["slack"]}

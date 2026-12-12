@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
@@ -31,7 +31,8 @@ function mount() {
     conversations: [channel("c_general"), channel("c_dev"), channel("c_random", { muted: true })] };
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], chat: {
     state, threads: {}, pending: [], members: {}, people: [],
-    messages: { c_general: [post(1), post(2), post(3), post(4, { text: "@me @ana can you look?",
+    messages: { c_general: [post(1), post(2, { text: "@bo.layout the reader expects v2",
+      notices: [{ type: "owner_not_member", session: "s_layout", owner: { sub: "u_bo", handle: "bo" }, offer: "add_owner" }] }), post(3), post(4, { text: "@me @ana can you look?",
       notices: [{ type: "not_member", sub: "u_ana", handle: "ana", offer: "add", sees_history: true }] })] } } });
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
@@ -88,12 +89,15 @@ describe("chat marks", () => {
     render(inTestContext(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />, { client, store }, { daemon: true }));
     await waitFor(() => expect(daemon.chatReads).toContainEqual({ conv: "c_general", seq: 4 }));
     await waitFor(() => expect(side("c_general").dataset.mark).toBe("none"));
-    const notice = await screen.findByRole("status");
-    expect(notice.dataset.notice).toBe("not_member");
-    fireEvent.click(screen.getByTestId("notice-add"));
-    await waitFor(() => expect(notice.dataset.state).toBe("added"));
+    // A mention of a session whose owner is not in the channel (F-inbox-supervisors-12) offers the owner.
+    const offered = (type: string) => document.querySelector<HTMLElement>(`li[data-notice="${type}"]`)!;
+    await waitFor(() => expect(offered("not_member")).toBeTruthy());
+    for (const type of ["not_member", "owner_not_member"]) {
+      fireEvent.click(within(offered(type)).getByTestId("notice-add"));
+      await waitFor(() => expect(offered(type).dataset.state).toBe("added"));
+    }
     expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations/c_general/members").map((r) => r.body))
-      .toEqual([{ add: [{ kind: "person", id: "u_ana" }], notify_seq: 4 }]);
+      .toEqual([{ add: [{ kind: "person", id: "u_ana" }], notify_seq: 4 }, { add: [{ kind: "person", id: "u_bo" }], notify_seq: 2 }]);
 
     // A pause: a mention still moves the Inbox number but notifies only when the pause ends.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

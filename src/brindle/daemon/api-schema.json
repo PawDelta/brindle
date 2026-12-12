@@ -4928,6 +4928,15 @@
               "title": "Notices",
               "type": "array"
             },
+            "passed": {
+              "default": [],
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Passed",
+              "type": "array"
+            },
             "replies": {
               "default": 0,
               "title": "Replies",
@@ -5737,6 +5746,15 @@
             "type": "object"
           },
           "title": "Notices",
+          "type": "array"
+        },
+        "passed": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Passed",
           "type": "array"
         },
         "replies": {

@@ -108,7 +108,17 @@ export interface ChatNotice {
   sees_history?: boolean;
 }
 
+/* Where the person a message is addressed to passed it (UC-23): one of their sessions, and how. */
+export interface ChatPassed {
+  handle: string;
+  tag?: string | null;
+  session: string;
+  as: "information" | "instruction";
+  at?: number;
+}
+
 export interface ChatPostDTO {
+  passed?: ChatPassed[];
   id?: string;
   seq: number;
   root?: number | null;

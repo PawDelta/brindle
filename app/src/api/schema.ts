@@ -1029,6 +1029,9 @@ export interface ChatPostDTO {
   notices?: {
     [k: string]: unknown;
   }[];
+  passed?: {
+    [k: string]: unknown;
+  }[];
   replies?: number;
   request?: string | null;
   root?: number | null;
