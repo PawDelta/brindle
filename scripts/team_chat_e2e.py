@@ -235,6 +235,9 @@ class Daemon:
         env.update({"BRINDLE_HOME": str(self.home), "BRINDLE_PRO_BASE_URL": base,
                     "BRINDLE_PRO_CREDENTIAL_STORE": "file", "BRINDLE_PRO_DEV": "1",
                     "BRINDLE_CACHE_DIR": str(self.home / "cache"), "PYTHONPATH": str(ROOT / "src")})
+        # The checkouts here name github.com repositories: git may use no transport that leaves the machine,
+        # in the daemon or its sessions. "journey" is the local stand-in (team_chat_scripted_owner).
+        env["GIT_ALLOW_PROTOCOL"] = "file:journey"
         # brindle's own config folders for the CLIs (provider_homes), in this run's folder: the app's theme
         # (PUT /v1/app/theme, which the browser journey's app sends) is written there, never the person's.
         env.update({f"BRINDLE_{cli.upper()}_CONFIG_HOME": str(self.home / "config" / cli)
