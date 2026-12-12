@@ -2112,7 +2112,8 @@ def run_elsewhere(entries: list[str]) -> dict[str, tuple[str, str]]:
         if tests:
             files = sorted({e.split("::", 1)[0].removeprefix("app/") for e in tests})
             report_file = Path(tmp) / "vitest.json"
-            subprocess.run(["npx", "vitest", "run", *files, "--reporter=json", f"--outputFile={report_file}"],
+            npx = shutil.which("npx") or "npx"
+            subprocess.run([npx, "vitest", "run", *files, "--reporter=json", f"--outputFile={report_file}"],
                            cwd=str(app), env=_child_env(), capture_output=True, text=True, check=False)
             try:
                 results = json.loads(report_file.read_text()).get("testResults", [])
@@ -2127,7 +2128,8 @@ def run_elsewhere(entries: list[str]) -> dict[str, tuple[str, str]]:
         journeys = [e for e in wanted if _kind(e) == "playwright"]
         if journeys:
             report_file = Path(tmp) / "playwright.json"
-            subprocess.run(["npx", "playwright", "test", BROWSER.removeprefix("app/"), "--reporter=json"], cwd=str(app),
+            npx = shutil.which("npx") or "npx"
+            subprocess.run([npx, "playwright", "test", BROWSER.removeprefix("app/"), "--reporter=json"], cwd=str(app),
                            env={**_child_env(), "PLAYWRIGHT_JSON_OUTPUT_NAME": str(report_file)},
                            capture_output=True, text=True, check=False)
             try:

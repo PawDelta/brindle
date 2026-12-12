@@ -1013,7 +1013,7 @@ def _drain(run_dir: Path) -> None:
         left = _run_processes(run_dir)
         for pid in left:
             try:
-                os.kill(pid, sig)
+                os.kill(pid, sig)  # posix-only: the harness finds processes with ps and uses SIGKILL
             except ProcessLookupError:
                 pass
         if not left:
