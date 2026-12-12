@@ -74,7 +74,7 @@ describe("the sidebar's weekly usage reading", () => {
     daemon.completeLogin();
     await waitFor(() => expect(screen.getByRole("button", { name: "Open Account › Usage" }).firstElementChild!.textContent).toBe("SR"));
     // Settings opens from the profile, and from the foot's gear.
-    expect(within(screen.getByTestId("sidebar-foot-row")).getByRole("button", { name: "Settings", exact: true })).toBeTruthy();
+    expect(within(screen.getByTestId("sidebar-foot-row")).getByRole("button", { name: "Settings" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open Account › Usage" }));
     fireEvent.click(await screen.findByRole("tab", { name: "General" }));
     const settings = await screen.findByRole("region", { name: "Settings" });

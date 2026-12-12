@@ -125,7 +125,7 @@ describe("Sidebar", () => {
   it("sidebar foot has a Settings gear that opens Settings on Notifications", () => {
     const { navigate } = mount({});
     const foot = screen.getByTestId("sidebar-foot");
-    fireEvent.click(within(foot).getByRole("button", { name: "Settings", exact: true }));
+    fireEvent.click(within(foot).getByRole("button", { name: "Settings" }));
     expect(navigate).toHaveBeenLastCalledWith({ screen: "settings", tab: "notifications" });
   });
   it("sidebar foot shows a Paused marker beside the name while notifications are paused", () => {
