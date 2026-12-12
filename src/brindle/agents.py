@@ -29,7 +29,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
-from brindle import model_names
+from brindle import model_names, paths
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
@@ -1504,6 +1504,9 @@ def _record_env_drops(agent: Agent, ws: Workspace, env, credentials, allow, deny
         log.debug("could not record agent %s's environment report", agent.id, exc_info=True)
 
 
+_unavailable_dependency_venv: ContextVar[Path | None] = ContextVar("unavailable_dependency_venv", default=None)
+
+
 def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
     if m is _UNREAD:
         m = managed(ws.repo_root)
@@ -1534,6 +1537,14 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
     org_managed = agent.provider == "claude" and bool(providers.claude_org_managed())
     deny = pane_auth.deny_names(agent.provider, guarded.auth if guarded is not None else "auto",
                                 m, org_managed)
+    if unavailable := _unavailable_dependency_venv.get():
+        # An existing tmux session can still export an earlier dependency environment.
+        deny = (*deny, "VIRTUAL_ENV")
+        bin_dir = unavailable / ("Scripts" if os.name == "nt" else "bin")
+        path = env.get("PATH", os.environ.get("PATH", os.defpath)).split(os.pathsep)
+        if agent.provider == "codex" and (local := providers.worktree_venv_bin(ws.path)):
+            path.insert(0, local)
+        env["PATH"] = os.pathsep.join(part for part in path if not paths.same(part, bin_dir))
     try:
         org_env = managed_models.org_key_env(m, agent.provider)
     except managed_models.ManagedUnavailable as e:
@@ -2325,7 +2336,10 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                 ws = replace(ws, session_root=root)
                 result = workspaces.run_dependency_setup(ws, cfg, db=db)
                 if not result.ok:
-                    raise AgentError(f"workspace setup failed:\n{result.log}")
+                    # Keep the session association in the database and omit its venv from this launch.
+                    token = _unavailable_dependency_venv.set(workspaces.dependency_venv(ws.repo_root, root))
+                    hold.callback(_unavailable_dependency_venv.reset, token)
+                    ws = replace(ws, session_root=None)
                 agent.__dict__.pop("_pane_environment", None)
         _launch_resolved(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
                          background_setup=background_setup, model_checked=model_checked, hold=hold,
@@ -2447,6 +2461,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         chrome_chosen = (providers.claude_chrome_chosen(_window_environment(agent, ws, m)[0])
                          if provider.name == "claude" else None)
         dependency_env = workspaces.setup_deps_env(ws, for_launch=True) if provider.name == "codex" else None
+        if provider.name == "codex" and _unavailable_dependency_venv.get():
+            dependency_env = {"PATH": _window_environment(agent, ws, m)[0]["PATH"]}
     try:
         with _launch_step("command_s"):
             argv = provider.command(LaunchContext(agent.id, profile, prompt, resume=resume, cwd=ws.path,
@@ -5813,7 +5829,7 @@ def delegate(
                 # Admission (low disk included) was just looked at, or a supervisor forced the start.
                 setup_anyway=not admit,
             )
-            if created.setup and not created.setup.ok:
+            if created.setup and not created.setup.ok and not created.setup.dependency_failure:
                 raise AgentError(f"workspace setup failed:\n{created.setup.log}")
             ws = created.workspace
             agent = start_worker(ws)
@@ -5821,9 +5837,7 @@ def delegate(
         ws = caller_ws
         if session_root and (cfg := workspaces.config_for(db, ws)).setup_deps:
             ws = replace(ws, session_root=session_root)
-            setup = workspaces.run_dependency_setup(ws, cfg, anyway=not admit, db=db)
-            if not setup.ok:
-                raise AgentError(f"workspace setup failed:\n{setup.log}")
+            workspaces.run_dependency_setup(ws, cfg, anyway=not admit, db=db)
         agent = start_worker(ws)
     from brindle import events
 

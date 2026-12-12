@@ -20,7 +20,9 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -60,6 +62,7 @@ class SetupResult:
     ok: bool
     log: str
     waiting: str | None = None   # not run: why it waits ("waiting for disk: ..."), see setup_admitted
+    dependency_failure: bool = False
 
 
 # -- lookup ----------------------------------------------------------------
@@ -99,7 +102,7 @@ def workspace_env(ws: Workspace, cfg: RepoConfig | None = None, *,
     return env
 
 
-def _dependency_venv(repo_root: str, session_root: str) -> Path:
+def dependency_venv(repo_root: str, session_root: str) -> Path:
     key = hashlib.sha256(session_root.encode()).hexdigest()
     return build_caches.repo_cache_dir(repo_root) / "session-deps" / key / ".venv"
 
@@ -109,7 +112,7 @@ def setup_deps_env(ws: Workspace, cfg: RepoConfig | None = None, *,
     root = session_root or ws.session_root
     if not root:
         return {}
-    venv = _dependency_venv(ws.repo_root, root)
+    venv = dependency_venv(ws.repo_root, root)
     ready = (venv / ".brindle-ready").is_file()
     if not ready and not for_launch:
         return {}
@@ -131,15 +134,24 @@ def setup_deps_env(ws: Workspace, cfg: RepoConfig | None = None, *,
     return env
 
 
-def _dependency_sources(checkout: Path) -> list[str]:
+def _dependency_sources(checkout: Path, *, use_uv: bool) -> list[str]:
     pyproject = checkout / "pyproject.toml"
     if pyproject.is_file():
         with pyproject.open("rb") as source:
             project = tomllib.load(source).get("project", {})
+        if not isinstance(project, dict):
+            raise ValueError("pyproject.toml project metadata must be a table")
         extras = project.get("optional-dependencies", {})
+        if not isinstance(extras, dict):
+            raise ValueError("pyproject.toml optional-dependencies must be a table")
+        dynamic = project.get("dynamic", [])
+        if not isinstance(dynamic, list):
+            raise ValueError("pyproject.toml dynamic fields must be an array")
         extra = next((name for name in ("test", "tests") if name in extras), None)
-        if project.get("dependencies") or "dependencies" in project.get("dynamic", ()) or extra:
-            return ["-r", pyproject.name, *(["--extra", extra] if extra else [])]
+        if project.get("dependencies") or "dependencies" in dynamic or extra:
+            if use_uv:
+                return ["-r", pyproject.name, *(["--extra", extra] if extra else [])]
+            return [f".[{extra}]" if extra else "."]
     return [arg for path in sorted(checkout.glob("requirements*.txt")) if path.is_file()
             for arg in ("-r", path.name)]
 
@@ -178,34 +190,57 @@ def run_dependency_setup(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False
     root = ws.session_root
     if not root or not cfg.setup_deps:
         return SetupResult(True, "")
-    venv = _dependency_venv(ws.repo_root, root)
+    venv = dependency_venv(ws.repo_root, root)
     ready = venv / ".brindle-ready"
+    fingerprint = None
+
+    def failed(message: str) -> SetupResult:
+        if db is not None:
+            key = fingerprint or b"error:" + hashlib.sha256(message.encode()).digest()
+            try:
+                db.record_dependency_setup_failure(root, ws.repo_root, key)
+            except sqlite3.Error:
+                log.warning("brindle: couldn't queue dependency setup notice for %s", root, exc_info=True)
+        return SetupResult(False, message, dependency_failure=True)
+
     try:
         with filelock.locked(venv.parent / "install.lock"):
-            checkout = _dependency_checkout(db, ws, root)
-            fingerprint = _dependency_fingerprint(checkout)
-            if ready.is_file() and ready.read_bytes() == fingerprint:
-                return SetupResult(True, "")
-            ready.unlink(missing_ok=True)
-            sources = _dependency_sources(checkout)
-            if not sources:
-                return SetupResult(True, "")
-            result = setup_admitted(
-                [["uv", "venv", "--clear", str(venv)], ["uv", "pip", "install", "--python", str(venv), *sources]],
-                str(checkout), workspace_env(ws, cfg), ws.repo_root, anyway=anyway,
-            )
-            if result.waiting:
-                return SetupResult(False, f"{result.waiting}; dependency installation did not run", result.waiting)
-            if not result.ok:
-                return SetupResult(False, f"dependency installation failed:\n{result.log}")
-            if _dependency_fingerprint(checkout) != fingerprint:
-                return SetupResult(False, "dependency sources changed during installation")
-            marker = ready.with_suffix(".pending")
-            marker.write_bytes(fingerprint)
-            marker.replace(ready)
-            return result
-    except (git.GitError, OSError, ValueError) as e:
-        return SetupResult(False, f"dependency installation failed: {e}")
+            try:
+                checkout = _dependency_checkout(db, ws, root)
+                fingerprint = _dependency_fingerprint(checkout)
+                if ready.is_file() and ready.read_bytes() == fingerprint:
+                    return SetupResult(True, "")
+                ready.unlink(missing_ok=True)
+                if db is not None and db.dependency_setup_failed(root, ws.repo_root, fingerprint):
+                    return SetupResult(False, "dependency installation previously failed for these sources",
+                                       dependency_failure=True)
+                uv = shutil.which("uv")
+                sources = _dependency_sources(checkout, use_uv=uv is not None)
+                if not sources:
+                    return SetupResult(True, "")
+                if uv:
+                    commands = [[uv, "venv", "--clear", str(venv)],
+                                [uv, "pip", "install", "--python", str(venv), *sources]]
+                else:
+                    python = shutil.which("python3") or sys.executable
+                    pip = venv / ("Scripts/pip.exe" if os.name == "nt" else "bin/pip")
+                    commands = [[python, "-m", "venv", "--clear", str(venv)], [str(pip), "install", *sources]]
+                result = setup_admitted(commands, str(checkout), workspace_env(ws, cfg), ws.repo_root, anyway=anyway)
+                if result.waiting:
+                    return SetupResult(False, f"{result.waiting}; dependency installation did not run", result.waiting,
+                                       dependency_failure=True)
+                if not result.ok:
+                    return failed(f"dependency installation failed:\n{result.log}")
+                if _dependency_fingerprint(checkout) != fingerprint:
+                    return failed("dependency sources changed during installation")
+                marker = ready.with_suffix(".pending")
+                marker.write_bytes(fingerprint)
+                marker.replace(ready)
+                return result
+            except (git.GitError, OSError, sqlite3.Error, ValueError) as e:
+                return failed(f"dependency installation failed: {e}")
+    except OSError as e:
+        return failed(f"dependency installation failed: {e}")
 
 
 def refresh_session_dependencies(db: DB, ws: Workspace) -> None:
