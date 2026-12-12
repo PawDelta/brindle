@@ -112,3 +112,31 @@ The download has the token masked (the UC-37 step before this one checks that), 
 ### Log
 
 None: the masking itself works.
+
+## F-threads-attachments-5: a supervisor's file with no saved rule is never put to its owner: no card, and it is never posted
+
+- UC: UC-82
+- journey: threads-attachments
+- browser: chromium
+- step: UC-82 [attachment, inbox] a supervisor's file with no saved rule waits for its owner: a card on the owner's Inbox names it, nothing reaches the member before Allow once, then the file posts masked
+- evidence: screenshots app/e2e/out-real/chromium-threads-attachments/threads-attachments.real.t-<hash>-then-the-file-posts-masked-F-threads-attachments-5--chromium/owner.png and member.png (the step's folder; each run writes them again); run with --keep for the run folder: the owner daemon's `permission_requests` table stays empty
+- suspected cause: src/brindle/chat_verbs.py `post_files` asks on a thread of the daemon's own (`_background(ask)`, from the verb route daemon/holds.py `chat_verb`), and `agents._hold_for_app` registers the hold through the daemon's hold route (`Holder.register`, `POST /v1/holds`), which accepts only a caller descending from the agent's pane (`peer.caller_agents`). The daemon's own pid never does, so the route answers 403, `register` reads that as "no daemon to answer through", and `_hold_for_app` records then drops the request and only marks the agent waiting: no card, no answer, nothing posted
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. A supervisor session of the owner's, its repository linked to a channel with the member (so it is offered), calls `team_post_message` with a file from its worktree; no rule allows that file. The call answers "Waiting for your owner to allow …" (the journey's step before this one checks that).
+2. Open the owner's Inbox.
+
+### Expected
+
+spec.md section 5.16 (a supervisor's file): with no saved Allow, "the owner is asked on the existing permission card, and nothing is uploaded or queued until they allow every file"; on Allow once the file is masked and posted (UC-82; mock.html `attachment`).
+
+### Actual
+
+No permission card names the file on the owner's Inbox, the owner daemon has no permission request for it, and the file never reaches the channel.
+
+### Log
+
+The owner daemon's log has no error; the hold route's 403 is not logged.

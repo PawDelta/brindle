@@ -203,7 +203,8 @@ class Driver:
     def threads_attachments_actions(self) -> dict:
         """This journey's driver actions, by their path (serve adds them)."""
         return {"/third": self.third, "/reads": self.reads, "/team": self.team, "/project": self.project,
-                "/inbox": self.inbox, "/person-events": self.person_events, "/supervisor-file": self.supervisor_file}
+                "/inbox": self.inbox, "/person-events": self.person_events, "/supervisor-file": self.supervisor_file,
+                "/file-ask": self.file_ask, "/offered": self.offered}
 
     def third(self, body: dict) -> dict:
         """The seed's third person (``outsider``) joins the organization through the server's own invite, as
@@ -283,6 +284,52 @@ class Driver:
         """A supervisor of the owner's posts a file from its worktree to ``conv`` (UC-82), through the owner's
         daemon (team_chat_e2e._supervisor_file): its answer, and the refusal of a path outside the worktree."""
         return self.owner.api("POST", "/team-chat-slice/supervisor-file", body)
+
+    # What the session's Bash call runs (ask.sh): the agent's own verb call, as its MCP tool makes it, once
+    # its session is offered to the channel (until then the verb refuses: a minute at most).
+    ASK = """import sys, threading, time
+from brindle import chat_verbs
+conv, text, name = sys.argv[1:4]
+end = time.monotonic() + 60
+while True:
+    try:
+        print(chat_verbs.team_post_message({"channel": conv, "kind": "update", "text": text, "files": [name]}))
+        break
+    except chat_verbs.VerbError as e:
+        if "offered session" not in str(e) or time.monotonic() > end:
+            print(f"refused: {e}")
+            break
+        threading.Event().wait(1)
+"""
+
+    def file_ask(self, body: dict) -> dict:
+        """A real session of the owner's (the scripted Claude Code, tests/fixtures/scripted_claude/file-ask.json)
+        linked to ``conv``, whose Bash call runs ``../ask.sh`` (in the run's folder, written before the session
+        starts) from its repository: it writes ``name`` with ``content`` in the session's worktree and posts it
+        to ``conv`` with ``text`` through the agent's own verb call (chat_verbs.team_post_message), its answer
+        in ``ask.out`` there."""
+        import shlex
+
+        q = shlex.quote
+        (self.owner.work / "ask.py").write_text(self.ASK)
+        (self.owner.work / "ask.sh").write_text(
+            f"printf '%s' {q(body['content'])} > {q(body['name'])}\n"
+            f"PYTHONPATH={q(str(tc.ROOT / 'src'))} {q(sys.executable)} -P {q(str(self.owner.work / 'ask.py'))} "
+            f"{q(body['conv'])} {q(body['text'])} {q(body['name'])} > ask.out 2>&1\n")
+        return scripted.claude_session(self.owner, {"conv": body["conv"], "prompt": "Post my notes to the channel"})
+
+    def offered(self, body: dict) -> dict:
+        """The owner's session ``agent``: the channel it is offered to, if any yet (session_log.offered: a row
+        with its channel, read from the owner daemon's database), and what its verb call answered (``said``)."""
+        import sqlite3
+
+        db = sqlite3.connect(str(self.owner.home / "brindle.db"))
+        try:
+            row = db.execute("SELECT conv FROM chat_sessions WHERE root_id=?", (body["agent"],)).fetchone()
+        finally:
+            db.close()
+        out = Path(body["repo"]) / "ask.out"
+        return {"conv": row[0] if row else "", "said": out.read_text() if out.exists() else ""}
 
     def serve(self) -> ThreadingHTTPServer:
         """A local address the journey posts to: ``/<action>`` with a JSON body, answered with JSON."""

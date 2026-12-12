@@ -1,7 +1,7 @@
 {
   "steps": [
     {"say": "I'll post my notes from the cache run to the channel."},
-    {"tool": "Bash", "input": {"command": "sh \"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/ask.sh\"", "description": "Post the notes to the channel"}},
+    {"tool": "Bash", "input": {"command": "sh ../ask.sh","description": "Post the notes to the channel"}},
     {"say": "Asked to post the notes."}
   ]
 }

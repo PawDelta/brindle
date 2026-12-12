@@ -675,6 +675,40 @@ test.describe("attachments", () => {
   });
 });
 
+test.describe("a supervisor's file asks its owner", () => {
+  test.describe.configure({ mode: "serial" });
+  // A real session of the owner's, its Claude Code scripted (journeys.json's scripted_claude: file-ask).
+  let conv = "", name = "", text = "";
+
+  test("UC-82 [attachment] the owner's supervisor session, its repository linked to the channel, is offered there and posts a file from its worktree with no rule for it: its call answers that it waits for the owner", async () => {
+    conv = await channel("asks");
+    name = `notes-${tag()}.md`;
+    text = `the notes from the cache run ${tag()}`;
+    const { agent, repo } = await drive<{ agent: string; repo: string }>("file-ask", { conv, name, text, content: `# Notes\nkey ${SECRET}\n` });
+    // Offered to the team (its repository is linked to the channel), then its verb's answer.
+    await expect.poll(async () => (await drive<{ conv: string }>("offered", { agent, repo })).conv, FEED_READ).toBe(conv);
+    await expect.poll(async () => (await drive<{ said: string }>("offered", { agent, repo })).said, FEED_READ).toContain(`Waiting for your owner to allow ${name}`);
+  });
+
+  test("UC-82 [attachment, inbox] a supervisor's file with no saved rule waits for its owner: a card on the owner's Inbox names it, nothing reaches the member before Allow once, then the file posts masked (F-threads-attachments-5)", async () => {
+    const owner = page("owner"), member = page("member");
+    await toInbox(owner);
+    const card = owner.getByTestId("permission-card").filter({ hasText: name });
+    await expect(card).toHaveCount(1);
+    await sidebarRow("member", conv).click();
+    await expect(messageRow(member, text)).toHaveCount(0);
+
+    await card.getByRole("button", { name: "Allow once" }).click();
+    await expect(card).toHaveCount(0);
+    const row = messageRow(member, text);
+    await expect(row).toHaveCount(1);
+    const chip = row.getByTestId("chat-file");
+    await expect(chip).toContainText(name);
+    const [download] = await Promise.all([member.waitForEvent("download"), chip.locator('[data-action="file-download"]').click()]);
+    expect(await readFile((await download.path())!, "utf8")).not.toContain(SECRET);
+  });
+});
+
 test.describe("an attachment's card", () => {
   test.describe.configure({ mode: "serial" });
 

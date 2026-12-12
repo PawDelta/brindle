@@ -28,5 +28,8 @@
   },
   "parts": {
     "app/e2e/real/team-chat.real.ts": ["1", "2"]
+  },
+  "scripted_claude": {
+    "app/e2e/real/threads-attachments.real.ts": "file-ask"
   }
 }
