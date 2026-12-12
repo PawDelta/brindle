@@ -3589,11 +3589,11 @@ export class FakeDaemon {
       return json(filled({ sub: null, handle: null, name: null, notify: "all", pause_until: null, told_notify: "always" }, chat.state.me));
     }
     if (path === "/chat/people" && method === "GET") {
-      // With `conv`, each row says whether that one is in it (the server's `member`).
+      // With `conv`, each person's row says whether that one is in it (the server's `member`); a team's is null.
       const q = (query.q ?? "").toLowerCase();
       const inConv = query.conv ? new Set((chat.members[query.conv] ?? []).map((p) => p.sub)) : null;
       return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q))
-        .map((p) => chatPrincipalOut({ ...p, member: p.member ?? (inConv ? inConv.has(p.sub) : undefined) })) });
+        .map((p) => chatPrincipalOut(p.kind === "team" ? p : { ...p, member: p.member ?? (inConv ? inConv.has(p.sub) : undefined) })) });
     }
     if (path === "/chat/repos" && method === "GET") {
       return json({ repos: (this.data.repos ?? []).flatMap((r) => {
@@ -3651,7 +3651,7 @@ export class FakeDaemon {
       typeof address === "string" ? (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null : null;
 
     // s2: the person's own session on this machine (a root agent): its tag, private switch and tell.
-    const own = path.match(/^\/chat\/sessions\/([^/]+)\/(tag|private|tell)$/);
+    const own = path.match(/^\/chat\/sessions\/([^/]+)(?:\/(tag|private|tell))?$/);
     if (own) {
       const id = decodeURIComponent(own[1]);
       const found = this.data.sessions.find((s) => s.id === id)
@@ -3661,6 +3661,7 @@ export class FakeDaemon {
       const kept = sessions[id] ?? (sessions[id] = { root_id: id });
       const answer = () => json(filled({ tag: null, private: !kept.conv, conv: null,
         state: found.status === "processing" ? "working" : "idle", request: null, preset: null }, kept));
+      if (!own[2] && method === "GET") return answer();
       if (own[2] === "tag" && method === "PATCH") {
         if (typeof body.tag !== "string" || !/^[a-z0-9][a-z0-9-]{0,15}$/.test(body.tag)) return error("invalid", "a tag is up to 16 lowercase letters, digits or -", 422);
         kept.tag = body.tag;
