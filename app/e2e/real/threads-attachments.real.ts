@@ -584,7 +584,7 @@ test.describe("direct messages", () => {
     await expect(sidebarRow("owner", theirs)).toHaveCount(0);
   });
 
-  test("UC-35 [dm] a direct conversation started while another is open takes what is typed in it: the owner's first words to the third person reach them, not the member in the open one ", async () => {
+  test("UC-35 [dm] a direct conversation started while another is open takes what is typed in it: the owner's first words to the third person reach them, not the member in the open one", async () => {
     const owner = page("owner"), member = page("member");
     // The owner's direct conversation with the member, open (New message to them opens it).
     await toInbox(owner);
