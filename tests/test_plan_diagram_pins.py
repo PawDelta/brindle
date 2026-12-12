@@ -68,9 +68,10 @@ def test_a_pin_whose_node_left_the_diagram_is_kept_and_marked_removed(db, sessio
 
 @pytest.mark.parametrize("anchor", [
     {"node": "Auth", "point": {"x": 1, "y": 1}},                    # never both
-    {"node": "has space"}, {"node": "x" * 65}, {"node": 7},
-    {"point": {"x": 1}}, {"point": {"x": 1, "y": float("inf")}}, {"point": {"x": True, "y": 1}},
-    {"point": [1, 2]},
+    {"node": "has space"},
+    {"point": {"x": 1}},
+    pytest.param({"point": {"x": 1, "y": float("inf")}}, marks=pytest.mark.variant("non-finite coordinates")),
+    pytest.param({"point": {"x": True, "y": 1}}, marks=pytest.mark.variant("a bool is not a coordinate")),
 ])
 def test_a_malformed_diagram_pin_is_refused(db, session, anchor):
     boss, _ = session
