@@ -309,7 +309,9 @@ def test_queue_resumed_chat_with_mail_waits_for_the_turn_its_poke_starts(db, liv
 
 
 @pytest.mark.parametrize("taken", [
-    "at-poke",
+    pytest.param("at-poke", marks=pytest.mark.variant(
+        "the waiter takes the mail inside the poke itself, before the follow-up looks again: the chat is "
+        "idle with nothing queued, and its mail's turn must not start twice")),
     pytest.param("between-reads", marks=pytest.mark.variant(
         "the waiter's claim lands between the follow-up's look for mail delivered and its look for mail "
         "queued: one consistent read must still see it")),
