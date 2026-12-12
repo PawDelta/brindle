@@ -294,6 +294,13 @@
         "array"
        ]
       },
+      "passed": {
+       "items": null,
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
       "replies": {
        "optional": false,
        "types": [

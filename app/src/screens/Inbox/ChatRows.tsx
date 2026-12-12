@@ -10,6 +10,7 @@ import type { InboxItemDTO } from "../../api/schema";
 import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAvatar";
 import type { Route } from "../../routes";
 import { seenAt } from "./items";
+import { PassOn } from "./PassOn";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
 
 export interface ChatRowsProps {
@@ -98,6 +99,9 @@ export function ChatRows({ row, client, navigate, onRead }: ChatRowsProps): Reac
         </div>
       </div>
       {open && item.excerpt && <p className="iq-body whitespace-pre-wrap px-[46px] pb-2 text-[13.5px] text-ink" data-field="body">{item.excerpt}</p>}
+      {open && item.kind === "chat_told" && chat.seq != null && (
+        <PassOn item={item} client={client} onSee={go ? () => { read(); navigate(go); } : undefined} />
+      )}
     </div>
   );
 }

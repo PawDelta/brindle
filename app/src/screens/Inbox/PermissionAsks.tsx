@@ -13,7 +13,7 @@
    rule sit under Details, collapsed. Above the cards, the stall banner: one
    line, and a button to the first card. */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import type { AskDecide, DaemonClient } from "../../api/client";
 import { UNITS, covered, limitsText, minutesText, scopeWithin, splitMinutes, toMinutes, type Unit } from "../../api/permissions";
 import type { AskDecisionDTO, AskGroupDTO, AskResultDTO, InboxItemDTO, OrgControlViewDTO } from "../../api/schema";
@@ -22,9 +22,9 @@ import { LoadingButton } from "../../components/LoadingButton";
 import { button, card, field, mainTone, quiet } from "../../components/ui";
 import { formatAge } from "../../store/overview";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
-import { askKey, describeItem, itemKey, permissionAnswer, permissionLine, seenAt } from "./items";
+import { askKey, describeItem, itemKey, permissionAnswer, permissionLine, seenAt, seenKey } from "./items";
 import type { useInboxActions } from "./useInboxActions";
-import { DismissAction } from "./ItemActions";
+import { isSetAside, setAsideRequests } from "../../store/storage";
 
 const message = (e: unknown) => {
   const text = e instanceof Error ? e.message : String(e);
@@ -232,6 +232,31 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   );
 }
 
+/* mock.html's Later: a request set aside, neither answered nor lost. It stays listed and counted, and
+   Answer now brings its answers back. */
+function useSetAside(keys: string[]): [boolean, (aside: boolean) => void] {
+  const [, drawn] = useReducer((n: number) => n + 1, 0);
+  return [isSetAside(keys), (aside) => { setAsideRequests(keys, aside); drawn(); }];
+}
+
+function Later({ onClick }: { onClick(): void }) {
+  return (
+    <button type="button" className={`${quiet} ml-s2 text-xs`} title="Set it aside. It stays here and in your Inbox, still waiting on you." onClick={onClick}>
+      Later
+    </button>
+  );
+}
+
+function SetAside({ who, onBack }: { who: ReactNode; onBack(): void }) {
+  return (
+    <div className="mt-1 flex flex-wrap items-center justify-end gap-2" data-testid="permission-aside">
+      <span className="text-[13px] text-ink-2">Set aside · still waiting on you</span>
+      <button type="button" className={`${BTN} ${PLAIN}`} onClick={onBack}>Answer now</button>
+      <span className="basis-full text-right text-xs text-ink-3">{who} carries on with what it can. The request stays in your Inbox and stays counted.</span>
+    </div>
+  );
+}
+
 /* Allow ▾: the Allow button, and the other ways to allow in a menu. */
 function AllowSplit({ label, disabled, busy, onPrimary, children }: { label: string; disabled: boolean; busy?: boolean; /* none: Allow only opens the menu */ onPrimary?(): unknown; children(): ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -304,6 +329,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
   const subject = g.title.replace(/^Allow /, "").replace(/\?$/, "");
   const hasRoot = g.items.some((a) => a.agent_id === a.root_id);
   const names = [...new Set(g.items.filter((a) => a.agent_id !== a.root_id).map((a) => a.worker || a.agent_id))];
+  const [aside, setAside] = useSetAside(g.items.map(askKey));
 
   const decide = (mode: AskDecide["mode"], inMinutes = minutes, forScope = picked.value) => {
     if (mode === "timed" && !(inMinutes > 0)) return setHelp("Choose a valid positive duration.");
@@ -393,12 +419,10 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
         </>
       }
     >
-      <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => void run(async () => {
-        await Promise.all(g.items.map((a) => client.inboxAction(a.agent_id, "dismiss", { item: { kind: "permission", reason: "asks permission", agent_id: a.agent_id, permission: { via: "hook", request_id: a.request_id } } })));
-        return "Dismissed. Requests remain pending.";
-      })}>Dismiss</button>
+      {aside ? <SetAside who={names.length ? names.join(", ") : "brindle"} onBack={() => setAside(false)} /> : (
+      <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
       {modes.length > 0 && (
-        <div className="mt-1 flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Decision">
+        <div className="flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Decision">
           {modes.includes("deny") && (
             <LoadingButton className={`${BTN} ${DENY}`} disabled={busy} onClick={() => decide("deny")}>
               Deny
@@ -439,7 +463,10 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
           )}
         </div>
       )}
-      {unchecked && onOpenRule && (
+      <Later onClick={() => setAside(true)} />
+      </div>
+      )}
+      {!aside && unchecked && onOpenRule && (
         <button type="button" className={`${LINK} self-end`} onClick={() => onOpenRule("unchecked-commands")}>
           Stop asking for these…
         </button>
@@ -475,6 +502,7 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo }: 
   const first = (line.lead ?? line.whole).split("\n")[0];
   const window = choices.length === 0;
   const age = formatAge((Date.now() - seenAt(item)) / 1000);
+  const [aside, setAside] = useSetAside([seenKey(item)]);
   return (
     <PermissionCard
       label={`${who} permission`}
@@ -518,9 +546,10 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo }: 
         </>
       }
     >
-      <DismissAction item={item} actions={actions} compact />
+      {aside ? <SetAside who={who} onBack={() => setAside(false)} /> : (
+      <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
       {!window && (
-        <div className="mt-1 flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Decision">
+        <div className="flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Decision">
           {deny && (
             <LoadingButton className={`${BTN} ${DENY}`} busy={busy && answering === deny.choice} disabled={busy} title={deny.rule ?? undefined} onClick={() => answer(deny.choice)}>
               Deny
@@ -537,6 +566,9 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo }: 
             </AllowSplit>
           )}
         </div>
+      )}
+      <Later onClick={() => setAside(true)} />
+      </div>
       )}
     </PermissionCard>
   );

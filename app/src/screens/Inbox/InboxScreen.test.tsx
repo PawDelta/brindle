@@ -83,14 +83,28 @@ describe("inbox", () => {
       : kind === "permission-group" ? await screen.findByRole("article", { name: pushes.title })
       : kind.startsWith("permission") ? await screen.findByTestId("permission-card")
       : await waitFor(() => { expect(card(kind)).toBeTruthy(); return card(kind); });
-    // A queue row: Done (an org notice: Mark read, its one action); a card of its own: Dismiss.
+    // A queue row: Done (an org notice: Mark read, its one action); a card of its own: Dismiss, or for a
+    // permission request Later (it stays until it is answered).
     if (target.dataset.testid === "inbox-row") expect(within(target).getByTestId(kind === "org_notice" ? "row-go" : "row-done")).toBeTruthy();
-    else expect(within(target).getByRole("button", { name: "Dismiss" })).toBeTruthy();
-    if (kind === "permission-group") {
-      fireEvent.click(within(target).getByRole("button", { name: "Dismiss" }));
-      await waitFor(() => expect(screen.queryByRole("article", { name: pushes.title })).toBeNull());
-      expect(daemon.permissionAnswers).toEqual([]);
-    }
+    else expect(within(target).getByRole("button", { name: kind.startsWith("permission") ? "Later" : "Dismiss" })).toBeTruthy();
+    sync.stop();
+  });
+
+  it.each(["permission-group", "permission"])("UC-24 Later sets a %s aside, still listed and answerable after coming back (F-inbox-supervisors-14)", async (kind) => {
+    localStorage.clear();
+    const group = kind === "permission-group";
+    const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [permission], asks: group ? [pushes] : [] });
+    const { sync, unmount, view } = mount(daemon);
+    // The group's card by name: until the groups load, its hold stands as a card of its own.
+    const held = () => (group ? screen.findByRole("article", { name: pushes.title }) : screen.findByTestId("permission-card"));
+    fireEvent.click(within(await held()).getByRole("button", { name: "Later" }));
+    expect(within(await held()).queryByRole("button", { name: "Allow once" })).toBeNull();
+    // Away and back: still there, still set aside, nothing sent to the daemon.
+    unmount();
+    view();
+    fireEvent.click(within(await held()).getByRole("button", { name: "Answer now" }));
+    expect(within(await held()).getByRole("button", { name: "Allow once" })).toBeTruthy();
+    expect(posts(daemon)).toEqual([]);
     sync.stop();
   });
 

@@ -11,7 +11,8 @@ The inbox-supervisors journey's findings (`app/e2e/real/inbox-supervisors.real.t
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-2/inbox-supervisors.real.ts--2860a-ls-it-in-the-member-s-Inbox-chromium/owner.png (the picker open on `@member.`: two supervisor rows, no explanation)
 - suspected cause: app/src/screens/Chat (the composer's mention list) renders only the option rows, with no explanation block for supervisors
 - repo: brindle
-- state: open
+- state: fixed
+- fix: the picker shows the mock-up's line under its supervisor rows (Mentions.tsx)
 
 ### Steps to reproduce
 
@@ -45,8 +46,11 @@ Nothing in the server's or daemons' logs: the app renders no explanation.
 - step: UC-23 [inbox] the member tells one of the owner's sessions something; the owner's Inbox card offers to pass it on, as information by default or as an instruction, and the channel says which
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-2/inbox-supervisors.real.ts--f42ef--and-the-channel-says-which-chromium/owner.png (the card "@member told your session in #…", Show and Open only)
 - suspected cause: app/src/screens/Inbox/ChatRows.tsx renders a `chat_told` row like any chat row; nothing in app/src offers passing a note on as information or as an instruction
-- repo: brindle
-- state: open
+- repo: both
+- state: fixed
+- fix: the card offers the mock-up's pass-on choice (PassOn.tsx); the daemon's tell records it with the server
+  (POST .../messages/{seq}/passed) and the message says who got it and how. The channel's line needs the
+  server's team-chat/fix-server-batch
 
 ### Steps to reproduce
 
@@ -364,7 +368,9 @@ Nothing in the logs: the answer is accepted (the task moves to TASK_STATE_SUBMIT
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-2/inbox-supervisors.real.ts--0b288-is-then-told-of-the-message-chromium/owner.png (the owner's message "@member.layout-… the reader expects v2 …" sent, with no line under it); trace.zip in the same folder
 - suspected cause: the composer makes a mention only from the picker's options, and the picker offers only sessions offered in this channel (a session is offered only in channels its owner is in), so `@member.<tag>` typed out goes as plain text and the server, seeing no mention of a session, adds no `owner_not_member` notice (MessageRow.tsx renders that notice when it comes)
 - repo: both
-- state: open
+- state: fixed
+- fix: in the server's team-chat/fix-server-batch, which reads the typed handle and sends the
+  `owner_not_member` notice; the app already renders it and adds the owner (ChatMarks.test.tsx)
 
 ### Steps to reproduce
 
@@ -400,7 +406,9 @@ Nothing relevant: the post is accepted.
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--c2bbb-once-lets-the-session-go-on-chromium/owner.png (after Dismiss, away and back: the Inbox "All clear", nothing waiting, while the session in the sidebar is still Waiting)
 - suspected cause: app/src/screens/Inbox/PermissionAsks.tsx: the card's quiet action is Dismiss, which sends the item's `dismiss` inbox action ("Dismissed. Requests remain pending."), and a dismissed item leaves the Inbox and its count; the mock-up's Later sets it aside on the card, still listed and counted, with Answer now
 - repo: brindle
-- state: open
+- state: fixed
+- fix: the permission cards offer Later in place of Dismiss: nothing is sent, the card reads set aside with
+  Answer now, and it stays listed and counted (PermissionAsks.tsx)
 
 ### Steps to reproduce
 

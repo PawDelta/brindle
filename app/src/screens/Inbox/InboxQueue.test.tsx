@@ -569,6 +569,27 @@ describe("the Inbox queue", () => {
     expect(localStorage.getItem("brindle.inbox.filter")).toBe("yours");
   });
 
+  it("UC-23 a teammate's note to your session can be passed on from its card, as information or as an instruction (F-inbox-supervisors-2)", async () => {
+    const told: InboxItemDTO = { kind: "chat_told", reason: "Told your session", inbox_group: "from_team", item_key: "chat:c_general:7", read: false,
+      excerpt: "keep the old doc ids", chat: { key: "chat:c_general:7", org: "o_acme", conv: "c_general", conv_name: "general", seq: 7,
+        sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" } };
+    const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [
+      { conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 7, read_seq: 7, mentions: 0, version: 1, links: [] }] };
+    const mine = (session: string, tag: string) => ({ session, tag, mine: true, root_id: session, goal: "Lay out the page" });
+    const { daemon } = mount([told], { chat: { state, threads: {}, pending: [], members: {}, people: [],
+      messages: { c_general: [{ seq: 7, text: "keep the old doc ids" }] },
+      work: { c_general: { people: [{ sub: "u_me", handle: "me", sessions: [mine("sup1", "index"), mine("sup2", "migrate")] }], finished: [] } } } });
+    await waitFor(() => expect(screen.getByTestId("chat-row")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("chat-row-show"));
+    const card = await screen.findByTestId("pass-on");
+    const how = within(card).getByRole("combobox") as HTMLSelectElement;
+    expect(how.value).toBe("information");
+    fireEvent.change(how, { target: { value: "instruction" } });
+    fireEvent.click(await within(card).findByRole("button", { name: "index" }));
+    await waitFor(() => expect(card.dataset.state).toBe("passed"));
+    expect(daemon.chatTells).toEqual([{ root: "sup1", conv: "c_general", seq: 7, as: "instruction" }]);
+  });
+
   it("c2 the Inbox remembers the filter last chosen, per person on this device", async () => {
     const mention: InboxItemDTO = { kind: "chat_mention", reason: "said", inbox_group: "from_team", item_key: "chat:c_general:4", read: false,
       excerpt: "the cache is warm", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4,

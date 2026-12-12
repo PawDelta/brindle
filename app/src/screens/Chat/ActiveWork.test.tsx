@@ -85,4 +85,13 @@ describe("Active work", () => {
     render(<MessageRow message={earlier} me="usr_me" client={client()} navigate={vi.fn()} />);
     expect(screen.getByText(/@maya\.cache/)).toBeTruthy();
   });
+
+  it("UC-23 a passed-on message says which session got it and how, to everyone (F-inbox-supervisors-2)", () => {
+    const passed: ChatPostDTO = {
+      seq: 4, text: "can the rewrite keep the old doc ids?", kind: "message", by: { kind: "person", sub: "usr_jon", handle: "jon" },
+      passed: [{ handle: "me", tag: "index", session: "s_index", as: "instruction" }],
+    };
+    render(<MessageRow message={passed} me="usr_maya" client={client()} navigate={vi.fn()} />);
+    expect(document.querySelector("[data-passed=instruction]")?.textContent).toContain("@me.index");
+  });
 });

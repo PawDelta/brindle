@@ -5,7 +5,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it } from "vitest";
 import { DaemonClient, DaemonError } from "../../../api/client";
 import type { ChatMessageDTO, ChatResultDTO, QueuedChatMessageDTO } from "../../../api/schema";
+import { useState } from "react";
 import { ChatBox, clearChatDrafts } from "./ChatBox";
+import { Composer } from "./Composer";
 
 afterEach(() => {
   cleanup();
@@ -326,6 +328,19 @@ describe("ChatBox paste/drop owner", () => {
     render(box);
     expect(editor().value).toBe("");
     expect(screen.queryByTestId("attachment-chip")).toBeNull();
+  });
+
+  it("UC-20 the mention picker says what a mention of a teammate's supervisor does (F-inbox-supervisors-1)", () => {
+    const people = { repliesReach: false, people: [{ key: "s_cache", name: "maya.cache", group: "supervisor" as const,
+      session: { sub: "usr_maya", owner: "maya", tag: "cache" } }] };
+    function Box() {
+      const [text, setText] = useState("");
+      return <Composer value={text} onText={setText} onSend={async () => undefined} placeholder="Message #general" draftKey="f1-picker" attach={false} people={people} />;
+    }
+    render(<Box />);
+    fireEvent.change(screen.getByPlaceholderText("Message #general"), { target: { value: "@maya.", selectionStart: 6, selectionEnd: 6 } });
+    const list = screen.getByTestId("mention-list");
+    expect([...list.querySelectorAll(":not([role=option])")].some((el) => /information/i.test(el.textContent ?? ""))).toBe(true);
   });
 
   it("drop screenshot bytes without a path waits for Send", async () => {

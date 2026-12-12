@@ -311,7 +311,7 @@ step(1, "UC-83 [inbox] the member's chosen filter is kept after a reload, and th
 
 /* ---- Part 2: mentions and the picker ---- */
 
-step(2, "UC-20 [picker] typing @member. opens the picker on the member's supervisors with what a mention of one does; picking one tells it, in the member's Inbox (F-inbox-supervisors-1)", async () => {
+step(2, "UC-20 [picker] typing @member. opens the picker on the member's supervisors with what a mention of one does; picking one tells it, in the member's Inbox", async () => {
   const conv = await room();
   const layout = await supervisor({ who: "member", conv, tag: "layout", goal: "Lay out the search page" });
   const bench = await supervisor({ who: "member", conv, tag: "bench", goal: "Bench the reader" });
@@ -381,7 +381,7 @@ step(2, "UC-22 [channel] mentioning the member in a private channel they are not
   await expect(chatRow(member, "chat_mention", words)).toHaveCount(1);
 });
 
-step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the channel offers to add its owner, the member, who is then told of the message (F-inbox-supervisors-12)", async () => {
+step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the channel offers to add its owner, the member, who is then told of the message", async () => {
   const home = await room();
   const layout = await supervisor({ who: "member", conv: home, tag: "layout", goal: "Lay out the search page" });
   // A channel that links the same repository, without the member.
@@ -404,7 +404,7 @@ step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the chann
   await expect(member.getByTestId("inbox-queue")).toContainText(words);
 });
 
-step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; the owner's Inbox card offers to pass it on, as information by default or as an instruction, and the channel says which (F-inbox-supervisors-2)", async () => {
+step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; the owner's Inbox card offers to pass it on, as information by default or as an instruction, and the channel says which", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const member = await toConv("member", conv);
@@ -426,6 +426,9 @@ step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; t
   await expect(how).toHaveValue("information");
   await how.selectOption("instruction");
   await expect(how).toHaveValue("instruction");
+  // Picking the session passes the note to it.
+  await card.getByTestId("pass-on").getByRole("button", { name: index.tag, exact: true }).click();
+  await expect(card.getByTestId("pass-on")).toHaveAttribute("data-state", "passed");
   // The channel, on the member's screen, says it was passed on and how.
   await expect(messageRow(member, words).locator('[data-passed="instruction"]')).toHaveCount(1);
 });
@@ -663,7 +666,7 @@ step(5, "UC-24 [permission, inbox] a supervisor waiting on the owner's yes reads
   await expect(member.locator('[data-kind="permission"]').filter({ hasText: HELD })).toHaveCount(0);
 });
 
-step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on (F-inbox-supervisors-14)", async () => {
+step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on", async () => {
   const { conv, agent } = await migration();
   const owner = await toInbox("owner");
   const card = permissionCard(owner);
@@ -671,17 +674,16 @@ step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has De
   // Allow (keep the approval) shows where the org's policy lets members keep one, as the driver set it.
   for (const name of ["Deny", "Allow once", "Allow"]) await expect(card.getByRole("button", { name, exact: true })).toHaveCount(1);
   const before = Number(await owner.getByTestId("waiting-count").textContent());
-  // The quiet control that sets it aside (the mock-up's Later).
-  await card.getByRole("button", { name: /^(Later|Dismiss)$/ }).click();
+  // The quiet control that sets it aside.
+  await card.getByRole("button", { name: "Later" }).click();
   // Away and back (in the app: a reload would drop the app's link to the daemon, which holds the request
   // only while an app is there to answer it): still counted, still there, still answerable.
   await toConv("owner", conv);
   await toInbox("owner");
   await expect(owner.getByTestId("waiting-count")).toHaveText(String(before));
   await expect(permissionCard(owner)).toHaveCount(1);
-  // Set aside, the mock-up's card offers Answer now, which brings the answers back.
-  const answerNow = permissionCard(owner).getByRole("button", { name: "Answer now" });
-  if (await answerNow.count()) await answerNow.click();
+  // Set aside, the card offers Answer now, which brings the answers back.
+  await permissionCard(owner).getByRole("button", { name: "Answer now" }).click();
   await permissionCard(owner).getByRole("button", { name: "Allow once", exact: true }).click();
   await expect(permissionCard(owner)).toHaveCount(0);
   await expect.poll(async () => (await drive<{ text: string }>("pane", { agent })).text).toContain("Pushed the migration to main.");

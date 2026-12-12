@@ -1845,6 +1845,8 @@ class ChatPostDTO(_DTO):
     client_id: str | None = None
     mine: bool = False
     notices: list[dict[str, Any]] = []
+    # s3: where the message's addressee passed it on (``{handle, tag, session, as, at}``).
+    passed: list[dict[str, Any]] = []
     # r2: a `suggestion` message's rule (``{suggestion, text, repo, branches, people}``).
     rule: dict[str, Any] | None = None
 

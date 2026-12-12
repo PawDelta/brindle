@@ -13,6 +13,7 @@ import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
+import { sessionHandle } from "./ActiveWork";
 import { Prose } from "../Session/Native/Prose";
 import { ReportCard } from "../Session/Native/ReportCard";
 import { MessageAttachments } from "./MessageAttachments";   // l2
@@ -167,6 +168,17 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
     </div>
   );
 
+  // Where its addressee passed it on (UC-23): everyone in the conversation sees which session, and how.
+  const passed = !message.deleted && (["information", "instruction"] as const).map((how) => {
+    const to = (message.passed ?? []).filter((p) => p.as === how);
+    return to.length ? (
+      <p key={how} data-passed={how} className="text-[12.5px] text-ink-2">
+        Passed to <span className="font-mono">{to.map((p) => `@${sessionHandle(p.handle, p.tag, p.session)}`).join(" and ")}</span>
+        {` by @${to[0].handle} ${how === "instruction" ? "as an instruction" : "as information"}`}
+      </p>
+    ) : null;
+  });
+
   const notices = (message.notices ?? []).length > 0 && onNotice && (
     <ul className="mt-1 grid gap-1">
       {message.notices!.map((n, i) => <NoticeLine key={i} notice={n} onAdd={() => onNotice(n)} />)}
@@ -197,6 +209,7 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
         {body}
         {!message.deleted && editing === null && <MessageAttachments message={message} client={client} navigate={navigate} />}
         {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+        {passed}
         {notices}
         {footer}
         <div className={`h-5 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 ${confirming ? "" : "opacity-0"}`}>{actions}</div>

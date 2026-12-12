@@ -250,6 +250,44 @@ def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_whi
     assert client.get("/v1/chat").json()["me"]["handle"] == "dave"
 
 
+class PassApi(FakeApi):
+    """The server's pass-on route, reached through the real outbox dispatch and path."""
+
+    outbox_send = chat_link.ChatApi.outbox_send
+    passed = chat_link.ChatApi.passed
+
+    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+        self.calls.append(("call", method, path, body))
+        return {}
+
+
+def test_uc23_a_message_passed_to_a_session_is_recorded_for_the_channel(db, tmp_path, monkeypatch):
+    """F-inbox-supervisors-2: passing a note on only queued it locally, so nobody else could see where it went."""
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    passed = [{"handle": "me", "tag": "cache2", "session": "boss", "as": "information", "at": 5}]
+    api = PassApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    session_log.set_tag(db, "boss", "cache2")
+    synced(db, "c_general", [{"t": "message", "seq": 1, "id": "c_general:1", "at": 1,
+                              "by": {"kind": "person", "sub": "usr_jon"}, "text": "keep the ids", "passed": passed}])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    told = client.post("/v1/chat/sessions/boss/tell", json={"conv": "c_general", "seq": 1, "as": "information"})
+    assert told.status_code == 200, told.text
+    asyncio.run(link.deliver("c_general"))
+
+    assert [c[1:] for c in api.calls if c[0] == "call"] == [
+        ("POST", "/conversations/c_general/messages/1/passed",
+         {"session": "boss", "tag": "cache2", "as": "information"})]
+    # What the server records comes back to the app with the message.
+    assert client.get("/v1/chat/conversations/c_general/messages").json()["messages"][0]["passed"] == passed
+
+
 class SlackApi(FakeApi):
     """The server's Slack routes (server.md, "Settle 8"): a link answers the channel's ``Conv``."""
 
