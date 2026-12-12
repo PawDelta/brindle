@@ -1,0 +1,49 @@
+{
+ "method": "PUT",
+ "path": "/chat/me",
+ "route": "chatMe",
+ "shape": {
+  "fields": {
+   "handle": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "name": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "notify": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "pause_until": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "sub": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "told_notify": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}
