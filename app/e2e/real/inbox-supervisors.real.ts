@@ -838,7 +838,7 @@ step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-b
   await expect(shown.getByTestId("request-open-question")).toHaveCount(0);
 });
 
-step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished (F-inbox-supervisors-6)", async () => {
+step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished", async () => {
   // planner-bot asks the owner, whose machine has a checkout the channel links (a Claude Code session of
   // theirs there, the scripted stand-in), to start the session in.
   const { conv } = await migration();
@@ -848,19 +848,26 @@ step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the 
   await messageRow(owner, title).getByRole("button", { name: "Open" }).click();
   const accept = owner.getByTestId("work-request-page").getByTestId("work-request").getByRole("button", { name: "Accept" });
   await expect(accept).toBeEnabled();
-  // Accept starts the session from origin/main as just fetched, and origin is github.com/acme/search (the
-  // address the channel links): a journey goes to no network, so the step stops here until the harness can
-  // serve that address locally (F-inbox-supervisors-6). The rest is the step as it then runs.
-  throw new Error("Accept would fetch github.com/acme/search: the journey stays off the network");
+  // Accept starts the session from origin/main as just fetched. The checkout's origin is
+  // github.com/acme/search, which the harness serves from a local repository (stand_in_origin).
   await accept.click();
-  // Accept opens the session it started; planner-bot sees its task worked on.
+  // Accept opens the session it started, which runs under the restricted preset; planner-bot sees its task
+  // worked on.
   await expect(owner.getByTestId("work-request-page")).toHaveCount(0);
+  const started = await drive<{ agent: string; preset: string }>("started", { request });
+  expect(started.preset).toBe("restricted");
+  // Its terminal is up, and planner-bot's request has been handed to it.
+  await expect.poll(async () => (await drive<{ text: string }>("pane", { agent: started.agent })).text).toContain(title);
   await expect.poll(async () => (await drive<{ status?: { state?: string } }>("a2a", { conv, request, op: "get" })).status?.state).toBe("TASK_STATE_WORKING");
   // The member's channel follows it: working, then finished with its summary in the exchange list.
   const member = await toConv("member", conv);
   await expect(requestCard(member, request)).toHaveAttribute("data-state", "working");
   const done = `Added the 0.7 entry ${tag()}`;
   await drive("request-act", { who: "owner", request, action: "complete", expect: "working", summary: done });
+  // The member's open channel follows it; checked softly, then again once they open the channel afresh.
+  await expect.soft(requestCard(member, request)).toHaveAttribute("data-state", "completed");
+  await reopen("member");
+  await toConv("member", conv);
   await expect(requestCard(member, request)).toHaveAttribute("data-state", "completed");
   await messageRow(member, title).getByRole("button", { name: "Open" }).click();
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="summary"]')).toContainText(done);
