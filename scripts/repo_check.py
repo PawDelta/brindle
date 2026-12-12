@@ -33,6 +33,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
+sys.path.insert(0, str(ROOT / "src"))
+from brindle.check_scope import NOTHING_IN_SCOPE  # noqa: E402  (the gate takes no duration from a skipped run)
 
 
 def unchanged(paths: list[str], base: str | None = None, cwd: Path = ROOT) -> bool:
@@ -74,7 +76,8 @@ def _app_deps() -> int:
 
 def _skipped(paths: list[str]) -> bool:
     if unchanged(paths):
-        print(f"repo_check: {' '.join(paths)} unchanged since {os.environ['BRINDLE_BASE_BRANCH']}: skipped")
+        print(f"{NOTHING_IN_SCOPE}: repo_check: {' '.join(paths)} unchanged since "
+              f"{os.environ['BRINDLE_BASE_BRANCH']}: skipped")
         return True
     return False
 

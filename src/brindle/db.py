@@ -2009,6 +2009,7 @@ class Autopilot:
 
 WAIT_KINDS = ("background", "declared", "job")
 DECLARED_WAIT_MARK = "declared-wait"
+ENDED_WAIT_MARK = "ended-background-wait"   # a background wait its agent's next step ended (end_background_wait)
 OWNED_JOB_KEY_VERSION = "v1"
 OWNED_JOB_KEY_PREFIX = f"job:{OWNED_JOB_KEY_VERSION}:"
 
@@ -5382,12 +5383,22 @@ class DB:
                      ids_json, types_json, out_path, use_pid, use_job, agent_id),
                 )
             else:
+                # A task still running from a wait the agent's next step ended is one wait with
+                # it: its start and its alert carry over. Other tasks start their own.
+                since, alerted_at = now, None
+                ended = self._take_ended_wait_tx(c, agent_id)
+                if ended is not None:
+                    if {str(x) for x in task_ids} & set(ended["task_ids"]):
+                        since, alerted_at = ended["since"], ended["alerted_at"]
+                    else:
+                        self._record_wait_spell_tx(c, agent_id, ended["ended"] - ended["since"], now)
                 c.execute(
                     "INSERT OR REPLACE INTO agent_waits "
                     "(agent_id, kind, description, command, task_ids, task_types, output_path, pid, "
-                    "since, last_progress_at, last_output_at, job_id) "
-                    "VALUES (?, 'background', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (agent_id, desc, command, ids_json, types_json, output_path, pid, now, now, now, valid_job_id),
+                    "since, last_progress_at, last_output_at, job_id, alerted_at) "
+                    "VALUES (?, 'background', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (agent_id, desc, command, ids_json, types_json, output_path, pid, since, now, now,
+                     valid_job_id, alerted_at),
                 )
             row = c.execute("SELECT * FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
         return self._row_to_agent_wait(row)
@@ -5486,19 +5497,77 @@ class DB:
             ),
         )
 
+    def rearm_agent_waits(self, now: float | None = None, agent_id: str | None = None) -> None:
+        """Count the waits that began before a restart (of the daemon, or of
+        ``agent_id``'s process) from ``now``: the time before it wasn't spent
+        waiting. A job wait keeps its start: the job outlives both."""
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            c.execute(
+                "UPDATE agent_waits SET since=? WHERE since<? AND kind!='job' AND (? IS NULL OR agent_id=?)",
+                (now, now, agent_id, agent_id),
+            )
+            marks = c.execute(
+                "SELECT agent_id, kind, value FROM agent_marks WHERE kind IN (?, ?) AND (? IS NULL OR agent_id=?)",
+                (DECLARED_WAIT_MARK, ENDED_WAIT_MARK, agent_id, agent_id),
+            ).fetchall()
+            for mark in marks:   # waits to be restored from a mark count from now too
+                try:
+                    value = json.loads(mark["value"])
+                    if float(value["since"]) >= now:
+                        continue
+                except (ValueError, TypeError, KeyError):
+                    continue
+                c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
+                          (json.dumps({**value, "since": now}), mark["agent_id"], mark["kind"]))
+
+    def _take_ended_wait_tx(self, c: sqlite3.Connection, agent_id: str) -> dict | None:
+        row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                        (agent_id, ENDED_WAIT_MARK)).fetchone()
+        if row is None:
+            return None
+        c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, ENDED_WAIT_MARK))
+        return json.loads(row["value"])
+
+    def end_background_wait(self, agent_id: str, now: float | None = None) -> None:
+        """End the background wait of an agent taking its next step, keeping it
+        aside: a Stop that records one of its tasks again carries it on
+        (set_background_wait), and clear_agent_wait finishes it."""
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM agent_waits WHERE agent_id=? AND kind='background'",
+                            (agent_id,)).fetchone()
+            if row is None:
+                return
+            wait = self._row_to_agent_wait(row)
+            c.execute("DELETE FROM agent_waits WHERE agent_id=?", (agent_id,))
+            c.execute(
+                "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                (agent_id, ENDED_WAIT_MARK, json.dumps({
+                    "task_ids": wait.task_ids, "since": wait.since, "ended": now, "alerted_at": wait.alerted_at,
+                })),
+            )
+            self._restore_declared_wait_tx(c, agent_id)
+
     def clear_agent_wait(
         self,
         agent_id: str,
         kind: str | None = None,
         now: float | None = None,
         record_spell: bool = True,
+        pid: int | None = None,
     ) -> AgentWait | None:
+        """``pid``: clear only a wait still on that process."""
         now = time.time() if now is None else now
         with self.tx() as c:
             row = c.execute(
                 "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?)",
                 (agent_id, kind, kind),
             ).fetchone()
+            if pid is not None and (row is None or row["pid"] != pid):
+                return None
+            if kind in (None, "background") and (ended := self._take_ended_wait_tx(c, agent_id)) and record_spell:
+                self._record_wait_spell_tx(c, agent_id, ended["ended"] - ended["since"], now)
             mark_wait = None
             if kind in (None, "declared"):
                 mark_row = c.execute(

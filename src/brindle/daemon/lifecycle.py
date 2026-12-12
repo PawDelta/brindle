@@ -1527,6 +1527,7 @@ def _recover_jobs() -> None:
     try:
         db = DB()
         try:
+            db.rearm_agent_waits()   # no wait counts the time no daemon ran (a reboot, say)
             # A plan release a crash cut short before it was sent; one that may have been sent waits for the
             # background pass, which asks the Library. Never raises.
             plan_ownership.recover_releases(db, network=False)

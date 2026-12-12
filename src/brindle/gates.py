@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -196,6 +197,9 @@ SLOW_FACTOR = 2.0        # a run is "far past" its last duration at this multipl
 SLOW_FOREIGN_FACTOR = 3.0   # the multiple when the baseline is another branch's run, not this one's
 SLOW_MIN_EXTRA = 60.0   # ...and at least this many seconds over
 SLOW_TIMEOUT_FRACTION = 0.75   # but never later than this share of check_timeout
+
+_PYTEST_SUMMARY = re.compile(r"^(?:=+ )?(no tests ran|\d+ [a-z]+(?:, \d+ [a-z]+)*) in [\d.]+s\b", re.M)
+_IDLE_COUNT = re.compile(r"no tests ran|\d+ (?:deselected|warnings?)")
 
 
 def _concurrency(ws: Workspace) -> int:
@@ -418,13 +422,32 @@ def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
     return ok, out
 
 
+def did_no_work(out: str) -> bool:
+    """Whether a passing run's output says it ran nothing, so its duration says
+    nothing about how long the check takes: the ``check_scope.NOTHING_IN_SCOPE``
+    line, or pytest summaries that all count no test run (a filter left none, and
+    ``|| [ $? -eq 5 ]`` passed it)."""
+    if any(line.startswith(check_scope.NOTHING_IN_SCOPE) for line in out.splitlines()):
+        return True
+    summaries = _PYTEST_SUMMARY.findall(out)
+    return bool(summaries) and all(_IDLE_COUNT.fullmatch(c) for s in summaries for c in s.split(", "))
+
+
+def _baseline(db: DB, ws: Workspace, cmd: str) -> tuple[float | None, float]:
+    """The duration a run of ``cmd`` is measured against, and the multiple of it
+    that counts as slow: the larger of the branch's and the repo-wide last
+    passing run, so one quick run doesn't make every ordinary one look stuck."""
+    own = db.branch_check_duration(ws.repo_root, ws.branch, cmd)
+    repo = db.check_duration(ws.repo_root, cmd)
+    if own is not None and (repo is None or own >= repo):
+        return own, SLOW_FACTOR
+    return repo, SLOW_FOREIGN_FACTOR
+
+
 def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
               cancel, slots: int) -> tuple[bool, str]:
     with _check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id):
-        last = db.branch_check_duration(ws.repo_root, ws.branch, cmd)
-        factor = SLOW_FACTOR
-        if last is None:   # no run of its own yet: the repo-wide value is a weak baseline
-            last, factor = db.check_duration(ws.repo_root, cmd), SLOW_FOREIGN_FACTOR
+        last, factor = _baseline(db, ws, cmd)
         watch = _watch_slow(db, ws, cmd, last, timeout, factor) if last is not None else None
         started = time.monotonic()
         try:
@@ -433,7 +456,7 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
         finally:
             if watch:
                 watch.cancel()
-        if ok:
+        if ok and not did_no_work(out):
             db.set_check_duration(ws.repo_root, cmd, time.monotonic() - started, ws.branch)
         return ok, out
 
@@ -495,6 +518,18 @@ def _minutes(seconds: float) -> str:
     return f"{seconds / 60:.0f} min" if seconds >= 90 else f"{seconds:.0f}s"
 
 
+def _high_load() -> str:  # posix-only: Windows has no getloadavg, and the AttributeError is handled
+    """A sentence giving the load average when it is above the cores, else ''."""
+    from brindle import spawn
+
+    try:
+        load = os.getloadavg()[0]
+    except (AttributeError, OSError):   # Windows has none
+        return ""
+    cores = spawn._cores()
+    return f" The machine's load average is {load:.0f} on {cores} cores." if load > cores else ""
+
+
 def _report_slow(db_path: str, ws: Workspace, cmd: str, last: float, after: float, timeout: int) -> None:
     """Tell ``ws``'s supervisor a check run is far past its last duration.
     Runs on a timer thread, so with its own database connection; never raises."""
@@ -506,7 +541,7 @@ def _report_slow(db_path: str, ws: Workspace, cmd: str, last: float, after: floa
             return
         tell(db, to_id,
              f"[brindle] `{cmd}` on `{ws.branch}` has been running for {_minutes(after)}; its last "
-             f"passing run took {_minutes(last)}. The machine may be overloaded or the run stuck. "
+             f"passing run took {_minutes(last)}. The machine may be overloaded or the run stuck.{_high_load()} "
              f"It is stopped at check_timeout ({timeout}s) either way; look for stray test "
              "processes, or lower \"check_concurrency\" in .brindle/config.json.")
     except Exception:  # noqa: BLE001 - a notice must never break the check run
