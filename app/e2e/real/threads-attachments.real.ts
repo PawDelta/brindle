@@ -690,7 +690,7 @@ test.describe("a supervisor's file asks its owner", () => {
     await expect.poll(async () => (await drive<{ said: string }>("offered", { agent, repo })).said, FEED_READ).toContain(`Waiting for your owner to allow ${name}`);
   });
 
-  test("UC-82 [attachment, inbox] a supervisor's file with no saved rule waits for its owner: a card on the owner's Inbox names it, nothing reaches the member before Allow once, then the file posts masked (F-threads-attachments-5)", async () => {
+  test("UC-82 [attachment, inbox] a supervisor's file with no saved rule waits for its owner: a card on the owner's Inbox names it, nothing reaches the member before Allow once, then the file posts masked", async () => {
     const owner = page("owner"), member = page("member");
     await toInbox(owner);
     const card = owner.getByTestId("permission-card").filter({ hasText: name });
@@ -712,7 +712,7 @@ test.describe("a supervisor's file asks its owner", () => {
 test.describe("an attachment's card", () => {
   test.describe.configure({ mode: "serial" });
 
-  test("UC-37 [attachment] a file whose secrets were masked says so on its card, on the sender's screen and the member's (F-threads-attachments-4)", async () => {
+  test("UC-37 [attachment] a file whose secrets were masked says so on its card, on the sender's screen and the member's", async () => {
     const conv = await channel("card");
     const owner = page("owner"), member = page("member");
     await sidebarRow("owner", conv).click();
