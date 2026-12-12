@@ -451,7 +451,7 @@ def permission_decision(db: DB, agent_id: str, ws: Workspace, tool: str, args: d
     if req is None:
         return "deny" if policy else None
     req = dataclasses.replace(req, provider="native")
-    review_check = agents.reviewer_check_rule(agent, ws, req)
+    review_check = agents.reviewer_check_rule(db, agent, ws, req, cfg.checks)
     if not policy and review_check is None:
         return None
     rules = [*permissions.all_rules(ws.repo_root), *profile_rules_for(agent.profile, ws.repo_root)]

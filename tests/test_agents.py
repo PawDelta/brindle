@@ -850,13 +850,20 @@ def test_repo_read_dirs_become_read_only_allow_rules(ws, tmp_path):
     data = tmp_path / "data"        # absolute on every platform ("/srv/data" is not one on Windows)
     (Path(ws.repo_root) / ".brindle" / "config.json").write_text(
         json.dumps({"worker_extra_read_dirs": ["results", f"{data}{os.sep}"]}))
-    argv = ClaudeCode().command(LaunchContext("abc", load_profile("developer", ws.repo_root), "do the thing"))
+    ctx = LaunchContext("abc", load_profile("developer", ws.repo_root), "do the thing")
+    argv = ClaudeCode().command(ctx)
     allowed = argv[argv.index("--allowedTools") + 1].split(",")
     assert f"Read({claude_rule_path(Path(ws.repo_root).resolve() / 'results')}/**)" in allowed
     assert f"Read({claude_rule_path(data)}/**)" in allowed
     assert "--add-dir" not in argv
     # --add-dir is variadic: a flag must follow the last one, or Claude Code reads the prompt as a directory.
     from dataclasses import replace
+
+    venv = str(tmp_path / "session-venv")
+    argv = ClaudeCode().command(replace(ctx, dependency_env={"VIRTUAL_ENV": venv}))
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["sandbox"]["filesystem"] == {"allowRead": [venv]}
+    assert "--add-dir" not in argv
 
     profile = replace(load_profile("developer"), add_dirs=["/srv/cache", "/srv/refs"])
     argv = ClaudeCode().command(LaunchContext("abc", profile, "do the thing"))

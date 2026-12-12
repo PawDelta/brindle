@@ -2506,7 +2506,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     with _launch_step("window_env_s"):
         chrome_chosen = (providers.claude_chrome_chosen(_window_environment(agent, ws, m)[0])
                          if provider.name == "claude" else None)
-        dependency_env = workspaces.setup_deps_env(ws, for_launch=True) if provider.name == "codex" else None
+        dependency_env = (workspaces.setup_deps_env(ws, for_launch=True)
+                          if provider.name in ("claude", "codex") else None)
         if provider.name == "codex" and _unavailable_dependency_venv.get():
             dependency_env = {"PATH": _window_environment(agent, ws, m)[0]["PATH"]}
     try:
@@ -2732,7 +2733,7 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
             db.update_agent(agent_id, session_ref=new_session)
         ctx = LaunchContext(agent_id, _profile_for(db, agent, ws), msg.body, resume=session,
                             cwd=ws.path, session_id=new_session, mode=agent.mode,
-                            plan_first=bool(agent.plan_first))
+                            plan_first=bool(agent.plan_first), dependency_env=workspaces.setup_deps_env(ws))
         print(f"\n── brindle: turn {turn} ──\n{_preview(msg.body)}\n", flush=True)
         try:
             from brindle import launch_health

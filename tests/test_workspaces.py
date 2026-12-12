@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import time
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -438,8 +439,8 @@ def test_setup_deps_no_uv(db, repo, monkeypatch):
             raise FileNotFoundError(create[0])
         venv = Path(create[-1])
         venv.mkdir()
-        launcher = venv / ("Scripts/pip.exe" if os.name == "nt" else "bin/pip")
-        if pip != [str(launcher), "install", ".[test]"]:
+        venv_python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if pip != [str(venv_python), "-m", "pip", "install", ".[test]"]:
             return workspaces.SetupResult(False, "could not install the test extra")
         return workspaces.SetupResult(True, "")
 
@@ -449,14 +450,50 @@ def test_setup_deps_no_uv(db, repo, monkeypatch):
     assert Path(workspaces.workspace_env(created.workspace)["VIRTUAL_ENV"]).is_dir()
 
 
+@pytest.mark.slow("creates a real virtualenv and installs a local wheel")
+def test_setup_deps_long_path(db, repo, tmp_path, monkeypatch):
+    home = tmp_path / ("long-brindle-home-" * 5)
+    monkeypatch.setenv("BRINDLE_HOME", str(home))
+    monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "uv" else which(name))
+
+    packages = tmp_path / "packages"
+    packages.mkdir()
+    dist_info = "brindle_setup_probe-1.0.dist-info"
+    with zipfile.ZipFile(packages / "brindle_setup_probe-1.0-py3-none-any.whl", "w") as wheel:
+        wheel.writestr("brindle_setup_probe.py", "")
+        wheel.writestr(f"{dist_info}/METADATA", "Metadata-Version: 2.1\nName: brindle-setup-probe\nVersion: 1.0\n")
+        wheel.writestr(f"{dist_info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        wheel.writestr(f"{dist_info}/RECORD", "")
+    (repo / "requirements.txt").write_text(f"--find-links {packages.as_uri()}\nbrindle-setup-probe\n")
+    write_config(repo, setup_deps=True)
+    ws = dataclasses.replace(workspaces.adopt_root(db, str(repo)), session_root="session")
+    result = workspaces.run_dependency_setup(ws, load_repo_config(str(repo)), anyway=True)
+    assert result.ok, result.log
+
+    venv = Path(workspaces.workspace_env(ws)["VIRTUAL_ENV"])
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    imported = workspaces.run_commands([[str(python), "-I", "-c", "import brindle_setup_probe"]], str(repo), {})
+    assert imported.ok, imported.log
+    # pip can wrap a long shebang on some hosts. Check the path budget there too.
+    assert len(os.fsencode(venv.relative_to(home))) < 64
+
+
 def test_setup_deps_failure_starts_worker_and_reviewer(db, repo, monkeypatch):
     (repo / "requirements.txt").write_text("packaging\n")
     sh("git add requirements.txt && git commit -qm deps", repo)
     write_config(repo, setup_deps=True, setup=["echo ready > prepared.txt"])
     session = workspaces.adopt_root(db, str(repo))
     add(db, session, "lead", "interactive", "supervisor")
+    db.conn.execute(
+        "INSERT INTO dependency_setup_failures (root_id, repo_root, fingerprint) VALUES (?, ?, ?)",
+        ("lead", str(repo), workspaces._dependency_fingerprint(repo)),
+    )
     installs = []
     launches = []
+    reason = "package metadata is invalid"
     run_commands = workspaces.run_commands
 
     def install(commands, cwd, env):
@@ -464,7 +501,7 @@ def test_setup_deps_failure_starts_worker_and_reviewer(db, repo, monkeypatch):
             return run_commands(commands, cwd, env)
         Path(commands[0][-1]).mkdir(exist_ok=True)
         installs.append(Path(cwd, "requirements.txt").read_text())
-        return workspaces.SetupResult(False, "installer output")
+        return workspaces.SetupResult(False, f"reading metadata\n{reason}\n(exit 1)")
 
     def launch(db, agent, ws, **kwargs):
         launches.append(agent.mode)
@@ -490,7 +527,9 @@ def test_setup_deps_failure_starts_worker_and_reviewer(db, repo, monkeypatch):
     worker, ws = agents.delegate(db, db.get_agent("lead"), session, "developer", "task", "assign",
                                  branch="worker", admit=False)
     assert db.pending_count("lead") == 1
-    assert db.pop_pending("lead") is not None
+    notice = db.pop_pending("lead")
+    assert notice and reason in notice.body and "\n" not in notice.body
+    assert "reading metadata" not in notice.body
     reviewer = dataclasses.replace(worker, id="reviewer", mode="review")
     agents._launch_checked(db, reviewer, ws, prompt=None, resume=None, watch_pane=False)
     assert launches == ["assign", "review"]

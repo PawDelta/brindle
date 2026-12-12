@@ -659,14 +659,14 @@ def test_install_codex_hook_dry_run_then_yes(monkeypatch):
     assert "already trusted" in r.invoke(app, ["permissions", "install-codex-hook"]).output
 
 
-def launch_argv(ws, mode=None, env=None):
+def launch_argv(ws, mode=None, env=None, dependency_env=None):
     from brindle.profiles import load_profile
     from brindle.providers import Codex, LaunchContext
 
     profile = load_profile("developer")
     if env is not None:
         profile.env = {**(profile.env or {}), **env}
-    return Codex().command(LaunchContext("c1", profile, None, cwd=ws.path, mode=mode))
+    return Codex().command(LaunchContext("c1", profile, None, cwd=ws.path, mode=mode, dependency_env=dependency_env))
 
 
 @pytest.mark.parametrize("mode, profile_path, base", [
@@ -823,6 +823,11 @@ def test_codex_sandbox_denies_reading_credentials(ws, tmp_path, monkeypatch, pol
         os.path.realpath(credentials.FileStore().path.parent)}
     assert table[build_caches.uv_cache_dir()] == "write"
     assert_codex_sandbox_never_writes_git_hooks_or_config([p for p, a in table.items() if a == "write"], ws.path)
+    venv = str(tmp_path / "session-venv")
+    assert venv not in table
+    argv = launch_argv(ws, dependency_env={"VIRTUAL_ENV": venv})
+    [flag] = [a for a in argv if a.startswith(f"permissions.{name}.filesystem=")]
+    assert tomllib.loads(f"t = {flag.split('=', 1)[1]}")["t"] == {**table, venv: "read"}
 
 
 def assert_codex_sandbox_never_writes_git_hooks_or_config(roots, cwd, linked=True):

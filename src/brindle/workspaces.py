@@ -103,8 +103,9 @@ def workspace_env(ws: Workspace, cfg: RepoConfig | None = None, *,
 
 
 def dependency_venv(repo_root: str, session_root: str) -> Path:
-    key = hashlib.sha256(session_root.encode()).hexdigest()
-    return build_caches.repo_cache_dir(repo_root) / "session-deps" / key / ".venv"
+    identity = f"{os.path.realpath(repo_root)}\0{session_root}"
+    key = hashlib.sha256(os.fsencode(identity)).hexdigest()[:16]
+    return brindle_home().absolute() / build_caches.CACHE_DIR / f"venv-{key}"
 
 
 def setup_deps_env(ws: Workspace, cfg: RepoConfig | None = None, *,
@@ -194,26 +195,28 @@ def run_dependency_setup(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False
         return SetupResult(True, "")
     venv = dependency_venv(ws.repo_root, root)
     ready = venv / ".brindle-ready"
+    # A failed install is specific to this venv layout as well as its sources.
+    failure_prefix = venv.name.encode() + b":"
     fingerprint = None
 
-    def failed(message: str) -> SetupResult:
+    def failed(message: str, reason: str) -> SetupResult:
         if db is not None:
             key = fingerprint or b"error:" + hashlib.sha256(message.encode()).digest()
             try:
-                db.record_dependency_setup_failure(root, ws.repo_root, key)
+                db.record_dependency_setup_failure(root, ws.repo_root, failure_prefix + key, reason)
             except sqlite3.Error:
                 log.warning("brindle: couldn't queue dependency setup notice for %s", root, exc_info=True)
         return SetupResult(False, message, dependency_failure=True)
 
     try:
-        with filelock.locked(venv.parent / "install.lock"):
+        with filelock.locked(venv.with_suffix(".lock")):
             try:
                 checkout = _dependency_checkout(db, ws, root)
                 fingerprint = _dependency_fingerprint(checkout)
                 if ready.is_file() and ready.read_bytes() == fingerprint:
                     return SetupResult(True, "")
                 ready.unlink(missing_ok=True)
-                if db is not None and db.dependency_setup_failed(root, ws.repo_root, fingerprint):
+                if db is not None and db.dependency_setup_failed(root, ws.repo_root, failure_prefix + fingerprint):
                     return SetupResult(False, "dependency installation previously failed for these sources",
                                        dependency_failure=True)
                 uv = shutil.which("uv")
@@ -225,25 +228,31 @@ def run_dependency_setup(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False
                                 [uv, "pip", "install", "--python", str(venv), *sources]]
                 else:
                     python = shutil.which("python3") or sys.executable
-                    pip = venv / ("Scripts/pip.exe" if os.name == "nt" else "bin/pip")
-                    commands = [[python, "-m", "venv", "--clear", str(venv)], [str(pip), "install", *sources]]
+                    venv_python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                    commands = [[python, "-m", "venv", "--clear", str(venv)],
+                                [str(venv_python), "-m", "pip", "install", *sources]]
                 result = setup_admitted(commands, str(checkout), workspace_env(ws, cfg), ws.repo_root, anyway=anyway)
                 if result.waiting:
                     # Disk admission skipped the install, so a later launch can try when space returns.
                     return SetupResult(False, f"{result.waiting}; dependency installation did not run", result.waiting,
                                        dependency_failure=True)
                 if not result.ok:
-                    return failed(f"dependency installation failed:\n{result.log}")
+                    lines = result.log.strip().splitlines()
+                    reason = lines[-1].strip() if lines else "installer exited with an error"
+                    if re.fullmatch(r"\(exit -?\d+\)", reason) and len(lines) > 1 and not lines[-2].startswith("$ "):
+                        reason = lines[-2].strip()
+                    return failed(f"dependency installation failed:\n{result.log}", reason)
                 if _dependency_fingerprint(checkout) != fingerprint:
-                    return failed("dependency sources changed during installation")
+                    reason = "dependency sources changed during installation"
+                    return failed(reason, reason)
                 marker = ready.with_suffix(".pending")
                 marker.write_bytes(fingerprint)
                 marker.replace(ready)
                 return result
             except (git.GitError, OSError, sqlite3.Error, ValueError) as e:
-                return failed(f"dependency installation failed: {e}")
+                return failed(f"dependency installation failed: {e}", str(e))
     except OSError as e:
-        return failed(f"dependency installation failed: {e}")
+        return failed(f"dependency installation failed: {e}", str(e))
 
 
 def refresh_session_dependencies(db: DB, ws: Workspace) -> None:

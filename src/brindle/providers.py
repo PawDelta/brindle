@@ -430,7 +430,10 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
         return plain
     if document:
         base = ":read-only"
-    entries ={**{root: "write" for root in roots}, **{path: "deny" for path in _codex_denied_reads()}}
+    entries = {root: "write" for root in roots}
+    if not document and (venv := (ctx.dependency_env or {}).get("VIRTUAL_ENV")):
+        entries.setdefault(venv, "read")
+    entries.update({path: "deny" for path in _codex_denied_reads()})
     table = "{" + ",".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in entries.items()) + "}"
     return ["-c", f"default_permissions={json.dumps(CODEX_PROFILE)}",
             "-c", f"permissions.{CODEX_PROFILE}.extends={json.dumps(base)}",
@@ -2164,6 +2167,10 @@ class ClaudeCode(Provider):
             settings["permissions"] = {"deny": [*_credential_file_denies(), "AskUserQuestion"]}
         mcp = {"mcpServers": {"brindle": mcp_server_spec(ctx.agent_id)}}
         p = ctx.profile
+        read_dirs = p.read_dirs or []
+        if ctx.mode != "doc_question" and (venv := (ctx.dependency_env or {}).get("VIRTUAL_ENV")):
+            settings["sandbox"] = {"filesystem": {"allowRead": [venv]}}
+            read_dirs = [*read_dirs, venv]
         if p.short_cache:
             # A short-lived agent (agents.short_lived_tools) finishes within
             # minutes: the 5-minute prompt cache costs less to write.
@@ -2187,7 +2194,7 @@ class ClaudeCode(Provider):
             "--allowedTools", ",".join(["mcp__brindle", *codemap.ALLOWED_TOOLS,
                                         *(ctx.profile.allowed_tools or []),
                                         # `//` makes the path absolute; reads only.
-                                        *(f"Read({_rule_path(d).rstrip('/')}/**)" for d in p.read_dirs or [])]),
+                                        *(f"Read({_rule_path(d).rstrip('/')}/**)" for d in read_dirs)]),
         ]
         if p.hidden_brindle_tools:
             # The brindle tools a short-lived agent's role doesn't use
