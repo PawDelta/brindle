@@ -1,0 +1,81 @@
+{
+ "method": "GET",
+ "path": "/chat/rules",
+ "route": "chatRules",
+ "shape": {
+  "fields": {
+   "rules": {
+    "items": {
+     "fields": {
+      "name": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "scope": {
+       "fields": {
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "repos": {
+         "items": {
+          "types": [
+           "string"
+          ]
+         },
+         "optional": false,
+         "types": [
+          "array"
+         ]
+        }
+       },
+       "optional": false,
+       "types": [
+        "object"
+       ]
+      },
+      "text": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
+   "updated_at": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "updated_by": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "version": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

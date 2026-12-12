@@ -1,0 +1,129 @@
+{
+ "method": "POST",
+ "path": "/chat/conversations",
+ "route": "chatCreate",
+ "shape": {
+  "fields": {
+   "behind": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "conv": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "ended_at": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "floor": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "head": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "joined_at": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "links": {
+    "items": null,
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   },
+   "mentions": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "muted": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "name": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "read_seq": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "slack": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "slack_channel": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "state": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "topic": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "type": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "unread": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "version": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
+   "visibility": {
+    "optional": false,
+    "types": [
+     "null",
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

@@ -44,6 +44,10 @@ The server and daemon log lines around the failure.
 - **state**: `draft` (written by the script, not yet triaged), `open` (a real bug, not yet fixed), `fixed`
   (fixed; its step passes) or `not-a-bug` (the step was wrong, or the spec allows it).
 
+`fake-daemon.md` is not a journey's: it holds where the app's fake daemon answers a Team chat route unlike the
+real daemon, in the same format. Its `### Actual` lists each difference as `` `<route>: <difference>` ``, which
+`tests/test_fake_daemon_contract.py` requires of every difference it finds (its header says how).
+
 ## How the script uses it
 
 - **Drafts.** A step with no finding mark that fails gets a draft in its journey's file (the journey whose
