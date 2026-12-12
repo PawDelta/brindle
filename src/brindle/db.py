@@ -969,6 +969,13 @@ CREATE TABLE IF NOT EXISTS fetch_refused_notices (
     told_at REAL NOT NULL,
     PRIMARY KEY (root_id, repo_root)
 );
+-- A failed dependency fingerprint suppresses further installs and notices for that session.
+CREATE TABLE IF NOT EXISTS dependency_setup_failures (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    repo_root TEXT NOT NULL,
+    fingerprint BLOB NOT NULL,
+    PRIMARY KEY (root_id, repo_root, fingerprint)
+);
 -- A session PR that landed on the default branch as a squash (or rebase):
 -- squash_sha is that commit, covers_sha the session commit the PR carried,
 -- so a later sync records it as merged instead of re-applying it.
@@ -3285,6 +3292,23 @@ class DB:
             self.conn.execute("COMMIT")
 
     # -- workspaces --------------------------------------------------------
+
+    def dependency_setup_failed(self, root_id: str, repo_root: str, fingerprint: bytes) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM dependency_setup_failures WHERE root_id=? AND repo_root=? AND fingerprint=?",
+            (root_id, paths.sql_arg(repo_root), fingerprint),
+        ).fetchone() is not None
+
+    def record_dependency_setup_failure(self, root_id: str, repo_root: str, fingerprint: bytes) -> None:
+        with self.tx() as c:
+            inserted = c.execute(
+                "INSERT OR IGNORE INTO dependency_setup_failures (root_id, repo_root, fingerprint)"
+                " SELECT id, ?, ? FROM agents WHERE id=?",
+                (paths.sql_arg(repo_root), fingerprint, root_id),
+            ).rowcount
+            if inserted:
+                self.enqueue(root_id, f"[brindle] Dependency setup failed for {Path(repo_root).name}. "
+                             "Workers and reviewers will start without the session venv.", None)
 
     def _insert_workspace(self, c: sqlite3.Connection, ws: Workspace) -> None:
         # Folders are kept in one spelling (paths.native), however the caller spelled them.

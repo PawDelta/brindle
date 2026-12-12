@@ -2,6 +2,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -418,6 +419,88 @@ def test_setup_deps_failed_install_is_reported_and_environment_is_hidden(db, rep
     assert created.setup and not created.setup.ok
     assert "installer output" in created.setup.log
     assert "VIRTUAL_ENV" not in workspaces.workspace_env(created.workspace)
+
+
+def test_setup_deps_no_uv(db, repo, monkeypatch):
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "example"\nversion = "1.0"\n'
+        '[project.optional-dependencies]\ntest = ["pytest"]\n'
+    )
+    sh("git add pyproject.toml && git commit -qm deps", repo)
+    write_config(repo, setup_deps=True)
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "uv" else which(name))
+
+    def install(commands, cwd, env):
+        create, pip = commands
+        python = which("python3") or sys.executable
+        if create[:3] != [python, "-m", "venv"]:
+            raise FileNotFoundError(create[0])
+        venv = Path(create[-1])
+        venv.mkdir()
+        launcher = venv / ("Scripts/pip.exe" if os.name == "nt" else "bin/pip")
+        if pip != [str(launcher), "install", ".[test]"]:
+            return workspaces.SetupResult(False, "could not install the test extra")
+        return workspaces.SetupResult(True, "")
+
+    monkeypatch.setattr(workspaces, "run_commands", install)
+    created = workspaces.create(db, str(repo), "first", session_root="session")
+    assert created.setup and created.setup.ok
+    assert Path(workspaces.workspace_env(created.workspace)["VIRTUAL_ENV"]).is_dir()
+
+
+def test_setup_deps_failure_starts_worker_and_reviewer(db, repo, monkeypatch):
+    (repo / "requirements.txt").write_text("packaging\n")
+    sh("git add requirements.txt && git commit -qm deps", repo)
+    write_config(repo, setup_deps=True, setup=["echo ready > prepared.txt"])
+    session = workspaces.adopt_root(db, str(repo))
+    add(db, session, "lead", "interactive", "supervisor")
+    installs = []
+    launches = []
+    run_commands = workspaces.run_commands
+
+    def install(commands, cwd, env):
+        if isinstance(commands[0], str):
+            return run_commands(commands, cwd, env)
+        Path(commands[0][-1]).mkdir(exist_ok=True)
+        installs.append(Path(cwd, "requirements.txt").read_text())
+        return workspaces.SetupResult(False, "installer output")
+
+    def launch(db, agent, ws, **kwargs):
+        launches.append(agent.mode)
+        assert Path(ws.path, "prepared.txt").is_file()
+        env = agents._effective_window_env(agent, ws, None)
+        assert "VIRTUAL_ENV" not in env
+        assert str(venv) not in env.get("PATH", "")
+
+    def spawn(db, ws, profile, *, parent_id, mode, **kwargs):
+        agent = Agent("worker", ws.id, profile, "shell", parent_id, mode, "idle", "%fake-worker", None, 1.0)
+        db.add_agent(agent)
+        agents._launch_checked(db, agent, ws, prompt=None, resume=None, watch_pane=False)
+        return agent
+
+    venv = workspaces.dependency_venv(str(repo), "lead")
+    stale_path = os.pathsep.join((str(venv / ("Scripts" if os.name == "nt" else "bin")), os.defpath))
+    monkeypatch.setenv("PATH", os.pathsep.join((stale_path, os.environ["PATH"])))
+    monkeypatch.setattr(agents, "_inherited_environment", lambda session: {"PATH": stale_path, "VIRTUAL_ENV": str(venv)})
+    monkeypatch.setattr(workspaces, "run_commands", install)
+    monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "spawn", spawn)
+    monkeypatch.setattr(agents, "_launch_resolved", launch)
+    worker, ws = agents.delegate(db, db.get_agent("lead"), session, "developer", "task", "assign",
+                                 branch="worker", admit=False)
+    assert db.pending_count("lead") == 1
+    assert db.pop_pending("lead") is not None
+    reviewer = dataclasses.replace(worker, id="reviewer", mode="review")
+    agents._launch_checked(db, reviewer, ws, prompt=None, resume=None, watch_pane=False)
+    assert launches == ["assign", "review"]
+    assert installs == ["packaging\n"]
+    assert db.pending_count("lead") == 0
+
+    (repo / "requirements.txt").write_text("pytest\n")
+    agents._launch_checked(db, reviewer, ws, prompt=None, resume=None, watch_pane=False)
+    assert installs == ["packaging\n", "pytest\n"]
+    assert db.pending_count("lead") == 1
 
 
 @pytest.mark.parametrize("configured", [
