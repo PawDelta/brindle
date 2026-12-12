@@ -60,9 +60,12 @@ it("downloads a mermaid diagram as a standalone SVG", async () => {
   const names: string[] = [];
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
   render(<Diagram section={{ ...section("mermaid", "flowchart LR\n  A-->B"), caption: "The flow" }} figure={1} source={SOURCE} />);
-  // The buttons show before mermaid has drawn: download once the drawing is on the page.
-  await waitFor(() => expect(document.querySelector("[data-diagram] svg")).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "Download SVG" }));
+  // The buttons show before mermaid has drawn, and stay disabled until the drawing is on the page.
+  const download = screen.getByRole<HTMLButtonElement>("button", { name: "Download SVG" });
+  expect(document.querySelector("[data-diagram] svg")).toBeNull();
+  expect(download.disabled).toBe(true);
+  await waitFor(() => expect(download.disabled).toBe(false));
+  fireEvent.click(download);
   await waitFor(() => expect(saved).toHaveLength(1));
   expect(names).toEqual(["the-flow.svg"]);
   expect(saved[0].type).toBe("image/svg+xml");

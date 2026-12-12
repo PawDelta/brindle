@@ -115,7 +115,9 @@ function MermaidDrawing({ source, onFail }: { source: string; onFail(): void }) 
 
 /* Copy image, Download PNG and Download SVG, for the drawing the figure shows (svg or mermaid). The
    PNG is the reader's Export rasterizer (planPicture.ts) and the file is saved as Export saves one. */
-function DiagramActions({ figure, name, footer, numberable }: { figure: RefObject<HTMLElement | null>; name: string; footer: ExportFooter;
+function DiagramActions({ figure, name, footer, numberable, drawn }: { figure: RefObject<HTMLElement | null>; name: string; footer: ExportFooter;
+  /* The drawing is on the page: until mermaid has drawn there is nothing to copy or save. */
+  drawn: boolean;
   /* A mermaid drawing has boxes to number. */
   numberable: boolean }) {
   const [said, setSaid] = useState("");
@@ -153,9 +155,9 @@ function DiagramActions({ figure, name, footer, numberable }: { figure: RefObjec
   const cls = `${button} px-1.5 py-0 text-xs`;
   return (
     <span data-no-picture className="flex items-center gap-1" data-testid="diagram-actions">
-      <button type="button" className={cls} disabled={busy} onClick={() => void copy()}>Copy image</button>
-      <button type="button" className={cls} disabled={busy} onClick={() => void png()}>Download PNG</button>
-      <button type="button" className={cls} disabled={busy} onClick={() => void file()}>Download SVG</button>
+      <button type="button" className={cls} disabled={busy || !drawn} onClick={() => void copy()}>Copy image</button>
+      <button type="button" className={cls} disabled={busy || !drawn} onClick={() => void png()}>Download PNG</button>
+      <button type="button" className={cls} disabled={busy || !drawn} onClick={() => void file()}>Download SVG</button>
       {numberable && (
         <label className="flex items-center gap-1 text-ink-3">
           <input type="checkbox" data-testid="diagram-number-boxes" checked={number} onChange={(e) => setNumber(e.target.checked)} />
@@ -237,15 +239,15 @@ export function pinSpots(svg: Element | null, pins: DiagramPin[]): PinSpot[] {
 
 /* The drawing's viewBox and its pins' spots, measured again whenever the drawing in `holder`
    changes (mermaid draws later) or its box is resized. */
-export function useDrawingGeometry(holder: RefObject<HTMLElement | null>, pins: DiagramPin[]): { box: ViewBox | null; spots: PinSpot[] } {
-  const [geometry, setGeometry] = useState<{ box: ViewBox | null; spots: PinSpot[] }>({ box: null, spots: [] });
+export function useDrawingGeometry(holder: RefObject<HTMLElement | null>, pins: DiagramPin[]): { drawn: boolean; box: ViewBox | null; spots: PinSpot[] } {
+  const [geometry, setGeometry] = useState<{ drawn: boolean; box: ViewBox | null; spots: PinSpot[] }>({ drawn: false, box: null, spots: [] });
   const key = JSON.stringify(pins);
   useLayoutEffect(() => {
     const el = holder.current;
     if (!el) return;
     const measure = () => {
       const svg = el.querySelector("svg");
-      const next = { box: viewBoxOf(svg), spots: pinSpots(svg, pins) };
+      const next = { drawn: svg !== null, box: viewBoxOf(svg), spots: pinSpots(svg, pins) };
       setGeometry((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
     };
     measure();
@@ -304,7 +306,7 @@ export function Diagram({ section, figure, source, children, pins = [], onOpen, 
   const { node, failed } = useDrawing(section);
   const frame = useRef<HTMLElement>(null);
   const drawingRef = useRef<HTMLDivElement>(null);
-  const { spots } = useDrawingGeometry(drawingRef, pins);
+  const { drawn, spots } = useDrawingGeometry(drawingRef, pins);
   // A click opens the drawing full-window, unless it ended a highlight (that offers Comment instead).
   const open = onOpen && node ? () => { if (window.getSelection()?.isCollapsed !== false) onOpen(); } : undefined;
   return (
@@ -321,7 +323,7 @@ export function Diagram({ section, figure, source, children, pins = [], onOpen, 
         <span>{`Figure ${figure}${section.caption ? ` · ${section.caption}` : ""}`}</span>
         {failed && <span className="text-ink-3">· couldn't draw this diagram</span>}
         {node && open && <button data-no-picture type="button" className={`${button} px-1.5 py-0 text-xs`} data-testid="diagram-open" onClick={onOpen}>Open</button>}
-        {node && <DiagramActions figure={frame} name={fileName(section)} footer={{ ...source, figure }} numberable={section.kind === "mermaid"} />}
+        {node && <DiagramActions figure={frame} name={fileName(section)} footer={{ ...source, figure }} numberable={section.kind === "mermaid"} drawn={drawn} />}
         {children}
       </figcaption>
     </figure>
