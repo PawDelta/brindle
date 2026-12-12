@@ -69,7 +69,8 @@ it("keeps a plan and its Markdown export confirmation visible after closing the 
 });
 
 /* jsdom lays nothing out and has no canvas: every box (and every range of text) is 400 by 300, the
-   canvas is a recorder, and an image loads as soon as it is given its source. */
+   canvas is a recorder, and an image loads (or, with "broken" in its source, fails) as soon as it is
+   given its source. */
 function drawing() {
   const box = { left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300, x: 0, y: 0 } as DOMRect;
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(box);
@@ -84,7 +85,8 @@ function drawing() {
   const images: string[] = [];
   vi.stubGlobal("Image", class {
     onload?: () => void;
-    set src(src: string) { images.push(decodeURIComponent(src)); queueMicrotask(() => this.onload?.()); }
+    onerror?: () => void;
+    set src(src: string) { images.push(decodeURIComponent(src)); queueMicrotask(() => (src.includes("broken") ? this.onerror : this.onload)?.()); }
   });
   return { ctx, canvas, toBlob, images };
 }
@@ -131,6 +133,27 @@ it("downloads a PNG of the plan as shown, its diagram included, at twice its siz
   expect(ctx.fillText).not.toHaveBeenCalledWith("1", expect.any(Number), expect.any(Number), expect.any(Number));
   const saved = vi.mocked(HTMLAnchorElement.prototype.click).mock.contexts[0] as HTMLAnchorElement;
   expect(saved.download).toBe("Plan.png");
+});
+
+it("leaves a picture that won't load out of the PNG and draws the rest", async () => {
+  const { ctx } = drawing();
+  const { container } = render(<article><img src="data:image/png,broken" /><img src="data:image/png,fine" /><p>After</p></article>);
+  await expect(picturePlan(container.querySelector("article")!)).resolves.toBeInstanceOf(Blob);
+  expect(ctx.drawImage).toHaveBeenCalledTimes(1);
+  expect(ctx.fillText).toHaveBeenCalledWith("After", expect.any(Number), expect.any(Number), expect.any(Number));
+});
+
+it("sizes text and borders by the zoom around them, as the boxes already are", async () => {
+  const { ctx } = drawing();
+  const { container } = render(
+    <article><div style={{ zoom: 2 }}>
+      <p style={{ fontSize: "10px", borderBottomStyle: "solid", borderBottomWidth: "3px", borderBottomColor: "blue" }}>Big</p>
+    </div></article>,
+  );
+  await picturePlan(container.querySelector("article")!);
+  expect(ctx.font).toContain("20px");
+  // The 400 by 300 box's bottom border, 6px thick at twice the size.
+  expect(ctx.fillRect).toHaveBeenCalledWith(0, 294, 400, 6);
 });
 
 it("keeps the menu open with Try again when the snapshot fails, and saves the PNG on the next go", async () => {

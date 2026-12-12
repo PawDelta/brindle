@@ -101,22 +101,25 @@ export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportF
   canvas.height = Math.max(1, Math.round(height * s));
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("This window can't draw a picture.");
-  const images = await Promise.all(ops.map((op) => (op.k === "image" ? op.image : null)));
+  // A picture that won't load is left out; the rest of the plan is still drawn.
+  const images = await Promise.all(ops.map((op) => (op.k === "image" ? op.image.catch(() => null) : null)));
   ctx.scale(s, s);
   ctx.fillStyle = ground;
   ctx.fillRect(0, 0, width, height);
   ops.forEach((op, i) => paint(ctx, op, images[i]));
   return encode(canvas);
 
-  function walk(el: Element, alpha: number, top = false) {
+  // `zoom` is the CSS zoom in effect (DocZoom.tsx): the rects include it, computed lengths don't.
+  function walk(el: Element, alpha: number, top = false, zoom = 1) {
     if (SKIP.has(el.localName) || el.hasAttribute("data-no-picture")) return;
     const style = getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden") return;
     const opacity = style.opacity === "" ? 1 : px(style.opacity);
     if (opacity <= 0) return;
     alpha *= opacity;
+    zoom *= px(style.zoom) || 1;
     const rects = [...el.getClientRects()].map(at).filter((r) => r.w > 0 && r.h > 0);
-    if (!top) rects.forEach((r) => decorate(r, style, alpha));
+    if (!top) rects.forEach((r) => decorate(r, style, alpha, zoom));
     if (el instanceof SVGSVGElement) {
       const r = rects[0];
       if (r) ops.push({ k: "image", image: svgImage(el, r), r, alpha });
@@ -126,22 +129,22 @@ export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportF
       if (rects[0] && sameOrigin(el)) ops.push({ k: "image", image: loaded(el), r: rects[0], alpha });
       return;
     }
-    if (style.display === "list-item" && style.listStyleType !== "none" && rects[0]) marker(el, rects[0], style, alpha);
+    if (style.display === "list-item" && style.listStyleType !== "none" && rects[0]) marker(el, rects[0], style, alpha, zoom);
     const clips = !top && rects[0] && (scrolls(style.overflowX) || scrolls(style.overflowY));
     if (clips) ops.push({ k: "clip", r: rects[0] });
     for (const node of el.childNodes) {
-      if (node.nodeType === Node.TEXT_NODE) text(node as Text, style, alpha);
-      else if (node.nodeType === Node.ELEMENT_NODE) walk(node as Element, alpha);
+      if (node.nodeType === Node.TEXT_NODE) text(node as Text, style, alpha, zoom);
+      else if (node.nodeType === Node.ELEMENT_NODE) walk(node as Element, alpha, false, zoom);
     }
     if (clips) ops.push({ k: "unclip" });
   }
 
-  function decorate(r: Rect, style: CSSStyleDeclaration, alpha: number) {
-    const radius = px(style.borderTopLeftRadius);
+  function decorate(r: Rect, style: CSSStyleDeclaration, alpha: number, zoom: number) {
+    const radius = px(style.borderTopLeftRadius) * zoom;
     if (!clear(style.backgroundColor)) ops.push({ k: "fill", r, color: style.backgroundColor, radius, alpha });
     const sides = (["Top", "Right", "Bottom", "Left"] as const).map((side) => ({
       side,
-      width: style.getPropertyValue(`border-${side.toLowerCase()}-style`) === "none" ? 0 : px(style.getPropertyValue(`border-${side.toLowerCase()}-width`)),
+      width: style.getPropertyValue(`border-${side.toLowerCase()}-style`) === "none" ? 0 : px(style.getPropertyValue(`border-${side.toLowerCase()}-width`)) * zoom,
       color: style.getPropertyValue(`border-${side.toLowerCase()}-color`),
     })).filter((b) => b.width > 0 && !clear(b.color));
     if (radius > 0 && sides.length === 4 && sides.every((b) => b.width === sides[0].width && b.color === sides[0].color)) {
@@ -156,14 +159,15 @@ export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportF
   }
 
   // The words of a text node, gathered into one run per line as the browser laid them out.
-  function text(node: Text, style: CSSStyleDeclaration, alpha: number) {
+  function text(node: Text, style: CSSStyleDeclaration, alpha: number, zoom: number) {
     const data = node.data;
     const range = document.createRange();
+    const spacing = px(style.letterSpacing) ? `${px(style.letterSpacing) * zoom}px` : "normal";
     let run: { start: number; end: number; r: Rect } | null = null;
     const flush = () => {
       if (!run) return;
-      ops.push({ k: "text", text: transform(data.slice(run.start, run.end), style.textTransform), r: run.r, font: font(style), color: style.color,
-        spacing: style.letterSpacing, align: "left", lines: style.textDecorationLine ?? "", alpha });
+      ops.push({ k: "text", text: transform(data.slice(run.start, run.end), style.textTransform), r: run.r, font: font(style, zoom), color: style.color,
+        spacing, align: "left", lines: style.textDecorationLine ?? "", alpha });
       run = null;
     };
     for (const word of data.matchAll(/\S+/g)) {
@@ -185,16 +189,16 @@ export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportF
   }
 
   // A list item's bullet or number, just left of its first line.
-  function marker(el: Element, r: Rect, style: CSSStyleDeclaration, alpha: number) {
+  function marker(el: Element, r: Rect, style: CSSStyleDeclaration, alpha: number, zoom: number) {
     const list = el.parentElement;
     const items = list ? [...list.children].filter((c) => getComputedStyle(c).display === "list-item") : [el];
     const start = list instanceof HTMLOListElement ? list.start : 1;
     const type = style.listStyleType;
     const label = type === "disc" ? "•" : type === "circle" ? "◦" : type === "square" ? "▪" : `${start + items.indexOf(el)}.`;
-    const size = px(style.fontSize) || 16;
-    const line = px(style.lineHeight) || size * 1.2;
-    ops.push({ k: "text", text: label, r: { x: r.x - size * 0.5, y: r.y + (line - size * 1.2) / 2 + px(style.paddingTop), w: size * 2, h: size * 1.2 },
-      font: font(style), color: style.color, spacing: "normal", align: "right", lines: "", alpha });
+    const size = (px(style.fontSize) || 16) * zoom;
+    const line = px(style.lineHeight) * zoom || size * 1.2;
+    ops.push({ k: "text", text: label, r: { x: r.x - size * 0.5, y: r.y + (line - size * 1.2) / 2 + px(style.paddingTop) * zoom, w: size * 2, h: size * 1.2 },
+      font: font(style, zoom), color: style.color, spacing: "normal", align: "right", lines: "", alpha });
   }
 }
 
@@ -210,7 +214,8 @@ function encode(canvas: HTMLCanvasElement) {
   });
 }
 
-const font = (style: CSSStyleDeclaration) => [style.fontStyle, style.fontWeight, style.fontSize || "16px", style.fontFamily || "sans-serif"].filter(Boolean).join(" ");
+const font = (style: CSSStyleDeclaration, zoom: number) =>
+  [style.fontStyle, style.fontWeight, `${(px(style.fontSize) || 16) * zoom}px`, style.fontFamily || "sans-serif"].filter(Boolean).join(" ");
 
 function transform(text: string, how: string) {
   if (how === "uppercase") return text.toUpperCase();
