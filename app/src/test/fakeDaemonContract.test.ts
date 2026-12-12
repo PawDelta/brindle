@@ -6,47 +6,88 @@
    compares the new answers.
 
    The fake is seeded with the rows the chat screens' tests give it (Chat.test.tsx's message() and
-   channelRow(), its PEOPLE), and called in the recorder's order: each route once or more, named by its
-   client.ts method as ROUTES in the recorder names it. */
+   channelRow(), its PEOPLE), as the real daemon has them: a message's author is a sub and a device, with no
+   handle or name (F-fake-daemon-13), and called in the recorder's order: each route once or more, named by its
+   client.ts method as ROUTES in the recorder names it. The recorder runs two devices, an owner and a member;
+   the fake is one, so a call the recorder makes on the member's device is made here on a row seeded as that
+   device has it. */
 
-import { expect, it } from "vitest";
-import type { ChatConvDTO, ChatPostDTO, ChatPrincipalDTO, ChatStateDTO } from "../store/chat";
+import { expect, it, onTestFinished, vi } from "vitest";
+import type { ChatConvDTO, ChatPostDTO, ChatPrincipalDTO, ChatRequestDTO, ChatStateDTO } from "../store/chat";
 import { threadKey } from "../store/chat";
 import { BASE_URL, FakeDaemon, TOKEN } from "./fakeDaemon";
-import { REPO } from "./fixtures";
+import { REPO, root } from "./fixtures";
 
+const AT = 1765238400;
 const message = (seq: number, text: string, extra: Partial<ChatPostDTO> = {}): ChatPostDTO =>
-  ({ id: `m${seq}`, seq, at: 1765238400 + seq, by: { kind: "person", sub: "u_maya", handle: "maya" }, text, kind: "message", ...extra });
+  ({ id: `m${seq}`, seq, at: AT + seq, by: { kind: "person", sub: "u_maya", device: "d_maya" }, text, ...extra });
 const channelRow = (conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
-  ({ conv, type: "channel", name: conv.slice(2), visibility: "open", state: "active", head: 0, read_seq: 0, version: 1, links: [], ...fields });
+  ({ conv, type: "channel", name: conv.slice(2), visibility: "open", topic: "", state: "active", head: 0, read_seq: 0, version: 1,
+    joined_at: AT, links: [], ...fields });
+/* The team row is left out: the recording has none to compare it with (F-fake-daemon-14). */
 const PEOPLE: ChatPrincipalDTO[] = [
+  { kind: "person", sub: "u_me", handle: "me", name: "Me" },
   { kind: "person", sub: "u_maya", handle: "maya", name: "Maya" },
   { kind: "person", sub: "u_jon", handle: "jon", name: "Jon" },
-  { kind: "team", sub: "t_search", name: "Search", size: 1 },
+];
+/* An outside agent's proposals as their cards come to the channel: a Library item, and a rule. */
+const PROPOSALS: ChatPostDTO[] = [
+  message(4, "Fuzz the parser.", { kind: "proposal", by: { kind: "agent", sub: "ag_bot" },
+    rule: { proposal: "sg_lib", area: "library", proposed_by: "contract-bot", what: "backlog_item", title: "Nightly fuzzing",
+      text: "Fuzz the parser.", untrusted: true } }),
+  message(5, "Pin every parser dependency.", { kind: "proposal", by: { kind: "agent", sub: "ag_bot" },
+    rule: { proposal: "sg_1", area: "rules", proposed_by: "contract-bot", scope: "org", title: "Pin every parser dependency.",
+      text: "Pin every parser dependency.", why: "the build broke", untrusted: true } }),
+];
+/* An outside agent's work request to this person, and a teammate's request to take a plan. */
+const REQUESTS: ChatRequestDTO[] = [
+  { request: "wr_1", kind: "work", state: "submitted", from: { kind: "agent", agent: "ag_bot" } as ChatRequestDTO["from"],
+    to: { sub: "u_me" }, conv: "c_general", seq: 6, title: "Add a changelog entry", text: "Please add an entry for 0.7.",
+    about: {}, created_at: AT, waited: 0, open_question: false, version: 1 },
+  { request: "wr_2", kind: "work", state: "submitted", from: { kind: "person", sub: "u_maya" }, to: { sub: "u_me" },
+    conv: "c_general", seq: 7, title: "Take the cache plan", text: "", about: { plan: "doc_1" }, created_at: AT, waited: 0,
+    open_question: false, version: 1 },
 ];
 
 type Answer = { status: number; content_type: string; body: unknown };
 
 function seeded(): FakeDaemon {
   const state: ChatStateDTO = { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" },
-    conversations: [channelRow("c_general", { head: 3 }), { conv: "c_dm1", type: "dm", name: "", state: "active", head: 0, read_seq: 0, version: 1, links: [] }] };
-  return new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [],
+    conversations: [channelRow("c_general", { head: 7 }),
+      // The channel as the member's device has it: it never kept a version or a topic, and its link has no
+      // checkout there.
+      channelRow("c_member", { head: 3, version: undefined, topic: undefined, links: [{ address: "github.com/acme/search" }] }),
+      { conv: "c_dm1", type: "dm", name: "", topic: "", state: "active", head: 0, read_seq: 0, version: 1, joined_at: AT, links: [] }] };
+  return new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], workspaces: [root],
+    libraryDocs: [{ doc_id: "doc_1", title: "Cache decision", kind: "decision" }],
     chat: {
       state,
-      messages: { c_general: [message(1, "the first message", { replies: 2 }), message(3, "the third")], c_dm1: [] },
+      messages: {
+        c_general: [message(1, "the first message", { kind: "message", replies: 2, last_reply_at: AT + 2,
+          mentions: [{ handle: "me", sub: "u_me" }] }), message(3, "the third", { kind: "message",
+          files: [{ file: "f_notes", name: "notes.txt", type: "text/plain", size: 15 }],
+          library: [{ doc: "doc_1", title: "Cache decision", kind: "decision" }] }), ...PROPOSALS],
+        c_member: [message(1, "the first message"), message(3, "the third")],
+        c_dm1: [] },
       threads: { [threadKey("c_general", 1)]: [message(2, "a reply", { root: 1 })] },
       pending: [],
-      members: { c_general: [{ kind: "person", sub: "u_me", handle: "me", member: true }, { kind: "person", sub: "u_maya", handle: "maya", member: true }] },
+      members: { c_general: [{ kind: "person", sub: "u_me", member: true }, { kind: "person", sub: "u_maya", member: true }] },
       people: PEOPLE,
-      teams: { t_search: ["u_jon"] },
+      files: { f_notes: "contract notes\n" },
+      requests: REQUESTS,
+      slackChannels: { C0CONTRACT: "contract" },
       work: { c_general: { people: [{ sub: "u_maya", handle: "maya", name: "Maya", sessions: [
         { session: "s_cache", tag: "cache", goal: "Cache the search index", state: "working", branch: "feat/cache",
-          repo: "github.com/acme/search", mine: false, sub: "u_maya", device: "d_maya", since: 1765238400 }] }], finished: [] } },
-      logs: { "u_maya/d_maya/s_cache": [{ seq: 1, type: "assistant", content: "Warming." }] },
+          repo: "github.com/acme/search", sub: "u_maya", device: "d_maya", since: AT }] }], finished: [] } },
+      logs: { "u_maya/d_maya/s_cache": [{ seq: 1, ts: AT, type: "turn_start", content: "Cache it" },
+        { seq: 2, ts: AT, type: "assistant", content: "Warming.", stop_reason: "end_turn" }] },
     } });
 }
 
 it("the fake daemon's answers to the Team chat routes", async () => {
+  // The fake stamps what it changes with the clock: a fixed one keeps fake.json the same from run to run.
+  vi.useFakeTimers({ toFake: ["Date"], now: (AT + 100) * 1000 });
+  onTestFinished(() => { vi.useRealTimers(); });
   const daemon = seeded();
   const answers: Record<string, Answer[]> = {};
   async function call(route: string, method: string, path: string, body?: unknown, query: Record<string, string> = {}) {
@@ -60,15 +101,19 @@ it("the fake daemon's answers to the Team chat routes", async () => {
     return got as Record<string, unknown>;
   }
   const conv = "c_general";
+  const member = "c_member";
+  // A checkout the recorder makes for the run: this machine has done nothing in it yet.
+  const search = "/work/search";
 
   // conversations
   await call("chatMe", "PUT", "/chat/me", { notify: "all", pause_until: null });
   const made = await call("chatCreate", "POST", "/chat/conversations", { type: "channel", name: "contract", visibility: "open", members: [] });
   await call("chatPatch", "PATCH", `/chat/conversations/${made.conv}`, { topic: "the contract run", if_version: made.version });
-  await call("chatLinks", "PUT", `/chat/conversations/${conv}/links`, { repos: [REPO] });
+  await call("chatLinks", "PUT", `/chat/conversations/${conv}/links`, { repos: [search] });
   await call("chatMembers", "GET", `/chat/conversations/${conv}/members`);
   await call("chatAddMembers", "POST", `/chat/conversations/${conv}/members`, { add: [{ kind: "person", id: "u_jon" }] });
   await call("chatCreate", "POST", "/chat/conversations", { type: "dm", members: [{ kind: "person", id: "u_maya" }] });
+  daemon.chatJoin();
 
   // messages
   await call("chatPost", "POST", `/chat/conversations/${conv}/messages`,
@@ -80,53 +125,62 @@ it("the fake daemon's answers to the Team chat routes", async () => {
   await call("chatSearch", "GET", "/chat/search", undefined, { q: "first" });
   await call("chatPeople", "GET", "/chat/people", undefined, { q: "", conv });
   await call("chatRepos", "GET", "/chat/repos");
-  await call("chatRead", "PUT", `/chat/conversations/${conv}/read`, { seq: 1 });
-  await call("chatPrefs", "PUT", `/chat/conversations/${conv}/prefs`, { muted: true });
-  await call("chatPrefs", "PUT", `/chat/conversations/${conv}/prefs`, { muted: false, follow: { root: 1, on: true } });
+  await call("chatRead", "PUT", `/chat/conversations/${member}/read`, { seq: 1 });
+  await call("chatPrefs", "PUT", `/chat/conversations/${member}/prefs`, { muted: true });
+  await call("chatPrefs", "PUT", `/chat/conversations/${member}/prefs`, { muted: false, follow: { root: 1, on: true } });
   await call("chatEdit", "PATCH", `/chat/conversations/${conv}/messages/3`, { text: "edited" });
   await call("chatDelete", "DELETE", `/chat/conversations/${conv}/messages/3`);
   await call("chatDiscard", "DELETE", "/chat/outbox/k_missing");
   await call("chatSendAgain", "POST", "/chat/outbox/k_missing/send");
 
   // files and the Library
-  const staged = await call("chatUpload", "POST", `/chat/conversations/${conv}/files`, { name: "notes.txt", data_base64: "bm90ZXMK" });
-  await call("chatFileBytes", "GET", `/chat/files/${String(staged?.file ?? "f_1")}`);
+  await call("chatUpload", "POST", `/chat/conversations/${conv}/files`, { name: "notes.txt", data_base64: "Y29udHJhY3Qgbm90ZXMK" });
+  await call("chatFileBytes", "GET", "/chat/files/f_notes");
   await call("chatLibraryLinks", "GET", "/chat/library/doc_1/links");
 
   // the board and the rules
   await call("chatOrder", "GET", `/chat/conversations/${conv}/order`);
   await call("chatPutOrder", "PUT", `/chat/conversations/${conv}/order`, { columns: { drafting: ["a"], in_review: [], approved: ["b"] }, version: 0 });
   await call("chatPutRule", "PUT", "/chat/rules/contract-rule", { text: "Validate every outbound request.", scope: { kind: "org" } });
+  await call("chatPutRule", "PUT", "/chat/rules/contract-rule-repos",
+    { text: "Pin every dependency.", scope: { kind: "repos", repos: ["github.com/acme/search"] } });
   await call("chatRules", "GET", "/chat/rules");
-  await call("chatDeleteRule", "DELETE", "/chat/rules/contract-rule");
+  await call("chatDeleteRule", "DELETE", "/chat/rules/contract-rule-repos");
 
   // outside agents and requests
-  const agent = await call("chatCreateAgent", "POST", "/chat/agents", { name: "contract-bot", grants: { channels: [conv], chat: true, work_requests: true } });
+  const grants = { channels: [conv], chat: true, work_requests: true, library: "propose", rules: "propose", learnings: "none" };
+  const agent = await call("chatCreateAgent", "POST", "/chat/agents", { name: "contract-bot", grants });
   await call("chatAgents", "GET", "/chat/agents");
   const agentId = String(agent?.agent ?? "ag_1");
-  await call("chatPatchAgent", "PATCH", `/chat/agents/${agentId}`, { grants: { chat: true }, callback_url: null, if_version: 1 });
+  await call("chatPatchAgent", "PATCH", `/chat/agents/${agentId}`, { grants, callback_url: null, if_version: 1 });
   await call("chatRotateAgent", "POST", `/chat/agents/${agentId}/rotate`);
   await call("chatRequests", "GET", "/chat/requests", undefined, { role: "assignee" });
   await call("chatRequest", "GET", "/chat/requests/wr_1");
   await call("chatAct", "POST", "/chat/requests/wr_1/act", { action: "reject", expect: "submitted", reason: "Not this sprint" });
-  await call("chatAskTeammate", "POST", `/chat/conversations/${conv}/ask-teammate`, { to: "u_maya", doc: "doc_1", title: "Take the cache plan", client_id: "k3" });
+  await call("chatAskTeammate", "POST", `/chat/conversations/${conv}/ask-teammate`, { to: "u_maya", doc: "doc_1", title: "Take the cache plan", client_id: "k3_contract" });
   await call("chatProposals", "GET", "/chat/proposals", undefined, { conv });
   await call("chatDecide", "POST", "/chat/suggestions/sg_1/decide", { action: "add", conv });
   await call("chatRevokeAgent", "DELETE", `/chat/agents/${agentId}`);
 
-  // Active work and sessions
+  // Active work and sessions: the person's own session is the fixture workspace's supervisor.
   await call("chatWork", "GET", `/chat/conversations/${conv}/work`);
   await call("chatSessionLog", "GET", "/chat/sessions/u_maya/d_maya/s_cache/log", undefined, { via: conv });
-  await call("chatSessionTag", "PATCH", "/chat/sessions/root1/tag", { tag: "contract" });
-  await call("chatSessionPrivate", "PUT", "/chat/sessions/root1/private", { private: true });
-  await call("chatSessionTell", "POST", "/chat/sessions/root1/tell", { conv, seq: 1 });
+  await call("chatSessionTag", "PATCH", "/chat/sessions/sup1/tag", { tag: "contract" });
+  await call("chatSessionPrivate", "PUT", "/chat/sessions/sup1/private", { private: true });
+  await call("chatSessionTell", "POST", "/chat/sessions/sup1/tell", { conv, seq: 1 });
 
-  // Slack
+  // Slack. The recorder has made a decision in its checkout by now, so this machine knows it; and it finishes
+  // Slack's sign-in in between, which a test does by seeding the connection.
+  daemon.data.repos!.push({ repo_root: search, name: "search" });
   await call("chatSlack", "GET", "/chat/slack");
   await call("chatSlackConnect", "POST", "/chat/slack/connect");
+  daemon.data.chat!.slack = { connected: true, team: { id: "T0CONTRACT", name: "Acme" }, connected_by: "u_me", connected_at: AT };
+  await call("chatSlack", "GET", "/chat/slack");
   await call("chatSlackLink", "PUT", `/chat/conversations/${conv}/slack`, { slack_channel: "C0CONTRACT" });
   await call("chatState", "GET", "/chat");
   await call("chatSlackLinkUser", "POST", "/chat/slack/users/link");
+  daemon.data.chat!.slack.user_linked = true;
+  await call("chatSlack", "GET", "/chat/slack");
   await call("chatSlackUnlinkUser", "DELETE", "/chat/slack/users/me");
   await call("chatSlackUnlink", "DELETE", `/chat/conversations/${conv}/slack`);
   await call("chatSlackDisconnect", "DELETE", "/chat/slack");

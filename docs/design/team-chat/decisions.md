@@ -695,3 +695,7 @@ to add. The server's people route now also returns `teams` (id, name, member cou
 `team`: `sub` is the team's id, and the new field `size` is its people. The picker shows a team with its
 size in Members and in the create form, but never for a direct conversation. (Reported to the
 supervisor; the server fix was the supervisor's decision.)
+
+## The notification level decides notifications only (person's decision, 2026-12-12)
+
+F-threads-attachments-3 found that spec.md disagreed with UC-14 and the mock about the Inbox. spec.md said the person's level drops Inbox rows. UC-14 and the mock show "Threads you follow" in the Inbox at the default level. The person decided that the level applies to notifications only, and that the mock is followed exactly. So the Inbox lists every row whatever the level, and the level only chooses what raises a notification. Wherever spec.md and the mock disagree on a screen, the mock wins.
