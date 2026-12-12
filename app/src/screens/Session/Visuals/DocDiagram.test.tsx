@@ -132,11 +132,13 @@ it.each([[false, 0], [true, 2]])("exports a mermaid diagram with its source foot
   });
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   render(<Diagram section={section("mermaid", "flowchart LR\n  A-->B")} figure={2} source={SOURCE} pins={[{ id: 1, node: "A" }]} />);
-  // The toggle and an unplaced pin show before mermaid has drawn: export only once the drawing is on the page.
-  await waitFor(() => expect(document.querySelector("[data-diagram] svg")).toBeTruthy());
+  // The toggle and an unplaced pin show before mermaid has drawn: export only once the button is
+  // enabled, which follows the drawing reaching the page.
+  const download = screen.getByRole<HTMLButtonElement>("button", { name: "Download SVG" });
+  await waitFor(() => expect(download.disabled).toBe(false));
   expect(document.querySelector("[data-pin]")).toBeTruthy();
   if (numbered) fireEvent.click(screen.getByTestId("diagram-number-boxes"));
-  fireEvent.click(screen.getByRole("button", { name: "Download SVG" }));
+  fireEvent.click(download);
   await waitFor(() => expect(saved).toHaveLength(1));
   const file = parse(await textOf(saved[0]));
   const footer = file.querySelector("[data-export-footer]")!;
