@@ -82,16 +82,19 @@ def test_a_malformed_diagram_pin_is_refused(db, session, anchor):
 
 
 @pytest.mark.parametrize("source, there, gone", [
-    ("---\ntitle: Pets\n---\nclassDiagram\n  Animal <|-- Dog", "id_Animal_Dog_1", "id_Animal_Cat_1"),
+    pytest.param("---\ntitle: Pets\n---\nclassDiagram\n  Animal <|-- Dog", "id_Animal_Dog_1", "id_Animal_Cat_1",
+                 marks=pytest.mark.variant("a class edge, under front matter")),
     # mermaid names an ER entity entity-NAME-N, in its own id and in an edge's
     pytest.param("erDiagram\n  CUSTOMER ||--o{ ORDER_LINE : has", "id_entity-CUSTOMER-0_entity-ORDER_LINE-1_0",
                  "id_entity-CUSTOMER-0_entity-INVOICE-1_0", marks=pytest.mark.variant("an ER edge")),
     pytest.param("erDiagram\n  CUSTOMER ||--o{ LINE-ITEM : has", "entity-LINE-ITEM-1", "entity-INVOICE-1",
                  marks=pytest.mark.variant("an ER entity")),
-    ("%%{init: {}}%%\nstateDiagram-v2\n  [*] --> Idle\n  Idle --> Busy", "edge1", "edge2"),
+    pytest.param("%%{init: {}}%%\nstateDiagram-v2\n  [*] --> Idle\n  Idle --> Busy", "edge1", "edge2",
+                 marks=pytest.mark.variant("a state edge, after a directive")),
     pytest.param("stateDiagram\n  [*] --> Idle\n  note right of Idle: waits", "edge1", "edge9",
                  marks=pytest.mark.variant("a note advances mermaid's edge counter")),
-    ("stateDiagram-v2\n  [*] --> Idle", "root_start", "root_end"),
+    pytest.param("stateDiagram-v2\n  [*] --> Idle", "root_start", "root_end",
+                 marks=pytest.mark.variant("a state diagram's start node")),
     pytest.param("stateDiagram-v2\n  Idle --> [*]", "root_end", "root_start",
                  marks=pytest.mark.variant("an end without a start")),
     pytest.param("stateDiagram-v2\n  state Active {\n    [*] --> Busy\n  }", "Active_start", "Other_start",
