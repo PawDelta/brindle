@@ -535,11 +535,17 @@ def forget_org(db: DB, org: str) -> None:
 # -- search (c1, section 5.4) -------------------------------------------------------------------------
 
 
+SEARCH_THREAD = ("only", "none")     # replies in threads only; or messages that are not replies
+
+
 def search(db: DB, org: str, query: str, conv: str | None = None, sender: str | None = None,
-           limit: int = 20) -> list[dict[str, Any]]:
+           limit: int = 20, *, after: int | None = None, before: int | None = None,
+           thread: str | None = None) -> list[dict[str, Any]]:
     """The cached messages of ``org`` that match ``query`` (built as ``kb.search`` builds its own),
     newest first: what is in the cache and nothing else, so a message not yet fetched (or a reply of
-    a thread never opened) is not found. Each hit: ``conv``, ``seq`` (a reply's thread sequence),
+    a thread never opened) is not found. The search bar's filters (UC-15): ``conv`` (the channel),
+    ``sender`` (``by.sub``), ``after`` and ``before`` (epoch seconds, ``after`` inclusive) and
+    ``thread`` (one of ``SEARCH_THREAD``). Each hit: ``conv``, ``seq`` (a reply's thread sequence),
     ``root`` (a reply's root, else None), ``snippet``, ``at``, ``by``."""
     from brindle import kb
 
@@ -556,6 +562,16 @@ def search(db: DB, org: str, query: str, conv: str | None = None, sender: str | 
     if sender:
         sql += " AND m.by_sub = ?"
         args.append(sender)
+    if after is not None:
+        sql += " AND m.at >= ?"
+        args.append(int(after))
+    if before is not None:
+        sql += " AND m.at < ?"
+        args.append(int(before))
+    if thread == "only":
+        sql += " AND m.thread != 0"
+    elif thread == "none":
+        sql += " AND m.thread = 0"
     try:
         rows = db.conn.execute(sql + " ORDER BY m.at DESC, m.seq DESC LIMIT ?", (*args, int(limit))).fetchall()
     except sqlite3.OperationalError:      # a SQLite without FTS5 has no index: nothing is found

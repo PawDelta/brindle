@@ -205,6 +205,39 @@ describe("Chat screens", () => {
     expect([...first.created(), ...again.created()]).toEqual([]);
   });
 
+  it("c1 the search bar's channel, sender, date and thread filters narrow what it finds (UC-15)", async () => {
+    const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 2 }),
+      { conv: "c_dm", type: "dm", name: "", head: 1, read_seq: 0, version: 1 }]);
+    const now = Math.floor(Date.now() / 1000);
+    const said = (seq: number, text: string, sub: string, at: number, extra: Partial<ChatPostDTO> = {}): ChatPostDTO =>
+      ({ id: `m${seq}`, seq, at, by: { kind: "person", sub, handle: sub.slice(2) }, text, kind: "message", ...extra });
+    daemon.data.chat!.messages.c_search.push(said(1, "warm cache", "u_maya", now - 60),
+      said(2, "warm oven", "u_jon", now - 3 * 86400), said(3, "warm reply", "u_jon", now - 30, { root: 1 }));
+    daemon.data.chat!.messages.c_dm.push(said(1, "warm hello", "u_maya", now - 60));
+    fireEvent.click(await sidebarRow("c_search"));
+    fireEvent.click(within(await screen.findByTestId("channel-header")).getByRole("button", { name: "Search" }));
+    const bar = screen.getByTestId("search-bar");
+    fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "warm" } });
+    const found = async (texts: string[]) => waitFor(() =>
+      expect(within(bar).queryAllByRole("listitem").flatMap((li) => li.textContent?.match(/warm \w+/)?.[0] ?? [])).toEqual(texts));
+    await found(["warm cache", "warm oven", "warm reply"]);
+
+    // A direct conversation is named in the Channel filter, never a blank option.
+    const channel = within(bar).getByLabelText("Channel") as HTMLSelectElement;
+    expect(channel.querySelector('option[value="c_dm"]')!.textContent).toBe("Direct message");
+
+    fireEvent.change(within(bar).getByLabelText("Thread"), { target: { value: "none" } });
+    await found(["warm cache", "warm oven"]);
+    fireEvent.change(within(bar).getByLabelText("Date"), { target: { value: "86400" } });
+    await found(["warm cache"]);
+    await waitFor(() => expect(within(bar).getByLabelText("From").querySelector('option[value="u_jon"]')).toBeTruthy());
+    fireEvent.change(within(bar).getByLabelText("From"), { target: { value: "u_jon" } });
+    await found([]);
+    fireEvent.change(within(bar).getByLabelText("From"), { target: { value: "u_maya" } });
+    fireEvent.change(channel, { target: { value: "c_dm" } });
+    await found(["warm hello"]);
+  });
+
   it("c1 the Library opens from the Library button at the foot of the sidebar", async () => {
     chatApp([channelRow("c_search", { name: "search" })]);
     await sidebarRow("c_search");

@@ -819,7 +819,9 @@ Tables in brindle's one SQLite file (`SCHEMA` in `src/brindle/db.py`); reads and
 
 - Text is stored as the server sent it; nothing in the cache is sealed beyond the protection
   the SQLite file already has. That is the plan's decision ("Storage and encryption").
-- Search (c1) is `chat_cache.search(db, org, query, conv=None, sender=None, limit=20)`: an
+- Search (c1) is `chat_cache.search(db, org, query, conv=None, sender=None, limit=20, *,
+  after=None, before=None, thread=None)`, the search bar's channel, sender, date (epoch seconds)
+  and thread (`only` replies, or `none`) filters (UC-15): an
   FTS5 match built the way `kb.search` builds its own (`src/brindle/kb.py`: the query's words,
   each quoted, joined with `OR`; c1 moves those two lines into `kb.match_expr(query)` and both
   searches call it), newest first. It finds what is in the

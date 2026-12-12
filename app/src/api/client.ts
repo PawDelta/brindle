@@ -18,6 +18,7 @@ import type {
   ChatGrantsDTO,
   ChatHitDTO,
   ChatMeDTO,
+  ChatSearchFilters,
   ChatMemberDTO,
   ChatPageDTO,
   ChatPendingDTO,
@@ -2423,7 +2424,7 @@ export class DaemonClient {
   }
 
   /* Search on this device's cache alone (`source: "device"`). */
-  chatSearch(q: string, query: { conv?: string; sender?: string; limit?: number } = {}) {
+  chatSearch(q: string, query: ChatSearchFilters & { limit?: number } = {}) {
     return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query });
   }
 

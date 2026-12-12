@@ -513,7 +513,7 @@ test.describe("search", () => {
     await member.getByRole("button", { name: "Close thread" }).click();
   });
 
-  test("UC-15 [search] the search bar has filters for channel, sender, date and thread beside its scope choice (F-threads-attachments-2)", async () => {
+  test("UC-15 [search] the search bar has filters for channel, sender, date and thread beside its scope choice", async () => {
     const member = page("member");
     await sidebarRow("member", conv).click();
     const bar = member.getByTestId("search-bar");
