@@ -3482,11 +3482,15 @@ export class FakeDaemon {
       }) });
     }
     if (path === "/chat/search" && method === "GET") {
-      // The cache alone: what was synced, never the outbox.
+      // The cache alone: what was synced, never the outbox; with the search bar's filters (UC-15).
       const words = (query.q ?? "").toLowerCase().match(/\w+/g) ?? [];
+      const kept = (conv: string, m: ChatPostDTO) => (!query.conv || query.conv === conv)
+        && (!query.sender || m.by?.sub === query.sender)
+        && (!query.after || (m.at ?? 0) >= Number(query.after)) && (!query.before || (m.at ?? 0) < Number(query.before))
+        && (query.thread !== "only" || !!m.root) && (query.thread !== "none" || !m.root);
       const hits = Object.entries(chat.messages).flatMap(([conv, rows]) => rows
-        .filter((m) => (!query.conv || query.conv === conv) && words.some((w) => (m.text ?? "").toLowerCase().includes(w)))
-        .map((m) => ({ conv, seq: m.seq, root: null, snippet: m.text ?? "", at: m.at, by: m.by })));
+        .filter((m) => kept(conv, m) && words.some((w) => (m.text ?? "").toLowerCase().includes(w)))
+        .map((m) => ({ conv, seq: m.seq, root: m.root ?? null, snippet: m.text ?? "", at: m.at, by: m.by })));
       return json({ hits, source: "device" });
     }
     const outbox = path.match(/^\/chat\/outbox\/([^/]+)(\/send)?$/);

@@ -10,6 +10,7 @@ import { PersonAvatar } from "../../components/PersonAvatar";
 import { field } from "../../components/ui";
 import type { ChatConvDTO, ChatHitDTO, ChatPrincipalDTO, ChatSearchFilters } from "../../store/chat";
 import { useAppState } from "../../store/useStore";
+import { convTitle } from "./ChannelHeader";
 import { byName, when } from "./MessageRow";
 
 export interface SearchBarProps {
@@ -18,7 +19,7 @@ export interface SearchBarProps {
   onOpen(hit: ChatHitDTO): void;
 }
 
-const label = (c: ChatConvDTO) => (c.type === "channel" ? `#${c.name ?? ""}` : c.name ?? c.conv);
+const label = (c: ChatConvDTO) => (c.type === "channel" ? `#${convTitle(c)}` : convTitle(c));
 
 /* The date filter: how far back a message may be, in seconds ("" for any time). */
 const SINCE: [string, string][] = [["", "Any time"], ["86400", "Past day"], ["604800", "Past week"],
@@ -37,7 +38,8 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const asked = useRef("");
   const names = useAppState((s) => s.chat.convs);
   const where = scope === "here" ? conv : channel || undefined;
-  const convs = Object.values(names).filter((c) => c.type !== "session")
+  // A session's log is no channel to pick, unless it is the one the bar was opened in.
+  const convs = Object.values(names).filter((c) => c.type !== "session" || c.conv === conv)
     .sort((a, b) => label(a).localeCompare(label(b)));
 
   // The sender filter's people: from the server, so offline it offers only Anyone.
