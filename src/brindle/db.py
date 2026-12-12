@@ -3299,7 +3299,7 @@ class DB:
             (root_id, paths.sql_arg(repo_root), fingerprint),
         ).fetchone() is not None
 
-    def record_dependency_setup_failure(self, root_id: str, repo_root: str, fingerprint: bytes) -> None:
+    def record_dependency_setup_failure(self, root_id: str, repo_root: str, fingerprint: bytes, reason: str) -> None:
         with self.tx() as c:
             inserted = c.execute(
                 "INSERT OR IGNORE INTO dependency_setup_failures (root_id, repo_root, fingerprint)"
@@ -3307,8 +3307,10 @@ class DB:
                 (paths.sql_arg(repo_root), fingerprint, root_id),
             ).rowcount
             if inserted:
+                lines = reason.strip().splitlines()
+                last_line = lines[-1].strip() if lines else "installer exited with an error"
                 self.enqueue(root_id, f"[brindle] Dependency setup failed for {Path(repo_root).name}. "
-                             "Workers and reviewers will start without the session venv.", None)
+                             f"Workers and reviewers will start without the session venv. Reason: {last_line}", None)
 
     def _insert_workspace(self, c: sqlite3.Connection, ws: Workspace) -> None:
         # Folders are kept in one spelling (paths.native), however the caller spelled them.
