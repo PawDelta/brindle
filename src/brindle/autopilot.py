@@ -832,7 +832,9 @@ def set_goal(db: DB, root_id: str, goal: str,
     only ``replace=True`` (an explicit, unrelated new goal) gives it a fresh one.
     A check this platform's shell can't run is refused (spawn.check_refusal);
     ``carried`` milestones move a goal already set (a handover) and aren't
-    checked again: a refused one fails when it runs instead."""
+    checked again: a refused one fails when it runs instead.
+    Only ``replace`` clears the phases' landing records: rewording the goal
+    doesn't announce or land a passed phase again."""
     if not goal.strip():
         raise AutopilotError("the goal needs a title")
     for m in [] if carried else milestones:
@@ -876,7 +878,7 @@ def set_goal(db: DB, root_id: str, goal: str,
             ]
         if not milestones:
             raise AutopilotError("give at least one milestone")
-        if ap is None or ap.goal != goal.strip():
+        if ap is None or replace:
             c.execute("DELETE FROM phase_landings WHERE root_id=?", (root_id,))
             c.execute("DELETE FROM phase_prs WHERE root_id=?", (root_id,))
         # Changed milestones need a fresh audit.
@@ -2585,6 +2587,14 @@ def phase_commit(ms: list[Milestone], phase: str) -> str | None:
     return shas.pop() if len(shas) == 1 and None not in shas else None
 
 
+def landing_on(db: DB, root_id: str) -> bool:
+    """Whether brindle lands the session's completed phases itself: only when
+    the repo's ``phase_prs`` setting turns it on (off by default)."""
+    root = db.get_agent(root_id)
+    ws = db.get_workspace(root.workspace_id) if root else None
+    return bool(ws and load_repo_config(ws.repo_root).phase_prs is True)
+
+
 def phase_landing(db: DB, root_id: str, now: float | None = None, *,
                   newly_passed: bool = False) -> None:
     """Queue a landing once per completed goal phase, or daily after progress.
@@ -2593,8 +2603,8 @@ def phase_landing(db: DB, root_id: str, now: float | None = None, *,
     the cooldown stays pending until a later check or sweep can announce it.
     A completed phase while later milestones remain is landed by brindle
     itself (``phase_prs``, routes_actions.land_phase_prs), pinned to the
-    commit its checks passed on; the goal's last one goes to the end-of-goal
-    PR the person opens.
+    commit its checks passed on, only when ``landing_on``; otherwise nothing
+    is pushed. The goal's last phase goes to the end-of-goal PR the person opens.
     """
     from brindle import agents
 
@@ -2603,6 +2613,7 @@ def phase_landing(db: DB, root_id: str, now: float | None = None, *,
     if root is None:
         return
     held = agents._holds_for(db, root)
+    landing = landing_on(db, root_id)
     queued = []
     with db.tx() as c:
         ms = db.milestones(root_id)
@@ -2625,9 +2636,11 @@ def phase_landing(db: DB, root_id: str, now: float | None = None, *,
                 continue
             subject = (f"Every milestone in phase {phase!r} has passed." if phase
                        else "Milestones have passed since the last landing notice.")
-            message = f"[brindle autopilot] {subject} Open or push the session PR now."
+            message = (f"[brindle autopilot] {subject} Open or push the session PR now." if landing else
+                       f"[brindle autopilot] {subject} Phase landing is off (phase_prs), so brindle pushes "
+                       "nothing; push or open a PR only if the person asks.")
             pin = phase_commit(ms, phase) if phase else None
-            if pin and any(m.status != "passed" for m in ms):
+            if landing and pin and any(m.status != "passed" for m in ms):
                 c.execute("INSERT OR IGNORE INTO phase_prs (root_id, phase, sha) VALUES (?,?,?)",
                           (root_id, phase, pin))
                 message = (f"[brindle autopilot] {subject} brindle is landing it: opening the session PR, "
