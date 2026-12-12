@@ -629,7 +629,7 @@ def permission_ask(db, agent_id: str, payload: dict) -> str:
     if isinstance(command, str) and command:
         req = permissions.Request("opencode", "bash", "Bash", cwd=ws.path, worktree=ws.path, repo_root=ws.repo_root,
                                   command=command, agent=agent.id)
-        decision = agents.codex_policy_decision(agent, ws, cfg, [req], profile_rules_for(agent.profile, ws.repo_root),
+        decision = agents.codex_policy_decision(db, agent, ws, cfg, [req], profile_rules_for(agent.profile, ws.repo_root),
                                                 agents._session_of(db, agent))
         if decision.decision == "deny" and cfg.permission_policy != "on":
             # The person turned brindle's rules off: only what they allow answers by itself.
