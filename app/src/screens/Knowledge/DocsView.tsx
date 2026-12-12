@@ -112,12 +112,12 @@ const NO_ORDER: string[] = [];
 
 /* The person's Team chat conversations and the channels a board can order by (libraryStages.boardChannels),
    from the app's store; none where there is no store (Team chat off, or a screen shown on its own). */
-function useBoardChannels() {
+function useBoardChannels(repo?: string | null) {
   const store = useContext(StoreContext);
   const subscribe = useCallback((listener: () => void) => (store ? store.subscribe(listener) : () => undefined), [store]);
   const convs = useSyncExternalStore(subscribe, () => store?.getState().chat.convs ?? NO_CONVS);
   const order = useSyncExternalStore(subscribe, () => store?.getState().chat.order ?? NO_ORDER);
-  return useMemo(() => ({ convs, channels: boardChannels(convs, order) }), [convs, order]);
+  return useMemo(() => ({ convs, channels: boardChannels(convs, order, repo) }), [convs, order, repo]);
 }
 
 /* "Oct 12": a server time (seconds, milliseconds or an ISO string) as a short date. */
@@ -500,7 +500,9 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   // Opened from a channel or for a card (its header, Active work): its board, whatever was last picked.
   const [layout, setLayout] = useState<Layout>(() => (conv || focusCard ? "board" : readLayout()));
   // r2 (UC-46): the channel whose order the board shows, and the channels the person may switch it to.
-  const { convs: chatConvs, channels } = useBoardChannels();
+  // Only channels that link the repository this Library is for: the one picked in the sidebar, else the one it
+  // opened on (the session's, else the first); an order written here is that repository's channel's.
+  const { convs: chatConvs, channels } = useBoardChannels(inRepo ?? repo);
   const [pickedChannel, setPickedChannel] = useState<string | null>(null);
   const [lastChannel] = useState(lastConv);
   const boardConv = boardChannel(pickedChannel ?? conv, lastChannel, channels);
@@ -735,8 +737,11 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     );
   }
 
+  // The board: with designs to show, or a channel's before its first plan (UC-45: its columns and proposals).
+  const boardShown = layout === "board" && (shown.length > 0 || (!!boardChannelOf && listing.state === "loaded" && !loadingBoardScope));
+
   return (
-    <section className={`flex min-h-0 flex-1 flex-col ${layout === "board" && shown.length > 0 ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
+    <section className={`flex min-h-0 flex-1 flex-col ${boardShown ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
       {(session || onBack) && (
         <div className="flex flex-wrap items-center gap-s1 px-8 pt-s2" data-testid="session-filter">
           {session && (
@@ -801,7 +806,8 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
         </div>
       )}
       {(listing.state === "loading" || loadingBoardScope) && <p className="px-8 text-sm text-ink-3">Loading…</p>}
-      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && (
+      {/* A channel's empty board stands in for the empty Library's text. */}
+      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && !boardShown && (
         <div data-testid="library-empty" className={`${card} mx-8 flex flex-col gap-s1 py-s3`}>
           <h2 className={h2}>No plans saved yet</h2>
           <p className="text-sm text-ink-2">Plans you approve or share are saved here, with the record of what was agreed and why.</p>
@@ -828,8 +834,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
           onOpen={openListed}
         />
       )}
-      {/* A channel's board is there before its first plan (UC-45): its columns, and an outside agent's proposals. */}
-      {layout === "board" && (shown.length > 0 || (boardChannelOf && listing.state === "loaded" && !loadingBoardScope)) && (
+      {boardShown && (
         <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed}
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
           channel={"chatOrder" in client ? boardChannelOf : null}

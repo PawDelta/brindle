@@ -392,11 +392,13 @@ export const planCardRoute = (conv: string, plan: string): Route => ({ screen: "
 export const builderRoute = (b: Builder): Route => ({ screen: "chat", conv: b.conv, work: b.session });
 
 /* r2 (UC-46): the board's order is a channel's. The channels a board can show the order of: the person's live
-   channels that link a repository, in the sidebar's order. */
+   channels that link this Library's repository (`repo`, its root on this machine), in the sidebar's order. With
+   no repository (the person has none here), any channel that links one. */
 export type BoardChannel = { conv: string; name: string };
-export function boardChannels(convs: Record<string, ChatConvDTO>, order: string[]): BoardChannel[] {
+export function boardChannels(convs: Record<string, ChatConvDTO>, order: string[], repo?: string | null): BoardChannel[] {
+  const links = (c: ChatConvDTO) => repo ? (c.links ?? []).some((l) => l.repo_root === repo) : (c.links?.length ?? 0) > 0;
   return order.map((id) => convs[id]).filter((c): c is ChatConvDTO => !!c && c.type === "channel" && !c.ended_at
-    && c.state !== "archived" && (c.links?.length ?? 0) > 0).map((c) => ({ conv: c.conv, name: c.name || c.conv }));
+    && c.state !== "archived" && links(c)).map((c) => ({ conv: c.conv, name: c.name || c.conv }));
 }
 
 /* Which channel's order the board shows: the one asked for (the person's pick, or the channel it was opened

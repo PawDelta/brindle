@@ -600,7 +600,7 @@ def chat_work(db: DB, params: Params, body: Body) -> dict:
     people = [{**p, "sessions": [r for r in map(row, p.get("sessions") or []) if r]}
               for p in got.get("people") or [] if isinstance(p, dict) and isinstance(p.get("sub"), str)]
     finished = [r for r in map(row, got.get("finished") or []) if r]
-    titles = {doc: _plan_title(db, doc) for doc in {r["plan"] for r in (*(s for p in people for s in p["sessions"]),
+    titles = {doc: _plan_title(db, doc, (org, sub)) for doc in {r["plan"] for r in (*(s for p in people for s in p["sessions"]),
                                                                     *finished) if isinstance(r.get("plan"), str)}}
     for r in (*(s for p in people for s in p["sessions"]), *finished):
         r["plan_title"] = titles.get(r.get("plan")) if isinstance(r.get("plan"), str) else None
@@ -608,14 +608,15 @@ def chat_work(db: DB, params: Params, body: Body) -> dict:
 
 
 PLAN_TITLE_TTL = 300.0      # seconds a teammate's plan title read from the Library is reused
-_plan_titles: dict[str, tuple[str | None, float]] = {}
+_plan_titles: dict[tuple[Any, Any, str], tuple[str | None, float]] = {}
 _plan_titles_lock = threading.Lock()
 
 
-def _plan_title(db: DB, doc: str) -> str | None:
+def _plan_title(db: DB, doc: str, who: tuple[Any, Any]) -> str | None:
     """The title of the plan an Active work row builds (its ``plan``, a Library document id; UC-17): this
     machine's own plan's, else the Library's as the person may read it, reused for ``PLAN_TITLE_TTL``. None
-    when the person may not read it or the Library can't be asked now: the row then names no title."""
+    when the person may not read it or the Library can't be asked now: the row then names no title. ``who``:
+    the account's (org, sub), so a title read for one account is never shown to another signed in after it."""
     from brindle import plans
     from brindle.pro import analysis_docs
 
@@ -623,9 +624,9 @@ def _plan_title(db: DB, doc: str) -> str | None:
                             " ORDER BY p.created_at DESC LIMIT 1", (doc,)).fetchone()
     if local and (title := plans._title(local[0] or "")):
         return title
-    now = time.monotonic()
+    now, key = time.monotonic(), (*who, doc)
     with _plan_titles_lock:
-        kept = _plan_titles.get(doc)
+        kept = _plan_titles.get(key)
     if kept and now - kept[1] < PLAN_TITLE_TTL:
         return kept[0]
     try:
@@ -639,7 +640,7 @@ def _plan_title(db: DB, doc: str) -> str | None:
         return None
     title = str(got.get("title") or "").strip() or None
     with _plan_titles_lock:
-        _plan_titles[doc] = (title, now)
+        _plan_titles[key] = (title, now)
     return title
 
 
