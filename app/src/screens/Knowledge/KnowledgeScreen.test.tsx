@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DecisionDTO } from "../../api/schema";
 import { SessionsProvider } from "../../store/sessions";
@@ -11,6 +12,7 @@ import { BASE_URL, FakeDaemon, TOKEN, type DaemonData } from "../../test/fakeDae
 import { REPO } from "../../test/fixtures";
 import { KnowledgeScreen } from ".";
 import { MessageRow } from "../Chat/MessageRow";
+import { TeamRules } from "./TeamRules";
 
 afterEach(cleanup);
 
@@ -223,6 +225,17 @@ describe("team rules", () => {
     expect(listed).toHaveLength(1);
     expect(within(listed[0]).getByText("Set a timeout on every outbound HTTP call.")).toBeTruthy();
     expect(within(listed[0]).getByText("every repository the team works in")).toBeTruthy();
+  });
+
+  it("F-library-rules-8 one open reads the rules once, though Strict Mode replays its effects", async () => {
+    let reads = 0;
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async () => {
+      reads++;
+      return new Response(JSON.stringify({ rules: [], version: 0 }), { headers: { "content-type": "application/json" } });
+    } });
+    render(<StrictMode><TeamRules client={client} repos={[]} canEdit /></StrictMode>);
+    await waitFor(() => expect(screen.getByTestId("team-rules").getAttribute("data-state")).toBe("loaded"));
+    expect(reads).toBe(1);
   });
 
   it("UC-85 an outside agent's proposed learning is the suggestion card, marked with its name, accepted as proposed", async () => {

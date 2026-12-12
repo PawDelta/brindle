@@ -87,7 +87,14 @@ export function TeamRules({ client, repos, canEdit }: TeamRulesProps): ReactElem
     client.chatRules().then((got) => n === asked.current && setLoad({ state: "loaded", got }),
       (e: unknown) => n === asked.current && setLoad({ state: "failed", error: plain(String(e)) }));
   }, [client]);
-  useEffect(read, [read]);
+  // One read per open: Strict Mode (the development build) replays this effect, and two reads at once
+  // were one more than the screen keeps.
+  const readFor = useRef<TeamRulesProps["client"] | null>(null);
+  useEffect(() => {
+    if (readFor.current === client) return;
+    readFor.current = client;
+    read();
+  }, [client, read]);
 
   const rules = load.state === "loaded" ? load.got.rules : [];
   const change = async (run: () => Promise<TeamRulesDTO>, then: Undo | null) => {

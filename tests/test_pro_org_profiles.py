@@ -222,6 +222,45 @@ def test_an_edited_cache_file_is_not_trusted(backend, lib, repo):
     assert org_profiles.items("profile") == {}
 
 
+def test_two_threads_saving_the_cache_at_once_both_succeed(monkeypatch):
+    """F-library-rules-8: the daemon answers two rules reads in two threads, and each
+    saves the library cache. Both writes hold their temp file at once (a barrier
+    before the replace), so a temp name shared by the process's threads collides."""
+    import threading
+
+    from brindle import private_file
+    from brindle.pro import _files
+
+    path = _files.private_dir() / org_profiles.CACHE_FILE
+    barrier = threading.Barrier(2)
+    replace = private_file.replace
+
+    def replace_together(src, dst):
+        barrier.wait()
+        replace(src, dst)
+
+    errors = []
+
+    def save(data):
+        try:
+            _files.write_private(path, data)
+        except BaseException as e:   # noqa: BLE001 - recorded for the assert
+            errors.append(e)
+            barrier.abort()          # the other write stops waiting for this one
+
+    threads = [threading.Thread(target=save, args=(d,)) for d in (b"one", b"two")]
+    # Only these two writes wait at the barrier: pro_env's teardown writes the license cache too.
+    with monkeypatch.context() as m:
+        m.setattr(private_file, "replace", replace_together)
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert errors == []
+    assert path.read_bytes() in (b"one", b"two")
+    assert [p.name for p in path.parent.iterdir()] == [path.name]   # no temp file left
+
+
 def test_air_gap_mode_never_fetches(backend, lib, repo, monkeypatch):
     org_profiles.library()
     n = len(fetches(backend))
