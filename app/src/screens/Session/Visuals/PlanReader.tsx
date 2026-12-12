@@ -1018,14 +1018,15 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const figure = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-diagram]");
     setPicked(figure?.dataset.diagram ? { ...at, kind: "diagram", section: figure.dataset.diagram } : null);
   };
-  const begin = (next: Draft) => {
+  // `typed` is text already written in a comment being replaced (a re-pin in the viewer keeps it).
+  const begin = (next: Draft, typed = "") => {
     // A comment written on the page opens in the margin: a hidden margin comes back for it.
     // The text re-wraps as it narrows, so the draft is brought into view once the margin has placed it.
     if (marginHidden && !(next.kind === "comment" && next.rail)) {
       setCommentsHidden(false);
       setRevealDraft(true);
     }
-    setDrafting({ draft: next, source: sourceOf(anchorOf(next)), text: "", replacement: next.kind === "suggest" ? bodyOf(next.section) : null });
+    setDrafting({ draft: next, source: sourceOf(anchorOf(next)), text: typed, replacement: next.kind === "suggest" ? bodyOf(next.section) : null });
     setPicked(null);
     setTab("comments");
     window.getSelection()?.removeAllRanges();
@@ -2083,7 +2084,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const diagramViewer = viewed && (
     <DiagramViewer key={viewed.id} section={viewed} figure={figures.get(viewed.id) ?? 1} pins={pinsOf(viewed.id)} onClose={closeViewer}
-      onComment={canComment ? (anchor) => comment(anchor, `Figure ${figures.get(viewed.id) ?? "?"}`) : undefined}
+      onComment={canComment ? (anchor) => begin({ kind: "comment", anchor, where: `Figure ${figures.get(viewed.id) ?? "?"}` }, drafting?.draft.kind === "comment" ? drafting.text : "") : undefined}
       active={activeThread} onPinHover={setHoveredPin} onPinShow={followPin}
       rail={<>
         {draftInViewer && draft && <DraftCard key={JSON.stringify(draft.kind === "comment" ? draft.anchor : null)} draft={draft} number={Math.max(0, ...threads.map((t) => t.id)) + 1} stale={draftStale} busy={busy}

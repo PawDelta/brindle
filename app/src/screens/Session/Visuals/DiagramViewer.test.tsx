@@ -59,6 +59,38 @@ it("starts a comment pinned to the mermaid node clicked in the full-window viewe
   expect(screen.getByTestId("plan-doc")).toBeTruthy();
 });
 
+it("keeps the typed text when a second click in the full-window viewer re-pins the comment", async () => {
+  const plan = atPhase({ id: visual.id, session: "boss", title: "Cloud workers", rev: 1, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [],
+    sections: [{ id: "summary", title: "Summary", markdown: "One page." }, { id: "flow", title: "Flow", kind: "mermaid", markdown: "graph LR; Auth-->Api" }],
+    decisions: [], threads: [] }, "asking");
+  const sent: PlanAnchor[] = [];
+  const now = () => plan;
+  const client: VisualsClient & PlansClient & PlanDocClient = {
+    visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual,
+    keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
+    plan: async () => plan, decidePlan: async () => plan,
+    commentPlan: async (_id, _rev, anchor) => { sent.push(anchor); return now(); },
+    replyPlan: async () => now(), resolvePlanThread: async () => now(), suggestPlan: async () => now(),
+    acceptPlanSuggestion: async () => now(), rejectPlanSuggestion: async () => now(), editPlan: async () => now(), confirmPlan: async () => now(),
+    ...versionSteps(now),
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  fireEvent.click(await screen.findByTestId("diagram-open"));
+  const viewer = screen.getByTestId("diagram-viewer");
+  await waitFor(() => expect(viewer.querySelector('[data-id="Api"]')).toBeTruthy());
+
+  fireEvent.click(viewer.querySelector('[data-id="Auth"] rect')!);
+  const draft = within(screen.getByTestId("diagram-viewer-rail")).getByTestId("thread-draft");
+  fireEvent.change(within(draft).getByRole("textbox"), { target: { value: "Why not SSO?" } });
+
+  // A second click on the drawing re-pins the comment; the half-written text stays.
+  fireEvent.click(viewer.querySelector('[data-id="Api"] rect')!);
+  const repinned = within(screen.getByTestId("diagram-viewer-rail")).getByTestId("thread-draft");
+  expect(within(repinned).getByRole("textbox")).toHaveProperty("value", "Why not SSO?");
+  await act(async () => fireEvent.submit(repinned));
+  expect(sent).toEqual([{ kind: "diagram", section: "flow", node: "Api" }]);
+});
+
 it("keeps a point pin on its spot in the drawing at every zoom level", async () => {
   const section: PlanSectionDTO = { id: "arch", title: "Architecture", kind: "svg",
     markdown: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><rect width="10" height="10"/></svg>` };
