@@ -28,9 +28,11 @@
   },
   "parts": {
     "app/e2e/real/team-chat.real.ts": ["1", "2"],
+    "app/e2e/real/inbox-supervisors.real.ts": ["1", "2", "3", "4", "5"],
     "app/e2e/real/library-rules.real.ts": ["1", "2", "3", "4", "5", "6"]
   },
   "scripted_claude": {
+    "app/e2e/real/inbox-supervisors.real.ts": "inbox-supervisors",
     "app/e2e/real/threads-attachments.real.ts": "file-ask"
   }
 }
