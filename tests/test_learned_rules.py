@@ -352,7 +352,9 @@ def test_rules_accept_worktree_writes_the_checkout_it_runs_in(db, repo, tmp_path
     tree = tmp_path / "session"
     git.add_worktree(repo, tree, "session", "main")
     tree_pack = learned_pack_path(tree)
-    tree_pack.write_bytes(tree_pack.read_bytes() + b"- session-only rule\n")
+    checked_out = tree_pack.read_bytes()   # CRLF where git converts line endings (Windows)
+    eol = b"\r\n" if b"\r\n" in checked_out else b"\n"
+    tree_pack.write_bytes(checked_out + b"- session-only rule" + eol)
     before, main_before = tree_pack.read_bytes(), main_pack.read_bytes()
     s = suggest_one(db, git.main_repo_root(str(repo)),
                     lambda ids: [{"title": "bare except", "rule": "Name the exception.", "findings": ids}])
