@@ -317,11 +317,20 @@ def _send_payload(send: ChatSendDTO) -> dict:
     return payload
 
 
+def masked_note(text: str, names: list[str]) -> str:
+    """``text`` saying which of its files had secrets masked (spec.md 5.16), so every reader is told: the
+    server keeps no such flag on a file. The app's file card reads this line (MessageAttachments.tsx)."""
+    return f"{text}\n\n({', '.join(names)}: secrets were masked before upload)" if names else text
+
+
 def chat_send(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _account(db)
     conv = _conv(db, org, params)["conv"]
     send = ChatSendDTO.model_validate(body)
-    return _queue(db, org, sub, link, conv, send.client_id, "/messages", _send_payload(send))
+    payload = _send_payload(send)
+    staged = [plan_outbox.chat_row(db, sub, f"{org}/", key) for key in send.files]
+    payload["text"] = masked_note(send.text, [r["body"]["name"] for r in staged if r and r["body"].get("masked")])
+    return _queue(db, org, sub, link, conv, send.client_id, "/messages", payload)
 
 
 def chat_edit(db: DB, params: Params, body: Body) -> Any:

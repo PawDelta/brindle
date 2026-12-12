@@ -561,7 +561,7 @@ None: a fixture comparison, no run.
   the server sent it, and MessageRow.tsx `byName` falls back to `by.sub`. The fake hid it: the screens' tests
   seed `by.handle`, so `byName` shows `@maya` there
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 

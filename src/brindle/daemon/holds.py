@@ -756,3 +756,37 @@ class Holder:
 
     def end(self) -> None:
         call(f"{PREFIX}/{self.request_id}/end", {"nonce": self.nonce}, timeout=5.0)
+
+
+class LocalHolder(Holder):
+    """A hold the daemon itself asks for, on a thread of its own (a supervisor's Team chat file): taken
+    in this process. The hold routes take one only from a process under the agent's pane (``register``),
+    which the daemon never is; that check stays for every caller from outside."""
+
+    def register(self, hold_until: float, supervise_until: float | None = None, join_key: str | None = None, *,
+                 keepable: bool = True) -> bool:
+        from brindle.daemon import events
+
+        if supervise_until is None and not events.connected:
+            return False
+        if not HOLDS.register(self.agent_id, self.request_id, self.digest, self.nonce, hold_until,
+                              supervise_until, join_key, keepable=keepable):
+            return False
+        hold = HOLDS.held(self.agent_id, self.request_id)
+        self.joined = bool(hold and hold.joined)
+        if self.about:
+            _publish_hold(self.agent_id, self.request_id, dict(self.about))
+        return True
+
+    def wait(self, seconds: float) -> tuple[bool, str | None]:
+        from brindle.daemon import events
+
+        hold = HOLDS.held(self.agent_id, self.request_id)
+        if (hold is not None and not hold.released and not hold.supervised(HOLDS.clock())
+                and not events.connected):
+            self.end()      # as the wait route: no app to show it in
+            return False, None
+        return asyncio.run(HOLDS.wait(self.request_id, self.nonce, seconds))
+
+    def end(self) -> None:
+        HOLDS.end(self.request_id, self.nonce)

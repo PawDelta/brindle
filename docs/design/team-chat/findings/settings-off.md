@@ -172,7 +172,7 @@ The kept run folder's server.log and daemon-owner.log.
 - evidence: trace app/e2e/out-real/chromium-settings-off/settings-off.real.ts-UC-71-edb9b-d-Message-F-settings-off-6--chromium/trace.zip, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-4fn2zjet; webkit: the same folder name under app/e2e/out-real/webkit-settings-off/ ending -webkit, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-rl8tfzof
 - suspected cause: MessageRow.tsx renders the sender's name as plain `<b>` text; no person card exists in the app.
 - repo: brindle
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
