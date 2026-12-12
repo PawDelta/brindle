@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -61,10 +62,13 @@ def test_self_narrowed_worker_check_does_not_satisfy_full_run_on_same_tree(db, r
 
 
 @pytest.mark.parametrize("output, recorded", [
-    ("$ suite\nno tests ran in 0.02s", False),
-    ("$ suite\n=== 12 deselected, 1 warning in 0.30s ===", False),
+    pytest.param("$ suite\nno tests ran in 0.02s", False,
+                 marks=pytest.mark.variant("pytest collected nothing and the exit 5 was passed over")),
+    pytest.param("$ suite\n=== 12 deselected, 1 warning in 0.30s ===", False,
+                 marks=pytest.mark.variant("a filter left none, in pytest's banner form with a warning")),
     ("$ suite\nbrindle: nothing in scope: no new or changed tests", False),
-    ("$ suite\n3 passed, 12 deselected in 4.00s", True),
+    pytest.param("$ suite\n3 passed, 12 deselected in 4.00s", True,
+                 marks=pytest.mark.variant("a run that deselected some tests still did work")),
 ])
 def test_slow_baseline_is_not_taken_from_a_run_that_did_no_work(db, repo, monkeypatch, output, recorded):
     ws = workspaces.create(db, str(repo), "feat").workspace
@@ -78,9 +82,31 @@ def test_slow_baseline_is_not_taken_from_a_run_that_did_no_work(db, repo, monkey
     assert (db.branch_check_duration(ws.repo_root, ws.branch, "suite") != 600.0) is recorded
 
 
+@pytest.mark.parametrize("selected", [
+    pytest.param([], marks=pytest.mark.variant("nothing to run: the output must tell the gate so")),
+    pytest.param(["tests/test_a.py::test_t"],
+                 marks=pytest.mark.variant("changed tests were repeated: their duration is a real one")),
+])
+def test_slow_baseline_new_tests_script_says_when_nothing_was_in_scope(monkeypatch, capsys, selected):
+    script = Path(__file__).resolve().parent.parent / "scripts/check_new_tests.py"
+    spec = importlib.util.spec_from_file_location("check_new_tests_scope", script)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    monkeypatch.setattr(check, "new_tests", lambda base: {})
+    monkeypatch.setattr(check, "selected_python", lambda base, added: selected)
+    monkeypatch.setattr(check, "changed_vitest", lambda base: [])
+    monkeypatch.setattr(check, "flaky_python", lambda chosen, first_run: {})
+
+    assert check.main(["--scoped", "--base", "x"]) == 0
+
+    assert gates.did_no_work(capsys.readouterr().out) is (not selected)
+
+
 @pytest.mark.parametrize("branch, repo_wide, baseline, factor", [
-    (5.0, 600.0, 600.0, gates.SLOW_FOREIGN_FACTOR),
-    (600.0, 5.0, 600.0, gates.SLOW_FACTOR),
+    pytest.param(5.0, 600.0, 600.0, gates.SLOW_FOREIGN_FACTOR,
+                 marks=pytest.mark.variant("a quick run on the branch must not hide the repo-wide duration")),
+    pytest.param(600.0, 5.0, 600.0, gates.SLOW_FACTOR,
+                 marks=pytest.mark.variant("a quick run elsewhere must not hide the branch's own duration")),
 ])
 def test_slow_baseline_is_the_larger_of_the_branch_and_repo_values(db, repo, monkeypatch,
                                                                    branch, repo_wide, baseline, factor):
@@ -96,7 +122,10 @@ def test_slow_baseline_is_the_larger_of_the_branch_and_repo_values(db, repo, mon
     assert watched == [(baseline, factor)]
 
 
-@pytest.mark.parametrize("load, mentioned", [(37.0, True), (1.0, False)])
+@pytest.mark.parametrize("load, mentioned", [
+    pytest.param(37.0, True, marks=pytest.mark.variant("a loaded machine is named as the likely cause")),
+    pytest.param(1.0, False, marks=pytest.mark.variant("a quiet machine is not blamed")),
+])
 def test_slow_baseline_warning_mentions_the_load_average_when_it_is_high(db, repo, monkeypatch, load, mentioned):
     ws = workspaces.create(db, str(repo), "feat").workspace
     sent = []
