@@ -21,11 +21,12 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from itertools import chain
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
@@ -664,7 +665,47 @@ def _review_check_tools(cfg: RepoConfig) -> tuple[str, ...]:
                  if simple_argv(command) and not any(c in command for c in "*,()\n\r"))
 
 
-def reviewer_check_rule(agent: Agent, ws: Workspace, req):
+def _matches_review_check(command: str, check: str) -> bool:
+    from brindle.native.permissions import _tokens
+    from brindle.permissions import SIMPLE_COMMAND, compound_parts
+
+    if command == check:
+        return True
+    suffix = command.removeprefix(check)
+    if suffix == command or not suffix.startswith((" ", "\t")):
+        return False
+    # Only literal arguments may follow the configured shell text.
+    tokens = _tokens(suffix, word_pattern=SIMPLE_COMMAND)
+    if not tokens or any(is_op for is_op, _ in tokens):
+        return False
+    before = compound_parts(check)
+    after = compound_parts(command)
+    return bool(before and after == [*before[:-1], before[-1] + [word for _, word in tokens]])
+
+
+def _review_milestone_checks(db: DB, agent: Agent, ws: Workspace) -> Iterator[str]:
+    from brindle import autopilot, repos
+
+    root_id = autopilot.root_of(db, agent.id)
+    root = db.get_agent(root_id)
+    home = db.get_workspace(root.workspace_id) if root else None
+    if home is None:
+        return
+    reviewed_repo = os.path.realpath(ws.repo_root)
+    for milestone in db.milestones(root_id):
+        if not milestone.check_cmd:
+            continue
+        repo_root = home.repo_root
+        if milestone.repo:
+            attached = repos.resolve_attached(db, root_id, milestone.repo)
+            if attached is None:
+                continue
+            repo_root = attached.repo_root
+        if os.path.realpath(repo_root) == reviewed_repo:
+            yield milestone.check_cmd
+
+
+def reviewer_check_rule(db: DB, agent: Agent, ws: Workspace, req, live_checks: list[str]):
     """A configured check or a standalone Python check in the reviewed worktree."""
     from brindle import permissions
 
@@ -678,8 +719,13 @@ def reviewer_check_rule(agent: Agent, ws: Workspace, req):
     cfg = _review_config(ws)
     if not cfg.review_runs_checks:
         return None
-    if (cwd == root and req.command in cfg.checks) or _review_python_check(req.command):
+    if _review_python_check(req.command):
         return permissions.Rule("bash", req.command, "check", "allow", "reviewer")
+    if cwd == root:
+        # add_checks updates the live repo config before it has been committed.
+        checks = chain(cfg.checks, live_checks, _review_milestone_checks(db, agent, ws))
+        if any(_matches_review_check(req.command, check) for check in checks):
+            return permissions.Rule("bash", req.command, "check", "allow", "reviewer")
     return None
 
 
@@ -7271,7 +7317,7 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
         req = permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
         if req is None:
             return _pre_tool_unchecked("the request names no tool") if policy and unasked else None
-        review_check = reviewer_check_rule(agent, ws, req)
+        review_check = reviewer_check_rule(db, agent, ws, req, cfg.checks)
         if not policy and review_check is None:
             return None
         try:
@@ -7446,7 +7492,7 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
             reqs = permissions.from_codex(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
             if not reqs:
                 return None
-            decision = codex_policy_decision(agent, ws, cfg, reqs, profile_rules, session, review_only=review_only)
+            decision = codex_policy_decision(db, agent, ws, cfg, reqs, profile_rules, session, review_only=review_only)
             if review_only and decision.decision != "allow":
                 return None  # as Codex would without brindle: its own prompt or refusal
             summary = reqs[0].summary() if len(reqs) == 1 else (
@@ -7542,7 +7588,7 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         return opencode.UNCHECKED if opencode_unasked else None
 
 
-def codex_policy_decision(agent: Agent, ws: Workspace, cfg, reqs: list, profile_rules: list,
+def codex_policy_decision(db: DB, agent: Agent, ws: Workspace, cfg, reqs: list, profile_rules: list,
                           session: str | None, review_only: bool = False, spend: bool = True):
     """brindle's policy on a Codex request ``reqs`` (permissions.Request), as
     its PermissionRequest hook answers it, and as a sandbox escalation at
@@ -7561,7 +7607,7 @@ def codex_policy_decision(agent: Agent, ws: Workspace, cfg, reqs: list, profile_
         profile = None  # deleted profile: no extra allowances
     if profile is not None:
         rules += permissions.profile_bash_allows(profile)
-    if len(reqs) == 1 and (rule := reviewer_check_rule(agent, ws, reqs[0])):
+    if len(reqs) == 1 and (rule := reviewer_check_rule(db, agent, ws, reqs[0], cfg.checks)):
         return permissions.decide_all(reqs, checks=cfg.checks, rules=[*rules, rule], session=session, spend=spend)
     decision = permissions.Decision("ask", "not in the profile's allowed_tools") if review_only \
         else permissions.decide_all(reqs, checks=cfg.checks, rules=rules, session=session, spend=spend)
