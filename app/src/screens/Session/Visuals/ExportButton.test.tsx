@@ -143,6 +143,15 @@ it("leaves a picture that won't load out of the PNG and draws the rest", async (
   expect(ctx.fillText).toHaveBeenCalledWith("After", expect.any(Number), expect.any(Number), expect.any(Number));
 });
 
+it("paints a solid colour whose last channel is 0, such as pure red", async () => {
+  const { ctx } = drawing();
+  const fills: unknown[] = [];
+  vi.mocked(ctx.fillRect as () => void).mockImplementation(() => fills.push(ctx.fillStyle));
+  const { container } = render(<article><div style={{ backgroundColor: "rgb(255, 0, 0)" }}>Red</div></article>);
+  await picturePlan(container.querySelector("article")!);
+  expect(fills).toContain("rgb(255, 0, 0)");
+});
+
 it("sizes text and borders by the zoom around them, as the boxes already are", async () => {
   const { ctx } = drawing();
   const { container } = render(

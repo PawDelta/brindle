@@ -18,7 +18,14 @@ type Op =
   | { k: "clip"; r: Rect }
   | { k: "unclip" };
 
-const clear = (color: string) => !color || color === "transparent" || /,\s*0\s*\)$|\/\s*0\s*\)$/.test(color);
+// Clear only when the colour has an alpha and it is 0: rgb(255, 0, 0) ends in 0 but is solid red.
+const clear = (color: string) => {
+  if (!color || color === "transparent") return true;
+  const args = /\(([^)]*)\)$/.exec(color)?.[1];
+  if (!args) return false;
+  const alpha = args.includes("/") ? args.split("/")[1] : args.split(",")[3];
+  return alpha !== undefined && parseFloat(alpha) === 0;
+};
 const px = (value: string) => parseFloat(value) || 0;
 const scrolls = (overflow: string) => overflow !== "" && overflow !== "visible";
 // SVG presentation the page's stylesheet gives a diagram; an image of it sees none of that CSS.
