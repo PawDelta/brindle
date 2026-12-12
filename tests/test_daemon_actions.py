@@ -2462,6 +2462,7 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     monkeypatch.setattr(session_review, "_head_changed", set())
     monkeypatch.setattr(agents, "_notify_supervisor", lambda *a: None)
     monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a, **kw: (cmd in passing, ""))
+    monkeypatch.setattr(autopilot, "landing_on", lambda db, root_id: True)    # the repo turned phase_prs on
     autopilot.set_goal(db, "lead", "Ship it", [(p, p, None, None, None, p) for p in ("api", "db", "docs", "ui")])
 
     def land(phase: str) -> str:
