@@ -135,9 +135,37 @@ def server_python(repo: Path) -> Path:
     raise Failed(f"no .venv at or above {repo}: set BRINDLE_SERVER_PYTHON")
 
 
+# The local server with its per-address limit on signed-in calls (``bearer_ip``) counted per caller: in a
+# local run every device is 127.0.0.1, where separate devices each have an address of their own. The
+# address is still part of the key and every other limit, ``bearer_user`` among them, is the server's own.
+SERVER_LAUNCHER = (
+    "import contextvars, hashlib, runpy, sys\n"
+    "import uvicorn\n"
+    "caller = contextvars.ContextVar('caller', default='')\n"
+    "serve = uvicorn.run\n"
+    "class PerCaller:\n"
+    "    def __init__(self, app):\n"
+    "        self.app = app\n"
+    "    async def __call__(self, scope, receive, send):\n"
+    "        token = dict(scope.get('headers') or []).get(b'authorization', b'')\n"
+    "        caller.set(hashlib.sha256(token).hexdigest()[:16] if token else '')\n"
+    "        return await self.app(scope, receive, send)\n"
+    "def run(app, **kw):\n"
+    "    from backend.pro_api import routes\n"
+    "    limit = routes._limit\n"
+    "    def per_caller(rt, name, key, limiter=None):\n"
+    "        named = name == 'bearer_ip' and caller.get()\n"
+    "        return limit(rt, name, f'{key}#{caller.get()}' if named else key, limiter)\n"
+    "    routes._limit = per_caller\n"
+    "    return serve(PerCaller(app), **kw)\n"
+    "uvicorn.run = run\n"
+    "sys.argv = sys.argv[1:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+
+
 class Server:
-    def __init__(self, repo: Path, work: Path) -> None:
-        self.repo, self.work = repo, work
+    def __init__(self, repo: Path, work: Path, per_caller: bool = False) -> None:
+        self.repo, self.work, self.per_caller = repo, work, per_caller
         self.port = free_port()
         self.seed_path = work / "seed.json"
         self.proc: subprocess.Popen | None = None
@@ -151,7 +179,8 @@ class Server:
         log = open(self.work / "server.log", "w")
         # l2: Team chat's files go to a folder of this run (blob_store.chat_files_from_env), as a local run may set.
         env = {**os.environ, "BRINDLE_CHAT_FILES_DIR": str(self.work / "server-files")}
-        self.proc = subprocess.Popen([str(server_python(self.repo)), str(script), "--port", str(self.port),
+        launch = ["-c", SERVER_LAUNCHER] if self.per_caller else []
+        self.proc = subprocess.Popen([str(server_python(self.repo)), *launch, str(script), "--port", str(self.port),
                                       "--out", str(self.seed_path)], env=env,
                                      cwd=str(self.repo), stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
@@ -193,6 +222,10 @@ class Daemon:
         env.update({"BRINDLE_HOME": str(self.home), "BRINDLE_PRO_BASE_URL": self.server.seed["base"],
                     "BRINDLE_PRO_CREDENTIAL_STORE": "file", "BRINDLE_PRO_DEV": "1",
                     "BRINDLE_CACHE_DIR": str(self.home / "cache"), "PYTHONPATH": str(ROOT / "src")})
+        # brindle's own config folders for the CLIs (provider_homes), in this run's folder: the app's theme
+        # (PUT /v1/app/theme, which the browser journey's app sends) is written there, never the person's.
+        env.update({f"BRINDLE_{cli.upper()}_CONFIG_HOME": str(self.home / "config" / cli)
+                    for cli in ("claude", "codex", "opencode")})
         return env
 
     def sign_in(self) -> None:
@@ -353,10 +386,10 @@ def daemon_main(argv: list[str]) -> None:
 class Run:
     """One isolated run: its own folder, server, store, daemons and ports."""
 
-    def __init__(self, keep: bool = False) -> None:
+    def __init__(self, keep: bool = False, per_caller: bool = False) -> None:
         self.keep = keep
         self.work = Path(tempfile.mkdtemp(prefix="team-chat-e2e-"))
-        self.server = Server(server_repo(), self.work)
+        self.server = Server(server_repo(), self.work, per_caller)
         self.daemons: dict[str, Daemon] = {}
         self.results: list[tuple[str, str, str]] = []
 
