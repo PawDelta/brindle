@@ -210,7 +210,7 @@ class Driver:
         return {"/room": self.room, "/supervisor": self.supervisor, "/log": self.log, "/status": self.status,
                 "/post": self.post, "/supervisor-request": self.supervisor_request, "/agent": self.agent,
                 "/a2a": self.a2a, "/request-act": self.request_act, "/ask-teammate": self.ask_teammate,
-                "/pane": self.pane, "/allow": self.allow, "/migration": self.migration}
+                "/pane": self.pane, "/allow": self.allow, "/migration": self.migration, "/mail": self.mail}
 
     def room(self, body: dict) -> dict:
         """A channel of the owner's, ``visibility`` (default private), with ``members`` (default the member;
@@ -393,12 +393,29 @@ class Driver:
             self.migrating = {"conv": conv, "agent": got["agent"]}
         return self.migrating
 
+    def mail(self, body: dict) -> dict:
+        """What the owner's daemon has queued for ``agent``'s session (its lead's mail, delivered or held for
+        read_messages), read from the daemon's own database, read-only: ``{"mail": [{"sender", "held"}]}``.
+        No daemon route lists it; read_messages is the session's own tool."""
+        import sqlite3
+
+        db = sqlite3.connect(f"{(self.owner.home / 'brindle.db').as_uri()}?mode=ro", uri=True)
+        try:
+            rows = db.execute("SELECT sender_id, held FROM inbox WHERE agent_id=? ORDER BY id",
+                              (body["agent"],)).fetchall()
+        finally:
+            db.close()
+        return {"mail": [{"sender": s, "held": bool(h)} for s, h in rows]}
+
     def grants(self) -> None:
         """The org's policy lets its members keep an approval (Allow, not only Allow once), as an admin sets
-        it in the org's permissions: the seeded org sets no permission_grants."""
+        it in the org's permissions: the seeded org sets no permission_grants. A daemon refetches the org's
+        policy only once its entitlement names a newer version, which it is next issued hours later; so the
+        owner's cached copy is dropped too, and the daemon reads the policy as one started after it was set."""
         got = self.owner.api("GET", "/org-permissions")
+        org = got["identity"]["org_id"]
         self.owner.api("PUT", "/org-permissions/policy", {
-            "org_id": got["identity"]["org_id"], "actor_sub": got["identity"]["sub"],
+            "org_id": org, "actor_sub": got["identity"]["sub"],
             "if_version": got["policy"]["version"], "role": None,
             "permission_grants": {"allow": True, "kinds": ["read", "write", "edit", "bash", "fetch", "mcp", "other"],
                                   "overridable": [], "max_minutes": 60, "max_uses": 100, "allow_persistent": True,
@@ -407,6 +424,7 @@ class Driver:
                                   # Named: one the server stores without a name then fails the daemon's own
                                   # read of the policy (org_name must be a string).
                                   "org_name": "Acme"}})
+        (self.owner.home / "pro" / f"policy-v2-{org}.json").unlink(missing_ok=True)
 
     @staticmethod
     def fetchable(repo: Path) -> None:

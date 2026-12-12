@@ -177,7 +177,7 @@ Nothing relevant: the app sends no delete.
 - browser: chromium, webkit
 - step: UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished
 - evidence: the step stops before Accept on purpose (`app/e2e/real/inbox-supervisors.real.ts`); an earlier run that clicked it: the owner's request page showed "couldn't fetch origin/main, and a new session branch starts only from it as just fetched" (app/e2e/out-real/chromium-inbox-supervisors-4/, the UC-41 step's owner.png)
-- suspected cause: the journey's checkouts have origin github.com/acme/search, the address the channel's link names; Accept starts the session from origin/main as just fetched, and journeys go to no network. Serving that address locally without changing what `git remote get-url origin` says needs a harness design (git's url.insteadOf rewrites get-url too)
+- suspected cause: the journey's checkouts have origin github.com/acme/search, the address the channel's link names; Accept starts the session from origin/main as just fetched, and journeys go to no network. Serving that address locally without changing what `git remote get-url origin` says needs a harness design (git's url.insteadOf rewrites get-url too; a github-named ssh origin served by a local `core.sshCommand` was tried and dropped, as nothing in a journey may even look like a push to the network)
 - repo: harness
 - state: open
 
@@ -205,9 +205,9 @@ None: nothing is sent.
 - browser: chromium, webkit
 - step: UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--c2bbb-once-lets-the-session-go-on-chromium/owner.png (the card "brindle asks to allow pushes into main @ staging": Deny, Allow once, Dismiss; "org …'s policy sets no permission_grants")
-- suspected cause: the driver saves the org's permission_grants through the owner's daemon (`PUT /v1/org-permissions/policy`, as an admin does in the org's permissions) before the session starts, yet the card still reads the policy as having none: the daemon reads the org policy from its cached copy (brindle.pro.team_policy.load_cached), which that save may not refresh. Not yet told apart from a product bug
+- suspected cause: the harness. A daemon refetches the org's policy only once its entitlement names a newer policy version (brindle.pro.team_policy.current_policy), and the entitlement is reissued hours later, so the policy the driver saved was never read. The driver now drops the owner's cached copy after saving (the daemon reads the policy as one started after it was set), and the card offers Allow
 - repo: harness
-- state: open
+- state: not-a-bug
 
 ### Steps to reproduce
 
@@ -220,7 +220,7 @@ spec.md UC-24 and mock.html's `permission` screen: the card offers Deny, Allow o
 
 ### Actual
 
-Deny and Allow once are there, and no Allow: the card says the org's policy sets no permission_grants. The step checks Allow softly and drives the rest (Later, then Allow once), which passes.
+Before the driver dropped the cached policy: Deny and Allow once, and no Allow, the card saying the org's policy sets no permission_grants (the stale copy). The step was wrong (its setup), not the product.
 
 ### Log
 
@@ -233,7 +233,7 @@ The owner daemon's log has no error for the policy save (HTTP 200).
 - browser: chromium, webkit
 - step: UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--3e2ff-line-tagged-with-the-member-chromium/pane.txt (the session's terminal: brindle's own notices, no line from the member); the owner daemon's inbox table: the note queued as `held` (for read_messages), `noticed_at` empty
-- suspected cause: the owner's daemon queues a teammate's note to a Claude Code session in pull mode (`DB.enqueue_held`, `message.queued` with `held: true`) and, with an earlier notice of unread mail outstanding, sends no new notice, so nothing about the note shows in the terminal; spec.md asks for the note itself as one delivered line tagged with the teammate
+- suspected cause: an interactive Claude Code lead takes its mail in pull mode (`agents.pulls_messages`): a teammate's note is queued for read_messages (`DB.enqueue_held`, `message.queued` with `held: true`) and the terminal gets at most a notice, "N new messages (from …). Call read_messages.", never the note's own line; spec.md asks for the note itself as one delivered line tagged with the teammate. (In this run not even the notice came: the scripted stand-in never calls read_messages, so an earlier notice stayed outstanding and held the next one back; that part is the stand-in's)
 - repo: brindle
 - state: open
 
@@ -249,7 +249,7 @@ spec.md UC-66: the note arrives in the session's terminal as one delivered line 
 
 ### Actual
 
-The note is posted in the channel (the member sees it) and queued on the owner's daemon for the session as held mail; the terminal shows no line from the member, and no notice of it.
+The note is posted in the channel (the member sees it) and queued on the owner's daemon for the session as held mail, for read_messages; the terminal shows no line with the note.
 
 ### Log
 
@@ -261,8 +261,8 @@ The owner daemon's events: `message.queued` for the session, `sender_id` `remote
 - journey: inbox-supervisors
 - browser: chromium, webkit
 - step: UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches that supervisor as information and shows in the owner's thread
-- evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--e1761-shows-in-the-owner-s-thread-chromium/pane.txt (the session's terminal: no answer); the owner daemon's inbox table has no row for the answer
-- suspected cause: unknown. The question is posted as the session (the owner's Claude Code session, through the driver as s2's question verb would); the answer in its thread is not queued for that session on the owner's daemon at all (src/brindle/pro/chat_link.py routes answers to a session's question)
+- evidence: the owner daemon's queued mail for the session (the driver's `/mail`): nothing from the member after the answer; the owner daemon's inbox table has no row for it
+- suspected cause: src/brindle/pro/session_log.py `deliver_mail` passes a thread reply to a session only when the thread's root message is itself the session's `question`; here, as in mock.html's "Generation numbers" thread, the question is a reply in the thread of the session's update, so the answer is not passed on
 - repo: brindle
 - state: open
 
@@ -270,15 +270,15 @@ The owner daemon's events: `message.queued` for the session, `sender_id` `remote
 
 1. The owner's Claude Code session posts an update in the channel, then a question to the member in that update's thread (expects an answer).
 2. The member opens the question from their Inbox and answers it in the thread.
-3. Look at the session's terminal and the owner daemon's queued mail for it.
+3. Look at the owner daemon's queued mail for the session.
 
 ### Expected
 
-spec.md UC-40 ("answering it in the thread reaches that supervisor as information"): the answer is delivered to the session that asked, as information.
+spec.md UC-40 ("answering it in the thread reaches that supervisor as information"): an item of mail for the session that asked, from the member, as information (what `deliver_mail` queues for a question that is a thread's root: "<handle> answered your question in its thread.").
 
 ### Actual
 
-The question waits in the member's Inbox and Open goes to the thread; the answer shows in both people's threads. Nothing is queued for the session and its terminal shows no answer.
+The question waits in the member's Inbox and Open goes to the thread; the answer shows in both people's threads. Nothing is queued for the session.
 
 ### Log
 
@@ -378,47 +378,51 @@ spec.md UC-22: "Mentioning a supervisor whose owner is not in the channel offers
 
 ### Actual
 
+The message is sent as plain text; no line under it.
+
 ```text
 Error: expect(locator).toHaveCount(expected) failed
-
 Locator:  getByRole('log', { name: 'Messages' }).locator('li[data-notice="owner_not_member"]')
 Expected: 1
 Received: 0
-Timeout:  30000ms
-
-Call log:
-  - Expect "toHaveCount" getByRole('log', { name: 'Messages' }).locator('li[data-notice="owner_not_member"]') with timeout 30000ms
-  - waiting for getByRole('log', { name: 'Messages' }).locator('li[data-notice="owner_not_member"]')
-    64 × locator resolved to 0 elements
-       - unexpected value "0"
 ```
 
 ### Log
 
+Nothing relevant: the post is accepted.
+
+## F-inbox-supervisors-14: setting a permission request aside (Later) takes it out of the Inbox and its count
+
+- UC: UC-24
+- journey: inbox-supervisors
+- browser: chromium, webkit
+- step: UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on
+- evidence: app/e2e/out-real/chromium-inbox-supervisors-5/inbox-supervisors.real.ts--c2bbb-once-lets-the-session-go-on-chromium/owner.png (after Dismiss, away and back: the Inbox "All clear", nothing waiting, while the session in the sidebar is still Waiting)
+- suspected cause: app/src/screens/Inbox/PermissionAsks.tsx: the card's quiet action is Dismiss, which sends the item's `dismiss` inbox action ("Dismissed. Requests remain pending."), and a dismissed item leaves the Inbox and its count; the mock-up's Later sets it aside on the card, still listed and counted, with Answer now
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The owner's Claude Code session asks to push (held for the owner's answer); the owner's Inbox shows its card, Waiting on you 1.
+2. On the card, click Dismiss (the mock-up's Later).
+3. Go to a channel and back to the Inbox.
+
+### Expected
+
+spec.md UC-24, mock.html's `permission` screen: "Later" sets it aside: "It stays here and in your Inbox, still waiting on you", the card reading "Set aside · still waiting on you" with Answer now, the request still counted.
+
+### Actual
+
+The card is gone and the Inbox reads All clear, though the session still waits on the owner (the sidebar shows it Waiting). The request can be answered only from elsewhere.
+
 ```text
-==> server.log <==
-seeded; serving http://127.0.0.1:56565
-StreamableHTTP session manager started
-{"_aws": {"Timestamp": 1797078952706, "CloudWatchMetrics": [{"Namespace": "Brindle/Chat", "Dimensions": [["ChatTable"]], "Metrics": [{"Name": "chat_threads_in_use", "Unit": "Count"}, {"Name": "chat_calls_waiting", "Unit": "Count"}, {"Name": "default_threads_in_use", "Unit": "Count"}, {"Name": "default_calls_waiting", "Unit": "Count"}, {"Name": "connections", "Unit": "Count"}]}]}, "ChatTable": "local", "chat_threads_in_use": 0, "chat_calls_waiting": 0, "default_threads_in_use": 0, "default_calls_waiting": 0, "connections": 2}
-==> daemon-owner.log <==
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-brindle: snapshot read waited 0.00s, rendered in 0.02s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-daemon sweep summary at=1797078957.038 tmux_panes cpu_ms=120.1 process_cpu_ms=174.8 wall_ms=388.8 subprocesses=37 runs=37 | daemon_health cpu_ms=27.3 process_cpu_ms=27.4 wall_ms=235.0 subprocesses=0 runs=11 | codex_hook cpu_ms=25.6 process_cpu_ms=93.3 wall_ms=188.4 subprocesses=3 runs=1 | event_feed cpu_ms=24.1 process_cpu_ms=149.6 wall_ms=323.7 subprocesses=0 runs=210 | org_status cpu_ms=23.3 process_cpu_ms=74.2 wall_ms=73.3 subprocesses=0 runs=2
-brindle: snapshot read waited 0.00s, rendered in 0.02s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-==> daemon-member.log <==
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-brindle: snapshot read waited 0.00s, rendered in 0.03s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
-daemon sweep summary at=1797078959.802 tmux_panes cpu_ms=129.7 process_cpu_ms=217.7 wall_ms=427.7 subprocesses=39 runs=39 | daemon_health cpu_ms=29.0 process_cpu_ms=29.1 wall_ms=38.4 subprocesses=0 runs=11 | codex_hook cpu_ms=28.8 process_cpu_ms=234.4 wall_ms=403.9 subprocesses=3 runs=1 | event_feed cpu_ms=23.4 process_cpu_ms=146.1 wall_ms=313.2 subprocesses=0 runs=201 | org_status cpu_ms=22.5 process_cpu_ms=76.4 wall_ms=70.8 subprocesses=0 runs=2
-brindle: snapshot read waited 0.00s, rendered in 0.02s
-brindle: snapshot read waited 0.00s, rendered in 0.01s
+Error: expect(locator).toHaveCount(expected) failed
+Locator:  getByTestId('permission-card').filter({ hasText: /pushes into main/ }).getByRole('button', { name: 'Allow once', exact: true })
+Expected: 1
+Received: 0
 ```
+
+### Log
+
+Nothing relevant: the dismiss is accepted.

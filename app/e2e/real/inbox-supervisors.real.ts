@@ -446,9 +446,13 @@ step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's c
 
 /* UC-40's step, in part 5 after the steps that need the owner's Claude Code session still held. */
 async function questionInThread(): Promise<void> {
-  // The supervisor: the owner's Claude Code session, past its held command, where a delivered note shows.
+  // The supervisor: the owner's Claude Code session, past its held command. What reaches it is its lead's
+  // mail on the owner's daemon (as information, from the member), read with read_messages.
   const { conv, agent } = await migration();
   await drive("allow", { agent });
+  const fromMember = async () => (await drive<{ mail: { sender: string }[] }>("mail", { agent })).mail
+    .filter((m) => m.sender === `remote:person:${handles.member}`).length;
+  const before = await fromMember();
   const update = `every segment swap publishes a generation number ${tag()}`;
   const { seq } = await drive<{ seq: number }>("post", { who: "owner", conv, session: agent, kind: "update", text: update });
   const member = await toConv("member", conv);
@@ -474,8 +478,8 @@ async function questionInThread(): Promise<void> {
   await expect(thread.getByRole("log", { name: "Replies" })).toContainText(answer);
   await member.getByRole("button", { name: "Close thread" }).click();
 
-  // The supervisor that asked is told, in its terminal: the answer, one delivered line tagged with the member.
-  await expect.poll(async () => toldAndAnswered((await drive<{ text: string }>("pane", { agent })).text, answer)).toBe(true);
+  // The supervisor that asked is told: one more item of mail for it, from the member.
+  await expect.poll(fromMember).toBe(before + 1);
   // The owner's side: the answer in the thread.
   const owner = await toConv("owner", conv);
   await messageRow(owner, update).getByTestId("reply-box").click();
@@ -659,24 +663,25 @@ step(5, "UC-24 [permission, inbox] a supervisor waiting on the owner's yes reads
   await expect(member.locator('[data-kind="permission"]').filter({ hasText: HELD })).toHaveCount(0);
 });
 
-step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on (F-inbox-supervisors-7)", async () => {
+step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on (F-inbox-supervisors-14)", async () => {
   const { conv, agent } = await migration();
   const owner = await toInbox("owner");
   const card = permissionCard(owner);
   await expect(card).toHaveCount(1);
-  for (const name of ["Deny", "Allow once"]) await expect(card.getByRole("button", { name, exact: true })).toHaveCount(1);
-  // Allow (keep the approval) shows only where the org's policy lets members keep one; checked softly so the
-  // rest of the card is still driven.
-  await expect.soft(card.getByRole("button", { name: "Allow", exact: true })).toHaveCount(1);
+  // Allow (keep the approval) shows where the org's policy lets members keep one, as the driver set it.
+  for (const name of ["Deny", "Allow once", "Allow"]) await expect(card.getByRole("button", { name, exact: true })).toHaveCount(1);
   const before = Number(await owner.getByTestId("waiting-count").textContent());
   // The quiet control that sets it aside (the mock-up's Later).
   await card.getByRole("button", { name: /^(Later|Dismiss)$/ }).click();
-  await expect(owner.getByTestId("waiting-count")).toHaveText(String(before));
   // Away and back (in the app: a reload would drop the app's link to the daemon, which holds the request
-  // only while an app is there to answer it): still there, still answerable.
+  // only while an app is there to answer it): still counted, still there, still answerable.
   await toConv("owner", conv);
   await toInbox("owner");
-  await expect(permissionCard(owner).getByRole("button", { name: "Allow once", exact: true })).toHaveCount(1);
+  await expect(owner.getByTestId("waiting-count")).toHaveText(String(before));
+  await expect(permissionCard(owner)).toHaveCount(1);
+  // Set aside, the mock-up's card offers Answer now, which brings the answers back.
+  const answerNow = permissionCard(owner).getByRole("button", { name: "Answer now" });
+  if (await answerNow.count()) await answerNow.click();
   await permissionCard(owner).getByRole("button", { name: "Allow once", exact: true }).click();
   await expect(permissionCard(owner)).toHaveCount(0);
   await expect.poll(async () => (await drive<{ text: string }>("pane", { agent })).text).toContain("Pushed the migration to main.");
