@@ -3593,7 +3593,7 @@ export class FakeDaemon {
       const q = (query.q ?? "").toLowerCase();
       const inConv = query.conv ? new Set((chat.members[query.conv] ?? []).map((p) => p.sub)) : null;
       return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q))
-        .map((p) => chatPrincipalOut({ ...p, member: p.kind === "team" ? null : (p.member ?? (inConv ? inConv.has(p.sub) : undefined)) })) });
+        .map((p) => chatPrincipalOut(p.kind === "team" ? p : { ...p, member: p.member ?? (inConv ? inConv.has(p.sub) : undefined) })) });
     }
     if (path === "/chat/repos" && method === "GET") {
       return json({ repos: (this.data.repos ?? []).flatMap((r) => {
