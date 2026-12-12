@@ -2368,6 +2368,9 @@ def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = N
     they answer."""
     try:
         db = DB()
+        caller, workspace = _caller(db)
+        if caller and caller.mode == "review" and agents._review_config(workspace).review_runs_checks:
+            return "Reviewers can run the session's milestone checks. Ask the supervisor to change the goal."
         found = _session(db)
         if isinstance(found, str):
             return found

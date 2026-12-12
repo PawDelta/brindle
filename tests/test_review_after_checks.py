@@ -6,12 +6,13 @@ import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import sh
-from brindle import agents, gates, mcp_server, pipeline, workspaces
-from brindle.config import RepoConfig
+from brindle import agents, autopilot, gates, mcp_server, pipeline, workspaces
+from brindle.config import LOCAL_CONFIG_FILE, RepoConfig
 from brindle.db import Agent
 from test_merge_order import add
 from test_permission_providers import codex_payload
@@ -195,8 +196,10 @@ def test_review_runs_checks_launch(db, ws, boss, review_checks_config, monkeypat
             db, reviewer, codex_payload("Bash", {"command": command}, ws.path), provider="codex")
 
     assert decision(REVIEW_CHECK)["hookSpecificOutput"]["decision"]["behavior"] == "allow"
-    assert decision(REVIEW_CHECK + " -v") is None
+    assert decision(REVIEW_CHECK + " -v")["hookSpecificOutput"]["decision"]["behavior"] == "allow"
     assert decision(COMPOUND_CHECK)["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+    with_args = decision(COMPOUND_CHECK + " --output-format concise")
+    assert with_args["hookSpecificOutput"]["decision"]["behavior"] == "allow"
     assert decision(COMPOUND_CHECK.split(" && ")[1]) is None
 
 
@@ -225,6 +228,46 @@ def test_review_runs_checks_allowed(db, ws, boss, review_checks_config):
         "checks": [REVIEW_CHECK, COMPOUND_CHECK], "review_runs_checks": False,
     }))
     assert decisions(command) == (None, None)
+
+
+def test_review_runs_session_checks(db, ws, boss, review_checks_config, monkeypatch):
+    # add_checks writes the live config even when the base has a committed copy.
+    sh("git add -f .brindle/config.json && git commit -qm checks", Path(ws.repo_root))
+    db.add_autopilot(boss.id)
+    add(db, ws, "r1", "review", profile="reviewer", parent=boss.id, review_sha=gates.head(ws))
+    reviewer = db.get_agent("r1")
+
+    class Dialog:
+        async def elicit(self, text, schema):
+            return SimpleNamespace(action="accept", data=schema(add_checks=True))
+
+    check = "python3 scripts/check_api.py"
+    asyncio.run(mcp_server.add_checks([check], Dialog()))
+    milestone = "python3 scripts/check_cli.py"
+    autopilot.set_goal(db, boss.id, "Check the CLI", [("CLI", milestone, None)])
+
+    def decisions(command):
+        payload = codex_payload("Bash", {"command": command}, ws.path)
+        claude = agents._pre_tool_decision(db, reviewer, {**payload, "permission_mode": "dontAsk"})
+        codex = agents.permission_request_decision(db, reviewer, payload, provider="codex")
+        return (claude and claude["hookSpecificOutput"]["permissionDecision"],
+                codex and codex["hookSpecificOutput"]["decision"]["behavior"])
+
+    assert decisions(check + " main cli") == ("allow", "allow")
+    assert decisions(milestone + ' "CLI smoke"') == ("allow", "allow")
+    unrelated = "python3 scripts/other.py"
+    with monkeypatch.context() as reviewer_env:
+        reviewer_env.setenv("BRINDLE_AGENT_ID", reviewer.id)
+        mcp_server.set_goal("Another goal", [{"title": "Other", "check": unrelated}])
+    assert decisions(unrelated + " main cli") == (None, None)
+    assert decisions(check + ".other main cli") == (None, None)
+    assert decisions(check + " main cli && " + unrelated) == (None, None)
+
+    (Path(ws.repo_root) / ".brindle" / LOCAL_CONFIG_FILE).write_text(json.dumps({
+        "review_runs_checks": False,
+    }))
+    assert decisions(check + " main cli") == (None, None)
+    assert decisions(milestone) == (None, None)
 
 
 @pytest.mark.parametrize("ws, enabled, tests_run, held", [

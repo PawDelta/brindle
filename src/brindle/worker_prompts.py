@@ -507,7 +507,7 @@ def _decide(db: DB, agent: Agent, prompt: Prompt):
         return permissions.Decision("ask", "brindle can't read this request exactly enough to decide it"), cfg
     # A reviewer with the policy off gets what its allowed_tools cover and nothing else, as its hook does.
     review_only = cfg.permission_policy != "on" and agent.mode == "review"
-    decision = agents.codex_policy_decision(agent, ws, cfg, [_request(db, agent, prompt)],
+    decision = agents.codex_policy_decision(db, agent, ws, cfg, [_request(db, agent, prompt)],
                                             profile_rules_for(agent.profile, ws.repo_root),
                                             agents._session_of(db, agent), review_only=review_only)
     if decision.decision == "deny" and cfg.permission_policy != "on":
