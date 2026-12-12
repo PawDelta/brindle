@@ -45,7 +45,7 @@ The kept run folder's daemon-member.log: no bootstrap after the change.
 - evidence: trace app/e2e/out-real/chromium-settings-off/settings-off.real.ts-UC-92-4bbe1-come-back-F-settings-off-2--chromium/trace.zip, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-4fn2zjet; webkit: the same folder name under app/e2e/out-real/webkit-settings-off/ ending -webkit, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-rl8tfzof
 - suspected cause: the member's link marks Team chat off (`ChatLink.off`, which `routes_chat._account` refuses with `chat_off`) only when a bootstrap answers `chat_off`, and nothing makes the member's link read the bootstrap again when an admin switches Team chat off (see F-settings-off-1). The member's app keeps `chat.on` and its chat groups, and the daemon keeps serving chat routes.
 - repo: both
-- state: fixed (as F-settings-off-1: a bootstrap answering `chat_off` switches the link off and forgets the cache, and the person's subscription stays, so switching it on again reads the bootstrap and comes back; tests/test_chat_link.py)
+- state: open (partly fixed, not yet seen in a journey: the server's gate closes the person log while Team chat is off, so `ChatLink.read_person_log` takes its `chat_off` as the switch and goes off, and a person event while off reads the bootstrap again and comes back; tests/test_chat_link.py. Left: the server ends the person's subscription at its next recheck (every 60 s locally), after which the link closes and checks again only after `RECHECK`, 300 s, so switching on comes back at once only within that window. Coming back at once after it needs a supervisor/server decision.)
 
 ### Steps to reproduce
 

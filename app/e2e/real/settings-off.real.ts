@@ -741,7 +741,7 @@ test("UC-30 [session-tag] the owner renames the session's tag from the sidebar's
   made.session = { ...s, tag: next };
 });
 
-test("UC-92 [org-settings] the owner switches Team chat off: the member's sidebar loses Channels and Direct messages and the member's daemon refuses chat; switched on again, they come back", async () => {
+test("UC-92 [org-settings] the owner switches Team chat off: the member's sidebar loses Channels and Direct messages and the member's daemon refuses chat; switched on again, they come back (F-settings-off-2)", async () => {
   const { conv } = await channel();
   const owner = page("owner"), member = page("member");
   try {

@@ -75,9 +75,14 @@ it("UC-44 the open request page shows the sender's answer once it arrives (F-inb
   const { client, change } = live(asked);
   render(<WorkRequestPage client={client} request="wr_live" navigate={() => undefined} />);
   await screen.findByTestId("request-open-question");
+  // A read that fails shows its error; the next one that succeeds takes it away.
+  vi.mocked(client.chatRequest).mockRejectedValueOnce(new Error("daemon_unreachable"));
+  change(asked);
+  await screen.findByRole("alert");
   change({ ...asked, open_question: false, exchange: [question, { at: 2, by: agent!, type: "answer", text: "2.4" }] });
   await waitFor(() => expect(screen.getByTestId("request-exchange").querySelector('[data-exchange="answer"]')).not.toBeNull());
   expect(screen.queryByTestId("request-open-question")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("UC-53 the sender of a supervisor's request deletes it from its card (F-inbox-supervisors-5)", async () => {

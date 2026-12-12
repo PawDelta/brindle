@@ -133,7 +133,7 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
   useEffect(() => {
     if (!request) return;
     let live = true;
-    client.chatRequest(request).then((r) => { if (live) setGot(r); }, (e: unknown) => { if (live) setError(e instanceof Error ? e.message : String(e)); });
+    client.chatRequest(request).then((r) => { if (live) { setGot(r); setError(null); } },(e: unknown) => { if (live) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
   }, [client, request, turn]);
   /* Read again when the daemon says this request changed (the server's `request` person event: its sender

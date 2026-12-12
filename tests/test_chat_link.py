@@ -339,7 +339,8 @@ def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_f
 
 
 class SettingsApi(FakeApi):
-    """The organization's chat settings as an admin leaves them; Team chat off answers ``chat_off``."""
+    """The organization's chat settings as an admin leaves them. With Team chat off the server's gate
+    answers ``chat_off`` to the bootstrap and to the person log alike."""
 
     def __init__(self, **kw) -> None:
         super().__init__(**kw)
@@ -351,31 +352,85 @@ class SettingsApi(FakeApi):
             raise ChatError(403, "chat_off")
         return {**boot, "settings": dict(self.settings)}
 
+    def person_events(self, after: int) -> dict:
+        if not self.settings["team_chat"]:
+            raise ChatError(403, "chat_off")
+        return super().person_events(after)
+
+    def change(self, seq: int, **settings) -> dict:
+        """An admin's change: the settings, the person log's `settings` event, and its thin event."""
+        self.settings.update(settings)
+        self.person.append({"seq": seq, "t": "settings", "changed": list(settings)})
+        return {"v": 1, "org": ORG, "person": "usr_me", "seq": seq, "t": "settings"}
+
 
 def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows_the_switch():
     # An admin's change reaches a member as a `settings` person event (server.md, PersonEvent): the
-    # member's create form and sidebar follow it, and while Team chat is off the link refuses chat.
+    # member's create form and sidebar follow it. Switched off, the person log itself is refused, and that
+    # refusal switches the link off; switched on again, the next person event brings it back.
     api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
     db = DB()
     link = ChatLink(api, FakeTransport(), clock=FakeClock())
 
+    async def heard(thin: dict) -> None:
+        await link.on_thin_event(thin)
+        await link._person
+
     async def scenario() -> None:
         await link.refresh()
-        api.settings["private_channels"] = False
-        await link.on_person_event({"seq": 1, "t": "settings", "changed": ["private_channels"]})
+        await heard(api.change(1, private_channels=False))
         assert chat_cache.person(db, ORG, "settings")["private_channels"] is False
 
-        api.settings["team_chat"] = False
-        await link.on_person_event({"seq": 2, "t": "settings", "changed": ["team_chat"]})
+        await heard(api.change(2, team_chat=False))
         assert link.off == "chat_off"
         assert chat_cache.conv_row(db, ORG, "c_general") is None
 
-        api.settings["team_chat"] = True
-        await link.on_person_event({"seq": 3, "t": "settings", "changed": ["team_chat"]})
+        await heard(api.change(3, team_chat=True))
         assert link.off is None and link.members == {"c_general"}
         await link.stop()
 
     asyncio.run(scenario())
+
+
+class EndedConnection(FakeConnection):
+    """Live until the test's last frame: the server, rechecking, ends the person's own subscription
+    because Team chat was switched off meanwhile."""
+
+    def __init__(self, api: SettingsApi) -> None:
+        super().__init__([])
+        self.api = api
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe" and "/p/" in frame["channel"]:
+            self.frames.append(json.dumps({"type": "subscribe_error", "id": frame["id"]}))
+
+    async def recv(self) -> str | None:
+        if self.frames:
+            self.api.settings["team_chat"] = False
+        return await super().recv()
+
+
+def test_settings_off_2_the_server_ending_the_persons_subscription_while_off_switches_the_link_off():
+    api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    conn = EndedConnection(api)
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        link._stopping = True
+
+    link = ChatLink(api, FakeTransport(conn), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert link.off == "chat_off" and chat_cache.conv_row(db, ORG, "c_general") is None
+    assert waits == [RECHECK]       # nothing would hear it come on: checked again as when off at connect
 
 
 class NoChatApi(FakeApi):

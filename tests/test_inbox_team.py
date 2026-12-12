@@ -385,7 +385,7 @@ def test_mark_all_read_survives_an_in_flight_feed(db, library, daemon, monkeypat
     assert len(shown) == len(keys) and all(i["read"] for i in shown)
 
 
-@pytest.mark.variant("the overtaken-read guard shares its line with the read-acknowledgement check; this fails without it")
+@pytest.mark.variant("an older feed response that arrives after a newer one")
 def test_inbox_supervisors_15_an_older_feed_read_answering_late_does_not_undo_a_newer_one(db, library, daemon, monkeypatch):
     """The chat link reads the feed on the server's `inbox` event while the watch's own poll may be in
     flight: a read begun before the second direct message, answering after the read that has it, must
