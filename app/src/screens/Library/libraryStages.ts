@@ -12,6 +12,7 @@ import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DesignVersion, DocSc
 import type { DesignTaskDTO, InboxItemDTO, RepoDTO } from "../../api/schema";
 import type { LibraryStage, Route } from "../../routes";
 import { speaksOwnership } from "../../api/engine";
+import { sharedDoc, sharedWorkItems } from "../../api/libraryReads";
 import type { ChatConvDTO, ChatOrderDTO, ChatWorkDTO } from "../../store/chat";
 
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
@@ -159,8 +160,13 @@ const spoke = new WeakMap<object, boolean>();
    A shared plan's ownership block is kept only from a daemon whose API has the ownership routes
    (api/engine.ts speaksOwnership): below it the daemon still passes the server's block on, and the
    board, its columns and its counts behave as before. */
-export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pick<DaemonClient, "libraryWorkItems" | "meta">>, docs: AnalysisDoc[], repo?: string): Promise<Map<string, DesignRecord>> {
+/* `generation`: read each design's record and work items once for the views that ask at it (api/libraryReads). */
+export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pick<DaemonClient, "libraryWorkItems" | "meta">>, docs: AnalysisDoc[], repo?: string, generation?: string): Promise<Map<string, DesignRecord>> {
   const saved = docs.filter((d) => !d.draft);
+  const readDoc = (id: string) => generation === undefined ? client.doc(id, repo) : sharedDoc(client, id, repo, generation);
+  const workItems = client.libraryWorkItems;
+  const readWork = workItems && (generation === undefined ? workItems.bind(client)
+    : (ids: string[], r?: string) => sharedWorkItems(client as Pick<DaemonClient, "libraryWorkItems">, ids, r, generation));
   // A failed read of the daemon's API keeps the last answer from this client, so cards don't jump column.
   const ownership = client.meta
     ? client.meta().then((m) => { const yes = speaksOwnership(m?.api_version); spoke.set(client, yes); return yes; }, () => spoke.get(client) ?? false)
@@ -171,9 +177,9 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     return rest;
   };
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => client.doc(d.id, repo).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
+    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
     // The linked work item is a nicety: a failed or refused read leaves the column empty, never the list.
-    client.libraryWorkItems ? loadWorkItems(client.libraryWorkItems.bind(client), saved.map((d) => d.id), repo) : Promise.resolve({}),
+    readWork ? loadWorkItems(readWork, saved.map((d) => d.id), repo) : Promise.resolve({}),
   ]);
   const records = new Map<string, DesignRecord>();
   saved.forEach((d, i) => {

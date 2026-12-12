@@ -1328,16 +1328,78 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
     return sorted(seen.values(), key=lambda d: -float(d.get("created_at") or 0))
 
 
+class _RefusedForNow(Exception):
+    """A server listing refused for now (routes_actions.refused_for_now), carried past _with_kept, which
+    would answer with this Mac's docs alone: the listing answers with its last list instead
+    (:func:`_kept_listing`), or the refusal."""
+
+    def __init__(self, error: ServiceError):
+        super().__init__(error.message)
+        self.error = error
+
+
+def _for_now(ask: Callable[[], list[dict]]) -> Callable[[], list[dict]]:
+    from brindle.daemon.routes_actions import refused_for_now
+
+    def asked() -> list[dict]:
+        try:
+            return ask()
+        except ServiceError as e:
+            if refused_for_now(e):
+                raise _RefusedForNow(e) from e
+            raise
+    return asked
+
+
 def _own_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
     """The person's own docs: those kept on this Mac and those on the servers."""
-    return _with_kept(request, query, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request), scope="user",
-                                                       query=query).get("docs") or [], plan_repos=plan_repos)
+    return _with_kept(request, query, _for_now(lambda: docs_api("GET", "/analysis-docs", repo=_repo(request), scope="user",
+                                                                query=query).get("docs") or []), plan_repos=plan_repos)
 
 
 def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
     """The docs of every scope of docs_scopes and those kept on this Mac, each doc once, newest first."""
-    return _with_kept(request, query, lambda: [d for got in docs_everywhere("/analysis-docs", _repo(request), query)
-                                               for d in got.get("docs") or []], plan_repos=plan_repos)
+    return _with_kept(request, query, _for_now(lambda: [d for got in docs_everywhere("/analysis-docs", _repo(request), query)
+                                                        for d in got.get("docs") or []]), plan_repos=plan_repos)
+
+
+# The last answer of each Library listing, per account and org (F-library-rules-6): a listing the server
+# can't answer for now (rate limited, down) answers with it, rather than with fewer docs, so a shared
+# plan never looks unshared (a Draft from this Mac) for the minute a person's reads are refused.
+LISTINGS_KEPT = 64
+_listings: dict[tuple, Any] = {}
+_listings_lock = threading.Lock()
+
+
+def forget_listings() -> None:
+    with _listings_lock:
+        _listings.clear()
+
+
+def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
+    """``read()``, kept under ``key``; when the server can't answer it for now, the last answer kept."""
+    import copy
+
+    from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now
+
+    ent = _docs_entitlement(_repo(request))
+    key = (ent.sub, ent.org_id, *key)
+    try:
+        got = read()
+    except (ServiceError, _RefusedForNow) as e:
+        error = e.error if isinstance(e, _RefusedForNow) else e
+        with _listings_lock:
+            kept = _listings.get(key)
+        if kept is None or not refused_for_now(error):
+            raise error  # noqa: B904 - the refusal itself, as the server gave it
+        log.info("library listing refused for now (%s): answered with the last one", error.code)
+        return copy.deepcopy(kept)
+    with _listings_lock:
+        _listings.pop(key, None)
+        _listings[key] = copy.deepcopy(got)
+        while len(_listings) > LISTINGS_KEPT:
+            _listings.pop(next(iter(_listings)))
+    return got
 
 
 def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
@@ -1428,18 +1490,25 @@ def analysis_docs(db: DB, request: Request) -> Any:
     team:<id> or org:<id>; none: every scope the person reads, see
     docs_scopes), ``topic``, ``kind`` and ``session``.
     The Library list can also request local plan drafts with ``drafts=true``."""
+    from brindle.daemon.routes_actions import refused_for_now
+
     q = request.query_params
     query = {k: q[k] for k in ("topic", "kind", "session") if q.get(k)}
     scope = q.get("scope")
+    listing = (scope or "", tuple(sorted(query.items())))
     if scope and scope != "user":
-        got = docs_api("GET", "/analysis-docs", repo=_repo(request), scope=scope, query=query)
+        got = _kept_listing(request, listing, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request),
+                                                                   scope=scope, query=query))
         return dict(got, docs=_designs_marked(got["docs"])) if isinstance(got.get("docs"), list) else got
     include_drafts = q.get("drafts") == "true" and not query.get("topic") and query.get("kind", "design") == "design"
     error = None
     try:
-        docs = (_own_docs if scope == "user" else _all_docs)(request, query, plan_repos=include_drafts)
+        docs = _kept_listing(request, (*listing, include_drafts), lambda: (_own_docs if scope == "user" else _all_docs)(
+            request, query, plan_repos=include_drafts))
     except ServiceError as e:
-        if not include_drafts:
+        # This Mac's plans stand in only where there is no Library to list them (not entitled, another
+        # org's): a listing refused for now with none kept is an error, never shared plans as Drafts.
+        if not include_drafts or refused_for_now(e):
             raise
         error = e
         docs = []
@@ -1564,11 +1633,10 @@ def analysis_doc_topics(db: DB, request: Request) -> Any:
     """``{"topics": [{topic, count}, ...]}`` in one scope, or over every doc
     of :func:`_all_docs` without one."""
     scope = request.query_params.get("scope")
-    if scope == "user":
-        return _topic_counts(_own_docs(request, {}))
     if scope:
-        return docs_api("GET", "/analysis-docs/topics", repo=_repo(request), scope=scope)
-    return _topic_counts(_all_docs(request, {}))
+        return _kept_listing(request, ("topics", scope), lambda: _topic_counts(_own_docs(request, {})) if scope == "user"
+                             else docs_api("GET", "/analysis-docs/topics", repo=_repo(request), scope=scope))
+    return _kept_listing(request, ("topics", ""), lambda: _topic_counts(_all_docs(request, {})))
 
 
 @_json

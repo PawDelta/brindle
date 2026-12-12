@@ -4,7 +4,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DaemonClient, FolderGroup, FolderVisibility } from "../api/client";
-import { libraryChanged } from "../store/libraryReader";
+import { sharedFolders } from "../api/libraryReads";
+import { libraryChangeCount, libraryChanged } from "../store/libraryReader";
 
 export type CanAdd = "owner" | "members";
 
@@ -15,7 +16,8 @@ export function useLibraryFolders(client: DaemonClient | null | undefined, activ
     if (!client) return;
     const mine = ++latest.current;
     try {
-      const got = (await client.libraryFolders()).scopes;
+      // The Library's list and board read the folders too: one read for both (api/libraryReads).
+      const got = (await sharedFolders(client, String(libraryChangeCount()))).scopes;
       if (mine === latest.current) setFolders(got);
     } catch {
       if (mine === latest.current) setFolders([]);

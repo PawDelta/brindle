@@ -75,11 +75,8 @@ DRAFTS = False
 NOT_IN_BROWSER = ("UC-80",)                 # a system notification and the dock's number: not a page's
 # A spec's server settings beyond the run's own, by the spec's file name, and one part's by "<name>#<part>"
 # on top: the board's Take it (UC-50) needs the server's plan ownership, off unless set (pawdelta-web's
-# config.plan_ownership_on). Each Library open costs a person 70 to 90 of their 120 Library reads a minute
-# (F-library-rules-6), so library-rules' parts 1-4 and 6 run with five times the server's limits, and part
-# 5, which proves that, with the server's own.
-SERVER_ENV = {"library-rules.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1"},
-              **{f"library-rules.real.ts#{n}": {"BRINDLE_E2E_RATE_LIMIT_SCALE": "5"} for n in "12346"}}
+# config.plan_ownership_on). Every part runs at the server's own rate limits (F-library-rules-6, fixed).
+SERVER_ENV = {"library-rules.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1"}}
 LOG_LINES = 30                              # of the server's and each daemon's log, in a draft finding
 SECTION = "## Browser journey (real daemons)"
 # A step's title: "<UC ids> [<mock-up screens>] <what is checked>" (spec.md section 1 names both).

@@ -179,7 +179,8 @@ async function until(work: Locator, check: () => Promise<void>) {
 /* The journey runs in six parts, each against a server and daemons of its own (E2E_PART, from the script;
    journeys.json's `parts`): the server allows a caller 120 signed-in calls a minute, and the owner's daemon
    makes the plans, sessions and rules of every step besides the owner's own screen. Part 5 is the step that
-   opens the Library again and again (F-library-rules-6), on its own so it spends no other step's calls.
+   opens the Library again and again (F-library-rules-6, fixed), on its own so it spends no other step's calls.
+   Every part runs at the server's own rate limits.
    Part 6 is the step that reads Team rules many times at once (F-library-rules-8, fixed), on its own so
    any daemon error of its lands in no other step. Unset, all run here. */
 const PART = process.env.E2E_PART ?? "";
@@ -628,7 +629,7 @@ step(4, "UC-50 [backlog] Take it on an approved plan makes the member its owner,
   await expect(card(mine, "approved", shared.title).getByRole("button", { name: "Take it" })).toHaveCount(0);
 });
 
-step(5, "UC-45 [backlog] the Library opened four times in a minute still shows a shared, approved plan in Approved on its board (F-library-rules-6)", async () => {
+step(5, "UC-45 [backlog] the Library opened four times in a minute still shows a shared, approved plan in Approved on its board", async () => {
   const shared = await plan("approved", "Index cleanup");
   const p = page("owner");
   // As a person goes back and forth: Inbox, then Library, its board, four times over.

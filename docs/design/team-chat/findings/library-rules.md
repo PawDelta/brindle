@@ -212,7 +212,13 @@ Nothing in the logs: the board asks for no order.
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-5/library-rules.real.ts-UC-4-c15c0-ts-board-F-library-rules-6--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-5/library-rules.real.ts-UC-4-c15c0-ts-board-F-library-rules-6--webkit/trace.zip
 - suspected cause: app/src/screens/Knowledge/DocsView.tsx and app/src/components/LibraryRail.tsx ask the daemon for `/v1/analysis-docs`, `/v1/library/folders` and `/v1/analysis-docs/scopes` several times for one open, and the daemon answers each by asking the server once per scope (src/brindle/daemon/routes_actions.py docs_everywhere, src/brindle/pro/library_folders.py list_all), each after its own GET /analysis-docs/scopes. Then, when a listing fails, src/brindle/daemon/routes_read.py `_local_plan_drafts` lists the person's shared plans from this Mac as `draft` rows, so the board shows them in Drafting instead of an error or the last list it had
 - repo: brindle
-- state: open
+- state: fixed
+- fix: the Library's rail and its list or board share each read still in flight (app/src/api/libraryReads.ts),
+  so one open reads the designs, the folders and each design's record once; the daemon keeps the person's
+  scopes for 30 s (routes_actions.docs_scopes); a listing the server refuses for now (429, 5xx) answers
+  with its last list, or that refusal with none kept, never this Mac's Drafts in place of shared plans (one
+  scope refused for now fails the listing rather than dropping its docs); every library-rules part runs at
+  the server's own limits
 
 ### Steps to reproduce
 

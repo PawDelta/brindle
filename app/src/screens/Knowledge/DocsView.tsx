@@ -10,6 +10,7 @@
 
 import { memo, Profiler, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClient, type DocResults, type DocScope, type FolderGroup, type LocalPlanDraft } from "../../api/client";
+import { sharedDocs, sharedFolders } from "../../api/libraryReads";
 import { libraryTiming, libraryTimingEnabled } from "../../api/libraryTiming";
 import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
@@ -566,11 +567,22 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const boardScope = layout === "board" ? scope : "";
   // The full listing keeps an author's local copy of a team share, with its own repo and folder.
   const listingScope = boardScope && boardScope !== "user" ? undefined : scope || undefined;
+  /* The changes the reads below were asked at: the Library's rail reads the same at the same one, and
+     they share each read (api/libraryReads). */
+  const changes = useLibraryChanges();
+  const planChanges = useLibraryPlanChanges(includeDrafts);
+  const generation = useRef("");
+  generation.current = `${changes}|${planChanges}`;
+  /* The records of a listing, read as soon as it is answered: with the rail's own, as the rail reads
+     them, rather than a render later when the rail's have already come back. */
+  const recordReads = useRef(new WeakMap<AnalysisDoc[], { asked: string; read: Promise<Map<string, DesignRecord>> }>());
   const load = useCallback(() => {
     let live = true;
-    client.docs({ repo, scope: listingScope, session, drafts: includeDrafts || undefined }).then(
+    const asked = generation.current;
+    sharedDocs(client, { repo, scope: listingScope, session, drafts: includeDrafts || undefined }, asked).then(
       (got) => {
         if (!live) return;
+        if (got.docs.length) recordReads.current.set(got.docs, { asked, read: loadRecords(client, got.docs, repo, asked) });
         setListing({ state: "loaded", docs: got.docs });
         learn(got.docs.flatMap((d) => (d.scope ? [d.scope] : [])));
       },
@@ -583,8 +595,6 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
-  const changes = useLibraryChanges();
-  const planChanges = useLibraryPlanChanges(includeDrafts);
   useEffect(() => setListing({ state: "loading" }), [load]);
   useEffect(load, [load, changes, planChanges]);
   const reload = () => {
@@ -594,7 +604,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const [folderGroups, setFolderGroups] = useState<FolderGroup[]>(NO_FOLDERS);
   useEffect(() => {
     let live = true;
-    client.libraryFolders?.().then(
+    (client.libraryFolders ? sharedFolders(client as Pick<DaemonClient, "libraryFolders">, String(changes)) : undefined)?.then(
       (got) => live && setFolderGroups(Array.isArray(got?.scopes) ? got.scopes : NO_FOLDERS),
       () => live && setFolderGroups(NO_FOLDERS),
     );
@@ -629,7 +639,11 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   useEffect(() => {
     let live = true;
     if (docs.length === 0) { setRecords({ records: new Map(), recordedDocs: docs }); return; }
-    loadRecords(client, docs, repo).then((got) => live && setRecords({ records: got, recordedDocs: docs }));
+    // The listing's own read, once and only at the changes it was asked at; read again after a later
+    // change (the same listing, or one answered the same).
+    const early = recordReads.current.get(docs);
+    recordReads.current.delete(docs);
+    (early?.asked === generation.current ? early.read : loadRecords(client, docs, repo, generation.current)).then((got) => live && setRecords({ records: got, recordedDocs: docs }));
     return () => {
       live = false;
     };
