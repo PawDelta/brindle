@@ -166,8 +166,12 @@ def test_a_journey_checkouts_github_origin_is_fetched_from_a_local_bare_reposito
     try:
         root = journey.checkout(tmp_path, "search", "github.com/acme/search")
         assert git.out(["remote", "get-url", "origin"], root) == "https://github.com/acme/search.git"
+        bare = tmp_path / "origins/github.com/acme/search.git"
+        newer = git.out(["-c", "user.name=O", "-c", "user.email=o@example.com", "commit-tree", "main^{tree}",
+                         "-p", "main", "-m", "Newer"], bare)     # only a fetch can bring this to the checkout
+        git.run(["update-ref", "refs/heads/main", newer], bare)
         start = session_sync.fresh_start(str(root))
-        assert start == git.out(["rev-parse", "main"], tmp_path / "origins/github.com/acme/search.git")
+        assert start == newer
         # Nothing is pushed to the stand-in, and a checkout without it is refused git's own HTTPS.
         assert git.run(["push", "origin", f"{start}:refs/heads/other"], root, check=False).returncode != 0
         bare_of = tmp_path / "unserved"

@@ -61,10 +61,11 @@ def _git(cwd: Path, *args: str, input: str | None = None) -> str:
 
 
 def stand_in_origin(repo: Path, address: str, work: Path) -> None:
-    """Give ``repo`` the origin ``https://<address>.git``, which is what ``git remote get-url origin`` prints,
-    served by a bare repository in the run's folder ``work``, its ``main`` one empty commit:
-    ``remote.origin.vcs`` has git fetch it through REMOTE_HELPER (on a ScriptedOwner's PATH) instead of over
-    HTTPS. url.insteadOf would change what get-url prints. Without the helper a fetch fails on this machine."""
+    """Give ``repo``, new and on ``main``, the origin ``https://<address>.git``, which is what ``git remote
+    get-url origin`` prints, served by a bare repository in the run's folder ``work``, and leave it as a clone
+    would be, its ``main`` the origin's (one empty commit). ``remote.origin.vcs`` has git fetch it through
+    REMOTE_HELPER (on a ScriptedOwner's PATH) instead of over HTTPS; url.insteadOf would change what get-url
+    prints. Without the helper a fetch fails on this machine."""
     bare = work / ORIGINS / f"{address}.git"
     if not bare.exists():
         bare.mkdir(parents=True)
@@ -74,6 +75,8 @@ def stand_in_origin(repo: Path, address: str, work: Path) -> None:
         _git(bare, "update-ref", "refs/heads/main", commit)
     _git(repo, "remote", "add", "origin", f"https://{address}.git")
     _git(repo, "config", "remote.origin.vcs", "journey")
+    _git(repo, "fetch", "-q", str(bare), "+refs/heads/main:refs/remotes/origin/main")
+    _git(repo, "update-ref", "refs/heads/main", "refs/remotes/origin/main")
 
 
 class ScriptedOwner(tc.Daemon):
@@ -142,8 +145,7 @@ def claude_session(owner: tc.Daemon, body: dict) -> dict:
     root = owner.work / f"claude-{uuid.uuid4().hex[:6]}"
     root.mkdir()
     for args in (["init", "-q", "-b", "main"], ["config", "user.name", "Owner"],
-                 ["config", "user.email", "owner@example.com"],
-                 ["-c", "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "Initial commit"]):
+                 ["config", "user.email", "owner@example.com"]):
         _git(root, *args)
     stand_in_origin(root, "github.com/acme/search", owner.work)
     if body.get("conv"):

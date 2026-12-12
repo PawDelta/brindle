@@ -71,7 +71,7 @@ real daemon, in the same format. Its `### Actual` lists each difference as `` `<
 
 - **Run one browser journey at a time on a laptop.** When four ran together, the load average reached 40 to 140, and WebKit died in setup (a webServer or beforeAll timeout, "Navigation cancelled") before running any step. A failure of that kind is the machine, not the product: never record it as a finding.
 - **Check that a run is still alive before waiting on it.** Workers waited an hour on a `tail -f` of a run that had already ended. Read the output, or `pgrep` the journey, instead.
-- **Nothing in a journey touches the network.** A fixture that needs a remote uses a local bare repo. A real-looking address such as github.com/... may only be data that a link matches, never a remote that git pushes to or fetches from.
+- **Nothing in a journey touches the network.** A fixture that needs a remote uses a local bare repo. A real-looking address such as github.com/... may only be data that a link matches, or an origin the harness serves from a local bare repo (`stand_in_origin`, fetch only), never one git reaches over the network. The daemons' `GIT_ALLOW_PROTOCOL` refuses every network transport.
 - **Raise rate limits only for parts that don't test them.** `BRINDLE_E2E_RATE_LIMIT_SCALE` multiplies the server's limits for those parts. The part that proves a limit bug keeps the real limits.
 - **Make concurrent requests from the driver, not the page.** A browser sends at most 6 requests to one host at a time, so a page can't reproduce a burst of 20 reads.
 - **Check the result on the other person's screen, not only the clicker's.** An optimistic "Asked" passed in Chromium only because the step checked before the server's 404 came back.
