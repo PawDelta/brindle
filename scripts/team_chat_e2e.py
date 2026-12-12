@@ -364,6 +364,60 @@ async def _slice_state(request):
                          "calls": link.calls if link else 0, "in_calls": _in_server_calls()})
 
 
+async def _supervisor_file(request):
+    """The browser journey's supervisor (UC-82): an offered session's lead, with a worktree in this daemon's home
+    holding ``name`` (``content``), posts it to ``conv`` through ``team_post_message`` (chat_verbs.run, as the
+    daemon's verb route runs it, past that route's check of the caller's processes: no pane runs here). With
+    ``saved``, the owner chose Allow always for that file before (brindle's exact rule, as the Inbox's Allow
+    always writes it), so the post goes unasked. Also posts a path outside the worktree, which is refused
+    without asking. No model runs."""
+    from starlette.responses import JSONResponse
+
+    from brindle import chat_verbs, permissions
+    from brindle.config import brindle_home
+    from brindle.daemon.routes_chat import _account
+    from brindle.db import DB, Agent, Workspace
+    from brindle.pro import session_log
+
+    body = await request.json()
+    conv, name = str(body["conv"]), str(body["name"])
+
+    def post() -> dict:
+        db = DB()
+        try:
+            org, _sub, _link_ = _account(db)
+            ident = uuid.uuid4().hex[:8]
+            tree = brindle_home() / "journey-sessions" / f"sv-{ident}"
+            tree.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q"], cwd=str(tree), check=True, capture_output=True)
+            (tree / name).write_text(str(body["content"]))
+            (tree.parent / f"outside-{ident}.txt").write_text("not in the worktree\n")
+            ws = Workspace(f"ws-{ident}", str(tree), "work", "main", "main", None, str(tree), None, "", 0)
+            db.add_workspace(ws)
+            agent = f"sv-{ident}"
+            db.add_agent(Agent(agent, ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+            session_log.note_offered(db, agent, org, conv)
+            if body.get("saved"):
+                req = permissions.attach_file(conv, name, str(tree / name), ws.path, ws.repo_root, agent)
+                permissions.add_rule(*permissions.learnable_pattern(req), "allow")
+            try:
+                chat_verbs.run(db, agent, "team_post_message",
+                               {"channel": conv, "kind": "update", "text": "x", "files": [f"../outside-{ident}.txt"]})
+                refused = ""
+            except chat_verbs.VerbError as e:
+                refused = str(e)
+            said = chat_verbs.run(db, agent, "team_post_message",
+                                  {"channel": conv, "kind": "update", "text": str(body["text"]), "files": [name]})
+            return {"agent": agent, "said": said, "refused": refused}
+        finally:
+            db.conn.close()
+
+    try:
+        return JSONResponse(await asyncio.to_thread(post))
+    except (chat_verbs.VerbError, OSError, subprocess.SubprocessError) as e:
+        return JSONResponse({"error": f"{type(e).__name__}: {e}"}, 409)
+
+
 def daemon_main(argv: list[str]) -> None:
     """``brindle daemon`` with this run's key pinned and the slice's two routes; the chat link is the
     daemon's own (``start_chat_link`` in daemon/lifecycle.py)."""
@@ -377,6 +431,7 @@ def daemon_main(argv: list[str]) -> None:
     daemon_app.ROUTES.extend([
         Route("/v1/team-chat-slice/send", _slice_send, methods=["POST"]),
         Route("/v1/team-chat-slice/state", _slice_state, methods=["GET"]),
+        Route("/v1/team-chat-slice/supervisor-file", _supervisor_file, methods=["POST"]),
     ])
     from brindle.cli import app
 
@@ -392,7 +447,8 @@ class Run:
     def __init__(self, keep: bool = False, per_caller: bool = False,
                  make: Callable[[str, Server, Path], Daemon] = Daemon) -> None:
         self.keep = keep
-        self.work = Path(tempfile.mkdtemp(prefix="team-chat-e2e-"))
+        # Resolved (macOS's /var is /private/var): a daemon's home then reads as git names a repo in it.
+        self.work = Path(tempfile.mkdtemp(prefix="team-chat-e2e-")).resolve()
         self.server = Server(server_repo(), self.work, per_caller)
         self.make = make        # each person's daemon (the browser journey's scripted owner, for one)
         self.daemons: dict[str, Daemon] = {}
