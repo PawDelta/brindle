@@ -40,7 +40,7 @@ import { useLibraryDocs } from "./useLibraryDocs";
 import { useLibraryChanges } from "../store/libraryReader";
 import { docQueue, stageCounts } from "../screens/Library/libraryStages";
 import { AccountAvatar, SettingsRail } from "./SettingsRail";
-import { pruneShown, seenKey } from "../screens/Inbox/items";
+import { pruneAside, pruneShown, seenKey } from "../screens/Inbox/items";
 import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
 import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
@@ -693,7 +693,9 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
   const inbox = useAppState((s) => s.inbox);
   const synced = useAppState((s) => s.synced);
   useEffect(() => {
-    if (synced) pruneShown(inbox.map(seenKey));
+    if (!synced) return;
+    pruneShown(inbox.map(seenKey));
+    pruneAside(inbox.map(seenKey));
   }, [inbox, synced]);
   const last = useRef(total);
   const [pulse, setPulse] = useState(0);

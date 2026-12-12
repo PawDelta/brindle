@@ -22,9 +22,8 @@ import { LoadingButton } from "../../components/LoadingButton";
 import { button, card, field, mainTone, quiet } from "../../components/ui";
 import { formatAge } from "../../store/overview";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
-import { askKey, describeItem, itemKey, permissionAnswer, permissionLine, seenAt, seenKey } from "./items";
+import { askKey, describeItem, isSetAside, itemKey, permissionAnswer, permissionLine, seenAt, seenKey, setAsideRequests } from "./items";
 import type { useInboxActions } from "./useInboxActions";
-import { isSetAside, setAsideRequests } from "../../store/storage";
 
 const message = (e: unknown) => {
   const text = e instanceof Error ? e.message : String(e);

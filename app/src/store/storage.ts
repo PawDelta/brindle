@@ -141,26 +141,6 @@ export const saveLastConv = (conv: string) => writeKey(LAST_CONV_KEY, conv);
 export const chatHintDismissed = () => readKey(HINT_KEY) === "1";
 export const dismissChatHint = () => writeKey(HINT_KEY, "1");
 
-/* Permission requests set aside with Later (UC-24), by request (askKey). One new request on a card makes
-   the card ask again. The newest are kept. */
-const ASIDE_KEY = "brindle.inbox.permissionAside";
-function asideKeys(): string[] {
-  try {
-    const saved = JSON.parse(readKey(ASIDE_KEY) ?? "[]") as unknown;
-    return Array.isArray(saved) ? (saved as string[]) : [];
-  } catch {
-    return [];
-  }
-}
-export function isSetAside(keys: string[]): boolean {
-  const kept = new Set(asideKeys());
-  return keys.length > 0 && keys.every((k) => kept.has(k));
-}
-export function setAsideRequests(keys: string[], aside: boolean): void {
-  const rest = asideKeys().filter((k) => !keys.includes(k));
-  writeKey(ASIDE_KEY, JSON.stringify((aside ? [...rest, ...keys] : rest).slice(-200)));
-}
-
 /* What became of a teammate's note on its Inbox card (UC-23), so the card offers the choice once: the
    sessions it was passed to, those asked for and not yet reached, or that the person answers it themself. */
 export interface PassedOn {

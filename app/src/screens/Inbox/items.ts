@@ -336,6 +336,19 @@ export const askKey = (a: { agent_id: string; request_id: string }) => `ask:${a.
    has the same), anything else by itemKey. */
 export const seenKey = (item: InboxItemDTO) => (item.kind === "permission" && item.agent_id && item.permission?.request_id ? askKey({ agent_id: item.agent_id, request_id: item.permission.request_id }) : itemKey(item));
 
+/* Requests set aside with Later (UC-24), by seenKey (askKey for a held one). Kept only while the app runs
+   and the request is in the inbox: a key can come back for another prompt (a window prompt's is its agent's,
+   a pane's and some holds' its words'), which must offer its answers. */
+const aside = new Set<string>();
+export const isSetAside = (keys: string[]): boolean => keys.length > 0 && keys.every((k) => aside.has(k));
+export function setAsideRequests(keys: string[], on: boolean): void {
+  for (const k of keys) if (on) aside.add(k); else aside.delete(k);
+}
+export function pruneAside(live: Iterable<string>): void {
+  const keep = new Set(live);
+  for (const key of aside) if (!keep.has(key)) aside.delete(key);
+}
+
 /* Forget shown keys no longer live, so a returning one counts as new. `asks`
    picks which kind: askKey's, or the inbox items'. */
 export function pruneShown(live: Iterable<string>, asks = false): void {

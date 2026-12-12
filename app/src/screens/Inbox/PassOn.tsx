@@ -15,8 +15,9 @@ interface Own { root: string; tag: string; handle: string; goal: string }
 
 const asHow = (how: How) => (how === "instruction" ? "as an instruction" : "as information");
 
-/* Cards whose pass-on is on its way: a second press (the card hidden and shown again) sends nothing. */
-const sending = new Set<string>();
+/* Cards whose pass-on is on its way, each with how it ends (the error, if it failed): a card hidden and
+   shown again waits for it, and sends nothing itself. */
+const sending = new Map<string, Promise<string | null>>();
 
 export function PassOn({ item, client, onSee }: { item: InboxItemDTO; client: DaemonClient; onSee?(): void }): ReactElement {
   const chat = item.chat!;
@@ -39,6 +40,21 @@ export function PassOn({ item, client, onSee }: { item: InboxItemDTO; client: Da
     return () => { live = false; };
   }, [client, chat.conv]);
 
+  // A send another showing of this card started: its buttons wait, then show what became of it.
+  useEffect(() => {
+    const going = sending.get(key);
+    if (!going) return;
+    let live = true;
+    setBusy(true);
+    void going.then((failed) => {
+      if (!live) return;
+      setKept(passedOn(key, person));
+      setError(failed);
+      setBusy(false);
+    });
+    return () => { live = false; };
+  }, [key, person]);
+
   const keep = (next: PassedOn) => {
     savePassedOn(key, next, person);
     setKept(next);
@@ -46,7 +62,9 @@ export function PassOn({ item, client, onSee }: { item: InboxItemDTO; client: Da
 
   const pass = async (to: Own[]) => {
     if (sending.has(key)) return;
-    sending.add(key);
+    let end!: (failed: string | null) => void;
+    sending.set(key, new Promise((resolve) => { end = resolve; }));
+    let failed: string | null = null;
     setBusy(true);
     setError(null);
     const done = [...kept.done];
@@ -59,9 +77,11 @@ export function PassOn({ item, client, onSee }: { item: InboxItemDTO; client: Da
         keep({ done: [...done], left });
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      failed = e instanceof Error ? e.message : String(e);
+      setError(failed);
     } finally {
       sending.delete(key);
+      end(failed);
       setBusy(false);
     }
   };

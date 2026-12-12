@@ -91,7 +91,6 @@ describe("inbox", () => {
   });
 
   it.each(["permission-group", "permission"])("UC-24 Later sets a %s aside, still listed and answerable after coming back (F-inbox-supervisors-14)", async (kind) => {
-    localStorage.clear();
     const group = kind === "permission-group";
     const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [permission], asks: group ? [pushes] : [] });
     const { sync, unmount, view } = mount(daemon);
