@@ -111,12 +111,13 @@ NOTES = [
 
 
 def checkout(work: Path, name: str, address: str) -> Path:
-    """A local repository whose origin is ``https://<address>.git``: a project of the owner's machine."""
+    """A local repository whose origin is ``https://<address>.git``: a project of the owner's machine. Its
+    origin is fetched from a bare repository in ``work`` (scripted.stand_in_origin), never from the address."""
     path = work / name
     if not path.exists():
         path.mkdir()
-        for args in (["init", "-q"], ["remote", "add", "origin", f"https://{address}.git"]):
-            subprocess.run(["git", *args], cwd=str(path), check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(path), check=True, capture_output=True)
+        scripted.stand_in_origin(path, address, work)
     return path
 
 
@@ -223,7 +224,8 @@ class Driver:
         return {"/room": self.room, "/supervisor": self.supervisor, "/log": self.log, "/status": self.status,
                 "/post": self.post, "/supervisor-request": self.supervisor_request, "/agent": self.agent,
                 "/a2a": self.a2a, "/request-act": self.request_act, "/ask-teammate": self.ask_teammate,
-                "/pane": self.pane, "/allow": self.allow, "/migration": self.migration, "/mail": self.mail}
+                "/pane": self.pane, "/allow": self.allow, "/migration": self.migration, "/mail": self.mail,
+                "/started": self.started}
 
     def room(self, body: dict) -> dict:
         """A channel of the owner's, ``visibility`` (default private), with ``members`` (default the member;
@@ -419,6 +421,19 @@ class Driver:
         finally:
             db.close()
         return {"mail": [{"sender": s, "held": bool(h)} for s, h in rows]}
+
+    STARTED = ("import json, sys\n"
+               "from brindle import permissions\n"
+               "from brindle.db import DB\n"
+               "from brindle.pro import session_log\n"
+               "root = session_log.session_for_request(DB(), sys.argv[1])\n"
+               "got = permissions.session_preset(root)\n"
+               "print(json.dumps({'agent': root, 'preset': got and got[0]}))\n")
+
+    def started(self, body: dict) -> dict:
+        """The session the owner's machine started for ``request``, and the preset its permission store holds
+        it to: ``{"agent", "preset"}``, each null when there is none."""
+        return json.loads(self._lr_in_owner(self.STARTED, body["request"]))
 
     def grants(self) -> None:
         """The org's policy lets its members keep an approval (Allow, not only Allow once), as an admin sets

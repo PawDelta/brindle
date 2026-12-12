@@ -34,12 +34,46 @@ import team_chat_e2e as tc
 
 SCRIPTS = tc.ROOT / "tests" / "fixtures" / "scripted_claude"
 STAND_IN = Path(__file__).resolve().parent / "scripted_claude.py"
+ORIGINS = "origins"         # in a run's folder: the bare repositories standing in for github.com
+# The git remote helper a stand-in origin is fetched through, ``git-remote-journey <remote> <url>``: it serves
+# https://<address>.git from ORIGINS/<address>.git, and only to read (a push is refused here, on this machine).
+REMOTE_HELPER = """#!/bin/sh
+while read -r line; do
+  case "$line" in
+    capabilities) printf 'connect\\n\\n' ;;
+    "connect git-upload-pack") echo; exec git upload-pack {origins}/"${{2#https://}}" ;;
+    "") exit 0 ;;
+    *) exit 1 ;;
+  esac
+done
+"""
 
 
 def _program(path: Path, text: str) -> Path:
     path.write_text(text)
     path.chmod(0o755)
     return path
+
+
+def _git(cwd: Path, *args: str, input: str | None = None) -> str:
+    return subprocess.run(["git", *args], cwd=str(cwd), input=input, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def stand_in_origin(repo: Path, address: str, work: Path) -> None:
+    """Give ``repo`` the origin ``https://<address>.git``, which is what ``git remote get-url origin`` prints,
+    served by a bare repository in the run's folder ``work``, its ``main`` one empty commit:
+    ``remote.origin.vcs`` has git fetch it through REMOTE_HELPER (on a ScriptedOwner's PATH) instead of over
+    HTTPS. url.insteadOf would change what get-url prints. Without the helper a fetch fails on this machine."""
+    bare = work / ORIGINS / f"{address}.git"
+    if not bare.exists():
+        bare.mkdir(parents=True)
+        _git(bare, "init", "-q", "--bare")
+        commit = _git(bare, "-c", "user.name=Origin", "-c", "user.email=origin@example.com", "commit-tree",
+                      _git(bare, "mktree", input=""), "-m", "Initial commit")
+        _git(bare, "update-ref", "refs/heads/main", commit)
+    _git(repo, "remote", "add", "origin", f"https://{address}.git")
+    _git(repo, "config", "remote.origin.vcs", "journey")
 
 
 class ScriptedOwner(tc.Daemon):
@@ -62,6 +96,8 @@ class ScriptedOwner(tc.Daemon):
         # (providers.engine_invocation): this checkout's, never another install.
         _program(self.bin / "brindle", f"#!/bin/sh\nPYTHONPATH={q(str(tc.ROOT / 'src'))} "
                                        f"exec {q(sys.executable)} -P -m brindle \"$@\"\n")
+        _program(self.bin / "git-remote-journey", REMOTE_HELPER.format(origins=q(str(work / ORIGINS))))
+        _program(self.bin / "gh", "#!/bin/sh\nexit 1\n")     # it would ask github.com about these addresses
 
     def env(self) -> dict:
         env = super().env()
@@ -97,17 +133,19 @@ def daemons(script: str | None) -> Callable[[str, tc.Server, Path], tc.Daemon]:
 
 def claude_session(owner: tc.Daemon, body: dict) -> dict:
     """A supervisor session on the owner's daemon (``POST /v1/sessions``, as the app starts one), in a
-    checkout of its own whose origin is github.com/acme/search, linked to the channel ``conv`` if given:
+    checkout of its own whose origin is github.com/acme/search (stand_in_origin), linked to the channel
+    ``conv`` if given:
     ``{"agent": <its id>}``. Its Claude Code is the stand-in, replaying the owner's script."""
     if not isinstance(owner, ScriptedOwner):
         raise tc.Failed("no scripted Claude Code: name a script for this spec under scripted_claude in "
                         "journeys.json")
     root = owner.work / f"claude-{uuid.uuid4().hex[:6]}"
     root.mkdir()
-    for args in (["init", "-q"], ["config", "user.name", "Owner"], ["config", "user.email", "owner@example.com"],
-                 ["remote", "add", "origin", "https://github.com/acme/search.git"],
+    for args in (["init", "-q", "-b", "main"], ["config", "user.name", "Owner"],
+                 ["config", "user.email", "owner@example.com"],
                  ["-c", "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "Initial commit"]):
-        subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True)
+        _git(root, *args)
+    stand_in_origin(root, "github.com/acme/search", owner.work)
     if body.get("conv"):
         owner.api("PUT", f"/chat/conversations/{body['conv']}/links", {"repos": [str(root)]})
     got = owner.api("POST", "/sessions", {"repo": str(root), "provider": "claude",
