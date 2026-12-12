@@ -336,14 +336,47 @@ def mine(db: DB, org: str, conv: str, sub: str, client_ids: list[str]) -> set[st
     return {r[0] for r in rows}
 
 
-def save_bootstrap(db: DB, org: str, boot: dict) -> list[str]:
+def removals(db: DB, org: str) -> int:
+    """How many conversation removals the cache has applied for ``org``: read before a bootstrap is
+    requested, and given to ``save_bootstrap`` as ``read_at``."""
+    return int((person(db, org, "removed") or {}).get("gen") or 0)
+
+
+def _removed(c: sqlite3.Connection, org: str) -> dict[str, Any]:
+    row = c.execute("SELECT value FROM chat_person WHERE org=? AND name='removed'", (org,)).fetchone()
+    marks = json.loads(row[0]) if row and row[0] else None
+    return marks if isinstance(marks, dict) else {}
+
+
+def _mark_removed(c: sqlite3.Connection, org: str, conv: str) -> None:
+    """A removal marker for ``conv`` at the next removal count, so a bootstrap read before it cannot
+    bring the conversation back."""
+    marks = _removed(c, org)
+    gen = int(marks.get("gen") or 0) + 1
+    convs = marks.get("convs") if isinstance(marks.get("convs"), dict) else {}
+    _set(c, org, "removed", {"gen": gen, "convs": {**convs, conv: gen}})
+
+
+def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None) -> list[str]:
     """The bootstrap's settings, person, delivery and every ``ConvRow``, in one transaction that first
     deletes each cached conversation the bootstrap no longer lists, or lists as ended. Returns the
-    conversations it deleted."""
+    conversations it deleted, and those it lists but that were removed after it was read.
+
+    ``read_at`` is ``removals`` as it stood before the bootstrap was requested: a conversation removed
+    since then is not saved again, since the bootstrap was read before the removal. Without it every
+    listed conversation is saved."""
     rows = [r for r in boot.get("conversations") or [] if isinstance(r, dict) and isinstance(r.get("conv"), str)]
     live = {r["conv"]: r for r in rows if not r.get("ended_at")}
     gone, paths = [], []
     with db.tx() as c:
+        if read_at is not None:
+            marks = _removed(c, org)
+            later = {conv: gen for conv, gen in (marks.get("convs") or {}).items() if int(gen) > read_at}
+            for conv in [conv for conv in live if conv in later]:
+                del live[conv]
+                gone.append(conv)
+            # A marker this bootstrap was read after has done its work: the bootstrap is the newer word.
+            _set(c, org, "removed", {"gen": int(marks.get("gen") or 0), "convs": later})
         for (conv,) in c.execute("SELECT conv FROM chat_convs WHERE org=?", (org,)).fetchall():
             if conv not in live:
                 _forget(c, org, conv)
@@ -412,7 +445,7 @@ def _set(c: sqlite3.Connection, org: str, name: str, value: Any) -> None:
 
 def person(db: DB, org: str, name: str) -> Any:
     """One stored value of the person's (``cursor``, ``me``, ``settings``, ``delivery``,
-    ``device_registered``, ``retention_days``), or None."""
+    ``device_registered``, ``retention_days``, ``removed``), or None."""
     row = db.conn.execute("SELECT value FROM chat_person WHERE org=? AND name=?", (org, name)).fetchone()
     return json.loads(row[0]) if row and row[0] else None
 
@@ -450,6 +483,7 @@ def _forget(c: sqlite3.Connection, org: str, conv: str) -> None:
     for table in ("chat_convs", "chat_messages", "chat_files"):
         c.execute(f"DELETE FROM {table} WHERE org=? AND conv=?", (org, conv))
     plan_outbox.refuse_chat(c, f"{org}/{conv}")
+    _mark_removed(c, org, conv)
 
 
 def forget_conv(db: DB, org: str, conv: str) -> None:

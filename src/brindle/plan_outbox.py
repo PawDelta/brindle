@@ -261,13 +261,19 @@ BUSY_WAIT = 1.0      # seconds a chat_busy waits: the server names it only in a 
 
 
 def _named_refusal(exc):
-    """The server's code for a refusal it named (a 4xx with a code), else None: unknown. A 401
-    (the sign-in) or a 408 says nothing about the row itself."""
+    """The code a refusal of the row itself is kept refused with, else None: send it again later. A
+    4xx is about the row and would be refused again: the server's code, or ``http_<status>`` when it
+    named none. A 401 (the sign-in), a 408 or a 429 (the server's load) says nothing about the row,
+    except ``chat_busy``, which the pass waits out."""
     status, code = getattr(exc, "status", None), getattr(exc, "code", None)
-    if (isinstance(status, int) and 400 <= status < 500 and status not in (401, 408)
-            and isinstance(code, str) and code):
-        return "forbidden" if status == 404 else code
-    return None
+    if not isinstance(status, int) or not 400 <= status < 500 or status in (401, 408):
+        return None
+    named = code if isinstance(code, str) and code else None
+    if named == "chat_busy":
+        return named
+    if status == 429:
+        return None
+    return "forbidden" if status == 404 else named or f"http_{status}"
 
 
 def chat_rows(db, owner, doc):
@@ -346,10 +352,10 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
     ``item`` is ``(client_id, tail, body)``, written first (one row per idempotency key: a double
     click is one row). ``send(tail, body)`` makes the server call; each body carries its row's
     client_id as ``idempotency_key``, so a row whose first send was cut off is simply sent again and
-    the server answers with the first result. A network error or a server error stops the pass and
-    leaves the rows waiting; a refusal the server names marks its row refused with the code and the
-    pass goes on, except ``chat_busy``, which stops the pass. Returns ``{"rows": chat_rows(...),
-    "busy": seconds to wait before the next pass, or None}``."""
+    the server answers with the first result. A network error, a server error or a 429 stops the
+    pass and leaves the rows waiting; any other 4xx marks its row refused with the server's code (or
+    ``http_<status>``) and the pass goes on, except ``chat_busy``, which stops the pass. Returns
+    ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``."""
     conn = db.conn
     if item:
         queue_chat(db, owner, doc, item, kind=kind)
