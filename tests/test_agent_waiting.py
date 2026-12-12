@@ -342,8 +342,10 @@ def test_agent_state_transitions_and_stall_safety_net(db, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("target, expected", [
-    ("command", "still waiting on suite for 61 min (target alive)"),
-    ("pid", "still waiting on suite for 61 min (target alive)"),
+    pytest.param("command", "still waiting on suite for 61 min (target alive)",
+                 marks=pytest.mark.variant("A background wait with no pid is alive while its command runs")),
+    pytest.param("pid", "still waiting on suite for 61 min (target alive)",
+                 marks=pytest.mark.variant("A declared wait on a running pid is not unknown or exited")),
     ("file", "wait on suite ended after 61 min (target exited)"),
 ])
 def test_stale_wait_alert_names_target_state(db, tmp_path, monkeypatch, target, expected):
@@ -393,6 +395,7 @@ def test_stale_wait_ends_at_the_workers_next_step(db, tmp_path, event, payload, 
     assert agents.agent_state(db, db.get_agent(worker.id)) == ("working" if ends else "waiting")
 
 
+@pytest.mark.variant("A paused worker's wait row still reads as waiting, though nothing runs")
 def test_stale_wait_of_paused_worker_is_not_alerted(db, tmp_path):
     now = 1_000_000.0
     _, boss, worker = _setup_workspace(db, tmp_path, now)
