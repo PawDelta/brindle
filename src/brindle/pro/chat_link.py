@@ -586,6 +586,11 @@ class ChatLink:
                 if e.code in OFF:
                     await self.switched_off(e.code)
                     refused = True
+                elif e.status == 404:
+                    # A server that doesn't serve Team chat (yet): not available here, which is not off,
+                    # so nothing is deleted. It is checked again after RECHECK, not on the short backoff.
+                    log.debug("brindle: this server has no Team chat: %s", e)
+                    refused = True
                 else:
                     log.debug("brindle: the chat server refused the link: %s", e)
             except asyncio.CancelledError:
@@ -1192,46 +1197,84 @@ def active() -> ChatLink | None:
 
 
 def signed_in_org() -> str | None:
-    """The signed-in account's organization, or None: signed out, not entitled, or air-gapped."""
+    """The signed-in account's organization, or None: signed out, not entitled, or air-gapped. Raises
+    when the sign-in can't be read (the keychain is busy): who is signed in is unknown then, and
+    unknown is not signed out."""
     from brindle.pro import analysis_docs as ad
 
     try:
         return str(ad.require_entitlement().org_id or "") or None
-    except Exception:  # noqa: BLE001 - no account here: no chat link
+    except ad.NotEntitled:      # no account here: no chat link
         return None
 
 
 class AccountLink:
-    """The daemon's chat link (``state.chat_link``): it waits for a signed-in account, checking every
-    ``RECHECK`` seconds, then runs one ``ChatLink`` for its organization. As it starts, the cache of
-    any other organization is deleted: the person switched accounts or organizations (section 5.15)."""
+    """The daemon's chat link (``state.chat_link``): every ``RECHECK`` seconds it reads who is signed
+    in and runs one ``ChatLink`` for that organization. A sign-out stops the link and deletes the chat
+    cache; a switch to another organization stops the old link, deletes the old organization's cache
+    and starts a link for the new one (section 5.15). When the sign-in can't be read, nothing changes."""
 
     def __init__(self, *, account: Callable[[], str | None] = signed_in_org,
                  make: Callable[[str], ChatLink] | None = None,
-                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse) -> None:
+                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse,
+                 db_factory: Callable[[], DB] = DB) -> None:
         self._account = account
         self._make = make or (lambda org: ChatLink(ChatApi(org), ChatTransport(), upload=True))
         self._wait = wait
+        self._db_factory = db_factory
         self.link: ChatLink | None = None
+        self.org: str | None = None         # the organization ``link`` runs for
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
         self._task = asyncio.get_running_loop().create_task(self.run())
 
     async def run(self) -> None:
-        while not (org := await asyncio.to_thread(self._account)):
+        while True:
+            try:
+                org = await asyncio.to_thread(self._account)
+            except Exception:  # noqa: BLE001 - unknown is not signed out: the link stays as it is
+                log.debug("brindle: couldn't read who is signed in for Team chat", exc_info=True)
+            else:
+                if org != self.org:
+                    try:
+                        await self._switch(org)
+                    except Exception:  # noqa: BLE001 - the next check switches again
+                        log.warning("brindle: the Team chat link couldn't follow the sign-in", exc_info=True)
             await self._wait(RECHECK)
-        self.link = self._make(org)
 
-        def forget_others(db: DB) -> None:
-            for other in chat_cache.orgs(db):
-                if other != org:
-                    chat_cache.forget_org(db, other)
-
-        await self.link._db(forget_others)
+    async def _switch(self, org: str | None) -> None:
+        """Stop the running link, delete every cache but ``org``'s, then start ``org``'s link (if any)."""
         global _active
-        _active = self.link
-        await self.link.run()
+        old, link = self.org, self.link
+        if link is not None:
+            self.link, self.org = None, None
+            if _active is link:
+                _active = None
+            await link.stop()
+        await asyncio.to_thread(self._forget, old, org)
+        if org:
+            link = self._make(org)
+            self.link, self.org = link, org
+            _active = link
+            link.start()
+
+    def _forget(self, old: str | None, keep: str | None) -> None:
+        """The chat cache of every organization but ``keep``: the person signed out or switched
+        accounts or organizations (section 5.15)."""
+        from brindle import bus
+        from brindle.pro import session_log
+
+        db = self._db_factory()
+        try:
+            for other in sorted({*chat_cache.orgs(db), *([old] if old else [])}):
+                if other != keep:
+                    chat_cache.forget_org(db, other)
+                    session_log.forget_org(db, other)
+                    bus.publish(db, "chat.changed", org=other, what="state")
+        finally:
+            if self._db_factory is DB:
+                db.conn.close()
 
     async def stop(self) -> None:
         global _active

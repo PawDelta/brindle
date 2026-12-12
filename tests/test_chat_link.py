@@ -7,12 +7,14 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from collections.abc import Callable
 
 import pytest
 
 from brindle import chat_cache
 from brindle.db import DB
-from brindle.pro.chat_link import ChatError, ChatLink, channel
+from brindle.pro import chat_link
+from brindle.pro.chat_link import RECHECK, AccountLink, ChatError, ChatLink, channel
 
 ORG = "org_a"
 
@@ -311,6 +313,136 @@ def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_f
     row = chat_cache.conv_row(db, ORG, "c_general")
     assert (row["read_seq"], row["mentions"]) == (2, 1)        # an older marker moves nothing back
     assert polls == [True]
+
+
+class NoChatApi(FakeApi):
+    """A server that doesn't serve ``GET /orgs/<org>/chat`` yet."""
+
+    def bootstrap(self) -> dict:
+        self.calls.append(("bootstrap",))
+        raise ChatError(404, "http_404")
+
+
+def test_hold659_a_server_without_team_chat_is_checked_again_after_recheck_and_the_cache_is_kept():
+    api = NoChatApi(convs={"c_general": []})
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "kept")], head=1)
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            link._stopping = True
+
+    link = ChatLink(api, FakeTransport(), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert waits == [RECHECK, RECHECK]
+    assert api.calls == [("bootstrap",), ("bootstrap",)]
+    assert cached(db, "c_general") == [1] and link.off is None
+
+
+class Rechecks:
+    """``AccountLink``'s injected wait: each recheck waits until the test lets it check again."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._go: asyncio.Future | None = None
+        self._parked: asyncio.Future | None = None
+
+    async def wait(self, seconds: float) -> None:
+        assert seconds == RECHECK
+        self.count += 1
+        self._go = asyncio.get_running_loop().create_future()
+        if self._parked is not None and not self._parked.done():
+            self._parked.set_result(None)
+        await self._go
+
+    async def next(self) -> None:
+        """One more check of who is signed in, and back to waiting."""
+        self._parked = asyncio.get_running_loop().create_future()
+        self._go.set_result(None)
+        await self._parked
+
+
+def offline_links(*orgs: str) -> tuple[dict[str, asyncio.Future], Callable[[str], ChatLink]]:
+    """``make`` for an ``AccountLink``: a link per org that reads its bootstrap, finds the socket
+    offline and waits until it is stopped; ``idle[org]`` is done once it got that far."""
+    idle = {org: asyncio.get_running_loop().create_future() for org in orgs}
+
+    def make(org: str) -> ChatLink:
+        async def wait(seconds: float) -> None:
+            if not idle[org].done():
+                idle[org].set_result(None)
+            await asyncio.get_running_loop().create_future()
+
+        return ChatLink(FakeApi(org=org, convs={"c_general": [message("c_general", 1, "hi")]}), FakeTransport(),
+                        clock=FakeClock(), wait=wait)
+
+    return idle, make
+
+
+def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
+    db = DB()
+    rechecks = Rechecks()
+    answers: list = [ORG, RuntimeError("the keychain is busy"), None]
+
+    def account() -> str | None:
+        answer = answers[rechecks.count]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def scenario() -> None:
+        idle, make = offline_links(ORG)
+        acct = AccountLink(account=account, make=make, wait=rechecks.wait)
+        task = asyncio.create_task(acct.run())
+        await idle[ORG]
+        assert rechecks.count == 1          # the signed-in org is checked again while the link runs
+        link = acct.link
+        assert chat_link.active() is link and chat_cache.orgs(db) == [ORG]
+
+        await rechecks.next()               # the sign-in can't be read: unknown, nothing changes
+        assert acct.link is link and not link._stopping and chat_cache.orgs(db) == [ORG]
+
+        await rechecks.next()               # signed out
+        assert link._stopping and acct.link is None and chat_link.active() is None
+        assert chat_cache.orgs(db) == []
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    asyncio.run(scenario())
+
+
+def test_hold659_an_org_switch_stops_the_old_link_deletes_its_cache_and_starts_the_new_orgs():
+    db = DB()
+    rechecks = Rechecks()
+    answers = [ORG, "org_b"]
+
+    async def scenario() -> None:
+        idle, make = offline_links(ORG, "org_b")
+        acct = AccountLink(account=lambda: answers[rechecks.count], make=make, wait=rechecks.wait)
+        task = asyncio.create_task(acct.run())
+        await idle[ORG]
+        assert rechecks.count == 1
+        old = acct.link
+        assert chat_cache.orgs(db) == [ORG]
+
+        await rechecks.next()               # the person switched to org_b
+        assert old._stopping and acct.link is not old and acct.link.org == "org_b"
+        assert chat_link.active() is acct.link
+        await idle["org_b"]
+        assert chat_cache.orgs(db) == ["org_b"]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.variant("a session conversation must be cached in the same tables: a schema change for it is the bug")
