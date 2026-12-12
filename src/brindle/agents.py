@@ -2327,6 +2327,10 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         print(f"brindle: {warning}", file=sys.stderr)
     with _launch_step("gate_commit_s"):
         _gate_commit(hold)     # what follows changes what runs
+    # An earlier process's background tasks died with it; what it declared it
+    # was waiting on is waited on from now.
+    db.clear_agent_wait(agent.id, kind="background", record_spell=False)
+    db.rearm_agent_waits(agent_id=agent.id)
     if agent.headless:
         _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,
                          prompt_sender=prompt_sender)
@@ -8786,6 +8790,22 @@ def _alert_parent_wait(db: DB, agent: Agent, message: str) -> None:
         db.enqueue(agent.parent_id, message, None)
 
 
+def _wait_target_state(db: DB, agent: Agent, wait, now: float) -> str:
+    """``"alive"``, ``"exited"`` or ``"unknown"`` for what ``wait`` is on.
+    ``"exited"`` only on proof: a declared wait's end condition holds."""
+    from brindle import procs
+
+    if wait.kind == "declared":
+        if ((wait.until is not None and now >= wait.until)
+                or (wait.path is not None and os.path.exists(wait.path))
+                or (wait.pid is not None and not procs.alive(wait.pid))):
+            return "exited"
+        return "alive" if wait.pid is not None else "unknown"
+    if wait.pid is not None and procs.alive(wait.pid):
+        return "alive"
+    return "alive" if command_running(db, agent) else "unknown"
+
+
 def check_wait_ceiling(
     db: DB,
     agent: Agent,
@@ -8793,8 +8813,10 @@ def check_wait_ceiling(
     now: float | None = None,
 ) -> str | None:
     """Temporary 60-min safety net while ``agent`` is in ``"waiting"`` state:
-    send a single ``"still waiting on <description> for N min"`` note to its
-    parent once ``wait_ceiling_minutes`` has elapsed."""
+    send a single ``"still waiting on <description> for N min (target
+    <state>)"`` note to its parent once ``wait_ceiling_minutes`` has elapsed.
+    A background wait whose process has exited is cleared instead."""
+    from brindle import procs
     from brindle.config import RepoConfig, load_repo_config
 
     now = time.time() if now is None else now
@@ -8804,7 +8826,14 @@ def check_wait_ceiling(
     if wait is not None and (wait.kind, wait.since) != (current.kind, current.since):
         return None
     wait = current
-    if agent_state(db, agent, now=now) != "waiting":
+    if agent.status == "paused" or agent_state(db, agent, now=now) != "waiting":
+        return None
+    # A recorded pid is one task's: with several, the others may still run.
+    if (wait.kind == "background" and wait.pid is not None and len(wait.task_ids) <= 1
+            and not procs.alive(wait.pid)):
+        cleared = db.clear_agent_wait(agent.id, kind="background", pid=wait.pid, now=now)
+        if cleared is not None and db.get_agent_wait(agent.id) is None:
+            db.set_status(agent.id, "idle", only_if="waiting")
         return None
     ws = db.get_workspace(agent.workspace_id)
     try:
@@ -8815,7 +8844,10 @@ def check_wait_ceiling(
     if now - wait.since < ceiling_s:
         return None
     mins = int((now - wait.since) // 60)
-    msg = f"worker {agent.id}: still waiting on {wait.description} for {mins} min"
+    state = _wait_target_state(db, agent, wait, now)
+    what = (f"wait on {wait.description} ended after" if state == "exited"
+            else f"still waiting on {wait.description} for")
+    msg = f"worker {agent.id}: {what} {mins} min (target {state})"
     if agent.parent_id:
         with db.tx() as conn:
             claimed = conn.execute(

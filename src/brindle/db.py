@@ -5486,19 +5486,47 @@ class DB:
             ),
         )
 
+    def rearm_agent_waits(self, now: float | None = None, agent_id: str | None = None) -> None:
+        """Count the waits that began before a restart (of the daemon, or of
+        ``agent_id``'s process) from ``now``: the time before it wasn't spent
+        waiting. A job wait keeps its start: the job outlives both."""
+        now = time.time() if now is None else now
+        with self.tx() as c:
+            c.execute(
+                "UPDATE agent_waits SET since=? WHERE since<? AND kind!='job' AND (? IS NULL OR agent_id=?)",
+                (now, now, agent_id, agent_id),
+            )
+            marks = c.execute(
+                "SELECT agent_id, value FROM agent_marks WHERE kind=? AND (? IS NULL OR agent_id=?)",
+                (DECLARED_WAIT_MARK, agent_id, agent_id),
+            ).fetchall()
+            for mark in marks:   # a declared wait under another is restored from its mark
+                try:
+                    value = json.loads(mark["value"])
+                    if float(value["since"]) >= now:
+                        continue
+                except (ValueError, TypeError, KeyError):
+                    continue
+                c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=?",
+                          (json.dumps({**value, "since": now}), mark["agent_id"], DECLARED_WAIT_MARK))
+
     def clear_agent_wait(
         self,
         agent_id: str,
         kind: str | None = None,
         now: float | None = None,
         record_spell: bool = True,
+        pid: int | None = None,
     ) -> AgentWait | None:
+        """``pid``: clear only a wait still on that process."""
         now = time.time() if now is None else now
         with self.tx() as c:
             row = c.execute(
                 "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?)",
                 (agent_id, kind, kind),
             ).fetchone()
+            if pid is not None and (row is None or row["pid"] != pid):
+                return None
             mark_wait = None
             if kind in (None, "declared"):
                 mark_row = c.execute(
