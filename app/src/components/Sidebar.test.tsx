@@ -135,6 +135,16 @@ describe("Sidebar", () => {
     act(() => store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: Date.now() / 1000 + 3600 } }));
     expect(within(foot).getByText("Paused", { exact: true }).closest("[data-paused]")).toBeTruthy();
   });
+  it("the Paused marker clears itself when the pause ends, with nothing else re-rendering the idle app", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { store } = mount({});
+    act(() => store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: Date.now() / 1000 + 60 } }));
+    const foot = screen.getByTestId("sidebar-foot");
+    expect(within(foot).getByText("Paused", { exact: true })).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(61_000); });
+    expect(within(foot).queryByText("Paused", { exact: true })).toBeNull();
+  });
   it.each([
     ["processing", null, undefined, "Working", "working"],
     ["idle", "working", undefined, "Working", "working"],

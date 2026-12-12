@@ -33,7 +33,7 @@ import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
 import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, type Route, type SessionRef } from "../routes";
-import { GearIcon, InboxIcon, LibraryIcon } from "./icons";
+import { BellOffIcon, GearIcon, InboxIcon, LibraryIcon } from "./icons";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
 import { useLibraryDocs } from "./useLibraryDocs";
@@ -146,10 +146,20 @@ function AccountButton({ route, navigate, reading, warning, failed, checking }: 
 /* The foot's Paused marker, beside the person's name while notifications are paused (`pause_until` in the future). */
 function PauseMarker() {
   const pausedUntil = useAppState((s) => s.chat.me?.pause_until ?? null);
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    if (!pausedUntil) return;
+    const left = pausedUntil * 1000 - Date.now();
+    if (left <= 0) return;
+    // Nothing else re-renders an idle app at expiry, so the marker would stay: re-render then.
+    const id = setTimeout(() => rerender((n) => n + 1), left + 50);
+    return () => clearTimeout(id);
+  }, [pausedUntil]);
   if (!pausedUntil || pausedUntil * 1000 <= Date.now()) return null;
   return (
-    <span className="inline-flex flex-none items-center rounded-[var(--r-sm)] bg-sap-soft px-2 text-[11px] font-semibold text-sap" data-paused title="Notifications are paused">
-      Paused
+    <span className="inline-flex flex-none items-center gap-1 rounded-[var(--r-sm)] bg-sap-soft px-2 py-px text-[11px] font-semibold text-sap" data-paused title="Notifications are paused. Turn this off in Settings." aria-label="Notifications are paused">
+      <BellOffIcon size={12} />
+      <span className="hidden @[200px]/foot:inline">Paused</span>
     </span>
   );
 }

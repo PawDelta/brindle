@@ -292,8 +292,7 @@ export function TerminalProvider({ client, here, children }: { client: DaemonCli
 
 export const useTerminals = () => useContext(TerminalContext);
 
-/* The status line's ">_ Terminal ⌃`": lit while the panel is open. */
-/* In the sidebar's foot (`footLabel`), the label goes once the foot is narrower than 200px: only ">_" is left, still named "Terminal". */
+/* The status line's ">_ Terminal ⌃`": lit while the panel is open. In the sidebar's foot (`footLabel`), the label goes once the foot is narrower than 200px: only ">_" is left, still named "Terminal". */
 export function TerminalToggle({ footLabel = false }: { footLabel?: boolean }) {
   const terminals = useTerminals();
   if (!terminals) return null;
