@@ -335,6 +335,7 @@ def test_rules_cli(db, repo, monkeypatch, pro):
     assert res.exit_code == 1 and "brindle Pro" in res.output
 
 
+@pytest.mark.variant("run from a linked worktree, where the main checkout is another directory: test_rules_cli can't tell them apart")
 def test_rules_accept_worktree_writes_the_checkout_it_runs_in(db, repo, tmp_path, monkeypatch, pro):
     """Run from a subdirectory of a linked worktree: its learned.md gets the
     one accepted rule, everything already there stays byte for byte, and the
