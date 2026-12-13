@@ -1338,14 +1338,16 @@ class _RefusedForNow(Exception):
         self.error = error
 
 
-def _for_now(ask: Callable[[], list[dict]]) -> Callable[[], list[dict]]:
+def _for_now(request: Request, ask: Callable[[], list[dict]]) -> Callable[[], list[dict]]:
+    """``ask``, a refusal for now carried past _with_kept; but with the library on this Mac, the docs kept
+    here are the listing, so the refusal is left to _with_kept, which answers with them."""
     from brindle.daemon.routes_actions import refused_for_now
 
     def asked() -> list[dict]:
         try:
             return ask()
         except ServiceError as e:
-            if refused_for_now(e):
+            if refused_for_now(e) and not library_on_this_mac(_repo(request)):
                 raise _RefusedForNow(e) from e
             raise
     return asked
@@ -1353,14 +1355,16 @@ def _for_now(ask: Callable[[], list[dict]]) -> Callable[[], list[dict]]:
 
 def _own_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
     """The person's own docs: those kept on this Mac and those on the servers."""
-    return _with_kept(request, query, _for_now(lambda: docs_api("GET", "/analysis-docs", repo=_repo(request), scope="user",
-                                                                query=query).get("docs") or []), plan_repos=plan_repos)
+    return _with_kept(request, query, _for_now(request, lambda: docs_api("GET", "/analysis-docs", repo=_repo(request),
+                                                                         scope="user", query=query).get("docs") or []),
+                      plan_repos=plan_repos)
 
 
 def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = False) -> list[dict]:
     """The docs of every scope of docs_scopes and those kept on this Mac, each doc once, newest first."""
-    return _with_kept(request, query, _for_now(lambda: [d for got in docs_everywhere("/analysis-docs", _repo(request), query)
-                                                        for d in got.get("docs") or []]), plan_repos=plan_repos)
+    return _with_kept(request, query, _for_now(request, lambda: [
+        d for got in docs_everywhere("/analysis-docs", _repo(request), query) for d in got.get("docs") or []]),
+        plan_repos=plan_repos)
 
 
 # The last answer of each Library listing, per account and org (F-library-rules-6): a listing the server

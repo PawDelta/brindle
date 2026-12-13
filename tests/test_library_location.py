@@ -110,6 +110,7 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
 def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, session, remote):
     """F-library-rules-6: the person's Library reads, refused for a while (429), turned their shared plans into
     Drafts from this Mac. And every listing read the scopes again, which spent those reads."""
+    remote.switches = {"store": "on"}       # the Library on the servers
     remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": [{"kind": "user", "id": "user_1"},
                                                                       {"kind": "org", "id": "org_1"}]})]
     remote.routes[MINE] = [(200, {"docs": []})]
@@ -133,6 +134,17 @@ def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, 
     code, again = _get(path, AUTH, "drafts=true")
     assert code == 200 and again == body
     assert remote.paths().count("GET /analysis-docs/scopes") == 1
+
+
+def test_library_on_this_mac_lists_its_kept_docs_while_the_server_is_refused(remote):
+    """With the Library on this Mac, a server listing refused for now (here 503) still lists the docs kept here,
+    rather than failing or answering with an older list."""
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": [{"kind": "user", "id": "user_1"}]})]
+    remote.routes[MINE] = [(503, {"error": "unavailable"})]
+    kept = local_library.add([{"name": "plan.md", "md": "# Kept"}], {}, identity="a" * 40)["doc_id"]
+
+    code, body = _get("/v1/analysis-docs", AUTH)
+    assert code == 200 and [d["doc_id"] for d in body["docs"]] == [kept]
 
 
 @pytest.mark.parametrize("unavailable", [
