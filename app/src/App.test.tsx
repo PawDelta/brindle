@@ -10,6 +10,7 @@ import type { GoalDTO, SessionDTO } from "./api/schema";
 import { LAST_SESSION_KEY } from "./routes";
 import { ONBOARDED_KEY } from "./api/providers";
 import { createAppStore, initialState } from "./store/store";
+import { PLAN_EVENTS_SETTLE_MS } from "./store/libraryReader";
 import { DaemonClient } from "./api/client";
 import { BASE_URL, FakeDaemon, TOKEN, flush, freshProviders } from "./test/fakeDaemon";
 import { REPO, question, root, windowOf, worker } from "./test/fixtures";
@@ -1465,6 +1466,39 @@ describe("App", () => {
     await waitFor(() => expect(listed()).toEqual(["a4", "a1"]));
     fireEvent.click(within(rail).getByRole("button", { name: /^Needs you/ }));
     await waitFor(() => expect(listed()).toEqual(["a4"]));
+    sync.stop();
+  });
+
+  it("F-library-rules-6: one Library open reads its designs, folders and each design's record once for the rail and the board, and a burst of a plan's changes reads them again once", async () => {
+    const libraryDocs = [
+      { doc_id: "a1", title: "Waiting on sam", updated_at: 30, design: { rev: 1, ready: false, reviewers: [{ sub: "sam", required: true }], sign_offs: [] } },
+      { doc_id: "a2", title: "All signed", updated_at: 20, design: { rev: 1, ready: true, reviewers: [{ sub: "sam", required: true }], sign_offs: [{ sub: "sam", rev: 1 }] } },
+    ];
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [], libraryDocs });
+    const store = createAppStore();
+    const client = daemon.client();
+    const sync = startSync({ client, store, connect: daemon.connect });
+    renderApp(<App store={store} client={client} refresh={sync.refresh} />);
+    await screen.findByRole("region", { name: "Session" }, { timeout: 4000 });
+    const reads = () => {
+      const n: Record<string, number> = {};
+      for (const r of daemon.requests) if (r.method === "GET" && /^\/(analysis-docs|library\/folders)/.test(r.path)) n[r.path] = (n[r.path] ?? 0) + 1;
+      return n;
+    };
+    fireEvent.click(await within(screen.getByTestId("sidebar-foot-row")).findByRole("button", { name: /^Library/ }));
+    await waitFor(() => expect(screen.getByTestId("library-board").querySelectorAll("[data-card]")).toHaveLength(2));
+    await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 }));
+    expect(reads()).toMatchObject({ "/analysis-docs": 1, "/library/folders": 1, "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 });
+    // A plan changed, in one burst of events: both read the list again, once between them and once for the
+    // burst, and never keep the answer from before.
+    for (const id of [9, 10, 11, 12]) {
+      await act(async () => store.dispatch({ type: "stream", message: { type: "event", id, ts: id, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
+      await flush();
+    }
+    await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 }));
+    await act(() => new Promise((settled) => window.setTimeout(settled, PLAN_EVENTS_SETTLE_MS)));
+    await flush();
+    expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 });
     sync.stop();
   });
 

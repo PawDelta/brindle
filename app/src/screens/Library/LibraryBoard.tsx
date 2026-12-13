@@ -8,6 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/client";
+import { sharedChatWork, sharedOrder } from "../../api/libraryReads";
 import type { Route } from "../../routes";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
@@ -151,8 +152,8 @@ function useBoardOrder(order?: BoardOrderProps | null) {
     if (!conv || !client) return;
     const n = ++asked.current;
     let live = true;
-    client.chatOrder(conv).then((got) => n === asked.current && setState({ conv, order: got }), () => undefined);
-    client.chatWork?.(conv).then((got) => live && setWork({ conv, builders: buildersOf([{ conv, work: got }]) }), () => undefined);
+    sharedOrder(client, conv).then((got) => n === asked.current && setState({ conv, order: got }), () => undefined);
+    (client.chatWork ? sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv) : undefined)?.then((got) => live && setWork({ conv, builders: buildersOf([{ conv, work: got }]) }), () => undefined);
     return () => { asked.current++; live = false; };
   }, [conv, client]);
   const builders = work && work.conv === conv ? work.builders : undefined;

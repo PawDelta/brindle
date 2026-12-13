@@ -212,7 +212,13 @@ Nothing in the logs: the board asks for no order.
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-5/library-rules.real.ts-UC-4-c15c0-ts-board-F-library-rules-6--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-5/library-rules.real.ts-UC-4-c15c0-ts-board-F-library-rules-6--webkit/trace.zip
 - suspected cause: app/src/screens/Knowledge/DocsView.tsx and app/src/components/LibraryRail.tsx ask the daemon for `/v1/analysis-docs`, `/v1/library/folders` and `/v1/analysis-docs/scopes` several times for one open, and the daemon answers each by asking the server once per scope (src/brindle/daemon/routes_actions.py docs_everywhere, src/brindle/pro/library_folders.py list_all), each after its own GET /analysis-docs/scopes. Then, when a listing fails, src/brindle/daemon/routes_read.py `_local_plan_drafts` lists the person's shared plans from this Mac as `draft` rows, so the board shows them in Drafting instead of an error or the last list it had
 - repo: brindle
-- state: open
+- state: fixed
+- fix: the Library's rail and its list or board share each read still in flight (app/src/api/libraryReads.ts),
+  so one open reads the designs, the folders and each design's record once; the daemon keeps the person's
+  scopes for 30 s (routes_actions.docs_scopes); a listing the server refuses for now (429, 5xx) answers
+  with its last list, or that refusal with none kept, never this Mac's Drafts in place of shared plans (one
+  scope refused for now fails the listing rather than dropping its docs); every library-rules part runs at
+  the server's own limits
 
 ### Steps to reproduce
 
@@ -352,3 +358,40 @@ FileExistsError: [Errno 17] File exists: '<run>/owner/pro/profiles-<org>/.librar
 
 and, for others, `FileNotFoundError: [Errno 2] No such file or directory: '.../.library.json.<pid>.tmp' ->
 '.../library.json'` from `private_file.replace(tmp, path)`.
+
+## F-library-rules-9: Each plan shared costs its owner's device about 40 server calls within a second; a few shares a minute reach the limit
+
+- UC: UC-38, UC-48, UC-49, UC-50
+- journey: library-rules
+- browser: chromium
+- step: UC-48 [backlog, channel] Ask a teammate on an approved card sends the member a request to take the plan; the member accepts and the answer comes back to the owner (and UC-49, UC-50: each sets up a shared plan)
+- evidence: a measuring run of part 3 (Chromium, the server's real limits) logging every rate-limit check with its route and caller: the owner device made 121 signed-in calls in 46 s, all with one token (its daemon's), 80 of them in the 5 s after two plans were shared about a second apart; the server then refused the third plan's sign-off and the fourth's share (`bearer_ip`, 429). Before the split, run 2 failed UC-48 and UC-49 (Chromium) on the driver's sign-off and share, and UC-50 on its release
+- suspected cause: about 0.4 s after a share, the owner's daemon and open screens answer it with: the Library's listing three times (one per scope: the plan events reach the rail and the board, and the Library re-reads); a channel message and the channel's events, people and members reads; and, for every Library card in the channel's messages, GET /v1/chat/library/{doc}/links, which costs the daemon the server's links, the doc and its design (about 10 of each across two shares). app/src/screens/Chat/MessageAttachments.tsx `Library` reads its links in an effect keyed on `shown`, the message's link object, which is a new object at each render of the message list, so every re-render of the channel (each event) reads every card again. Suggested cut: key that read on the card's doc id (and an event naming that doc), share it across cards of the same doc as libraryReads.shared does, and let the daemon keep a link's answer briefly as it keeps the scopes (F-library-rules-6)
+- repo: brindle
+- state: open
+
+### Steps to reproduce
+
+1. The journey's part 3 before the split (UC-38, UC-36, UC-48, UC-49 in one part): the driver shares four
+   plans within a minute through the owner's daemon, while the owner's screen has the channel open with
+   Library cards in it.
+2. Log the server's rate-limit checks (route and caller) and count the owner device's calls.
+
+### Expected
+
+A person who shares a few plans in a minute stays well under the server's 120 signed-in calls a minute for
+their device: a share costs a few calls, and the screens read each card once.
+
+### Actual
+
+Each share is followed by about 40 of the owner device's calls within a second, mostly the channel's Library
+cards reading their links, doc and design again; with the channel and Library open, four shares in a minute
+spend the device's 120 and the next share or sign-off is refused (429). The journey now sets up each such
+plan in a part of its own (parts 7, 8, 9), which hides this, so it is recorded here.
+
+```text
+refused: bearer_ip POST /api/brindle/v1/analysis-docs/*/design/sign-offs   (+44.6 s)
+refused: bearer_ip POST /api/brindle/v1/analysis-docs                       (+46.7 s)
+busiest 5 s: 80 calls — 12 GET analysis-docs, 12 GET analysis-docs/*/design, 11 GET analysis-docs/*,
+10 GET chat/library/*/links, 8 GET chat/people, 4 GET chat/conversations/*/members, ...
+```

@@ -176,14 +176,19 @@ async function until(work: Locator, check: () => Promise<void>) {
   }).toPass({ intervals: [3_000], timeout: 90_000 });
 }
 
-/* The journey runs in six parts, each against a server and daemons of its own (E2E_PART, from the script;
+/* The journey runs in parts, each against a server and daemons of its own (E2E_PART, from the script;
    journeys.json's `parts`): the server allows a caller 120 signed-in calls a minute, and the owner's daemon
    makes the plans, sessions and rules of every step besides the owner's own screen. Part 5 is the step that
-   opens the Library again and again (F-library-rules-6), on its own so it spends no other step's calls.
+   opens the Library again and again (F-library-rules-6, fixed), on its own so it spends no other step's calls.
+   Every part runs at the server's own rate limits.
    Part 6 is the step that reads Team rules many times at once (F-library-rules-8, fixed), on its own so
-   any daemon error of its lands in no other step. Unset, all run here. */
+   any daemon error of its lands in no other step.
+   Parts 7, 8 and 9 are steps that each set up a shared plan (UC-48, UC-49, UC-50). Every plan shared sets the
+   owner's daemon and screens reading its Library, its channel and the plan's link cards again: four plans
+   made in one part's minute spent the owner's 120 calls on that setup, not on the steps.
+   Unset, all run here. */
 const PART = process.env.E2E_PART ?? "";
-function step(part: 1 | 2 | 3 | 4 | 5 | 6, title: string, body: () => Promise<void>) {
+function step(part: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9, title: string, body: () => Promise<void>) {
   if (!PART || PART === String(part)) test(title, body);
 }
 
@@ -523,7 +528,7 @@ async function openRequest(who: Who, title: string): Promise<Locator> {
   return page(who).getByTestId("work-request-page").getByTestId("work-request");
 }
 
-step(3, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the member a request to take the plan; the member accepts and the answer comes back to the owner", async () => {
+step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the member a request to take the plan; the member accepts and the answer comes back to the owner", async () => {
   const shared = await plan("approved", "Billing plan");
   await askTeammate(shared.title);
 
@@ -540,7 +545,7 @@ step(3, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the m
   await expect(answer.locator('[data-exchange="accepted"]')).toHaveCount(1);
 });
 
-step(3, "UC-49 [backlog] a request to take a plan: the member rejects it with a reason in the reason form, and the owner reads the reason", async () => {
+step(8, "UC-49 [backlog] a request to take a plan: the member rejects it with a reason in the reason form, and the owner reads the reason", async () => {
   const shared = await plan("approved", "Tokenizer plan");
   await askTeammate(shared.title);
   const reason = `I am on the billing migration this week ${tag()}`;
@@ -609,7 +614,7 @@ step(4, "UC-47 [backlog] dragging a card to another column is refused with an ex
   await expect(card(mine, "approved", drafted.title)).toHaveCount(0);
 });
 
-step(4, "UC-50 [backlog] Take it on an approved plan makes the member its owner, on both screens", async () => {
+step(9, "UC-50 [backlog] Take it on an approved plan makes the member its owner, on both screens", async () => {
   // The owner's plan, shared with the organization to edit and released by the owner (a plan with an owner
   // can't be taken), so the member may take it.
   const shared = await drive<Plan>("library-rules/plan", { conv: made.conv, stage: "approved", title: "Release notes plan", access: "edit" });
@@ -628,7 +633,7 @@ step(4, "UC-50 [backlog] Take it on an approved plan makes the member its owner,
   await expect(card(mine, "approved", shared.title).getByRole("button", { name: "Take it" })).toHaveCount(0);
 });
 
-step(5, "UC-45 [backlog] the Library opened four times in a minute still shows a shared, approved plan in Approved on its board (F-library-rules-6)", async () => {
+step(5, "UC-45 [backlog] the Library opened four times in a minute still shows a shared, approved plan in Approved on its board", async () => {
   const shared = await plan("approved", "Index cleanup");
   const p = page("owner");
   // As a person goes back and forth: Inbox, then Library, its board, four times over.

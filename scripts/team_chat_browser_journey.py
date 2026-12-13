@@ -75,13 +75,11 @@ DRAFTS = False
 NOT_IN_BROWSER = ("UC-80",)                 # a system notification and the dock's number: not a page's
 # A spec's server settings beyond the run's own, by the spec's file name, and one part's by "<name>#<part>"
 # on top: the board's Take it (UC-50) needs the server's plan ownership, off unless set (pawdelta-web's
-# config.plan_ownership_on). Each Library open costs a person 70 to 90 of their 120 Library reads a minute
-# (F-library-rules-6), so library-rules' parts 1-4 and 6 run with five times the server's limits, and part
-# 5, which proves that, with the server's own. Both daemons, the driver and the agents share one address
-# here (127.0.0.1), so its 120 signed-in calls a minute (`bearer_ip`) are everyone's: inbox-supervisors,
-# settings-off and threads-attachments, which test no limit, run with five times them too.
+# config.plan_ownership_on). Every part of library-rules runs at the server's own rate limits
+# (F-library-rules-6, fixed). Both daemons, the driver and the agents share one address here (127.0.0.1), so
+# its 120 signed-in calls a minute (`bearer_ip`) are everyone's: inbox-supervisors, settings-off and
+# threads-attachments, which test no limit, run with five times them.
 SERVER_ENV = {"library-rules.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1"},
-              **{f"library-rules.real.ts#{n}": {"BRINDLE_E2E_RATE_LIMIT_SCALE": "5"} for n in "12346"},
               **{spec: {"BRINDLE_E2E_RATE_LIMIT_SCALE": "5"}
                  for spec in ("inbox-supervisors.real.ts", "settings-off.real.ts", "threads-attachments.real.ts")}}
 LOG_LINES = 30                              # of the server's and each daemon's log, in a draft finding
