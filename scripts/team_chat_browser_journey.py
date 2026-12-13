@@ -75,8 +75,13 @@ DRAFTS = False
 NOT_IN_BROWSER = ("UC-80",)                 # a system notification and the dock's number: not a page's
 # A spec's server settings beyond the run's own, by the spec's file name, and one part's by "<name>#<part>"
 # on top: the board's Take it (UC-50) needs the server's plan ownership, off unless set (pawdelta-web's
-# config.plan_ownership_on). Every part runs at the server's own rate limits (F-library-rules-6, fixed).
-SERVER_ENV = {"library-rules.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1"}}
+# config.plan_ownership_on). Every part of library-rules runs at the server's own rate limits
+# (F-library-rules-6, fixed). Both daemons, the driver and the agents share one address here (127.0.0.1), so
+# its 120 signed-in calls a minute (`bearer_ip`) are everyone's: inbox-supervisors, settings-off and
+# threads-attachments, which test no limit, run with five times them.
+SERVER_ENV = {"library-rules.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1"},
+              **{spec: {"BRINDLE_E2E_RATE_LIMIT_SCALE": "5"}
+                 for spec in ("inbox-supervisors.real.ts", "settings-off.real.ts", "threads-attachments.real.ts")}}
 LOG_LINES = 30                              # of the server's and each daemon's log, in a draft finding
 SECTION = "## Browser journey (real daemons)"
 # A step's title: "<UC ids> [<mock-up screens>] <what is checked>" (spec.md section 1 names both).
@@ -108,12 +113,13 @@ NOTES = [
 
 
 def checkout(work: Path, name: str, address: str) -> Path:
-    """A local repository whose origin is ``https://<address>.git``: a project of the owner's machine."""
+    """A local repository whose origin is ``https://<address>.git``: a project of the owner's machine. Its
+    origin is fetched from a bare repository in ``work`` (scripted.stand_in_origin), never from the address."""
     path = work / name
     if not path.exists():
         path.mkdir()
-        for args in (["init", "-q"], ["remote", "add", "origin", f"https://{address}.git"]):
-            subprocess.run(["git", *args], cwd=str(path), check=True, capture_output=True)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(path), check=True, capture_output=True)
+        scripted.stand_in_origin(path, address, work)
     return path
 
 
@@ -220,7 +226,8 @@ class Driver:
         return {"/room": self.room, "/supervisor": self.supervisor, "/log": self.log, "/status": self.status,
                 "/post": self.post, "/supervisor-request": self.supervisor_request, "/agent": self.agent,
                 "/a2a": self.a2a, "/request-act": self.request_act, "/ask-teammate": self.ask_teammate,
-                "/pane": self.pane, "/allow": self.allow, "/migration": self.migration, "/mail": self.mail}
+                "/pane": self.pane, "/allow": self.allow, "/migration": self.migration, "/mail": self.mail,
+                "/started": self.started}
 
     def room(self, body: dict) -> dict:
         """A channel of the owner's, ``visibility`` (default private), with ``members`` (default the member;
@@ -417,6 +424,19 @@ class Driver:
             db.close()
         return {"mail": [{"sender": s, "held": bool(h)} for s, h in rows]}
 
+    STARTED = ("import json, sys\n"
+               "from brindle import permissions\n"
+               "from brindle.db import DB\n"
+               "from brindle.pro import session_log\n"
+               "root = session_log.session_for_request(DB(), sys.argv[1])\n"
+               "got = permissions.session_preset(root)\n"
+               "print(json.dumps({'agent': root, 'preset': got and got[0]}))\n")
+
+    def started(self, body: dict) -> dict:
+        """The session the owner's machine started for ``request``, and the preset its permission store holds
+        it to: ``{"agent", "preset"}``, each null when there is none."""
+        return json.loads(self._lr_in_owner(self.STARTED, body["request"]))
+
     def grants(self) -> None:
         """The org's policy lets its members keep an approval (Allow, not only Allow once), as an admin sets
         it in the org's permissions: the seeded org sets no permission_grants. A daemon refetches the org's
@@ -440,7 +460,7 @@ class Driver:
     def fetchable(repo: Path) -> None:
         """Give ``repo`` a second remote, ``staging``: a local bare copy with a ``main`` branch, which the
         scripted session pushes to (the push the owner is asked about). Its origin stays as it is (the
-        address the channel's link matches) and is never fetched or pushed: nothing goes to the network."""
+        address the channel's link matches): it is fetched from its local stand-in and never pushed."""
         bare = repo.with_name(repo.name + "-staging.git")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True,
                               text=True).stdout.strip()

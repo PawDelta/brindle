@@ -11,7 +11,7 @@ What `app/e2e/real/threads-attachments.real.ts` finds; the format is in `README.
 - evidence: screenshots app/e2e/out-real/chromium-threads-attachments/threads-attachments.real.t-d5c6d-ce-F-threads-attachments-1--chromium/owner.png and member.png (the step's folder; each run writes them again); run with --keep for the run folder
 - suspected cause: pawdelta-web backend/pro_api/chat.py `_after_send`: the `bump` for a thread follower (INBOX_REPLY), like the one for a direct conversation (INBOX_DIRECT), writes the Inbox row through `_inbox_row` but appends no `inbox` person event; only `_bump_mentions` does. The machine then has the row only when `inbox_team.poll` next reads `/me/inbox` (src/brindle/daemon/lifecycle.py `_poll_review_queue`, every SHARED_DOCS_EVERY = 30 s)
 - repo: pawdelta-web
-- state: open
+- state: fixed (the server batch writes the `inbox` person event for a followed thread's reply; the daemon reads the feed on it)
 
 ### Steps to reproduce
 

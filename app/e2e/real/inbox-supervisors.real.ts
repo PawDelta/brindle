@@ -435,7 +435,7 @@ step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; t
 
 /* ---- Part 3: supervisors in the channel ---- */
 
-step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's channel as the supervisor's: an update, under its chip with its tag and its owner; the owner's channel shows the same (F-inbox-supervisors-3)", async () => {
+step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's channel as the supervisor's: an update, under its chip with its tag and its owner; the owner's channel shows the same", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const update = `every segment swap publishes a generation number ${tag()}`;
@@ -790,7 +790,7 @@ step(4, "UC-42 [a2a, inbox] Reject asks why; the reason goes back to planner-bot
   expect(JSON.stringify((task as { status?: unknown }).status ?? task)).toMatch(/REJECTED/);
 });
 
-step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do (F-inbox-supervisors-10)", async () => {
+step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do", async () => {
   const conv = await room();
   const title = `Rename the flag ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title });
@@ -810,7 +810,7 @@ step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows 
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="deleted"]')).toHaveCount(1);
 });
 
-step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list (F-inbox-supervisors-11)", async () => {
+step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list", async () => {
   const conv = await room();
   const title = `Upgrade the tokenizer ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title });
@@ -838,7 +838,7 @@ step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-b
   await expect(shown.getByTestId("request-open-question")).toHaveCount(0);
 });
 
-step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished (F-inbox-supervisors-6)", async () => {
+step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished", async () => {
   // planner-bot asks the owner, whose machine has a checkout the channel links (a Claude Code session of
   // theirs there, the scripted stand-in), to start the session in.
   const { conv } = await migration();
@@ -848,19 +848,26 @@ step(4, "UC-41 [a2a] accepting planner-bot's request starts a session under the 
   await messageRow(owner, title).getByRole("button", { name: "Open" }).click();
   const accept = owner.getByTestId("work-request-page").getByTestId("work-request").getByRole("button", { name: "Accept" });
   await expect(accept).toBeEnabled();
-  // Accept starts the session from origin/main as just fetched, and origin is github.com/acme/search (the
-  // address the channel links): a journey goes to no network, so the step stops here until the harness can
-  // serve that address locally (F-inbox-supervisors-6). The rest is the step as it then runs.
-  throw new Error("Accept would fetch github.com/acme/search: the journey stays off the network");
+  // Accept starts the session from origin/main as just fetched. The checkout's origin is
+  // github.com/acme/search, which the harness serves from a local repository (stand_in_origin).
   await accept.click();
-  // Accept opens the session it started; planner-bot sees its task worked on.
+  // Accept opens the session it started, which runs under the restricted preset; planner-bot sees its task
+  // worked on.
   await expect(owner.getByTestId("work-request-page")).toHaveCount(0);
+  const started = await drive<{ agent: string; preset: string }>("started", { request });
+  expect(started.preset).toBe("restricted");
+  // Its terminal is up, and planner-bot's request has been handed to it.
+  await expect.poll(async () => (await drive<{ text: string }>("pane", { agent: started.agent })).text).toContain(title);
   await expect.poll(async () => (await drive<{ status?: { state?: string } }>("a2a", { conv, request, op: "get" })).status?.state).toBe("TASK_STATE_WORKING");
   // The member's channel follows it: working, then finished with its summary in the exchange list.
   const member = await toConv("member", conv);
   await expect(requestCard(member, request)).toHaveAttribute("data-state", "working");
   const done = `Added the 0.7 entry ${tag()}`;
   await drive("request-act", { who: "owner", request, action: "complete", expect: "working", summary: done });
+  // The member's open channel follows it; checked softly, then again once they open the channel afresh.
+  await expect.soft(requestCard(member, request)).toHaveAttribute("data-state", "completed");
+  await reopen("member");
+  await toConv("member", conv);
   await expect(requestCard(member, request)).toHaveAttribute("data-state", "completed");
   await messageRow(member, title).getByRole("button", { name: "Open" }).click();
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="summary"]')).toContainText(done);
@@ -893,7 +900,7 @@ step(4, "UC-53 [channel] the owner's supervisor asks the member for work twice; 
   await expect(requestCard(member, one.request)).toHaveAttribute("data-state", "submitted");
 });
 
-step(4, "UC-53 [channel] the owner deletes their supervisor's work request to the member from its card; the member's card shows it withdrawn (F-inbox-supervisors-5)", async () => {
+step(4, "UC-53 [channel] the owner deletes their supervisor's work request to the member from its card; the member's card shows it withdrawn", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const first = `Check the generation on each lookup ${tag()}`;

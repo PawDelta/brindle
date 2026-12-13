@@ -385,6 +385,33 @@ def test_mark_all_read_survives_an_in_flight_feed(db, library, daemon, monkeypat
     assert len(shown) == len(keys) and all(i["read"] for i in shown)
 
 
+@pytest.mark.variant("an older feed response that arrives after a newer one")
+def test_inbox_supervisors_15_an_older_feed_read_answering_late_does_not_undo_a_newer_one(db, library, daemon, monkeypatch):
+    """The chat link reads the feed on the server's `inbox` event while the watch's own poll may be in
+    flight: a read begun before the second direct message, answering after the read that has it, must
+    not put the first message back on the open Inbox."""
+    def dm(excerpt: str, count: int) -> dict:
+        return {"item_key": "chat-dm:c_dm", "kind": "direct", "created_at": 40 + count, "org": "o_acme",
+                "conv": "c_dm", "seq": count, "count": count, "excerpt": excerpt, "from": {"kind": "person", "sub": "u_owner"}}
+
+    library.items = [dm("I told your index supervisor", 1)]
+    call = library.call
+
+    def overtaken(method, path, body=None, token=None):
+        response = call(method, path, body, token)      # the feed as it stood: one message
+        if (method, path) == ("GET", inbox_team.FEED):
+            library.items = [dm("about the version byte", 2)]
+            patch.setattr(library, "call", call)
+            inbox_team.poll(db)                         # the event's read, begun later, answers first
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(library, "call", overtaken)
+        inbox_team.poll(db)
+    [row] = _inbox(daemon, "chat_direct")
+    assert (row["excerpt"], row["chat"]["count"]) == ("about the version byte", 2)
+
+
 def _legacy_key(item: dict) -> str:
     """The dismissal key an Inbox card had before the team Inbox: its fields then, hashed."""
     before = ("kind", "reason", "agent_id", "workspace_id", "root_id", "detail", "notice_id", "request_id",

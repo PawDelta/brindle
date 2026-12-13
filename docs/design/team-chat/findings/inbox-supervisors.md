@@ -85,7 +85,7 @@ Nothing relevant: the app has no such control.
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-3/inbox-supervisors.real.ts--a1eb8-er-s-channel-shows-the-same-chromium/member.png (the update under the owner's own name)
 - suspected cause: the server's chat send (pawdelta-web backend, the `_send_body` path for a post made `as` a session) stores the message's session as `{"id"}` with no `tag`, and the app's MessageRow shows the SupervisorChip only when `message.session?.tag` is set and the sender is a supervisor; one of the two drops it
 - repo: both
-- state: open
+- state: fixed (the server batch on pawdelta-web session-4 keeps the session's tag; UC-39 passed in the journey against it)
 
 ### Steps to reproduce
 
@@ -148,7 +148,7 @@ Nothing relevant.
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--49074-r-s-card-shows-it-withdrawn-chromium/owner.png (the owner's card: no Delete)
 - suspected cause: app/src/screens/Chat/WorkRequest.tsx offers the card's actions to the assignee (Accept, Reject) and none to the sender, though the server takes `delete` from the sender while the request is submitted (backend/pro_api/chat_requests.py)
 - repo: brindle
-- state: open
+- state: fixed (the daemon offers and takes `delete` from the sender, routes_chat `_request_dto` and `chat_act`; the card has Delete the request; tests/test_work_requests.py, app/src/screens/Chat/WorkRequest.test.tsx)
 
 ### Steps to reproduce
 
@@ -180,10 +180,11 @@ Nothing relevant: the app sends no delete.
 - journey: inbox-supervisors
 - browser: chromium, webkit
 - step: UC-41 [a2a] accepting planner-bot's request starts a session under the restricted preset, and the exchange list follows it to finished
-- evidence: the step stops before Accept on purpose (`app/e2e/real/inbox-supervisors.real.ts`); an earlier run that clicked it: the owner's request page showed "couldn't fetch origin/main, and a new session branch starts only from it as just fetched" (app/e2e/out-real/chromium-inbox-supervisors-4/, the UC-41 step's owner.png)
-- suspected cause: the journey's checkouts have origin github.com/acme/search, the address the channel's link names; Accept starts the session from origin/main as just fetched, and journeys go to no network. Serving that address locally without changing what `git remote get-url origin` says needs a harness design (git's url.insteadOf rewrites get-url too; a github-named ssh origin served by a local `core.sshCommand` was tried and dropped, as nothing in a journey may even look like a push to the network)
+- evidence: before the fix, a run that clicked Accept showed "couldn't fetch origin/main, and a new session branch starts only from it as just fetched" on the owner's request page; with it, Accept starts a restricted session in Chromium and WebKit
+- suspected cause: the journey's checkouts have origin github.com/acme/search, the address the channel's link names; Accept starts the session from origin/main as just fetched, and journeys go to no network
+- fix: each checkout's origin is a local bare repository (`stand_in_origin` in scripts/team_chat_scripted_owner.py), reached through a git remote helper (`remote.origin.vcs`), so `git remote get-url origin` still says the github address (url.insteadOf would rewrite it). It serves fetches and refuses pushes, and the owner's daemon runs with `GIT_ALLOW_PROTOCOL=file:journey`, so git reaches no network
 - repo: harness
-- state: open
+- state: fixed
 
 ### Steps to reproduce
 
@@ -194,9 +195,9 @@ Nothing relevant: the app sends no delete.
 
 spec.md UC-41: accepting starts a session under the restricted preset; the exchange list follows it to finished.
 
-### Actual
+### Actual (before the fix)
 
-Accept is enabled, as it should be. The step stops there: clicking it makes the owner's daemon fetch github.com/acme/search, which the journey must not do (and which fails: "couldn't fetch origin/main").
+Accept is enabled, as it should be. The step stopped there: clicking it made the owner's daemon fetch github.com/acme/search, which the journey must not do (and which fails: "couldn't fetch origin/main").
 
 ### Log
 
@@ -305,7 +306,7 @@ The owner daemon's events have no `message.queued` for the session after the ans
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--5b4af-awn-with-nothing-left-to-do-chromium/member.png (the card still "submitted" 30 seconds after the withdrawal)
 - suspected cause: the work-request card (app/src/screens/Chat/WorkRequest.tsx) takes its state when the channel loads and nothing updates it when the request changes on the server (no chat event for a request's state reaches the open channel, or the app ignores it)
 - repo: brindle
-- state: open
+- state: fixed (the server's `request` person event: chat_link publishes chat.changed naming the request, and `useWorkRequest` reads it again; app/src/screens/Chat/WorkRequest.test.tsx)
 
 ### Steps to reproduce
 
@@ -320,6 +321,8 @@ spec.md UC-43: "The sender deletes its request; the card shows it was withdrawn"
 ### Actual
 
 The open card stays "submitted" (still waiting on the member) for 30 seconds. Opened again, the card shows it withdrawn (the rest of the step passes).
+
+UC-41 checks this too: the owner completes the request while the member has the channel open, and the card stays "working" until it is opened again. That step carries no mark, so it fails until this is fixed.
 
 ```text
 Error: expect(locator).toHaveAttribute(expected) failed
@@ -341,7 +344,7 @@ Nothing in the logs: A2A CancelTask answers TASK_STATE_CANCELED.
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-4/inbox-supervisors.real.ts--03f79-r-show-in-the-exchange-list-chromium/member.png (the exchange list with the question and no answer)
 - suspected cause: as F-inbox-supervisors-10: the request page's exchange list (app/src/screens/Chat/WorkRequest.tsx) is read once and not updated when planner-bot answers
 - repo: brindle
-- state: open
+- state: fixed (as F-inbox-supervisors-10; app/src/screens/Chat/WorkRequest.test.tsx)
 
 ### Steps to reproduce
 
@@ -452,7 +455,7 @@ Nothing relevant: the dismiss is accepted.
 - evidence: trace app/e2e/out-real/chromium-inbox-supervisors-1/inbox-supervisors.real.ts--b173b--message-and-a-count-of-two-chromium/trace.zip, run folder /private/var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-yg0l_v5q; screenshots member.png and owner.png beside the trace
 - suspected cause: unknown. The first message reached the member's open Inbox live, but the second never did. The member's live update for the direct message seems to be lost, either in the server's push to the member or in the app's merge of a second event into an existing row. This looks like the same family as F-inbox-supervisors-10 and -11, where an open page misses a live change.
 - repo: both
-- state: open
+- state: fixed (the server now writes an `inbox` person event for a direct message, so the daemon reads the feed at once instead of at its 30-second poll; and `inbox_team.poll` drops a feed read begun before one already kept, so the watch's older poll answering last cannot put the first message back; tests/test_inbox_team.py)
 
 ### Steps to reproduce
 

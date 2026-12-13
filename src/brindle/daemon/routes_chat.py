@@ -1230,7 +1230,13 @@ def _request_dto(db: DB, sub: str, view: dict) -> ChatRequestDTO:
     session = session_log.session_for_request(db, str(view.get("request") or ""))
     assignee = (view.get("to") or {}).get("sub") == sub
     mine = "assignee" if assignee else "sender" if (view.get("from") or {}).get("sub") == sub else None
-    actions = ["accept", "reject"] if assignee and view.get("state") == "submitted" and session is None else []
+    waiting = view.get("state") == "submitted"
+    # The server's Who may do what: the assignee accepts or rejects a waiting request, its sender deletes it.
+    actions: list[str] = []
+    if assignee and waiting and session is None:
+        actions = ["accept", "reject"]
+    elif mine == "sender" and waiting:
+        actions = ["delete"]
     return ChatRequestDTO.model_validate({**view, "mine": mine, "actions": actions, "session": session})
 
 
@@ -1368,7 +1374,8 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
                 view = _server(link.api.request, request).get("request") or {"request": request}
                 return ChatActedDTO(request=_request_dto(db, sub, view), session=existing).to_json()
         view = _server(link.api.request, request).get("request") or {}
-        if (view.get("to") or {}).get("sub") != sub:
+        party = view.get("from") if act.action == "delete" else view.get("to")
+        if (party or {}).get("sub") != sub:
             raise ServiceError("forbidden", f"{act.action} is not yours to take on this request", 403)
         client_id = f"act-{act.action}-{request}"
         sent = plan_outbox.chat_row(db, sub, f"{org}/", client_id)
@@ -1376,9 +1383,9 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
         recovering = act.action == "accept" and view.get("state") == "working" and (sent or {}).get("state") == "sent"
         if view.get("state") != act.expect and not recovering:
             raise ServiceError("request_settled", f"the request is {view.get('state')}", 409, state=view.get("state"))
-        if act.action == "reject":
+        if act.action in ("reject", "delete"):
             after = _send_act(db, org, sub, link, view, client_id,
-                              {"action": "reject", "expect": act.expect, "reason": act.reason})
+                              {"action": act.action, "expect": act.expect, "reason": act.reason})
             _publish(db, org, "request", request=request)
             return _acted(db, sub, after or view, None, None, pending=after is None)
         if (view.get("about") or {}).get("plan"):

@@ -1,13 +1,16 @@
 """scripts/team_chat_browser_journey.py's rules over fake specs: a known finding's mark, the draft finding
 an unmarked failure gets, and the coverage check of the mock-screen use cases. Nothing starts a browser."""
 
+import contextlib
 import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -134,6 +137,70 @@ def test_coverage_fails_for_each_mock_screen_use_case_with_no_step(repo):
     partial = {"journeys": {"a": PLAN["journeys"]["a"]}}
     assert any("UC-83" in detail for outcome, name, detail in journey.coverage_rows(partial, specs)
                if name == "coverage: journeys.json")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in's git remote helper is a shell script")
+def test_a_journey_checkouts_github_origin_is_fetched_from_a_local_bare_repository(tmp_path, monkeypatch):
+    """A session starts from origin/main as just fetched (UC-41's Accept). The checkout still names
+    github.com, and nothing git does there goes to the network: anything that tried over HTTPS would reach
+    the proxy set here."""
+    import team_chat_scripted_owner as scripted
+    from brindle import git, session_sync
+
+    hits: list[tuple] = []
+    proxy = socket.create_server(("127.0.0.1", 0))
+
+    def refuse():
+        with contextlib.suppress(OSError):
+            while True:
+                conn, peer = proxy.accept()
+                hits.append(peer)
+                conn.close()
+
+    threading.Thread(target=refuse, daemon=True).start()
+    owner = scripted.ScriptedOwner("owner", None, tmp_path, "permission", tmux="unused")
+    for name, value in owner.env().items():
+        monkeypatch.setenv(name, value)
+    for name in ("https_proxy", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.getsockname()[1]}")
+    try:
+        root = journey.checkout(tmp_path, "search", "github.com/acme/search")
+        assert git.out(["remote", "get-url", "origin"], root) == "https://github.com/acme/search.git"
+        session_sync.fresh_start(str(root))     # what Accept does: refused when origin can't be fetched
+        bare = tmp_path / "origins/github.com/acme/search.git"
+        newer = git.out(["-c", "user.name=O", "-c", "user.email=o@example.com", "commit-tree", "main^{tree}",
+                         "-p", "main", "-m", "Newer"], bare)     # only a fetch can bring this to the checkout
+        git.run(["update-ref", "refs/heads/main", newer], bare)
+        start = session_sync.fresh_start(str(root))
+        assert start == newer
+        # Nothing is pushed to the stand-in, and a checkout without it is refused git's own HTTPS.
+        assert git.run(["push", "origin", f"{start}:refs/heads/other"], root, check=False).returncode != 0
+        bare_of = tmp_path / "unserved"
+        bare_of.mkdir()
+        git.run(["init", "-q"], bare_of)
+        git.run(["remote", "add", "origin", "https://github.com/acme/search.git"], bare_of)
+        assert not session_sync.fetch(str(bare_of), "main")
+        assert hits == []
+    finally:
+        proxy.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the journeys don't run on Windows")
+def test_a_stand_in_origin_whose_build_failed_is_built_again(tmp_path, monkeypatch):
+    import team_chat_scripted_owner as scripted
+
+    real = scripted._git
+
+    def fail_the_commit(cwd, *args, **kwargs):
+        if "commit-tree" in args:
+            raise OSError("no space left")
+        return real(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(scripted, "_git", fail_the_commit)
+    with pytest.raises(OSError):
+        journey.checkout(tmp_path, "first", "github.com/acme/search")
+    monkeypatch.setattr(scripted, "_git", real)
+    journey.checkout(tmp_path, "second", "github.com/acme/search")     # fetches the stand-in's main
 
 
 @pytest.mark.slow("a real daemon launches the session in tmux, and each of its hooks is a brindle process")

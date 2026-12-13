@@ -11,7 +11,7 @@ The settings-off journey's findings (`app/e2e/real/settings-off.real.ts`), in th
 - evidence: trace app/e2e/out-real/chromium-settings-off/settings-off.real.ts-UC-34-995be-o-Private-F-settings-off-1--chromium/trace.zip, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-4fn2zjet; webkit: the same folder name under app/e2e/out-real/webkit-settings-off/ ending -webkit, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-rl8tfzof
 - suspected cause: the member's daemon learns the organization's settings only from its link's bootstrap (`chat_cache.save_bootstrap`, `chat_person.settings`; spec.md: `ChatApi.settings` is "not cached beyond the bootstrap's `settings`"), and nothing reads them again when an admin changes them: no person-log event names a settings change (`ChatLink.on_person_event` handles member, read, inbox, request and profile only), so the app's `chat.settings` (Sidebar.tsx `canPrivate`) keeps the old value until the link reconnects. Reloading the page reads the same stale cache. F-settings-off-2 is the same gap for the Team chat switch.
 - repo: both
-- state: open
+- state: fixed (the server writes a `settings` person event on a change; `ChatLink.settings_changed` reads the bootstrap again; tests/test_chat_link.py)
 
 ### Steps to reproduce
 
@@ -45,7 +45,7 @@ The kept run folder's daemon-member.log: no bootstrap after the change.
 - evidence: trace app/e2e/out-real/chromium-settings-off/settings-off.real.ts-UC-92-4bbe1-come-back-F-settings-off-2--chromium/trace.zip, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-4fn2zjet; webkit: the same folder name under app/e2e/out-real/webkit-settings-off/ ending -webkit, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-rl8tfzof
 - suspected cause: the member's link marks Team chat off (`ChatLink.off`, which `routes_chat._account` refuses with `chat_off`) only when a bootstrap answers `chat_off`, and nothing makes the member's link read the bootstrap again when an admin switches Team chat off (see F-settings-off-1). The member's app keeps `chat.on` and its chat groups, and the daemon keeps serving chat routes.
 - repo: both
-- state: open
+- state: fixed (the server keeps the person's subscription open for `settings` events while Team chat is off (pawdelta-web `chat.person_gate`); the `settings` event, or the person log's `chat_off`, makes `ChatLink.settings_changed` read the bootstrap, which switches the link off and, on the next one, on again; an ended person subscription closes the connection; tests/test_chat_link.py. UC-92 passed in Chromium and WebKit against session-4.)
 
 ### Steps to reproduce
 

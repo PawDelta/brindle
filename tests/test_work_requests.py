@@ -54,7 +54,7 @@ class RequestsApi(FakeApi):
         row = self.requests[request]
         if row["state"] != body["expect"]:
             raise chat_link.ChatError(409, "request_settled", f"the request is {row['state']}", {"state": row["state"]})
-        row["state"] = {"accept": "working", "reject": "rejected", "fail": "failed"}[action]
+        row["state"] = {"accept": "working", "reject": "rejected", "fail": "failed", "delete": "canceled"}[action]
         if action == "accept":
             row["preset"] = "restricted"
         return {"request": dict(row)}
@@ -110,6 +110,23 @@ def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_st
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["request"]["state"] == "working" and accepted.json().get("session") is None
     assert launched == [] and api.acts == [("req_1", {"action": "accept", "expect": "submitted"})]
+
+
+def test_inbox_supervisors_5_the_sender_of_a_supervisors_request_deletes_it_and_the_assignee_cannot(accepting):
+    """UC-53: the owner's supervisor sent a teammate a work request; its sender (the owner) can delete it
+    while it waits, and the server withdraws it. The assignee has Accept and Reject, never Delete."""
+    api, launched, client, _repo = accepting
+    api.requests["req_1"].update(**{"from": {"kind": "supervisor", "sub": "usr_me", "session": "s_1"},
+                                    "to": {"sub": "usr_maya"}})
+    shown = client.get("/v1/chat/requests/req_1").json()
+    assert (shown["mine"], shown["actions"]) == ("sender", ["delete"])
+    deleted = client.post("/v1/chat/requests/req_1/act", json={"action": "delete", "expect": "submitted"})
+    assert deleted.status_code == 200, deleted.text
+    assert api.acts == [("req_1", {"action": "delete", "expect": "submitted", "reason": ""})]
+    assert deleted.json()["request"]["state"] == "canceled" and launched == []
+
+    refused = client.post("/v1/chat/requests/req_2/act", json={"action": "delete", "expect": "submitted"})
+    assert refused.status_code == 403 and len(api.acts) == 1
 
 
 def test_a3_a_second_accept_starts_nothing(accepting):

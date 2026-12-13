@@ -314,6 +314,36 @@ def test_b2_a_conv_event_reads_the_conversation_again_and_the_cache_takes_its_sl
     assert [c for c in api.calls if c[0] == "conversation"] == [("conversation", "c_general")]
 
 
+def test_uc41_a_request_event_in_the_conversation_tells_an_open_card_of_a_request_this_person_is_no_party_to():
+    # The owner completes planner-bot's request to them: the member, in the channel but neither its sender nor
+    # its assignee, has no person event for it, only the conversation's `request` event.
+    from brindle import bus
+
+    done = {"t": "request", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_owner"},
+            "request": "wr_1", "state": "completed", "action": "complete", "req": "wr_1"}
+    api = FakeApi(convs={"c_general": [message("c_general", 1, "the changelog entry"), done]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+
+    def told() -> list[tuple]:
+        return [(e["payload"].get("request"), e["payload"].get("conv")) for e in bus.tail(db, kinds=("chat.changed",))
+                if e["payload"].get("what") == "request"]
+
+    async def scenario() -> None:
+        await link.resume()
+        assert told() == [("wr_1", "c_general")]
+        # A party's person log names it too: for a conversation the link holds, that is the same news, and an
+        # open card told twice reads the request twice from the server.
+        await link.on_person_event({"seq": 1, "t": "request", "request": "wr_1", "state": "completed",
+                                    "conv": "c_general", "action": "complete"})
+        await link.on_person_event({"seq": 2, "t": "request", "request": "wr_2", "state": "submitted",
+                                    "conv": "c_elsewhere", "action": "create"})
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert told() == [("wr_1", "c_general"), ("wr_2", "c_elsewhere")]
+
+
 def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_feed(monkeypatch):
     # The server's word on a mention (spec.md 5.7, 5.9): a `read` event with the new count at the same
     # marker, and an `inbox` event, which has the Inbox feed read at once rather than at the next poll.
@@ -336,6 +366,179 @@ def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_f
     row = chat_cache.conv_row(db, ORG, "c_general")
     assert (row["read_seq"], row["mentions"]) == (2, 1)        # an older marker moves nothing back
     assert polls == [True]
+
+
+class SettingsApi(FakeApi):
+    """The organization's chat settings as an admin leaves them. With Team chat off the server's gate
+    answers ``chat_off`` to the bootstrap and to the person log alike."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.settings = {"team_chat": True, "private_channels": True}
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        if not self.settings["team_chat"]:
+            raise ChatError(403, "chat_off")
+        return {**boot, "settings": dict(self.settings)}
+
+    def person_events(self, after: int) -> dict:
+        if not self.settings["team_chat"]:
+            raise ChatError(403, "chat_off")
+        return super().person_events(after)
+
+    def change(self, seq: int, **settings) -> dict:
+        """An admin's change: the settings, the person log's `settings` event, and its thin event."""
+        self.settings.update(settings)
+        self.person.append({"seq": seq, "t": "settings", "changed": list(settings)})
+        return {"v": 1, "org": ORG, "person": "usr_me", "seq": seq, "t": "settings"}
+
+
+def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows_the_switch():
+    # An admin's change reaches a member as a `settings` person event (server.md, PersonEvent): the
+    # member's create form and sidebar follow it. Switched off, the person log itself is refused, and that
+    # refusal switches the link off; switched on again, the next person event brings it back.
+    api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def heard(thin: dict) -> None:
+        await link.on_thin_event(thin)
+        await link._person
+
+    async def scenario() -> None:
+        await link.refresh()
+        await heard(api.change(1, private_channels=False))
+        assert chat_cache.person(db, ORG, "settings")["private_channels"] is False
+
+        await heard(api.change(2, team_chat=False))
+        assert link.off == "chat_off"
+        assert chat_cache.conv_row(db, ORG, "c_general") is None
+
+        await heard(api.change(3, team_chat=True))
+        assert link.off is None and link.members == {"c_general"}
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+class EndedConnection(FakeConnection):
+    """Live until the test's last frame: the server, rechecking, ends the person's own subscription
+    because Team chat was switched off meanwhile."""
+
+    def __init__(self, api: SettingsApi) -> None:
+        super().__init__([])
+        self.api = api
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe" and "/p/" in frame["channel"]:
+            self.frames.append(json.dumps({"type": "subscribe_error", "id": frame["id"]}))
+
+    async def recv(self) -> str | None:
+        if self.frames:
+            self.api.settings["team_chat"] = False
+        return await super().recv()
+
+
+def test_settings_off_2_the_server_ending_the_persons_subscription_while_off_switches_the_link_off():
+    api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    conn = EndedConnection(api)
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        link._stopping = True
+
+    link = ChatLink(api, FakeTransport(conn), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert link.off == "chat_off" and chat_cache.conv_row(db, ORG, "c_general") is None
+    assert waits == [RECHECK]       # nothing would hear it come on: checked again as when off at connect
+
+
+class RefusingConnection(FakeConnection):
+    """A server that ends the person's own subscription each time it is made, while chat stays on (its
+    recheck fails closed), at most ``times`` times; otherwise live until the link closes it."""
+
+    def __init__(self, times: int = 4) -> None:
+        super().__init__([])
+        self.times = times
+        self.poked = asyncio.Event()
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe" and "/p/" in frame["channel"] and self.times:
+            self.times -= 1
+            self.frames.append(json.dumps({"type": "subscribe_error", "id": frame["id"]}))
+            self.poked.set()
+
+    async def recv(self) -> str | None:
+        while not self.frames and self.times and not self.closed:
+            self.poked.clear()
+            await self.poked.wait()
+        return self.frames.pop(0) if self.frames else None
+
+    async def close(self, code: int = 1000) -> None:
+        await super().close(code)
+        self.poked.set()
+
+
+def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin():
+    api = SettingsApi(convs={"c_general": []})
+    conns = [RefusingConnection() for _ in range(3)]
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 3:
+            link._stopping = True
+
+    link = ChatLink(api, FakeTransport(*conns), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert [sum(f["type"] == "subscribe" and "/p/" in f["channel"] for f in c.sent) for c in conns] == [1, 1, 1]
+    assert waits == list(chat_link.live_docs.BACKOFF[:3])      # the backoff grows: no reconnect every second
+
+
+class OffLogApi(SettingsApi):
+    """A person log that answers ``chat_off`` ``times`` times while the bootstrap answers."""
+
+    def __init__(self, times: int, **kw) -> None:
+        super().__init__(**kw)
+        self.times = times
+
+    def person_events(self, after: int) -> dict:
+        self.calls.append(("person_events", after))
+        if self.times:
+            self.times -= 1
+            raise ChatError(403, "chat_off")
+        return super().person_events(after)
+
+
+@pytest.mark.variant("a person log refusing chat_off while the bootstrap still answers")
+def test_hold_a_person_log_refusal_the_bootstrap_contradicts_is_read_once():
+    api = OffLogApi(times=3, convs={"c_general": []})
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        await link.refresh()
+        await link.read_person_log()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert sum(c[0] == "person_events" for c in api.calls) == 1 and link.off is None
 
 
 class NoChatApi(FakeApi):

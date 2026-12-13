@@ -543,13 +543,14 @@ export interface AzureOptionsDTO {
 }
 /**
  * ``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)
- * or reject (``reason``), if the request is still in the state ``expect`` the person saw.
+ * or reject (``reason``), the assignee's; or delete, its sender's; if the request is still in the
+ * state ``expect`` the person saw.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatActDTO".
  */
 export interface ChatActDTO {
-  action: "accept" | "reject";
+  action: "accept" | "reject" | "delete";
   expect?: "submitted";
   reason?: string;
   repo?: string | null;
@@ -580,7 +581,7 @@ export interface ChatRequestDTO {
   about?: {
     [k: string]: unknown;
   };
-  actions?: ("accept" | "reject")[];
+  actions?: ("accept" | "reject" | "delete")[];
   allow?: {
     [k: string]: unknown;
   };
