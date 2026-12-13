@@ -139,6 +139,24 @@ def test_coverage_fails_for_each_mock_screen_use_case_with_no_step(repo):
                if name == "coverage: journeys.json")
 
 
+def test_part_runs_only_that_part_of_a_split_journey_and_expects_only_its_steps(repo, tmp_path, monkeypatch):
+    other = "UC-13 [thread] a reply in the thread panel"
+    (journey.REAL / "a.real.ts").write_text(f'step(1, "{STEP}", async () => {{}});\nstep(2, "{other}", body);\n')
+    journey.JOURNEYS.write_text(json.dumps({**PLAN, "parts": {"app/e2e/real/a.real.ts": ["1", "2"]}}))
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "brindle_local_backend.py").write_text("")
+    monkeypatch.setattr(journey.tc, "server_repo", lambda: tmp_path)
+    ran: list[str] = []
+
+    def fake_part(engine, spec, part, keep, script=None):
+        ran.append(part)
+        return [step(other, "expected")]
+
+    monkeypatch.setattr(journey, "_part", fake_part)
+    assert journey.main(["--journey", "a", "--part", "2", "--browser", "chromium"]) == 0
+    assert ran == ["2"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in's git remote helper is a shell script")
 def test_a_journey_checkouts_github_origin_is_fetched_from_a_local_bare_repository(tmp_path, monkeypatch):
     """A session starts from origin/main as just fetched (UC-41's Accept). The checkout still names

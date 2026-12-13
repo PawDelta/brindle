@@ -20,7 +20,7 @@ type Who = "owner" | "member";
 const appUrl = (who: Who) => `http://127.0.0.1:${process.env[`E2E_${who.toUpperCase()}_PORT`]}`;
 
 /* What no screen does (Slack's side, an outside agent's call, a session that runs no model), done by the
-   script through its driver (scripts/team_chat_browser_journey.py, Driver). */
+   script through its driver (scripts/team_chat_journeys/settings-off.py). */
 async function drive<T>(action: string, body: Record<string, unknown> = {}): Promise<T> {
   const got = await fetch(`${process.env.E2E_DRIVER}/${action}`, { method: "POST", body: JSON.stringify(body) });
   const answer = await got.json();

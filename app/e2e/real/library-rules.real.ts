@@ -18,7 +18,7 @@ type Who = "owner" | "member";
 
 const appUrl = (who: Who) => `http://127.0.0.1:${process.env[`E2E_${who.toUpperCase()}_PORT`]}`;
 
-/* What no screen does, done by the script (team_chat_browser_journey.py's Driver). */
+/* What no screen does, done by the script's driver (scripts/team_chat_journeys/library-rules.py). */
 async function drive<T>(action: string, body: Record<string, unknown>): Promise<T> {
   const got = await fetch(`${process.env.E2E_DRIVER}/${action}`, { method: "POST", body: JSON.stringify(body) });
   const answer = await got.json();
