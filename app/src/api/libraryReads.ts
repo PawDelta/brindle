@@ -13,7 +13,8 @@
    The key leaves out `repo`: the daemon lists the signed-in person's Library, the same whichever repo
    asks (the rail asks with none). */
 
-import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DocsQuery, FolderGroup } from "./client";
+import type { ChatOrderDTO } from "../store/chat";
+import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DocScope, DocsQuery, FolderGroup } from "./client";
 
 const inFlight = new WeakMap<object, Map<string, Promise<unknown>>>();
 
@@ -47,3 +48,14 @@ export const sharedDoc = (client: Pick<DaemonClient, "doc">, id: string, repo: s
 /* One request of designs' work items (libraryStages.loadWorkItems), shared. */
 export const sharedWorkItems = (client: Pick<DaemonClient, "libraryWorkItems">, ids: string[], repo: string | undefined, generation: string) =>
   shared(client, `work|${generation}|${ids.join(",")}`, () => client.libraryWorkItems(ids, repo));
+
+/* The scopes the person reads, and a channel's board order and Active work: a view that mounts again at
+   once (the Library opened on a stage, then its card) asks again while the first ask is out. */
+export const sharedScopes = (client: Pick<DaemonClient, "docScopes">, repo: string | undefined): Promise<{ scopes: DocScope[] }> =>
+  shared(client, `scopes|${repo ?? ""}`, () => client.docScopes(repo));
+
+export const sharedOrder = (client: Pick<DaemonClient, "chatOrder">, conv: string): Promise<ChatOrderDTO> =>
+  shared(client, `order|${conv}`, () => client.chatOrder(conv));
+
+export const sharedChatWork = (client: Pick<DaemonClient, "chatWork">, conv: string): ReturnType<DaemonClient["chatWork"]> =>
+  shared(client, `chat-work|${conv}`, () => client.chatWork(conv));
