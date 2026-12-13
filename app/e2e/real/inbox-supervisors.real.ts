@@ -9,8 +9,8 @@
 
    The steps do not run serially: a failed step does not skip the rest. Playwright starts a fresh worker
    after a failure (beforeAll opens both people's screens again), so each step makes what it needs itself,
-   through the screens where a person would and through the driver (scripts/team_chat_browser_journey.py's
-   Driver) where no screen does. The driver runs no model: a supervisor session is the owner's or the
+   through the screens where a person would and through the driver (scripts/team_chat_journeys/
+   inbox-supervisors.py) where no screen does. The driver runs no model: a supervisor session is the owner's or the
    member's device sending what s2's uploader sends (its status, its masked log) and what s2's verbs send
    (a typed post as the session, a work request, a question on a request), to the server's own routes; an
    outside agent is planner-bot with its own token, over the agent tools and A2A. Every screen the steps read
