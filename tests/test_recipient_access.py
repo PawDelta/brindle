@@ -29,6 +29,14 @@ def test_viewer_receives_shared_item(db, monkeypatch):
         inbox_team.clear()
 
 
+def test_asking_for_a_design_you_may_not_read_succeeds(db, lib, app):
+    """UC-36: the Library tells someone who may not read the design only that they asked."""
+    asked = {"role": "comment", "status": "pending"}
+    lib.calls.routes[f"POST {DESIGN}/access-requests"] = lambda f, h: (200, {"doc_id": DOC, "access_request": asked})
+    response = app.post(f"/v1/shared-designs/{DOC}/access-requests", json={"role": "comment"})
+    assert (response.status_code, response.json()["access_request"]) == (200, asked)
+
+
 @pytest.mark.parametrize("action", ["grant", "decline"])
 @pytest.mark.variant("grant and decline must each resolve the author's request")
 def test_access_request_reaches_author(db, lib, app, monkeypatch, action):
