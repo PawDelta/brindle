@@ -2,7 +2,7 @@
    current as the person opens a row or a connected doc and goes back, and the Library rail
    reads it to know which design "Move here" moves. */
 
-import { useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { StoreContext } from "./useStore";
 
 let current: string | null = null;
@@ -70,6 +70,8 @@ const noSubscribe = () => () => {};
    taken) sends several events within a second, and each read of the Library costs the person a call to the
    server per design and per scope (F-library-rules-6), so a burst of them is read once. */
 export const PLAN_EVENTS_SETTLE_MS = 400;
+/* A steady stream of them is read at least this often, so the Library never waits on it for good. */
+export const PLAN_EVENTS_MOST_MS = 2000;
 
 /* Readers and background sharing can change a draft while either Library view is open: the latest plan
    event once a burst of them has settled. Turning on (a view opening) or off is answered at once. */
@@ -82,12 +84,16 @@ export function useLibraryPlanChanges(active: boolean): string {
   });
   const [settled, setSettled] = useState(live);
   const shown = live && settled ? settled : live;
+  const since = useRef<number | null>(null);
   useEffect(() => {
     if (shown === live) {
+      since.current = null;
       if (settled !== live) setSettled(live);
       return;
     }
-    const later = window.setTimeout(() => setSettled(live), PLAN_EVENTS_SETTLE_MS);
+    since.current ??= Date.now();
+    const wait = Math.min(PLAN_EVENTS_SETTLE_MS, Math.max(0, since.current + PLAN_EVENTS_MOST_MS - Date.now()));
+    const later = window.setTimeout(() => setSettled(live), wait);
     return () => window.clearTimeout(later);
   }, [live, settled, shown]);
   return shown;
