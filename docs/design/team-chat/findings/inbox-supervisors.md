@@ -51,8 +51,8 @@ Nothing in the server's or daemons' logs: the app renders no explanation.
 - fix: the card offers the mock-up's pass-on choice (75c13383, PassOn.tsx); the daemon's tell records it with
   the server (POST .../messages/{seq}/passed) and the message says who got it and how. The step still failed
   because its session existed only on the server, so there was none on the owner's machine to pass to; it now
-  starts a scripted Claude Code session there. Not yet confirmed by a journey run: the step's mark is off, and
-  it has not run since
+  starts a scripted Claude Code session there. Browser confirmation is pending: the step keeps its mark until a
+  journey run passes it
 
 ### Steps to reproduce
 
@@ -384,8 +384,8 @@ Nothing in the logs: the answer is accepted (the task moves to TASK_STATE_SUBMIT
 - state: open
 - fix: the server reads the typed handle, sends the `owner_not_member` notice and tells the owner of the
   message when they are added (pawdelta-web session-4, team-chat/fix-server-last); the app renders the notice
-  and adds the owner (75c13383, ChatMarks.test.tsx). Not yet confirmed by a journey run: the step's mark is
-  off, and it has not run since
+  and adds the owner (75c13383, ChatMarks.test.tsx). Browser confirmation is pending: the step keeps its mark
+  until a journey run passes it
 
 ### Steps to reproduce
 

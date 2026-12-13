@@ -274,8 +274,8 @@ The server answers the owner's GET /analysis-docs, /analysis-docs/scopes, /analy
 - state: open
 - fix: the server takes the request and shows it in the owner's Inbox (pawdelta-web session-4,
   team-chat/fix-server-last), and the daemon takes its short reply instead of failing on it (shared_reader;
-  tests/test_recipient_access.py test_asking_for_a_design_you_may_not_read_succeeds). Not yet confirmed by a
-  journey run: the step's mark is off, and it has not run since
+  tests/test_recipient_access.py test_asking_for_a_design_you_may_not_read_succeeds). Browser confirmation is
+  pending: the step keeps its mark until a journey run passes it
 
 ### Steps to reproduce
 

@@ -472,7 +472,7 @@ step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into
   await expect(page("member").getByTestId("chat-library-card")).toHaveCount(0);
 });
 
-step(3, "UC-36 [library-link] a member who may not read the linked plan sees its title and kind and asks for access; the request is in the owner's Inbox", async () => {
+step(3, "UC-36 [library-link] a member who may not read the linked plan sees its title and kind and asks for access; the request is in the owner's Inbox (F-library-rules-7)", async () => {
   const closed = await plan("drafting", "Billing ledger");
   await openConv("owner", made.conv!);
   const owner = page("owner");

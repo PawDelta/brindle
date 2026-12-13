@@ -634,7 +634,7 @@ test("UC-91 [org-settings, inbox] with Agent work requests off an outside agent'
   }
 });
 
-test("UC-71 [channel] a supervisor's update shows its chip with tag, owner and goal on the member's screen and on the owner's", async () => {
+test("UC-71 [channel] a supervisor's update shows its chip with tag, owner and goal on the member's screen and on the owner's (F-settings-off-5)", async () => {
   const { conv } = await channel();
   const s = await session();
   const words = await update();

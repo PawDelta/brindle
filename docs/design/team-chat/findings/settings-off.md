@@ -142,8 +142,8 @@ None needed: Settings shows the pause (`pause-state` reads `paused`); the sideba
 - state: open
 - fix: the server sends the session's tag, goal and owner (pawdelta-web session-4). The step still failed on
   the owner's screen, which an earlier step had left in Settings, where the sidebar lists no conversation; it
-  now leaves Settings first. Not yet confirmed by a journey run: the step's mark is off, and it has not run
-  since
+  now leaves Settings first. Browser confirmation is pending: the step keeps its mark until a journey run
+  passes it
 
 ### Steps to reproduce
 
