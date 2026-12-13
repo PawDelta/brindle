@@ -2463,7 +2463,7 @@ export class DaemonClient {
     return this.get<ChatRequestDTO>(`/chat/requests/${encodeURIComponent(request)}`);
   }
 
-  chatAct(request: string, act: { action: "accept" | "reject"; expect?: "submitted"; reason?: string; repo?: string }) {
+  chatAct(request: string, act: { action: "accept" | "reject" | "delete"; expect?: "submitted"; reason?: string; repo?: string }) {
     return this.post<ChatActedDTO>(`/chat/requests/${encodeURIComponent(request)}/act`, { expect: "submitted", ...act });
   }
 

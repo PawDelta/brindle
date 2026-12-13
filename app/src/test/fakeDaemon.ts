@@ -3524,7 +3524,7 @@ export class FakeDaemon {
       waited: 0, open_question: false, version: null, preset: null, session: null }, {
       ...r, from: chatPartyOut(r.from), to: chatPartyOut(r.to), allow: { write_files: false, ...r.allow },
       exchange: (r.exchange ?? []).map((e) => filled({ at: null, type: "", text: "" }, { ...e, by: chatPartyOut(e.by) })),
-      mine, actions: assignee && (r.state ?? "submitted") === "submitted" && !r.session ? ["accept", "reject"] : [] });
+      mine, actions: (r.state ?? "submitted") !== "submitted" ? [] : assignee ? (r.session ? [] : ["accept", "reject"]) : mine === "sender" ? ["delete"] : [] });
   }
 
   /* Team chat's routes (routes_chat.py, c1): reads from `data.chat`, writes into its outbox. */
@@ -3790,10 +3790,17 @@ export class FakeDaemon {
       if (!requests[2] && method === "GET") return json(this.chatRequestOut(request, me));
       if (requests[2] && method === "POST") {
         const action = body.action;
-        if (action !== "accept" && action !== "reject") return error("invalid", "action is accept or reject", 422);
-        if (request.to?.sub !== me) return error("forbidden", `${action} is not yours to take on this request`, 403);
+        if (action !== "accept" && action !== "reject" && action !== "delete") return error("invalid", "action is accept, reject or delete", 422);
+        if ((action === "delete" ? request.from?.sub : request.to?.sub) !== me) return error("forbidden", `${action} is not yours to take on this request`, 403);
         const state = request.state ?? "submitted";
         if (state !== (body.expect ?? "submitted")) return json({ error: { code: "request_settled", message: `the request is ${state}`, state } }, 409);
+        if (action === "delete") {
+          // Its sender withdraws it (routes_chat.chat_act): the server cancels it.
+          Object.assign(request, { state: "canceled", version: (request.version ?? 0) + 1, exchange: [...(request.exchange ?? []),
+            { at: now(), by: { kind: "person", sub: me ?? "" }, type: "deleted", text: String(body.reason ?? "") }] });
+          this.publish("chat.changed", { payload: { org, what: "request", request: request.request } });
+          return json({ request: this.chatRequestOut(request, me), session: null, provider: null, pending: false });
+        }
         const plan = !!request.about?.plan;
         if (action === "accept" && !plan && !body.repo && !checkout(request.about?.repo)) {
           return error("repo_needed", "pick the checkout on this machine to work on this request in", 422);

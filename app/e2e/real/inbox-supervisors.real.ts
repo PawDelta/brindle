@@ -435,7 +435,7 @@ step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; t
 
 /* ---- Part 3: supervisors in the channel ---- */
 
-step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's channel as the supervisor's: an update, under its chip with its tag and its owner; the owner's channel shows the same (F-inbox-supervisors-3)", async () => {
+step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's channel as the supervisor's: an update, under its chip with its tag and its owner; the owner's channel shows the same", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const update = `every segment swap publishes a generation number ${tag()}`;
@@ -790,7 +790,7 @@ step(4, "UC-42 [a2a, inbox] Reject asks why; the reason goes back to planner-bot
   expect(JSON.stringify((task as { status?: unknown }).status ?? task)).toMatch(/REJECTED/);
 });
 
-step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do (F-inbox-supervisors-10)", async () => {
+step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows it withdrawn, with nothing left to do", async () => {
   const conv = await room();
   const title = `Rename the flag ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title });
@@ -810,7 +810,7 @@ step(4, "UC-43 [a2a] planner-bot withdraws its request: the member's card shows 
   await expect(member.getByTestId("work-request-page").getByTestId("request-exchange").locator('[data-exchange="deleted"]')).toHaveCount(1);
 });
 
-step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list (F-inbox-supervisors-11)", async () => {
+step(4, "UC-44 [a2a] the member's supervisor's clarifying question and planner-bot's answer show in the exchange list", async () => {
   const conv = await room();
   const title = `Upgrade the tokenizer ${tag()}`;
   const { request } = await drive<{ request: string }>("agent", { conv, title });
@@ -900,7 +900,7 @@ step(4, "UC-53 [channel] the owner's supervisor asks the member for work twice; 
   await expect(requestCard(member, one.request)).toHaveAttribute("data-state", "submitted");
 });
 
-step(4, "UC-53 [channel] the owner deletes their supervisor's work request to the member from its card; the member's card shows it withdrawn (F-inbox-supervisors-5)", async () => {
+step(4, "UC-53 [channel] the owner deletes their supervisor's work request to the member from its card; the member's card shows it withdrawn", async () => {
   const conv = await room();
   const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
   const first = `Check the generation on each lookup ${tag()}`;
