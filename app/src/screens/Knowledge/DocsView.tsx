@@ -10,7 +10,7 @@
 
 import { memo, Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClient, type DocResults, type DocScope, type FolderGroup, type LocalPlanDraft } from "../../api/client";
-import { sharedDocs, sharedFolders } from "../../api/libraryReads";
+import { sharedDocs, sharedFolders, sharedScopes } from "../../api/libraryReads";
 import { libraryTiming, libraryTimingEnabled } from "../../api/libraryTiming";
 import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
@@ -519,7 +519,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const learn = useCallback((more: DocScope[]) => setScopes((had) => withScopes(had, more)), []);
 
   useEffect(() => {
-    client.docScopes(repo).then(
+    sharedScopes(client, repo).then(
       (got) => learn(got.scopes),
       () => undefined, // without them the chips are just All and Mine
     );
