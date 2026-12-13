@@ -305,7 +305,10 @@ def _asked(doc_id: str, work, client, store) -> dict:
     me = ad.require_entitlement(store).sub
     view = work(lambda method, tail, body=None: ad.api(method, sd._path(doc_id, tail), body,
                                                        client=client, store=store))
-    names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
+    if "rev" not in view and isinstance(view.get("access_request"), dict):
+        # Someone who may not read the design is told only that they asked (UC-36).
+        return {"id": doc_id, "me": me, "access_request": view["access_request"]}
+    names =sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
     return _dto(doc_id, _titled(doc_id, view, client, store), me, names=names)
 
 

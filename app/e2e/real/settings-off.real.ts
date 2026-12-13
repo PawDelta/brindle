@@ -645,6 +645,8 @@ test("UC-71 [channel] a supervisor's update shows its chip with tag, owner and g
     .find((m) => m.text === words);
   const sent = JSON.stringify({ by: held?.by, session: held?.session });
   for (const who of ["member", "owner"] as const) {
+    // An earlier step may leave a screen in Settings, where the sidebar lists no conversation.
+    await leaveSettings(page(who));
     await sidebarRow(who, conv).click();
     await expect(messageRow(page(who), words)).toHaveCount(1);
     const chip = messageRow(page(who), words).getByTestId("supervisor-chip");

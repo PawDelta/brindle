@@ -48,9 +48,11 @@ Nothing in the server's or daemons' logs: the app renders no explanation.
 - suspected cause: app/src/screens/Inbox/ChatRows.tsx renders a `chat_told` row like any chat row; nothing in app/src offers passing a note on as information or as an instruction
 - repo: both
 - state: open
-- fix: fix in 75c13383, waiting on the server batch (team-chat/fix-server-batch). The card offers the mock-up's
-  pass-on choice (PassOn.tsx); the daemon's tell records it with the server (POST .../messages/{seq}/passed)
-  and the message says who got it and how
+- fix: the card offers the mock-up's pass-on choice (75c13383, PassOn.tsx); the daemon's tell records it with
+  the server (POST .../messages/{seq}/passed) and the message says who got it and how. The step still failed
+  because its session existed only on the server, so there was none on the owner's machine to pass to; it now
+  starts a scripted Claude Code session there. Browser confirmation is pending: the step keeps its mark until a
+  journey run passes it
 
 ### Steps to reproduce
 
@@ -380,8 +382,10 @@ Nothing in the logs: the answer is accepted (the task moves to TASK_STATE_SUBMIT
 - suspected cause: the composer makes a mention only from the picker's options, and the picker offers only sessions offered in this channel (a session is offered only in channels its owner is in), so `@member.<tag>` typed out goes as plain text and the server, seeing no mention of a session, adds no `owner_not_member` notice (MessageRow.tsx renders that notice when it comes)
 - repo: both
 - state: open
-- fix: fix in 75c13383, waiting on the server batch (team-chat/fix-server-batch), which reads the typed handle
-  and sends the `owner_not_member` notice; the app already renders it and adds the owner (ChatMarks.test.tsx)
+- fix: the server reads the typed handle, sends the `owner_not_member` notice and tells the owner of the
+  message when they are added (pawdelta-web session-4, team-chat/fix-server-last); the app renders the notice
+  and adds the owner (75c13383, ChatMarks.test.tsx). Browser confirmation is pending: the step keeps its mark
+  until a journey run passes it
 
 ### Steps to reproduce
 

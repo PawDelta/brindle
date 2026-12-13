@@ -90,6 +90,15 @@ class Driver:
         self.server("owner", "PUT", f"/sessions/{session}", {**status, "event": "milestone", "milestone": "cache warmed"})
         return {"session": session, "tag": "cache", "address": address}
 
+    def listed(self, conv: str, session: str) -> dict:
+        """The owner's ``session`` as the member's Active work of ``conv`` lists it, once it does."""
+        def found():
+            got = self.member.api("GET", f"/chat/conversations/{conv}/work")
+            return next((s for p in got.get("people") or [] for s in p.get("sessions") or []
+                         if s.get("session") == session), None)
+
+        return tc.look("the owner's session to show in the member's Active work", found, step=tc.SERVER_STEP)
+
     def decision(self, body: dict) -> dict:
         """A decision recorded on the owner's machine (``brindle decide``), queued for the Library: found in
         the Library from both daemons before it is linked in a message."""

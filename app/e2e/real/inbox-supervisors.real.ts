@@ -406,7 +406,8 @@ step(2, "UC-22 [channel] mentioning a supervisor whose owner is not in the chann
 
 step(2, "UC-23 [inbox] the member tells one of the owner's sessions something; the owner's Inbox card offers to pass it on, as information by default or as an instruction, and the channel says which (F-inbox-supervisors-2)", async () => {
   const conv = await room();
-  const index = await supervisor({ who: "owner", conv, tag: "index", goal: "Rewrite the segment index" });
+  // A session on the owner's machine: the card passes a note only to a session it can tell there.
+  const index = await drive<{ tag: string }>("told-session", { conv, prompt: "Rewrite the segment index" });
   const member = await toConv("member", conv);
   const words = `can the rewrite keep the old doc ids ${tag()}`;
   const box = member.getByTestId("composer").locator("textarea");

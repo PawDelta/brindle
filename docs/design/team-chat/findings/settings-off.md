@@ -140,6 +140,10 @@ None needed: Settings shows the pause (`pause-state` reads `paused`); the sideba
 - suspected cause: the session's `team_post_message` sends `as: {session, kind}` (chat_verbs.py), and the message the member's daemon holds is `by: {kind: "supervisor", sub: "owner", session, handle: null, name: null}, session: {id}`: no tag, no goal, no handle. MessageRow.tsx draws the SupervisorChip only when `message.session.tag` is set, so it never shows, and the sender's name falls back to the sub. The server stores or answers the session by id only, without the tag and goal its session status (Active work) has; neither the server nor the daemon's cache fills them in.
 - repo: both
 - state: open
+- fix: the server sends the session's tag, goal and owner (pawdelta-web session-4). The step still failed on
+  the owner's screen, which an earlier step had left in Settings, where the sidebar lists no conversation; it
+  now leaves Settings first. Browser confirmation is pending: the step keeps its mark until a journey run
+  passes it
 
 ### Steps to reproduce
 
