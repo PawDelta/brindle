@@ -65,14 +65,7 @@ class StandIns(Driver):
             raise tc.Failed(f"the channel does not link {address}: {linked.get('links')}")
         self.settings(transcripts=True)
         made = self.owner.api("POST", "/team-chat-slice/session", {"repo": str(root), "goal": body.get("goal")})
-
-        def listed():
-            got = self.member.api("GET", f"/chat/conversations/{conv}/work")
-            return next((s for p in got.get("people") or [] for s in p.get("sessions") or []
-                         if s.get("session") == made["root"]), None)
-
-        row = tc.look("the owner's local session to show in the member's Active work", listed, step=tc.SERVER_STEP)
-        return {"root": made["root"], "tag": row.get("tag"), "address": address}
+        return {"root": made["root"], "tag": self.listed(conv, made["root"]).get("tag"), "address": address}
 
     def org_settings(self, body: dict) -> dict:
         """The organization's Team chat settings set to ``body`` (the owner, an admin, through the server):

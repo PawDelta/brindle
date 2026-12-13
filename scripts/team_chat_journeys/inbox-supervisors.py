@@ -24,7 +24,7 @@ class StandIns(Driver):
                 "/post": self.post, "/supervisor-request": self.supervisor_request, "/agent": self.agent,
                 "/a2a": self.a2a, "/request-act": self.request_act, "/ask-teammate": self.ask_teammate,
                 "/pane": self.pane, "/allow": self.allow, "/migration": self.migration, "/mail": self.mail,
-                "/started": self.started}
+                "/started": self.started, "/told-session": self.told_session}
 
     def room(self, body: dict) -> dict:
         """A channel of the owner's, ``visibility`` (default private), with ``members`` (default the member;
@@ -206,6 +206,13 @@ class StandIns(Driver):
                            check=True, capture_output=True)
             self.migrating = {"conv": conv, "agent": got["agent"]}
         return self.migrating
+
+    def told_session(self, body: dict) -> dict:
+        """A Claude Code session of the owner's (scripted) offered in the channel ``conv``: it has a process on
+        their machine, so a message can be passed on to it there, as an instruction too (UC-23)."""
+        self.settings(transcripts=True)
+        got = scripted.claude_session(self.owner, {"conv": body["conv"], "prompt": body["prompt"]})
+        return {"agent": got["agent"], "tag": self.listed(body["conv"], got["agent"]).get("tag")}
 
     def mail(self, body: dict) -> dict:
         """What the owner's daemon has queued for ``agent``'s session (its lead's mail, delivered or held for

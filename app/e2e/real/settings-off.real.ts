@@ -634,7 +634,7 @@ test("UC-91 [org-settings, inbox] with Agent work requests off an outside agent'
   }
 });
 
-test("UC-71 [channel] a supervisor's update shows its chip with tag, owner and goal on the member's screen and on the owner's (F-settings-off-5)", async () => {
+test("UC-71 [channel] a supervisor's update shows its chip with tag, owner and goal on the member's screen and on the owner's", async () => {
   const { conv } = await channel();
   const s = await session();
   const words = await update();
@@ -645,6 +645,8 @@ test("UC-71 [channel] a supervisor's update shows its chip with tag, owner and g
     .find((m) => m.text === words);
   const sent = JSON.stringify({ by: held?.by, session: held?.session });
   for (const who of ["member", "owner"] as const) {
+    // An earlier step may leave a screen in Settings, where the sidebar lists no conversation.
+    await leaveSettings(page(who));
     await sidebarRow(who, conv).click();
     await expect(messageRow(page(who), words)).toHaveCount(1);
     const chip = messageRow(page(who), words).getByTestId("supervisor-chip");
