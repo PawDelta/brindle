@@ -47,12 +47,11 @@ Nothing in the server's or daemons' logs: the app renders no explanation.
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-2/inbox-supervisors.real.ts--f42ef--and-the-channel-says-which-chromium/owner.png (the card "@member told your session in #…", Show and Open only)
 - suspected cause: app/src/screens/Inbox/ChatRows.tsx renders a `chat_told` row like any chat row; nothing in app/src offers passing a note on as information or as an instruction
 - repo: both
-- state: open
+- state: fixed
 - fix: the card offers the mock-up's pass-on choice (75c13383, PassOn.tsx); the daemon's tell records it with
   the server (POST .../messages/{seq}/passed) and the message says who got it and how. The step still failed
   because its session existed only on the server, so there was none on the owner's machine to pass to; it now
-  starts a scripted Claude Code session there. Browser confirmation is pending: the step keeps its mark until a
-  journey run passes it
+  starts a scripted Claude Code session there. The step passed in Chromium and WebKit
 
 ### Steps to reproduce
 
@@ -381,11 +380,10 @@ Nothing in the logs: the answer is accepted (the task moves to TASK_STATE_SUBMIT
 - evidence: app/e2e/out-real/chromium-inbox-supervisors-2/inbox-supervisors.real.ts--0b288-is-then-told-of-the-message-chromium/owner.png (the owner's message "@member.layout-… the reader expects v2 …" sent, with no line under it); trace.zip in the same folder
 - suspected cause: the composer makes a mention only from the picker's options, and the picker offers only sessions offered in this channel (a session is offered only in channels its owner is in), so `@member.<tag>` typed out goes as plain text and the server, seeing no mention of a session, adds no `owner_not_member` notice (MessageRow.tsx renders that notice when it comes)
 - repo: both
-- state: open
+- state: fixed
 - fix: the server reads the typed handle, sends the `owner_not_member` notice and tells the owner of the
   message when they are added (pawdelta-web session-4, team-chat/fix-server-last); the app renders the notice
-  and adds the owner (75c13383, ChatMarks.test.tsx). Browser confirmation is pending: the step keeps its mark
-  until a journey run passes it
+  and adds the owner (75c13383, ChatMarks.test.tsx). The step passed in Chromium and WebKit
 
 ### Steps to reproduce
 
@@ -531,3 +529,27 @@ daemon sweep summary at=1797087070.117 tmux_panes cpu_ms=567.3 process_cpu_ms=64
 brindle: snapshot read waited 0.00s, rendered in 0.01s
 brindle: snapshot read waited 0.00s, rendered in 0.01s
 ```
+
+## F-inbox-supervisors-16: the mention picker stays closed when "@" is typed before the channel's people have arrived
+
+- UC: UC-20, UC-21, UC-22
+- journey: inbox-supervisors
+- browser: chromium
+- step: UC-20 [picker] typing @member. opens the picker on the member's supervisors with what a mention of one does; picking one tells it, in the member's Inbox
+- evidence: app/e2e/out-real/chromium-inbox-supervisors-2 (UC-20's and UC-21's traces: `/v1/chat/people` answered with both sessions, the box holds "@member." and no picker is open)
+- suspected cause: app/src/screens/Session/Visuals/Mentions.tsx `useChatMentions` ignores a keystroke while the people are loading, and nothing reads the box again when they arrive
+- repo: brindle
+- state: fixed (the hook reads the focused box once the people arrive; app/src/screens/Session/Chat/ChatBox.test.tsx)
+
+### Steps to reproduce
+
+1. Open a channel and type `@` and a teammate's name straight away, before the people are read.
+2. Look for the picker.
+
+### Expected
+
+spec.md UC-20 to UC-22: the picker opens on what is typed.
+
+### Actual
+
+No picker until another key is typed.
