@@ -26,7 +26,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from brindle import chat_cache, plan_outbox
+from brindle import bus, chat_cache, plan_outbox
 from brindle.db import DB
 from brindle.redact import mask_data
 
@@ -479,8 +479,13 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict) -> dict:
         if isinstance(reply.get("session_conv"), str):
             fields["session_conv"] = reply["session_conv"]
         if fields:
+            found = row(db, root_id) or {}
             with db.tx() as c:
                 _save(c, root_id, **fields)
+            if fields.get("tag") not in (None, found.get("tag")):
+                # The session's context read it before the server had one: it reads again.
+                bus.publish(db, "chat.changed", org=found.get("org") or "", what="session", root_id=root_id,
+                            session=root_id)
         return reply
     raise ValueError(f"the session outbox has no route for {tail!r}")
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import threading
 
-from brindle import chat_cache, plan_outbox, wake
+from brindle import bus, chat_cache, plan_outbox, wake
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import session_log
 from brindle.pro.chat_link import ChatApi
@@ -66,6 +66,9 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
 
     server = Server()
     deliver(db, server)
+    # The server's tag is now held, so the app is told to read the session again (F-settings-off-10).
+    changed = bus.tail(db, kinds=("chat.changed",))
+    assert [(e["payload"]["what"], e["payload"]["session"]) for e in changed] == [("session", "root_1")]
     assert [kind for kind, _ in server.got] == ["status", "log", "log"]
     assert set(server.got[0][1]) <= STATUS_FIELDS                       # the outbox's key stays off the status
     assert [body["first"] for _, body in server.got[1:]] == [1, 2]      # each batch after the server's head

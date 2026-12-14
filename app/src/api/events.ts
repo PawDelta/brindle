@@ -91,7 +91,7 @@ export interface ChatChanged {
 }
 
 /* A bus event's chat payload, or null when it is not one (or not well formed). */
-export function chatChanged(e: BusEvent): ChatChanged | null {
+export function chatChanged(e: Pick<BusEvent, "kind" | "payload">): ChatChanged | null {
   const p = e.payload;
   if (e.kind !== CHAT_CHANGED || typeof p.org !== "string" || typeof p.what !== "string") return null;
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);

@@ -53,7 +53,10 @@ export default defineConfig({
   use: { viewport: { width: 1440, height: 960 }, trace: "retain-on-failure" },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 960 } } },
-    { name: "webkit", use: { ...devices["Desktop Safari"], viewport: { width: 1440, height: 960 } } },
+    // No screenshots in WebKit's trace: recording them held both people's pages to 10 frames a second, so
+    // every click took seconds and steps ran out of time. The trace keeps its DOM snapshots and requests.
+    { name: "webkit", use: { ...devices["Desktop Safari"], viewport: { width: 1440, height: 960 },
+      trace: { mode: "retain-on-failure", screenshots: false } } },
   ],
   webServer: PEOPLE.map((who) => {
     const port = process.env[`E2E_${who.toUpperCase()}_PORT`];

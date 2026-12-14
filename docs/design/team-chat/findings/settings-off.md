@@ -139,11 +139,10 @@ None needed: Settings shows the pause (`pause-state` reads `paused`); the sideba
 - evidence: trace app/e2e/out-real/chromium-settings-off/settings-off.real.ts-UC-71-ee45a-e-owner-s-F-settings-off-5--chromium/trace.zip, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-4fn2zjet; webkit: the same folder name under app/e2e/out-real/webkit-settings-off/ ending -webkit, run folder /var/folders/1q/x79_pdgj2nn633kkwj_gstmh0000gn/T/team-chat-e2e-rl8tfzof
 - suspected cause: the session's `team_post_message` sends `as: {session, kind}` (chat_verbs.py), and the message the member's daemon holds is `by: {kind: "supervisor", sub: "owner", session, handle: null, name: null}, session: {id}`: no tag, no goal, no handle. MessageRow.tsx draws the SupervisorChip only when `message.session.tag` is set, so it never shows, and the sender's name falls back to the sub. The server stores or answers the session by id only, without the tag and goal its session status (Active work) has; neither the server nor the daemon's cache fills them in.
 - repo: both
-- state: open
+- state: fixed
 - fix: the server sends the session's tag, goal and owner (pawdelta-web session-4). The step still failed on
   the owner's screen, which an earlier step had left in Settings, where the sidebar lists no conversation; it
-  now leaves Settings first. Browser confirmation is pending: the step keeps its mark until a journey run
-  passes it
+  now leaves Settings first. The step passed in Chromium and WebKit
 
 ### Steps to reproduce
 
@@ -228,3 +227,58 @@ Received string:    "set ✎"
 ### Log
 
 None needed: the member's Active work row for the same session reads `owner.cache2`. Renaming from that field works (the next step passes): the new tag reaches teammates' Active work, and an earlier Tell keeps the old.
+
+## F-settings-off-10: the chat tag stays "set" when the session gets its tag after its context opened
+
+- UC: UC-30
+- journey: settings-off
+- browser: chromium, webkit
+- step: UC-30 [session-tag] the session's tag shows in the sidebar's Sessions list before it is renamed
+- evidence: the daemon answered `GET /v1/chat/sessions/{root}` with `"tag": null, "private": true` both times the context read it, and never again; the channel's Active work had the tag
+- suspected cause: SessionContext.tsx `ChatTag` reads the session once, and `session_log.send_row` kept the tag the server answered without telling the app, so a context opened before the session was offered and tagged stays "set ✎".
+- repo: brindle
+- state: fixed
+- fix: the daemon publishes `chat.changed` (`what: session`) when a status reply gives the session a tag, and the chat tag reads the session again on it
+
+### Steps to reproduce
+
+Select a session in the sidebar's Sessions list before it is offered in a channel, then offer it and read the chat tag in its context.
+
+### Expected
+
+spec.md UC-30 and mock.html: the session shows the tag teammates see, without reopening it.
+
+### Actual
+
+`chat-tag` reads "set ✎" after 30s.
+
+### Log
+
+None.
+
+## F-settings-off-11: a work request reaches the member's Inbox only at the next poll
+
+- UC: UC-91
+- journey: settings-off
+- browser: chromium
+- step: UC-91 [org-settings, inbox] with Agent work requests off an outside agent's request is refused and nothing reaches the member's Inbox; the owner turns it on and the next request arrives
+- evidence: intermittent (failed once in three Chromium runs); trace app/e2e/out-real/chromium-settings-off/settings-off.real.ts-UC-91-7ac93-nd-the-next-request-arrives-chromium/trace.zip. The member's daemon held the request's message at once and published `inbox.changed` only 30s later, at its periodic poll
+- suspected cause: pawdelta-web backend/pro_api/chat_requests.py `_tell` writes the assignee's Inbox row (`analysis_inbox.chat_item`, after the reply) and appends no `inbox` person event, unlike chat.py `_after_send`, so nothing tells the member's device to read its Inbox
+- repo: pawdelta-web
+- state: open
+
+### Steps to reproduce
+
+With Agent work requests on, an outside agent sends a work request to a member of a channel it is granted; the member opens the Inbox.
+
+### Expected
+
+spec.md UC-91: the request arrives in the member's Inbox.
+
+### Actual
+
+`chat-row` of kind `chat_work_request` with the request's title: 0 after 30s.
+
+### Log
+
+None in the server or daemon logs.
