@@ -451,11 +451,12 @@ step(3, "UC-39 [channel] the owner's supervisor's update reads in the member's c
 /* UC-40's step, in part 5 after the steps that need the owner's Claude Code session still held. */
 async function questionInThread(): Promise<void> {
   // The supervisor: the owner's Claude Code session, past its held command. What reaches it is its lead's
-  // mail on the owner's daemon (as information, from the member), read with read_messages.
+  // mail on the owner's daemon (as information, from the member): each item's full text is kept (held) for
+  // read_messages, and its one line is delivered to the terminal.
   const { conv, agent } = await migration();
   await drive("allow", { agent });
-  const fromMember = async () => (await drive<{ mail: { sender: string }[] }>("mail", { agent })).mail
-    .filter((m) => m.sender === `remote:person:${handles.member}`).length;
+  const fromMember = async () => (await drive<{ mail: { sender: string; held: boolean }[] }>("mail", { agent })).mail
+    .filter((m) => m.held && m.sender === `remote:person:${handles.member}`).length;
   const before = await fromMember();
   const update = `every segment swap publishes a generation number ${tag()}`;
   const { seq } = await drive<{ seq: number }>("post", { who: "owner", conv, session: agent, kind: "update", text: update });
@@ -484,6 +485,7 @@ async function questionInThread(): Promise<void> {
 
   // The supervisor that asked is told: one more item of mail for it, from the member.
   await expect.poll(fromMember).toBe(before + 1);
+  await expect.poll(async () => toldAndAnswered((await drive<{ text: string }>("pane", { agent })).text, "answered your question")).toBe(true);
   // The owner's side: the answer in the thread.
   const owner = await toConv("owner", conv);
   await messageRow(owner, update).getByTestId("reply-box").click();
@@ -710,10 +712,13 @@ step(5, "UC-66 [session] the member's note to the owner's Claude Code session ar
   await expect(messageRow(member, note)).toHaveCount(1);
   // In its terminal: one line, the note, tagged with the member; the session took it as its next turn.
   await expect.poll(async () => toldAndAnswered((await drive<{ text: string }>("pane", { agent })).text, note)).toBe(true);
-  // The owner's screen: the session opens on its terminal.
+  // The owner's screen: the session itself opens, on its terminal, not a transcript of it. A browser tab
+  // has no shell to attach to the tmux pane with, so the pane's place holds the app's card saying so.
   const owner = await toConv("owner", conv);
   await (await workRow(owner, agent)).getByTestId("work-open").click();
-  await expect(owner.getByTestId("terminal")).toBeVisible();
+  await expect(owner.getByTestId("agent-id")).toHaveText(agent);
+  await expect(owner.getByTestId("state-card")).toHaveAttribute("data-kind", "failed");
+  await expect(owner.getByTestId("read-only-surface")).toHaveCount(0);
 });
 
 step(5, "UC-40 [thread, inbox] the owner's supervisor asks the member a question in its update's thread; it waits in the member's Inbox, Open goes to the thread, and the member's answer reaches that supervisor as information and shows in the owner's thread", questionInThread);

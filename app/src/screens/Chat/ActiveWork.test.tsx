@@ -3,9 +3,10 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { ChatPostDTO, ChatWorkDTO } from "../../store/chat";
+import { SessionsContext, type SessionsFeed } from "../../store/sessions";
 import { Composer, type ComposerSend } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
-import { ActiveWork } from "./ActiveWork";
+import { ActiveWork, ActiveWorkPanel } from "./ActiveWork";
 import { MessageRow } from "./MessageRow";
 import { SupervisorChip } from "./SupervisorChip";
 
@@ -44,6 +45,18 @@ describe("Active work", () => {
     fireEvent.click(screen.getByTestId("work-status"));
     expect(onTell).toHaveBeenCalledWith(expect.objectContaining({ session: "s_cache" }));
     expect(onStatus).toHaveBeenCalledWith(expect.objectContaining({ session: "s_cache" }));
+  });
+
+  it("UC-66 one's own session on this machine opens as itself from its row, not as a transcript", async () => {
+    const feed = { repoOf: (root: string) => (root === "s_mine" ? "/repos/search" : null) } as unknown as SessionsFeed;
+    const mine: ChatWorkDTO = { people: [{ sub: "usr_me", handle: "me", sessions: [
+      { session: "s_mine", root_id: "s_mine", mine: true, sub: "usr_me", device: "d_me", tag: "me.migrate", state: "working" },
+    ] }], finished: [] };
+    const work = { chatWork: vi.fn(async () => mine) } as unknown as DaemonClient;
+    const navigate = vi.fn();
+    render(<SessionsContext.Provider value={feed}><ActiveWorkPanel client={work} conv="c_general" navigate={navigate} onClose={vi.fn()} /></SessionsContext.Provider>);
+    fireEvent.click(await screen.findByTestId("work-open"));
+    expect(navigate).toHaveBeenCalledWith({ screen: "session", root: "s_mine", repo: "/repos/search" });
   });
 
   it("s3 the chip shows the tag and the goal", () => {

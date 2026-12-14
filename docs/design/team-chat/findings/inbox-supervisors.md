@@ -553,3 +553,26 @@ spec.md UC-20 to UC-22: the picker opens on what is typed.
 ### Actual
 
 No picker until another key is typed.
+
+## F-inbox-supervisors-17: one's own Claude Code session opens from Active work as a transcript that cannot be read
+
+- UC: UC-66, UC-32
+- journey: inbox-supervisors
+- browser: chromium, webkit
+- step: UC-66 [session] the member's note to the owner's Claude Code session arrives in its terminal as one delivered line tagged with the member
+- evidence: app/e2e/out-real/chromium-inbox-supervisors-5 (UC-66's error-context.md: "main · read-only transcript", "not_found (HTTP 404)")
+- suspected cause: app/src/screens/Chat/ActiveWork.tsx `openLog` (and MessageRow.tsx's supervisor name and chip) open the server's transcript for every row, one's own too
+- repo: brindle
+- state: fixed (one's own session on this machine opens as itself, as mock.html's `openSv` does; app/src/screens/Chat/ActiveWork.test.tsx, Chat.test.tsx)
+
+### Steps to reproduce
+
+1. With a Claude Code session in a linked repository, open Active work and click your own session's tag.
+
+### Expected
+
+The session, on its terminal.
+
+### Actual
+
+A read-only transcript that says it cannot be read.
