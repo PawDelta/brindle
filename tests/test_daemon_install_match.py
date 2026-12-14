@@ -29,7 +29,11 @@ def test_daemon_publishes_the_install_stamp_from_process_start(monkeypatch, tmp_
     replacement.replace(init)
     assert upgrade.stamp() != startup_stamp
 
-    monkeypatch.setattr(lifecycle, "bind_unix", Mock())
+    monkeypatch.setattr(
+        lifecycle,
+        "_bind_unix_with_identity",
+        Mock(return_value=(Mock(), (1, 1))),
+    )
     sockets, info = lifecycle.prepare("token")
     try:
         published = lifecycle.read_info()
@@ -42,7 +46,11 @@ def test_daemon_publishes_the_install_stamp_from_process_start(monkeypatch, tmp_
 
 def test_daemon_publishes_a_directory_change_once_it_listens(monkeypatch):
     monkeypatch.setattr(lifecycle, "MACOS", True)
-    monkeypatch.setattr(lifecycle, "bind_unix", Mock())
+    monkeypatch.setattr(
+        lifecycle,
+        "_bind_unix_with_identity",
+        Mock(return_value=(Mock(), (1, 1))),
+    )
     sockets, info = lifecycle.prepare("token")
     path = lifecycle.info_path()
     # POSIX: keep the original file open so its inode cannot be reused on replacement. Windows refuses
