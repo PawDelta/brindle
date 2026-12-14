@@ -189,6 +189,27 @@ def test_the_base_tests_collect_against_the_base_source_worth_committing(tmp_pat
     assert gate.tests_at("HEAD", ["tests/test_a.py"]) == {"tests/test_a.py::test_base": None}
 
 
+@pytest.mark.variant("regression: a session branch judged against a stale local main counted origin's "
+                     "later tests as its own; this file loads the gate by path, which --cov=scripts doesn't see")
+def test_a_local_base_behind_origin_does_not_count_origins_tests_as_new(tmp_path, monkeypatch):
+    # brindle's checkout keeps a local main nobody fast-forwards; a session branch
+    # that merged origin/main must not have origin's later tests judged as its own
+    def commit(name):
+        (tmp_path / "tests" / f"test_{name}.py").write_text(f"def test_{name}(): pass\n")
+        gate._git("add", ".", cwd=tmp_path)
+        gate._git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", name, cwd=tmp_path)
+
+    (tmp_path / "tests").mkdir()
+    gate._git("init", "-q", "-b", "main", cwd=tmp_path)
+    commit("old")
+    gate._git("checkout", "-qb", "session", cwd=tmp_path)
+    commit("theirs")                                   # landed on origin/main since local main
+    gate._git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=tmp_path)
+    commit("ours")
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    assert gate.changed_test_files(gate.judged_base("main")) == ["tests/test_ours.py"]
+
+
 def test_a_new_test_that_never_ran_is_not_a_pass_worth_committing(tmp_path, monkeypatch):
     new = "tests/test_a.py::TestMissing::test_new"
     skipped_twin = "tests/test_a.py::TestSkipped::test_new"    # same name, another class
