@@ -2327,11 +2327,23 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         print(f"brindle: {warning}", file=sys.stderr)
     with _launch_step("gate_commit_s"):
         _gate_commit(hold)     # what follows changes what runs
-    # An earlier process's waits ended with it: its background tasks died, and a
-    # worker declares its own again. A session's outside wait counts from now.
+    # Background tasks belong to the old process. Declared file and time
+    # conditions can outlive it, and their wait clock starts again here.
     db.clear_agent_wait(agent.id, kind="background", record_spell=False)
     if agent.mode != "interactive":
-        db.clear_agent_wait(agent.id, kind="declared", record_spell=False)
+        wait = db.get_agent_wait(agent.id, kind="declared")
+        if wait is not None:
+            reason = None
+            if wait.path is not None and os.path.exists(wait.path):
+                reason = f"the completion file {wait.path} already exists"
+            elif wait.until is not None and time.time() >= wait.until:
+                reason = f"the deadline (Unix timestamp {wait.until}) has been reached"
+            elif wait.pid is not None:
+                reason = f"PID {wait.pid} cannot be carried across a process restart"
+            if reason:
+                db.clear_agent_wait(agent.id, kind="declared", record_spell=False)
+                notice = f"Your declared wait on {wait.description} was cleared on relaunch because {reason}."
+                prompt = f"{prompt}\n\n{notice}" if prompt else f"{notice} Continue with the next step."
     db.rearm_agent_waits(agent_id=agent.id)
     if agent.headless:
         _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,

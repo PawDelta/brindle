@@ -503,18 +503,52 @@ def test_stale_wait_from_before_daemon_restart_counts_from_restart(db, tmp_path,
         f"worker {worker.id}: still waiting on suite for 61 min (target unknown)"]
 
 
-def test_stale_wait_is_dropped_for_a_new_worker_process(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("target, preserved", [
+    ("missing_file", True),
+    pytest.param("future_time", True, marks=pytest.mark.variant(
+        "A future deadline must survive even when no file condition was declared")),
+    ("existing_file", False),
+    ("elapsed_time", False),
+    ("pid", False),
+])
+def test_declared_wait_on_relaunch(db, tmp_path, monkeypatch, target, preserved):
     now = [1_000_000.0]
+    relaunched_at = now[0] + 500 * 60
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: True)
     ws, _, worker = _setup_workspace(db, tmp_path, now[0])
     monkeypatch.setattr(agents, "_open_window", lambda *a, **k: "@9")
-    # A declared wait, with a background run of the old process over it.
-    autopilot.wait_on(db, worker.id, note="artifact", path=str(tmp_path / "done"))
+    artifact = tmp_path / "done"
+    conditions = {
+        "missing_file": {"path": str(artifact)},
+        "existing_file": {"path": str(artifact)},
+        "future_time": {"until": relaunched_at + 60},
+        "elapsed_time": {"until": relaunched_at},
+        "pid": {"pid": 4242},
+    }
+    autopilot.wait_on(db, worker.id, note="artifact", **conditions[target])
     db.set_background_wait(worker.id, "suite", now=now[0])
     db.update_agent(worker.id, headless=1, status="paused", tmux_window="")
-    now[0] += 500 * 60
-    agents._launch(db, db.get_agent(worker.id), ws, prompt=None, resume="sid-1", watch_pane=False)
-    assert db.get_agent_wait(worker.id) is None
+    if target == "existing_file":
+        artifact.touch()
+    now[0] = relaunched_at
+    prompt = None if target == "pid" else "Continue the task."
+    agents._launch(db, db.get_agent(worker.id), ws, prompt=prompt, resume="sid-1", watch_pane=False)
+
+    assert db.get_agent_wait(worker.id, kind="background") is None
+    wait = db.get_agent_wait(worker.id)
+    delivered = db.pop_pending(worker.id).body
+    if prompt is not None:
+        assert prompt in delivered
+    if preserved:
+        assert wait is not None and wait.kind == "declared" and wait.since == relaunched_at
+        for field, value in conditions[target].items():
+            assert getattr(wait, field) == value
+        assert delivered == prompt
+    else:
+        assert wait is None
+        assert "artifact" in delivered
+        assert str(next(iter(conditions[target].values()))) in delivered
 
 
 def test_scheduler_load_distinguishes_background_pid_and_time_file_waits(db, tmp_path, monkeypatch):
