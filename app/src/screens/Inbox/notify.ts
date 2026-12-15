@@ -95,7 +95,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
         const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
-        if (seen && isNew && !alreadyAnnounced && active.has(item)) {
+        if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing) {
           sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);
         }
         // A failure card also establishes that the PR is already open.

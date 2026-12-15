@@ -229,10 +229,9 @@ def _choices(raw: Any, html: str) -> list[dict] | None:
 
 # -- rows -----------------------------------------------------------------------------
 
-_WITH_INBOX_QUESTION = (
-    "SELECT v.*, b.occurrence AS question_occurrence, b.asked_by AS question_asked_by FROM visuals v "
-    "LEFT JOIN inbox_visual_questions b ON b.visual_id=v.id AND b.rev=v.rev"
-)
+_VISUAL_FIELDS = "v.*, b.occurrence AS question_occurrence, b.asked_by AS question_asked_by"
+_VISUALS_WITH_QUESTION = "FROM visuals v LEFT JOIN inbox_visual_questions b ON b.visual_id=v.id AND b.rev=v.rev"
+_WITH_INBOX_QUESTION = f"SELECT {_VISUAL_FIELDS} {_VISUALS_WITH_QUESTION}"
 
 
 def _decode(row) -> dict:
@@ -779,19 +778,19 @@ def inbox_pending(db: DB, repo_root: str | None) -> list[dict]:
     if not enabled():
         return []
     # Keep a bound visual in place while its answer is claimed and being sent, so the fallback cannot flash back.
-    sql = (_WITH_INBOX_QUESTION + " WHERE ("
-           "((options IS NOT NULL OR choices IS NOT NULL) AND dismissed_rev < v.rev"
-           " AND (answer IS NULL OR (b.occurrence <> '' AND json_extract(answer, '$.delivered') IS NULL))) OR "
-           "(options IS NULL AND choices IS NULL AND read_rev < v.rev))"
-           " AND (kind <> 'plan' OR (EXISTS (SELECT 1 FROM agents a WHERE a.id=v.root_id"
+    sql = (f"SELECT {_VISUAL_FIELDS}, p.state AS plan_state {_VISUALS_WITH_QUESTION}"
+           " LEFT JOIN plans p ON p.id=v.id AND v.kind='plan' WHERE ("
+           "((v.options IS NOT NULL OR v.choices IS NOT NULL) AND v.dismissed_rev < v.rev"
+           " AND (v.answer IS NULL OR (b.occurrence <> '' AND json_extract(v.answer, '$.delivered') IS NULL))) OR "
+           "(v.options IS NULL AND v.choices IS NULL AND v.read_rev < v.rev))"
+           " AND (v.kind <> 'plan' OR (EXISTS (SELECT 1 FROM agents a WHERE a.id=v.root_id"
            " AND a.dismissed_at IS NULL AND a.status <> 'done')"
-           " AND EXISTS (SELECT 1 FROM plans p WHERE p.id=v.id"
-           " AND p.state IN ('open','redirected','writing'))))")
+           " AND p.state IN ('open','redirected','writing')))")
     args = []
     if repo_root is not None:
-        sql += f" AND {paths.sql_same('repo_root')}"
+        sql += f" AND {paths.sql_same('v.repo_root')}"
         args.append(paths.sql_arg(repo_root))
-    return [_decode(r) for r in db.conn.execute(sql + " ORDER BY created_at, id", args)]
+    return [_decode(r) for r in db.conn.execute(sql + " ORDER BY v.created_at, v.id", args)]
 
 
 # -- keeping --------------------------------------------------------------------------

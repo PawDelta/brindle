@@ -1215,11 +1215,15 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
 
 
 def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, session):
+    from brindle.service import inbox
+
     boss, started = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.holding(db, "boss")["id"]               # the plan exists before the supervisor writes a word
     draft = plans.get(db, pid)
     assert (draft["state"], draft["rev"], draft["sections"]) == ("writing", 0, [])
+    [draft_notice] = [item for item in inbox.items(db, None, snapshot_rows=[]) if item.visual_id == pid]
+    assert draft_notice.to_json().get("plan_writing") is True
     assert "behind plan" in asyncio.run(mcp_server.assign("developer", "anything", **work(db))) and started == []
     with pytest.raises(ServiceError) as e:
         plans.decide(db, pid, 0, True, approval=PERSON_IN_APP)     # nothing to approve yet
@@ -1228,6 +1232,8 @@ def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, 
     assert mcp_server.propose_plan(PLAN).split()[2] == pid      # the same plan, now its first revision
     filled = plans.get(db, pid)
     assert (filled["state"], filled["rev"]) == ("open", 1) and filled["sections"]
+    [proposal_notice] = [item for item in inbox.items(db, None, snapshot_rows=[]) if item.visual_id == pid]
+    assert not proposal_notice.to_json().get("plan_writing")
     assert plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)["state"] == "approved"
     assert started == ["anything"]
 
