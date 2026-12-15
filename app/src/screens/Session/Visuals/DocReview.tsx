@@ -21,7 +21,9 @@ import { button, field, label, main, quiet } from "../../../components/ui";
 import { WorkItems, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
 import { WorkPanel, type Work } from "./WorkPanel";
-import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor } from "./Mentions";
+import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor, type PickedMention } from "./Mentions";
+import { visualLink } from "./client";
+import { VISUAL_LINK, VisualLinkContext } from "./link";
 
 export type ReviewTab = "comments" | "decisions" | "tasks";
 
@@ -112,6 +114,19 @@ export function SupervisorReplying() {
   );
 }
 
+export function ThreadReplyText({ text }: { text: string }) {
+  const open = useContext(VisualLinkContext);
+  const match = VISUAL_LINK.exec(text);
+  const uri = match?.[0];
+  const id = uri && visualLink(uri);
+  if (!open || !match || !id) return <MentionText text={text} />;
+  return <>
+    <MentionText text={text.slice(0, match.index)} />
+    <a className="underline" href={uri} onClick={(event) => { event.preventDefault(); open(id); }}>Open visual</a>
+    <MentionText text={text.slice(match.index + match[0].length)} />
+  </>;
+}
+
 export function Thread({ thread: t, where, busy, can, accepts = true, limits, actions, onShow, active, judge, supervisorReplying }: {
   thread: PlanThreadDTO;
   where: string;
@@ -174,7 +189,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
                 <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)} />
                 <span className="ml-auto text-[11.5px] text-ink-3">{ago(r.at)}</span>
               </div>
-              <span className="whitespace-pre-wrap break-words"><NoteText id={r.id} parent={t.id}><MentionText text={r.text} /></NoteText></span>
+              <span className="whitespace-pre-wrap break-words"><NoteText id={r.id} parent={t.id}><ThreadReplyText text={r.text} /></NoteText></span>
               <NoteStatus id={r.id} parent={t.id} />
             </div>
           ))}
@@ -205,12 +220,12 @@ const draftWords = {
   suggest: { name: "Why (optional)", placeholder: "Why (optional)", send: "Send suggestion" },
 };
 
-export function DraftCard({ draft, number, stale, busy, text, onText, onSend, onCancel, change, className = `${card} bg-canvas-2` }: {
+export function DraftCard({ draft, number, stale, busy, text, pickedMentions, onText, onSend, onCancel, change, className = `${card} bg-canvas-2` }: {
   draft: Draft; number: number; stale: boolean; busy: boolean;
   /* Its box: a card in the column, or (the planning doc) a note in the margin. */
   className?: string;
-  text: string; onText(text: string): void;
-  onSend(text: string): void; onCancel(): void;
+  text: string; pickedMentions?: PickedMention[]; onText(text: string, pickedMentions?: PickedMention[]): void;
+  onSend(): void; onCancel(): void;
   /* A suggestion's change as it is typed on the page (null: nothing changed yet). */
   change?: { before: string; after: string } | null;
 }) {
@@ -223,7 +238,7 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
   const asComment = draft.kind === "suggest" && !hasChange && !!text.trim();
   const ready = !stale && (draft.kind === "suggest" ? hasChange || asComment : !!text.trim());
   const send = () => {
-    if (ready && !busy) onSend(text.trim());
+    if (ready && !busy) onSend();
   };
   return (
     <form className={className} aria-label={draft.kind === "suggest" ? "New suggestion" : "New comment"} data-testid="thread-draft" data-stale={stale || undefined}
@@ -239,7 +254,7 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
         ? <Change before={change.before} after={change.after} />
         : <p className="font-medium text-ink">Type your change in the plan: what you delete is struck through, what you type is green.</p>)}
       {mentions
-        ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={words.placeholder} autoFocus value={text} onText={onText} />
+        ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={words.placeholder} autoFocus value={text} picked={pickedMentions} onText={onText} />
         : <textarea className={`${field} ${draft.kind === "suggest" ? "min-h-8" : "min-h-16"} w-full text-[12.5px]`} aria-label={words.name} placeholder={words.placeholder} autoFocus={draft.kind !== "suggest"} value={text} onChange={(e) => onText(e.target.value)} />}
       {stale && <p role="alert" className="text-xs text-sap">This part of the plan changed in a newer revision. Cancel, and start again on the new text.</p>}
       <div className="flex items-center gap-1.5">
@@ -254,7 +269,7 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
 
 const TABS: [ReviewTab, string][] = [["comments", "Comments"], ["decisions", "Decisions"], ["tasks", "Tasks"]];
 
-export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, draftStale, busy, draftText, onDraftText, onDraftSend, onDraftCancel, draftChange, actions, limits, accepts, onShow, shared, onCollapse, active, judge, workItems, work, canLink, inlineThreads, resolvedInMargin }: {
+export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, draftStale, busy, draftText, pickedMentions, onDraftText, onDraftSend, onDraftCancel, draftChange, actions, limits, accepts, onShow, shared, onCollapse, active, judge, workItems, work, canLink, inlineThreads, resolvedInMargin }: {
   /* False on a frozen version (Thread). */
   accepts?: boolean;
   plan: Plan;
@@ -272,11 +287,12 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   where(thread: PlanThreadDTO): string;
   draft: Draft | null;
   draftText: string;
-  onDraftText(text: string): void;
+  pickedMentions?: PickedMention[];
+  onDraftText(text: string, pickedMentions?: PickedMention[]): void;
   /* What the draft is on changed in a newer revision: it can't be sent. */
   draftStale: boolean;
   busy: boolean;
-  onDraftSend(text: string): void;
+  onDraftSend(): void;
   onDraftCancel(): void;
   /* A suggestion's change, typed on the page. */
   draftChange?: { before: string; after: string } | null;
@@ -338,7 +354,7 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   } else {
     body = (
       <>
-        {draft && <DraftCard key={`${draft.kind}:${draft.where}`} draft={draft} number={nextNumber} stale={draftStale} busy={busy} text={draftText} onText={onDraftText} onSend={onDraftSend} onCancel={onDraftCancel} change={draftChange} />}
+        {draft && <DraftCard key={`${draft.kind}:${draft.where}`} draft={draft} number={nextNumber} stale={draftStale} busy={busy} text={draftText} pickedMentions={pickedMentions} onText={onDraftText} onSend={onDraftSend} onCancel={onDraftCancel} change={draftChange} />}
         {open.filter(t => !inlineThreads.has(t.id)).map(thread)}
         {pendingNotes.map(item => <PendingNote key={item.client_id} item={item} />)}
         {open.length === 0 && !pendingNotes.length && !draft && <p className="px-3.5 py-3 text-ink-3">No open comments. Highlight any text in the plan to comment on it.</p>}
