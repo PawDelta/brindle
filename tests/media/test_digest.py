@@ -3,9 +3,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from brindle.media import cli, digest, metrics, settings
+from brindle.media import agent, cli, digest, metrics, settings
+from brindle.media.adapters.x import XAdapter
 from brindle.media.store import MediaStore
 from brindle.media.types import Platform
+
+from media.media_fixtures import Writer
 
 
 class _Clock:
@@ -85,6 +88,21 @@ def test_weekly_digest_uses_latest_live_post_stats(store):
     row = store.conn.execute("SELECT week, body_json FROM media_digests").fetchone()
     assert row["week"] == report.week
     assert json.loads(row["body_json"])["totals"]["clicks"] == report.totals.clicks
+
+
+def test_runner_feeds_adapter_stats_into_the_weekly_digest(store):
+    posted_at = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
+    account_id, post = _delivery(store, Platform.X, "release", posted_at.isoformat())
+    observation = metrics.PostStats(post, Platform.X, posted_at, clicks=7)
+
+    class AdapterWithStats(XAdapter):
+        def read_stats(self, post_ids):
+            return [observation] if post in post_ids else []
+
+    clock = _Clock()
+    agent.run_once(store, clock=clock, connectors=[], writer=Writer(), adapters={account_id: AdapterWithStats()})
+
+    assert digest.build(store, clock=clock).totals.clicks == observation.clicks
 
 
 def test_bluesky_impressions_stay_missing(store):
