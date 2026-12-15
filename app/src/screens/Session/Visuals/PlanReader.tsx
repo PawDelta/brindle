@@ -74,7 +74,7 @@ import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPla
 import { StoreContext } from "../../../store/useStore";
 import { PlanDraftScope, usePlanDraft } from "./planDrafts";
 import { DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
-import { Mentions, mentionsBrindle, type MentionScope } from "./Mentions";
+import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedMention } from "./Mentions";
 
 /* The author's plan, through its host's server (readerClient.ts). */
 type Client = PlanReaderClient;
@@ -117,6 +117,9 @@ export interface Writes {
   end(plan: Plan | null, readBack?: (ok: boolean) => void): void;
   /* Read the doc again now (a read-back that failed, tried again). */
   readAgain?(): void;
+  /* Settles once no write is out, with the doc as it then stands (null: not read yet): a write
+     refused by `begin` waits for it, checks it still applies, then begins again. */
+  settled?(): Promise<Plan | null>;
 }
 
 export type Mode = "viewing" | "suggesting" | "editing";
@@ -128,6 +131,21 @@ export const MODES: { id: Mode; name: string; hint: string }[] = [
 
 /* Whether the review column is collapsed: this viewer's choice, kept on this device. */
 export const REVIEW_COLLAPSED_KEY = "brindle.plan.reviewCollapsed";
+/* Whether a write made on `was` may still go on `now`, the doc as an earlier write left it: the
+   same plan, revision and state, read as the same account. */
+function stillApplies(was: Plan, now: Plan): boolean {
+  const me = (p: Plan) => (p as { me?: unknown }).me;
+  return now.id === was.id && now.rev === was.rev && now.state === was.state && me(now) === me(was);
+}
+/* A write with no check of its own (a comment, a suggestion, an edit) needs every right the
+   account had when it was made: which one it used isn't known here. */
+const RIGHTS = ["can_comment", "can_suggest", "can_edit", "can_sign_off"] as const;
+function keepsRights(was: Plan, now: Plan): boolean {
+  const before = was as Partial<Record<(typeof RIGHTS)[number], unknown>>;
+  const after = now as typeof before;
+  return RIGHTS.every((right) => before[right] !== true || after[right] === true);
+}
+
 function storedCollapsed(): boolean {
   try {
     return localStorage.getItem(REVIEW_COLLAPSED_KEY) === "1";
@@ -205,6 +223,9 @@ export function useDoc<P extends Plan>(source: DocSource<P>, version: unknown, f
   // Counts the times access to the doc was lost: the reply to a write begun before that must not
   // bring the doc back. Only a read made since can.
   const access = useRef(0);
+  // Writes waiting for the one out to end, in the order they were asked for: each is handed the
+  // doc as that write left it, to check it still applies.
+  const queued = useRef<((now: Plan | null) => void)[]>([]);
   const writes = useMemo<Writes>(() => ({
     begin: () => {
       if (write.current.out) return false;
@@ -217,8 +238,15 @@ export function useDoc<P extends Plan>(source: DocSource<P>, version: unknown, f
       seq.current++;
       readBacks.current.push(...(readBack ? [readBack] : []));
       setAgain((n) => n + 1);
+      const next = queued.current;
+      queued.current = [];
+      for (const go of next) go(latest.current);
     },
     readAgain: () => setAgain((n) => n + 1),
+    settled: () => new Promise<Plan | null>((resolve) => {
+      if (write.current.out) queued.current.push(resolve);
+      else resolve(latest.current);
+    }),
   }), [place]);
   // Told when a read after a write settles (the latest read, begun after that write ended). A
   // failed one leaves them waiting for the next read that succeeds.
@@ -663,6 +691,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [draftKeptThere, setDraftKeptThere] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Why a queued write wasn't sent: kept on screen through the writes queued after it.
+  const keptError = useRef<string | null>(null);
   /* A write the network stopped: a calm note. Whether it landed can't be known (the request may
      have reached the Library before the answer timed out), so what the person drafted stays and the
      plan is read again. Try again goes through the control they used (`data-again`): it is offered
@@ -679,7 +709,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [picked, setPicked] = useState<Picked | null>(null);
   // What the person is writing belongs to the text it was started on (`source`): the doc stays
   // open across revisions, and a draft begun on one must not be sent against another's text.
-  const [savedDraft, setDrafting, clearDraft] = usePlanDraft<{ draft: Draft; source: string; text: string; replacement: string | null }>("comment");
+  const [savedDraft, setDrafting, clearDraft] = usePlanDraft<{
+    draft: Draft; source: string; text: string; replacement: string | null; pickedMentions?: PickedMention[];
+  }>("comment");
   const drafting = (savedDraft?.draft.kind === "suggest" ? canSuggest : canComment) ? savedDraft : null;
   const draft = drafting?.draft ?? null;
   const [box, setEditing] = useState<{ section: string; text: string; source: string } | null>(null);
@@ -802,7 +834,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const ownName = sub === (teammate?.me ?? me) && account?.signed_in ? displayName(account) : "";
     const member = directory.find((p) => p.sub === sub);
     const saved = plan.teammate_names?.[sub];
-    return ownName || displayName(member && { ...member, email: null }) || (saved !== "A teammate" && saved) || gate?.reviewers?.find(row => row.sub === sub)?.name || member?.email || "A teammate";
+    // A source may hold only an email where it has no name (the Library's directory falls back to
+    // it): any real name, from whichever source has one, comes before an address.
+    const known = [ownName, displayName(member && { ...member, email: null }), saved !== "A teammate" ? saved : "",
+      gate?.reviewers?.find(row => row.sub === sub)?.name, member?.email].filter((n): n is string => !!n);
+    return known.find((n) => !n.includes("@")) ?? known[0] ?? "A teammate";
   };
   // A person in a sentence: "You", or their name's first word ("dana.okafor@…" → "Dana").
   const firstName = (who: string) => {
@@ -921,10 +957,33 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   /* One write to the doc, and only one at a time: the engine answers with the plan as it is now.
      `work` answers null for a reply it drops (one for a plan or revision this reader has moved on
      from): nothing is placed, nothing is said, and the plan is read again. */
-  const send = async (work: () => Promise<Plan | null>, refused?: (e: unknown) => void): Promise<Plan | null> => {
-    if (!writes.begin()) return null;
+  /* `still`: whether this write still applies to the doc as an earlier write left it (its thread
+     still open), checked when it had to wait for one. */
+  const send = async (work: () => Promise<Plan | null>, refused?: (e: unknown) => void, still?: (now: Plan) => boolean): Promise<Plan | null> => {
+    // Another write is still out (a reply sent with Enter while a comment is on its way): this one
+    // goes once it is back, in order, instead of being dropped without a word. That write may have
+    // changed what this one was written against: then it isn't sent, and what was written stays.
+    let waited = false;
+    while (!writes.begin()) {
+      if (!writes.settled) {
+        if (alive.current) setError("Another change is still being sent. What you wrote is kept: send it once that one is done.");
+        return null;
+      }
+      waited = true;
+      // The doc as that write left it: none once access to it was lost.
+      const now = await writes.settled();
+      if (!alive.current) return null;
+      if (!now || !stillApplies(plan, now) || !(still ? still(now) : keepsRights(plan, now))) {
+        // Said until the person next sends something: a later queued write doesn't clear it.
+        keptError.current = "The plan changed while an earlier change was being sent. What you wrote is kept: check it and send it again.";
+        setError(keptError.current);
+        return null;
+      }
+    }
+    // A write the person just asked for clears what earlier ones said; a queued one keeps it.
+    if (!waited) keptError.current = null;
     setBusy(true);
-    setError(null);
+    setError(keptError.current);
     setNet(null);
     // The footer control this write came from, if any (a card's or thread's write has none).
     const control = failedControl.current;
@@ -942,6 +1001,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       if (result.rev === undefined && "outbox" in result) {
         now = result.id === plan.id && "me" in result && result.me === teammate?.me
           ? Object.assign({}, plan, { outbox: result.outbox }) : null;
+        // A receipt for another account or plan (the sign-in changed while it was out) can't say
+        // this one was sent: the write counts as failed, so what was written stays.
+        if (!now && alive.current) setError("Couldn't confirm this was sent from the account on screen. What you wrote is kept: check the plan before sending it again.");
       }
       writes.end(now);
       return now;
@@ -954,7 +1016,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       if (alive.current) setBusy(false);
     }
   };
-  const write = async (work: () => Promise<Plan>) => (await send(work)) !== null;
+  const write = async (work: () => Promise<Plan>, still?: (now: Plan) => boolean) => (await send(work, undefined, still)) !== null;
+  // A reply needs only its thread open and, on a teammate's plan, comments granted (no word is no).
+  const threadOpen = (thread: number) => (now: Plan) => (!teammate || (now as { can_comment?: boolean }).can_comment === true)
+    && (now.threads?.some((t) => t.id === thread && t.status === "open") ?? false);
   // After every render: the control to go through, only once the plan has been read back since the
   // failure (the write may have landed) and only while that control is on screen and enabled. An
   // action confirmed in a menu (Cancel planning) goes through the menu: Try again
@@ -1001,7 +1066,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const actions: ThreadActions = {
     // A reply that says @brindle brings brindle into the thread: a question, sent at once (the
     // author's own plan; a reviewer's reply has no route to a supervisor).
-    reply: (thread, text) => write(() => source.reply(plan.rev, thread, text, !teammate && mentionsBrindle(text))),
+    reply: (thread, text) => write(() => source.reply(plan.rev, thread, text, !teammate && mentionsBrindle(text)), threadOpen(thread)),
     resolve: (thread, resolved) => write(() => source.resolve(plan.rev, thread, resolved)),
     accept: (thread) => (client ? write(() => client.acceptPlanSuggestion(plan.id, thread, plan.rev)) : Promise.resolve(false)),
     reject: (thread) => (client ? write(() => client.rejectPlanSuggestion(plan.id, thread)) : Promise.resolve(false)),
@@ -1025,15 +1090,16 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const figure = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-diagram]");
     setPicked(figure?.dataset.diagram ? { ...at, kind: "diagram", section: figure.dataset.diagram } : null);
   };
-  // `typed` carries over the text of a comment when it moves to a drawing.
-  const begin = (next: Draft, typed = "") => {
+  // Carry over the text and picks of a comment when it moves to a drawing.
+  const begin = (next: Draft, previous?: { text: string; pickedMentions?: PickedMention[] } | null) => {
     // A comment written on the page opens in the margin: a hidden margin comes back for it.
     // The text re-wraps as it narrows, so the draft is brought into view once the margin has placed it.
     if (marginHidden && !(next.kind === "comment" && next.rail)) {
       setCommentsHidden(false);
       setRevealDraft(true);
     }
-    setDrafting({ draft: next, source: sourceOf(anchorOf(next)), text: typed, replacement: next.kind === "suggest" ? bodyOf(next.section) : null });
+    setDrafting({ draft: next, source: sourceOf(anchorOf(next)), text: previous?.text ?? "", pickedMentions: previous?.pickedMentions,
+      replacement: next.kind === "suggest" ? bodyOf(next.section) : null });
     setPicked(null);
     setTab("comments");
     window.getSelection()?.removeAllRanges();
@@ -1062,10 +1128,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const comment = (anchor: PlanAnchor, on: string) => begin({ kind: "comment", anchor, where: on });
   const commentOnDiagram = (anchor: Extract<PlanAnchor, { kind: "diagram" }>) =>
-    begin({ kind: "comment", anchor, where: `Figure ${figures.get(anchor.section) ?? "?"}` }, draft?.kind === "comment" ? drafting?.text : undefined);
+    begin({ kind: "comment", anchor, where: `Figure ${figures.get(anchor.section) ?? "?"}` }, draft?.kind === "comment" ? drafting : undefined);
   const draftText = drafting?.replacement ?? null;
   const setDraftText = (replacement: string) => { if (drafting) setDrafting({ ...drafting, replacement }); };
-  const setDraftReason = (text: string) => { if (drafting) setDrafting({ ...drafting, text }); };
+  const setDraftReason = (text: string, pickedMentions?: PickedMention[]) => {
+    if (drafting) setDrafting({ ...drafting, text, pickedMentions });
+  };
   // What the suggestion being typed changes: one replaced range of its section (start in code points).
   const draftChange = draft?.kind === "suggest" && draftText !== null ? changeBetween(bodyOf(draft.section), draftText) : null;
   // A suggestion is typed only in Suggesting, on text that isn't locked; a locked version takes none.
@@ -1075,23 +1143,34 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // text changed under it (a newer revision) isn't sent: its range no longer says what was meant.
   // True once the draft is sent and cleared: false too when it was edited or cancelled while it
   // was being sent, which leaves the person's newer draft (or its absence) as it is.
-  const sendDraft = async (text: string) => {
-    // A past revision on screen takes no writes: the draft waits for the latest.
-    if (!draft || draftStale || historical) return false;
+  const sendDraft = async () => {
+    if (!drafting || !draft) return false;
+    const text = drafting.text.trim();
+    // A past revision on screen takes no writes: the draft waits for the latest. Either way the
+    // draft stays, and the person is told why it didn't go.
+    if (historical || draftStale) {
+      setError(historical ? "This is an earlier revision. What you wrote is kept: go back to the latest to send it."
+        : "This part of the plan changed in a newer revision. What you wrote is kept: start again on the new text.");
+      return false;
+    }
     if (draft.kind === "suggest" && draftChange && (draftChange.before || draftChange.after)) {
       if (!suggestionReady) return false;
       return (await write(() => source.suggest(plan.rev, { section: draft.section, ...draftChange }, text))) && clearDraft();
     }
-    if (!text.trim()) return false;
+    if (!text) return false;
     const on = anchorOf(draft);
     const start = on.kind === "text" ? toPoints(bodyOf(on.section), on.start) : 0;
     const rail = draft.kind === "comment" && draft.rail;
     if (rail) {
       const request = source.requestChanges;
-      return !!request && (await reviewWrite(() => request(requestRevision, on, text))) && clearDraft();
+      if (!request) {
+        setError("Changes can't be requested from here. What you wrote is kept.");
+        return false;
+      }
+      return (await reviewWrite(() => request(requestRevision, on, text))) && clearDraft();
     }
     // A comment that says @brindle is a question for the supervisor (old drafts may say "ask").
-    const question = mentionsBrindle(text) || (draft.kind as string) === "ask";
+    const question = mentionsBrindle(drafting.text, drafting.pickedMentions) || (draft.kind as string) === "ask";
     return (await write(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, question))) && clearDraft();
   };
 
@@ -1406,7 +1485,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // plan: the Library's reply has no route to a supervisor, so a reviewer's reply box offers people.
   const mentionPeople = [...new Set([...(teammate?.author ? [teammate.author] : []), ...(gate?.reviewers ?? []).flatMap((r) => (r.sub ? [r.sub] : []))])]
     .filter((sub) => sub !== (teammate?.me ?? me))
-    .map((sub) => ({ key: sub, name: personName(nameOf(sub)) }))
+    .map((sub) => {
+      // Offered and written by name; an email (the account's id, or all the Library knows of
+      // them) is kept only so a note an earlier picker wrote with it still reads as them.
+      const known = personName(nameOf(sub));
+      const name = mentionName(known);
+      return { key: sub, name, aliases: [...new Set([sub, known])].filter((a) => a.includes("@") && a !== name) };
+    })
     .filter((p) => p.name !== "A teammate");
   const mentionScope: MentionScope = {
     people: mentionPeople,
@@ -1536,7 +1621,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const draftInViewer = !!viewed && draft?.kind === "comment" && !draft.rail && draft.anchor.kind === "diagram" && draft.anchor.section === viewed.id;
   const reviewerDraft = teammate && canComment && open && railDraft &&
     <DraftCard draft={draft} number={Math.max(0, ...threads.map(t => t.id)) + 1} stale={draftStale} busy={busy || !!historical}
-      text={drafting?.text ?? ""} onText={setDraftReason} onSend={text => void sendDraft(text)} onCancel={() => setDrafting(null)}
+      text={drafting?.text ?? ""} onText={setDraftReason} onSend={() => void sendDraft()} onCancel={() => setDrafting(null)}
       {...(designDoc ? { className: "grid gap-1.5 font-sans text-[12.5px] leading-normal text-ink-2" } : {})} />;
   const startRequest = () => begin({ kind: "comment", rail: true, where: plan.title, anchor: { kind: "section", section: LEDE } });
   // What a request note is written against: this plan, this revision and version, while this
@@ -1555,7 +1640,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     // Opens the note only if the comment went out and was still the draft (one edited or cancelled
     // while it was being sent is left as the person left it), and only on the plan it was pressed
     // on: a newer revision read in meanwhile would get a note already stale.
-    if (draft && drafting?.text.trim() && (!(await sendDraft(drafting.text.trim())) || !alive.current || requestNow.current !== requestOn)) return;
+    if (draft && drafting?.text.trim() && (!(await sendDraft()) || !alive.current || requestNow.current !== requestOn)) return;
     startRequest();
   };
   const requestChanges = teammate && canComment && source.requestChanges && open && (designDoc ? (
@@ -1696,7 +1781,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <div className="flex items-center gap-2">
         <button type="button" className={quiet} onClick={() => setDrafting(null)}>Discard all</button>
         <button type="button" className={main} disabled={busy || draftStale || !suggestionReady || !!historical}
-          onClick={() => void sendDraft((drafting?.text ?? "").trim())}>Send 1 suggestion</button>
+          onClick={() => void sendDraft()}>Send 1 suggestion</button>
       </div>
     </>
   );
@@ -1913,7 +1998,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       ...(draft && !railDraft && !draftInViewer && draftAt ? [{
         key: "draft", lit: true, ...draftAt,
         node: <DraftCard key={`${draft.kind}:${draft.where}`} draft={draft} number={Math.max(0, ...threads.map((t) => t.id)) + 1} stale={draftStale} busy={busy}
-          text={drafting?.text ?? ""} onText={setDraftReason} onSend={(text) => void sendDraft(text)} onCancel={() => setDrafting(null)} change={draftChange}
+          text={drafting?.text ?? ""} pickedMentions={drafting?.pickedMentions} onText={setDraftReason} onSend={() => void sendDraft()} onCancel={() => setDrafting(null)} change={draftChange}
           className="grid gap-1.5 border-l border-branch pb-0.5 pl-[13px] pt-px font-sans text-[12.5px] leading-normal text-ink-2" />,
       }] : []),
     ];
@@ -2098,7 +2183,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       active={activeThread} onPinHover={setHoveredPin} onPinShow={followPin}
       rail={<>
         {draftInViewer && draft && <DraftCard key={JSON.stringify(draft.kind === "comment" ? draft.anchor : null)} draft={draft} number={Math.max(0, ...threads.map((t) => t.id)) + 1} stale={draftStale} busy={busy}
-          text={drafting?.text ?? ""} onText={setDraftReason} onSend={(text) => void sendDraft(text)} onCancel={() => setDrafting(null)} />}
+          text={drafting?.text ?? ""} pickedMentions={drafting?.pickedMentions} onText={setDraftReason} onSend={() => void sendDraft()} onCancel={() => setDrafting(null)} />}
         {diagramThreads(viewed.id).map((t) => (
           <div key={t.id} data-pin-thread={t.id} onMouseEnter={() => setHoveredPin(t.id)} onMouseLeave={() => setHoveredPin(null)}>
             <Thread thread={t} where={where(t)} busy={busy} can={open} accepts={!frozenText} actions={actions} onShow={() => followPin(t.id)}
@@ -2206,8 +2291,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           )}
         {!sharePanelOpen && (columnOpen ? (
           <Review plan={plan} accepts={!frozenText} inlineThreads={inlineThreads} resolvedInMargin={resolvedNotes.length > 0} tab={draft ? "comments" : tab} onTab={setTab} todo={todo} decided={decided} onJump={jump} where={where} draft={railDraft || draftInViewer ? null : draft} draftStale={draftStale} busy={busy}
-            draftText={drafting?.text ?? ""} onDraftText={setDraftReason}
-            onDraftSend={(text) => void sendDraft(text)} onDraftCancel={() => setDrafting(null)} draftChange={draftChange}
+            draftText={drafting?.text ?? ""} pickedMentions={drafting?.pickedMentions} onDraftText={setDraftReason}
+            onDraftSend={() => void sendDraft()} onDraftCancel={() => setDrafting(null)} draftChange={draftChange}
             actions={actions} limits={teammate ? { reply: canComment, resolve: canResolve } : undefined} onShow={showThread} shared={sharedFiles} onCollapse={() => { setDrafting(null); collapse(true); }}
             active={activeThread} judge={teammate ? authorName : undefined}
             workItems={workItems} work={work} canLink={!teammate || canComment} />

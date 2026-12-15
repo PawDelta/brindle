@@ -33,7 +33,7 @@ Queue, pacing and caps      media/queue.py                              tests/me
 Adapters (dry-run default)  media/adapters/__init__.py (interface),     tests/media/test_adapters.py
                             adapters/x.py, bluesky.py, linkedin.py
 Metrics and weekly digest   media/metrics.py, media/digest.py           tests/media/test_digest.py
-CLI ``brindle media``       media/cli.py (one add_typer in cli.py)      tests/media/test_skeleton.py
+CLI ``brindle media``       media/cli.py (one add_typer in cli.py)      tests/media/test_digest.py
 App screens                 app/src/media/ (Today, Sources, Accounts)   app/src/media/media.test.tsx
 ==========================  ==========================================  =========================
 
