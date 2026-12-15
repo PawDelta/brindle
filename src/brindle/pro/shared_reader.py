@@ -33,7 +33,8 @@ from brindle.service.dto import SharedDesignDTO, SharePeopleDTO
 from brindle.service.errors import ServiceError
 
 THREAD_ACTIONS = ("resolve", "reopen")
-ANCHOR_FIELDS = ("kind", "section", "start", "end", "quote", "decision", "option", "state")
+ANCHOR_FIELDS = ("kind", "section", "start", "end", "quote", "decision", "option", "state",
+                 "node", "point", "src", "removed", "changed")
 ANCHOR_KINDS = ("text", "diagram", "decision", "section")
 REVISION_SOURCES = ("proposal", "edit", "suggestion")
 UNTITLED = "Plan"
@@ -151,6 +152,13 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
     author = history[0].get("author") if history else view.get("author")
     threads = [t for t in (_thread(x, me) for x in view.get("threads") or []) if t]
     for thread in threads:
+        anchor = thread["anchor"]
+        if anchor["kind"] == "diagram":
+            anchor.pop("removed", None)
+            anchor.pop("changed", None)
+            figure = plan_docs._section(content, anchor.get("section"))
+            if figure and figure["kind"] in plan_docs.DIAGRAMS:
+                anchor.update(plan_docs._pin_where(sd._anchor(anchor, None) or {}, figure["markdown"], figure["kind"]))
         for row in [thread, *thread["replies"]]:
             row["author_name"] = (names or {}).get(row["author"], "A teammate") if row["author"] != plan_docs.PERSON else None
     sign_off = view.get("sign_off") if review else None
@@ -202,7 +210,7 @@ def _deliver(db, me, doc_id, client, store, **options):
     from brindle import plan_outbox
 
     def call(path, payload):
-        return ad.api("POST", sd._path(doc_id, path), payload, client=client, store=store)
+        return _call_design(doc_id, "POST", path, payload, client, store)
 
     def load():
         return ad.api("GET", sd._path(doc_id), client=client, store=store)
@@ -298,13 +306,26 @@ def _ask(doc_id: str, method: str, tail: str, body: dict | None, client, store) 
     return _asked(doc_id, lambda call: call(method, tail, body), client, store)
 
 
+def _call_design(doc_id: str, method: str, tail: str, body: dict | None, client, store) -> dict:
+    """One Library call under the design. A pin an older Library rejects is sent
+    again on the whole figure, so the comment itself still arrives."""
+    path = sd._path(doc_id, tail)
+    status, resp = ad._call(method, path, body, client=client, store=store)
+    pin = (body or {}).get("anchor") or {}
+    if tail == "/comments" and sd._refused_pin(status, resp, pin):
+        body = {**body, "anchor": {"kind": "diagram", "section": pin.get("section")}}
+        status, resp = ad._call(method, path, body, client=client, store=store)
+    if status != 200:
+        raise ad.Refused.from_response(status, resp, body)
+    return resp if isinstance(resp, dict) else {}
+
+
 def _asked(doc_id: str, work, client, store) -> dict:
     """The design as ``work`` leaves it: ``work(call)`` makes its Library calls
     with ``call(method, tail, body)``, under the design, and returns the view."""
     client, store = ad._session(client, store)
     me = ad.require_entitlement(store).sub
-    view = work(lambda method, tail, body=None: ad.api(method, sd._path(doc_id, tail), body,
-                                                       client=client, store=store))
+    view = work(lambda method, tail, body=None: _call_design(doc_id, method, tail, body, client, store))
     names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
     return _dto(doc_id, _titled(doc_id, view, client, store), me, names=names)
 
