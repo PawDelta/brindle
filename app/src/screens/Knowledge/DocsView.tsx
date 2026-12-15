@@ -25,7 +25,8 @@ import { ReaderChrome } from "../Session/Visuals/VisualReader";
 import { useDocZoom } from "../Session/Visuals/DocZoom";
 import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges } from "../../store/libraryReader";
 import { LIBRARY_STAGES, type LibraryStage, type Route } from "../../routes";
-import { atStage, boardChannel, boardChannels, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import { atStage, boardChannel, boardChannels, folderOf, folderPlacement, groupDocs, inBoardScope, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import { useLibraryRecords } from "../../components/useLibraryRecords";
 import type { ChatConvDTO } from "../../store/chat";
 import { lastConv } from "../../store/storage";
 import { StoreContext } from "../../store/useStore";
@@ -571,6 +572,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
      they share each read (api/libraryReads). */
   const changes = useLibraryChanges();
   const planChanges = useLibraryPlanChanges(includeDrafts);
+  const readRecords = useLibraryRecords(client, includeDrafts, repo);
   const generation = useRef("");
   generation.current = `${changes}|${planChanges}`;
   /* The records of a listing, read as soon as it is answered: with the rail's own, as the rail reads
@@ -582,7 +584,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     sharedDocs(client, { repo, scope: listingScope, session, drafts: includeDrafts || undefined }, asked).then(
       (got) => {
         if (!live) return;
-        if (got.docs.length) recordReads.current.set(got.docs, { asked, read: loadRecords(client, got.docs, repo, asked) });
+        if (got.docs.length) recordReads.current.set(got.docs, { asked, read: readRecords(got.docs, asked) });
         setListing({ state: "loaded", docs: got.docs });
         learn(got.docs.flatMap((d) => (d.scope ? [d.scope] : [])));
       },
@@ -591,7 +593,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     return () => {
       live = false;
     };
-  }, [client, repo, listingScope, session, includeDrafts]);
+  }, [client, repo, listingScope, session, includeDrafts, readRecords]);
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
@@ -643,11 +645,11 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     // change (the same listing, or one answered the same).
     const early = recordReads.current.get(docs);
     recordReads.current.delete(docs);
-    (early?.asked === generation.current ? early.read : loadRecords(client, docs, repo, generation.current)).then((got) => live && setRecords({ records: got, recordedDocs: docs }));
+    (early?.asked === generation.current ? early.read : readRecords(docs, generation.current)).then((got) => live && setRecords({ records: got, recordedDocs: docs }));
     return () => {
       live = false;
     };
-  }, [client, docs, repo, changes]);
+  }, [readRecords, docs, changes]);
   // Who owns each approved shared plan, and the board's actions on it, from a daemon that has the routes.
   // Its requests and replies are kept here, by document, so a card changing column or a re-listed board keeps them.
   const ownership = useOwnership(client, repo, (id) => records.get(id)?.design?.ownership);

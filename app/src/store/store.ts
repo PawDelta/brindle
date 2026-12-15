@@ -43,6 +43,8 @@ export interface AppState {
   lastEventId: number;
   /* The last event that may change the Library's list of local plans. */
   libraryPlanEvent: number;
+  /* A plan event without a document ID requires every mounted record to be read again. */
+  libraryUnscopedEvent: number;
   /* Per-document invalidation for mounted chat cards. */
   libraryDocChanges: ReadonlyMap<string, number>;
   workspaces: WorkspaceDTO[];
@@ -115,6 +117,7 @@ export const initialState: AppState = {
   accountBegan: 0,
   lastEventId: 0,
   libraryPlanEvent: 0,
+  libraryUnscopedEvent: 0,
   libraryDocChanges: new Map(),
   workspaces: [],
   inbox: [],
@@ -312,6 +315,7 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
       return applyEvent(
         { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS),
           libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id) : state.libraryPlanEvent,
+          libraryUnscopedEvent: changesLibrary && typeof doc !== "string" ? Math.max(state.libraryUnscopedEvent, m.id) : state.libraryUnscopedEvent,
           libraryDocChanges },
         m,
       );

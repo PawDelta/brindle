@@ -410,24 +410,25 @@ def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
     return _conv_dto(chat_cache.conv_row(db, org, conv), got)
 
 
-def _members(link: Any, conv: str) -> dict:
-    rows = _server(link.api.members, conv).get("members") or []
+def _members(link: Any, sub: str, conv: str) -> dict:
+    rows = _server(link.directory, sub, conv, "members").get("members") or []
     return {"members": [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
                                       member=not m.get("former")).to_json()
                         for m in rows if isinstance(m, dict)]}
 
 
 def chat_members(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
-    return _members(link, _conv(db, org, params)["conv"])
+    org, sub, link = _account(db)
+    return _members(link, sub, _conv(db, org, params)["conv"])
 
 
 def chat_add_member(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
+    org, sub, link = _account(db)
     conv = _conv(db, org, params)["conv"]
     add = ChatAddMembersDTO.model_validate(body)
     _server(link.api.add_member, conv, [{"kind": w.kind, "id": w.id} for w in add.add], add.notify_seq)
-    return _members(link, conv)
+    link.forget_directory()
+    return _members(link, sub, conv)
 
 
 def chat_remove_member(db: DB, params: Params, body: Body) -> dict:
@@ -436,7 +437,8 @@ def chat_remove_member(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _account(db)
     conv = _conv(db, org, params)["conv"]
     _server(link.api.remove_member, conv, params["sub"])
-    return {"members": []} if params["sub"] == sub else _members(link, conv)
+    link.forget_directory()
+    return {"members": []} if params["sub"] == sub else _members(link, sub, conv)
 
 
 def chat_links(db: DB, params: Params, body: Body) -> dict:
@@ -456,11 +458,12 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_people(db: DB, params: Params, body: Body) -> dict:
-    """The picker's rows, from the server and not cached: people, the organization's teams (UC-12: any
+    """The picker's rows: people, the organization's teams (UC-12: any
     member may add one), then supervisor sessions."""
-    org, _sub, link = _account(db)
+    org, sub, link = _account(db)
     conv = params.get("conv") or None
-    got = _server(link.api.people, params.get("q", ""), conv)
+    q = params.get("q")
+    got = _server(link.api.people, q, conv) if q else _server(link.directory, sub, conv, "people")
     people = [ChatPrincipalDTO(kind="person", sub=p.get("sub"), handle=p.get("handle"), name=p.get("name"),
                                member=p.get("member")).to_json()
               for p in got.get("people") or [] if isinstance(p, dict)]
@@ -940,7 +943,11 @@ def _library_access(doc: str) -> dict | None:
     got = ask(analysis_docs._doc_path(doc), (403, 404))
     if got is None:
         return None
-    design = ask(shared_docs._path(doc), tuple(range(400, 500)))      # a document that is not a design has none
+    design = got.get("design")
+    if not isinstance(design, dict) or design.get("rev") is None:
+        design = ask(shared_docs._path(doc), (403, 404))  # older detail responses omit the design
+    if got.get("shared_with"):
+        design = {**(design or {}), "shared_with": got["shared_with"]}
     return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design)}
 
 

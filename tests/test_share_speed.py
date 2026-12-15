@@ -7,12 +7,69 @@ import pytest
 from starlette.testclient import TestClient
 
 from brindle import plan_docs, plans, spawn, visual_offers
+from brindle.daemon import routes_actions, routes_chat
 from brindle.daemon.app import build_app
 from brindle.db import DB
 from brindle.pro import auth, credentials, shared_docs, shared_reader
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plans import AUTH, TOKEN, session  # noqa: F401 - fixture
 from test_shared_plan_docs import BASE, DESIGN, DOC, TEAM, parts  # noqa: F401 - fixture
+
+
+@pytest.mark.variant("server calls for sharing a plan with the channel and Library open")
+def test_share_with_channel_and_library_open(parts, backend, db, monkeypatch):
+    from test_chat_library import CONV, LibraryApi
+    from test_routes_chat import ME, signed_in
+    from brindle.pro import chat_link
+
+    pid, library, net = parts
+    monkeypatch.setattr(credentials, "request_store", lambda: net["store"])
+    monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
+    message = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME,
+               "library": {"doc": DOC, "title": library.title, "kind": "plan"}}
+    link = signed_in(monkeypatch, LibraryApi(convs={CONV: [message]}))
+    api = chat_link.ChatApi(link.org, session=lambda: (net["client"], net["store"]), device=lambda: "device")
+    link.api = api
+    remote = f"/orgs/{link.org}/chat"
+    backend.routes.update({
+        f"GET {remote}/people?q=&conv={CONV}": lambda f, h: (200, {"people": []}),
+        f"GET {remote}/conversations/{CONV}/members": lambda f, h: (200, {"members": []}),
+        f"GET {remote}/library/{DOC}/links": lambda f, h: (200, {"links": [{"conv": CONV, "seq": 1}]}),
+        f"POST {remote}/conversations/{CONV}/messages": lambda f, h: (200, {"seq": 1}),
+        f"GET {remote}/conversations/{CONV}/events?after=0&limit=100": lambda f, h: (200, {"events": [message]}),
+    })
+    scopes = [{"kind": "user", "id": "user_1"}, TEAM, {"kind": "org", "id": link.org}]
+    backend.routes["GET /analysis-docs/scopes"] = lambda f, h: (200, {"scopes": scopes})
+    for scope in scopes:
+        path = f"/analysis-docs?scope_kind={scope['kind']}&scope_id={scope['id']}"
+        backend.routes[f"GET {path}"] = lambda f, h: (200, {"docs": [{"doc_id": DOC}]})
+
+    params = {"conv": CONV}
+    routes_actions.docs_scopes()
+    routes_chat.chat_people(db, params, {})
+    routes_chat.chat_members(db, params, {})
+    backend.routes[f"GET {BASE}"] = lambda f, h: (200, {"doc_id": DOC, "title": library.title,
+                                                        "design": library.view(), "shared_with": [TEAM]})
+    backend.calls.clear()
+    shared_docs.share(db, pid, TEAM, **net)
+    api.send(CONV, {"library": message["library"]})
+    link._apply(db, CONV, link._epoch_of(CONV), api.events(CONV, 0))
+    assert routes_actions.docs_everywhere("/analysis-docs", None, {})[0]["docs"]
+    assert routes_actions.docs_api("GET", BASE)["design"]
+    card, = routes_chat.chat_library_links(db, {"doc": DOC}, {})["links"]
+    for _ in range(2):
+        routes_chat.chat_people(db, params, {})
+        routes_chat.chat_members(db, params, {})
+    assert len(backend.calls) <= 10, backend.paths()
+    assert card["access"] and card["stage"] == "in-review"
+    library.sign_offs.append({"sub": "reviewer", "rev": library.rev})
+    assert routes_chat.chat_library_links(db, {"doc": DOC}, {})["links"][0]["stage"] == "approved"
+    added = {"sub": "u_new", "name": "New member"}
+    backend.routes[f"GET {remote}/conversations/{CONV}/members"] = lambda f, h: (200, {"members": [added]})
+    link._apply(db, CONV, link._epoch_of(CONV), {"head": 2, "events": [
+        {"t": "member", "seq": 2, "change": "added", "sub": added["sub"]}]})
+    assert routes_chat.chat_members(db, params, {})["members"][0]["sub"] == added["sub"]
 
 
 @pytest.mark.variant("call-count budget: the speed audit's one-draft-lookup fix stays fixed")

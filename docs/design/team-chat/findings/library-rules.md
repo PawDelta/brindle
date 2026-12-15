@@ -415,3 +415,17 @@ outcome still need a browser journey.
 Measured after it (2026-12-14, part 3 with parts 7 to 9 folded back into it, the server's real limits):
 still refused. UC-48 failed in Chromium and WebKit and UC-50 in WebKit, the driver's plan sync answered
 429 `rate_limited`. Partly fixed: the calls a share causes besides the link cards' still need cutting.
+
+### Daemon call count for one share
+
+`test_share_with_channel_and_library_open` counted **15 server calls on base and 10 after the fix**.
+It replays a share with the channel's directory and the user's scopes already loaded. The ten calls
+are two writes to create and share the plan, two calls to post and fetch the channel message, three
+scope listings, one board detail, and two calls for the linked card (back-links and document detail).
+The card takes its current stage from the detail's design. The daemon shares the open channel's
+people and member reads for up to 30 seconds and drops those answers on membership or profile changes.
+
+The rail and board also skip unchanged records when a plan event names another document. The
+jsdom regression checks both records are refreshed after an unidentified change and only the
+affected record after a named change. The daemon count replays the reads against a fake server;
+the multi-share browser journey with the real rate limit is still pending.
