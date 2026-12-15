@@ -30,14 +30,17 @@ function remember(on: boolean): void {
    write overtook before it answered, is dropped: it may have seen the marker before the engine changed it. */
 let writing = 0;
 let writes = 0;
+let reads = 0;
 
 /* Ask the engine for its switch and show it. An engine that can't answer leaves what was last known. */
 export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
   if (writing > 0) return;
   const seen = writes;
+  const mine = ++reads;
   try {
     const { enabled } = await client.mediaSwitch();
-    if (writing === 0 && writes === seen) remember(enabled);
+    // Only the newest read counts: an older one answering late may carry a value the engine has since left.
+    if (writing === 0 && writes === seen && mine === reads) remember(enabled);
   } catch {
     // Keep the last value.
   }

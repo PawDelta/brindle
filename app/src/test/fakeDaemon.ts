@@ -2807,6 +2807,8 @@ export class FakeDaemon {
   mediaOn = false;
   mediaRules: Record<string, string> = {};
   mediaRuleWrites = 0;
+  /* Every PUT of a rule that reached the engine, refused or not. */
+  mediaRuleAttempts = 0;
   private mediaRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
     if (!path.startsWith("/media/")) return null;
     if (path === "/media/switch") {
@@ -2822,6 +2824,7 @@ export class FakeDaemon {
     if (rule && method === "PUT") {
       // The engine trims what it is given and refuses a write based on a rule it no longer holds.
       const held = this.mediaRules[rule[1]] ?? MEDIA_SOURCES.sources.find((s) => s.id === rule[1])?.rule;
+      this.mediaRuleAttempts++;
       if (typeof body.was === "string" && body.was !== held) return error("conflict", "the rule changed since it was read", 409);
       this.mediaRuleWrites++;
       this.mediaRules[rule[1]] = String(body.rule).trim();

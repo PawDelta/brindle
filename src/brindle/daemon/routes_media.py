@@ -142,6 +142,8 @@ def put_source_rule(db: DB, params: dict, body: dict) -> Any:
         if not store.switched_on():
             raise ServiceError("conflict", "Media is off", 409)
         was = body.get("was")
+        if was is not None and not isinstance(was, str):
+            raise ServiceError("invalid", "was must be the rule as last read")
         conn = store.conn
         conn.execute("BEGIN IMMEDIATE")      # read, compare and write as one step: two windows can't both pass the check
         try:
@@ -150,7 +152,7 @@ def put_source_rule(db: DB, params: dict, body: dict) -> Any:
             if stored is None:
                 raise ServiceError("not_found", "no such source", 404)
             current = _stored_rule(stored["rule_json"]) or rules.default_rule(Visibility(stored["visibility"])).text
-            if was is not None and was.strip() != current:
+            if was is not None and was != current:
                 # The screen's copy is older than the engine's: never overwrite a newer rule.
                 raise ServiceError("conflict", "the rule changed since it was read", 409)
             if text.strip() == current:

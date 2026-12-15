@@ -118,3 +118,12 @@ def test_rule_write_checks_and_writes_in_one_transaction(api, monkeypatch):
     monkeypatch.setattr(routes_media.rules, "parse_rule", parse_then_rival_writes)
     done = api("PUT", "/v1/media/sources/s1/rule", json={"rule": "Background only", "was": "Quote freely"})
     assert done.status_code == 200 and done.json()["rule"] == "Background only"
+
+
+def test_rule_write_refuses_a_was_that_is_not_text(api):
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    with closing(MediaStore()) as store:
+        store.conn.execute(
+            "INSERT INTO media_sources (id, kind, name, visibility, created_at) "
+            "VALUES ('s1', 'github', 'r', 'public', '2026-12-01T00:00:00+00:00')")
+    assert api("PUT", "/v1/media/sources/s1/rule", json={"rule": "Quote freely", "was": 5}).status_code == 400

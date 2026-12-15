@@ -1,5 +1,5 @@
 import { connectDaemon, renderApp } from "../test/harness";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../App";
 import type { SessionDTO } from "../api/schema";
@@ -131,7 +131,9 @@ it("reads and writes through the daemon: the switch follows the engine, Sources 
   // passing through the field writes nothing, even when the engine's rule has moved on since the screen read it
   daemon.mediaRules["s4"] = "Changed from another window";
   fireEvent.blur(rule);
-  expect(daemon.mediaRuleWrites).toBe(0);
+  await act(async () => {});     // the save queue has run
+  expect(daemon.mediaRuleAttempts).toBe(0);
+  expect(screen.queryByRole("alert")).toBeNull();
   daemon.mediaRules["s4"] = "Only what the engine holds";
 
   // a save the engine words differently (it trims) is the baseline for the next one
@@ -150,25 +152,40 @@ it("reads and writes through the daemon: the switch follows the engine, Sources 
   await waitFor(() => expect(document.querySelector("[data-media]")).toBeNull());
 });
 
-it("keeps the switch the person set when a read of the engine's old value answers after it", async () => {
+function held<T>() {
+  let release!: (v: T) => void;
+  const promise = new Promise<T>((r) => { release = r; });
+  return { promise, release };
+}
+
+it("shows the newest answer about the engine's switch whatever order the answers come in, and the person's own write over any read", async () => {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root] });
   const { client } = connectDaemon(daemon);
   const { syncMediaEnabled, setMediaEnabled, mediaEnabled } = await import("./enabled");
   localStorage.clear();
-  // a read begun before the write, answering after it with the marker it saw
-  const late = client.mediaSwitch.bind(client);
-  let release!: () => void;
-  client.mediaSwitch = async () => { const seen = await late(); await new Promise<void>((r) => { release = r; }); return seen; };
-  const read = syncMediaEnabled(client);
-  await waitFor(() => expect(release).toBeTypeOf("function"));
-  await setMediaEnabled(true, client);
-  release();
-  await read;
+
+  // the first read saw off; a later one, after a change from a terminal, saw on and answers first
+  const first = held<{ enabled: boolean }>();
+  const second = held<{ enabled: boolean }>();
+  const answers = [first.promise, second.promise];
+  client.mediaSwitch = () => answers.shift()!;
+  const a = syncMediaEnabled(client);
+  const b = syncMediaEnabled(client);
+  second.release({ enabled: true });
+  await b;
+  first.release({ enabled: false });
+  await a;
   expect(mediaEnabled()).toBe(true);
-  // a read that starts while a write is pending is never sent
-  client.mediaSwitch = late;
+
+  // a write held in the engine: a read begun meanwhile is never sent, and the write's answer stands
+  const put = held<{ enabled: boolean }>();
+  let reads = 0;
+  client.mediaSwitch = async () => { reads++; return { enabled: true }; };
+  client.setMediaSwitch = () => put.promise;
   const write = setMediaEnabled(false, client);
   await syncMediaEnabled(client);
+  expect(reads).toBe(0);
+  put.release({ enabled: false });
   await write;
   expect(mediaEnabled()).toBe(false);
 });
