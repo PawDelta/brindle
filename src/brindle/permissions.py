@@ -163,6 +163,7 @@ class Request:
     path: str | None = None
     url: str | None = None
     agent: str = ""        # the asking agent's id (session_roots), when the hook knows it
+    supervisor: bool = False   # asked by a supervisor (an interactive session): see control_socket
 
     def target(self) -> str:
         return self.command or self.path or self.url or self.tool
@@ -173,7 +174,10 @@ class Request:
         return text if len(text) <= width else text[: width - 1] + "…"
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if not self.supervisor:
+            del data["supervisor"]   # recorded requests (and their digests) as before the field
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "Request":
@@ -3729,6 +3733,74 @@ def _credential_words(req: Request, part: ShellPart, words: list[str], depth: in
     return False
 
 
+# A supervisor's sandbox (providers._codex_sandbox) has network access, and with it
+# the local sockets of servers that act outside it: the person's tmux server (where
+# brindle's own sessions run), Docker and the SSH agent. Like a Claude supervisor's,
+# what it may ask of them is brindle's rules' to decide (control_socket).
+_SOCKET_PROGRAMS = ("tmux", "docker", "docker-compose", "ssh-add")
+# tmux commands that only read the server's state, by full name or alias. tmux also
+# runs a unique prefix of any name, so nothing else is taken as one of these.
+_TMUX_READONLY = frozenset({
+    "list-sessions", "ls", "list-windows", "lsw", "list-panes", "lsp", "list-clients", "lsc",
+    "list-buffers", "lsb", "list-keys", "lsk", "list-commands", "lscm", "show-options", "show",
+    "show-window-options", "showw", "show-messages", "showmsgs", "show-hooks", "has-session", "has",
+    "display-message", "display",
+})
+CONTROL_SOCKET = ("a supervisor can't run Docker, ssh-add or tmux commands other than listing and showing: "
+                  "they reach servers that act outside its sandbox. Ask the person to run it")
+
+
+def _tmux_controls(args: list[str]) -> bool:
+    """Whether tmux with ``args`` may do more than read its server's state: no
+    command (a new session), one outside _TMUX_READONLY in any of its
+    ``;``-separated commands, a format that runs a shell command (``#(...)``),
+    display-message -I (input into a pane), -c (a shell command) or -C
+    (control mode, which runs commands read from its input)."""
+    index = 0
+    while index < len(args) and args[index].startswith("-") and len(args[index]) > 1:
+        arg = args[index]
+        index += 1
+        if arg == "--":
+            break
+        for at, char in enumerate(arg[1:], 1):
+            if char in "cC":
+                return True
+            if char in "fLST":    # its value is the rest of the word, else the next one
+                index += at == len(arg) - 1
+                break
+    # A word ending in ; (not \;) ends a command, as tmux splits its arguments.
+    commands: list[list[str]] = [[]]
+    for word in args[index:]:
+        if word.endswith(";") and not word.endswith("\\;"):
+            commands[-1] += [word[:-1]] if word[:-1] else []
+            commands.append([])
+        else:
+            commands[-1].append(word[:-2] + ";" if word.endswith("\\;") else word)
+    commands = [c for c in commands if c]
+    if not commands:
+        return True
+    for name, *rest in commands:
+        if (name not in _TMUX_READONLY or any("#(" in word for word in rest)
+                or name in ("display-message", "display") and any(
+                    re.fullmatch(r"-[A-Za-z]*I[A-Za-z]*", word) for word in rest)):
+            return True
+    return False
+
+
+def control_socket(req: Request) -> bool:
+    """Whether a supervisor's shell command runs Docker, ssh-add or a tmux
+    command that does more than read (_tmux_controls), at any depth: behind a
+    wrapper, in sh -c, a substitution or a later part, as _program_invocations
+    finds them. A worker's or reviewer's request is never checked here."""
+    if not req.supervisor or req.kind != "bash" or not req.command:
+        return False
+    for program in _SOCKET_PROGRAMS:
+        for words in _program_invocations(req.command, program, loose=True):
+            if program != "tmux" or _tmux_controls(words[1:]):
+                return True
+    return False
+
+
 def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> bool:
     """A non-overridable output restriction, independent of grants and policy.
 
@@ -3891,6 +3963,8 @@ def _decide_written(req: Request, *, checks: list[str] | None, rules: list[Rule]
                                     "run it a simpler way")
         return Decision("deny", 'would print credentials; check a variable with [ -n "$VAR" ] '
                                 'or print a non-secret one')
+    if control_socket(req):
+        return Decision("deny", CONTROL_SOCKET)
     from brindle import permission_grants
 
     rules = all_rules(req.repo_root or None) if rules is None else rules

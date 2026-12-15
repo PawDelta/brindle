@@ -188,6 +188,35 @@ def test_a_compound_command_is_allowed_only_when_every_part_is(ws, command, deci
     assert decide(bash(ws, command), rules=rules).decision == decision
 
 
+def _socket(command, why):
+    return pytest.param(command, True, "deny", marks=pytest.mark.variant(why))
+
+
+@pytest.mark.parametrize("command, supervisor, decision", [
+    ("tmux run-shell id", True, "deny"),
+    _socket("tmux send-keys -t brindle:0 'git push' Enter", "send-keys types into another agent's pane"),
+    _socket("tmux -S /private/tmp/tmux-501/default run-shell id", "-S names brindle's socket"),
+    _socket("tmux -L brindle ls \\; run-shell id", "a ;-chained second command"),
+    _socket("tmux ls\\; neww id", "a word ending in ; ends the first command; neww abbreviates new-window"),
+    _socket("tmux run id", "tmux's alias of run-shell"),
+    _socket('tmux display-message -p "#(id)"', "a format's #() runs a shell command on the server"),
+    _socket("tmux -L brindle", "no command opens a new session"),
+    _socket('sh -c "env tmux source-file x"', "behind sh -c and env"),
+    _socket("docker ps", "docker"),
+    _socket("git status && docker compose up -d", "docker compose in a later part"),
+    _socket("docker-compose up", "docker-compose"),
+    _socket("ssh-add -L", "ssh-add"),
+    ("tmux ls", True, "allow"),
+    pytest.param('tmux -L brindle list-panes -a -F "#{pane_id}"', True, "allow",
+                 marks=pytest.mark.variant("a read-only command with options and a plain format")),
+    pytest.param("docker ps", False, "allow", marks=pytest.mark.variant("workers are left as they were")),
+])
+def test_control_socket_commands_a_supervisor_may_not_run(ws, command, supervisor, decision):
+    rules = [Rule("bash", program, "prefix", "allow") for program in ("tmux", "docker", "ssh-add")]
+    req = dataclasses.replace(bash(ws, command), supervisor=supervisor)
+    assert decide(req, rules=rules, saved=[]).decision == decision
+
+
 # -- the defaults -----------------------------------------------------------------------------
 
 

@@ -408,8 +408,13 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
     policy on: a permissions profile for this launch only, the person's own
     default (else Codex's workspace sandbox) plus brindle's writable build
     caches and credential store denies. Interactive supervisors have network
-    access and can use their personal CLI sign-ins, with brindle's stores and
-    Codex's auth file still denied. Where Codex would ignore
+    access and can use their personal CLI sign-ins; their filesystem profile
+    still denies brindle's stores and Codex's auth file to the sandbox itself.
+    That is no promise the supervisor can't reach them: with network on, local
+    sockets (the tmux server brindle's sessions run in, Docker, the SSH agent)
+    are reachable, and what they run is outside the sandbox. So, as for a
+    Claude supervisor, the gate is brindle's permission rules (the hook;
+    permissions.control_socket). Where Codex would ignore
     that profile (codex_sandbox_base) the launch is refused if someone set the
     policy on; if it's only on by default, this agent runs as with the policy
     off instead and whoever watches it is told once (codex_hook.skip_policy).
@@ -440,6 +445,8 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
              "-c", f"permissions.{CODEX_PROFILE}.extends={json.dumps(base)}",
              "-c", f"permissions.{CODEX_PROFILE}.filesystem={table}"]
     if supervisor:
+        # Network on also opens local sockets (tmux, Docker, the SSH agent):
+        # brindle's permission rules, not this profile, keep the supervisor in line.
         flags += ["-c", f"permissions.{CODEX_PROFILE}.network={{enabled=true}}"]
     return flags
 
