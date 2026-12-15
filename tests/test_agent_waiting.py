@@ -508,7 +508,8 @@ def test_stale_wait_from_before_daemon_restart_counts_from_restart(db, tmp_path,
     pytest.param("future_time", True, marks=pytest.mark.variant(
         "A future deadline must survive even when no file condition was declared")),
     ("elapsed_time", False),
-    ("pid", False),
+    pytest.param("pid", False, marks=pytest.mark.variant(
+        "An apparently live PID must produce a notice even without a caller prompt")),
 ])
 def test_declared_wait_on_relaunch(db, tmp_path, monkeypatch, target, preserved):
     now = [1_000_000.0]
