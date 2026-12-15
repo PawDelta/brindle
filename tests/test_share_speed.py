@@ -111,15 +111,17 @@ def test_mounted_library_share_budget(parts, backend, monkeypatch, db):
             assert response.is_success, (path, response.text)
             if path.endswith("/share"):
                 assert response.json()["access"]["shared"]
-        changes = [(r["kind"], json.loads(r["payload"]).get("doc_id")) for r in db.conn.execute(
-            "SELECT kind,payload FROM events WHERE id>? AND kind IN ('library.plan_filed','visual.plan_changed') ORDER BY id",
-            (start,))]
-        assert changes == [("visual.plan_changed", DOC)]
+        changes = db.conn.execute(
+            "SELECT kind, json_extract(payload,'$.doc_id') FROM events WHERE id>?"
+            " AND kind IN ('library.plan_filed','visual.plan_changed') AND json_extract(payload,'$.library_refresh_deferred') IS NULL"
+            " ORDER BY id", (start,))
+        assert [tuple(row) for row in changes] == [("library.plan_filed", DOC)]
         assert library.rev and len(backend.calls) <= 10, "\n".join(backend.paths())
         _add_teammate_comment(library)
         assert app.post(f"/v1/plans/{pid}/sync", json={}).is_success
         assert db.conn.execute("SELECT COUNT(*) FROM events WHERE id>? AND kind='visual.plan_changed'"
-                               " AND json_extract(payload, '$.doc_id')=?", (start, DOC)).fetchone()[0] == 2
+                               " AND json_extract(payload, '$.doc_id')=? AND json_extract(payload,'$.library_refresh_deferred') IS NULL",
+                               (start, DOC)).fetchone()[0] == 1
 
 
 def test_share_still_files_the_plan_when_its_access_sync_is_unavailable(parts, backend, monkeypatch, db):
@@ -132,6 +134,55 @@ def test_share_still_files_the_plan_when_its_access_sync_is_unavailable(parts, b
     assert response.is_success and response.json()["shared"] and response.json()["access"] is None
     assert db.conn.execute("SELECT 1 FROM events WHERE kind='library.plan_filed' AND json_extract(payload,'$.doc_id')=?",
                            (DOC,)).fetchone()
+
+
+@pytest.mark.variant("a blocked outbound send separates the pull and delivery notifications beyond one Library refresh")
+def test_first_share_pulls_and_sends_before_invalidating_the_library(parts, backend, monkeypatch, db):
+    pid, library, net = parts
+    monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
+    _add_teammate_comment(library)
+    sending, release = Event(), Event()
+
+    def share_scope(form, headers):
+        nonlocal start
+        # A local comment after the plan has a Library document is eligible for delivery.
+        writer = DB()
+        try:
+            plan_docs.comment(writer, pid, 1, {"kind": "section", "section": "summary"}, "Keep the host dedicated.")
+            start = writer.conn.execute("SELECT MAX(id) FROM events").fetchone()[0]
+        finally:
+            writer.conn.close()
+        return library.share(form, headers)
+
+    def send_comment(form, headers):
+        sending.set()
+        release.wait()
+        return library.comment(form, headers)
+
+    backend.routes[f"POST {DESIGN}/comments"] = send_comment
+    backend.routes[f"POST {BASE}/share"] = share_scope
+    start = db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0]
+
+    def invalidations():
+        return [r[0] for r in db.conn.execute(
+            "SELECT kind FROM events WHERE id>? AND json_extract(payload,'$.doc_id')=?"
+            " AND kind IN ('visual.plan_changed','library.plan_filed')"
+            " AND json_extract(payload,'$.library_refresh_deferred') IS NULL", (start, DOC))]
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app, ThreadPoolExecutor(max_workers=1) as pool:
+        share = pool.submit(app.post, f"/v1/plans/{pid}/share", json={"scope": TEAM, "include_access": True})
+        share.add_done_callback(lambda _: sending.set())
+        try:
+            sending.wait()
+            assert not share.done(), (share.result().text, backend.paths())
+            assert any(t["author"].endswith("u_e") for t in plan_docs.fields(db, plans.get(db, pid))["threads"])
+            assert invalidations() == []
+        finally:
+            release.set()
+        assert share.result().is_success
+    assert len(library.threads) == 2
+    assert invalidations() == ["library.plan_filed"]
 
 
 @pytest.mark.variant("call-count budget: the speed audit's one-draft-lookup fix stays fixed")

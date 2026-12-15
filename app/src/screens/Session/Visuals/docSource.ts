@@ -16,6 +16,8 @@ export interface DocSource<P extends Plan = Plan> {
   history?: HistoryClient;
   restore?(rev: number, from: number): Promise<P>;
   people?: SharePeopleTarget;
+  /* Consume the first scope share when its review gate opens, even if the panel has closed. */
+  takeFirstScopeSync?(): Promise<boolean> | undefined;
   read(): Promise<P>;
   comment(rev: number, anchor: PlanAnchor, text: string, question: boolean): Promise<P>;
   requestChanges?(rev: number, anchor: PlanAnchor, text: string): Promise<P>;
@@ -38,8 +40,14 @@ export interface DocSource<P extends Plan = Plan> {
 }
 
 export function planSource(client: PlanReaderClient, id: string): DocSource {
+  let firstScopeSync: Promise<boolean> | undefined;
   return {
     id,
+    takeFirstScopeSync: () => {
+      const pending = firstScopeSync;
+      firstScopeSync = undefined;
+      return pending;
+    },
     people: client.libraryPeople && client.planAccess && client.invitePlanPerson && client.setPlanPersonAccess && client.setPlanPersonSignOff
       && client.removePlanPerson && client.removePlanScope ? {
       members: () => client.libraryPeople!(),
@@ -53,8 +61,11 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
       signOff: (sub, must) => client.setPlanPersonSignOff!(id, sub, must),
       revoke: (sub) => client.removePlanPerson!(id, sub),
       revokeScope: (scope) => client.removePlanScope!(id, scope),
-      shareScope: client.sharePlan && ((scope, access, onlyIfExists, includeAccess) =>
-        client.sharePlan!(id, scope, undefined, access, onlyIfExists, includeAccess)),
+      shareScope: client.sharePlan && ((scope, access, onlyIfExists, includeAccess) => {
+        const request = client.sharePlan!(id, scope, undefined, access, onlyIfExists, includeAccess);
+        firstScopeSync = includeAccess ? request.then(reply => !!reply.gate && "access" in reply, () => false) : undefined;
+        return request;
+      }),
       stopAll: client.unsharePlan && (() => client.unsharePlan!(id)),
       invites: client.planInvites && (() => client.planInvites!(id)),
       ack: client.ackPlanInvites && ((receipts) => client.ackPlanInvites!(id, receipts)),

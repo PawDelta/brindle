@@ -422,9 +422,10 @@ Pressing **Share** for a team in the mounted plan reader, with the Library rail,
 existing channel message's Library card on screen, cost
 **18 server calls with a delayed access sync and 10 after the fix**. Holding the sync open past the
 Library's 400 ms refresh window exposed three three-scope listings across the rail and list. The
-Share panel now requests access in the first share response. The daemon completes the sync and
-uses its plan-change event to notify the Library. If the sync emits no change or fails after the
-share commits, the daemon publishes the filing itself. Later syncs still announce new changes.
+Share panel now requests access in the first share response. The reader can follow intermediate
+plan changes as the daemon pulls and sends comments. The Library gets one filing after that sync
+settles, including when the share committed but the sync failed. Later syncs still announce new changes.
+The rail and list share one refresh timer so they can join the same listing request.
 The ten calls are the two share writes, three
 reads for the panel's access sync, three scope listings, and the newly shared plan's detail and
 work items. The existing plan and the folder lists needed no refresh.
@@ -433,6 +434,10 @@ work items. The existing plan and the folder lists needed no refresh.
 the access sync is pending, releases the sync, waits through the next window, and checks
 every daemon request against `shareRequests.test.json`. `test_mounted_library_share_budget` runs
 that sequence through the real daemon handlers and counts requests at the fake server transport.
+Closing the panel while the share is pending keeps the same upstream budget. The reader joins
+the bundled sync, and the closed panel skips its local invite read and link refreshes. A daemon
+regression blocks an outgoing comment after a teammate's comment has been pulled and verifies
+that the Library receives its single filing only after the send completes.
 
 `test_share_with_channel_and_library_open` counted **15 server calls on base and 10 after the fix**.
 This separate channel workload replays a share with the directory and scopes already loaded. Its ten calls

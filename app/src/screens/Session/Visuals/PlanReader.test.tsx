@@ -938,7 +938,8 @@ it("explains why a personal plan can't be shared, then opens Share when it has a
   expect(screen.queryByTestId("plan-review")).toBeNull();
   fireEvent.mouseDown(screen.getByTestId("plan-doc"));
   expect(panel.hidden).toBe(false);
-  await act(async () => fireEvent.click(within(await screen.findByTestId("share-link")).getByRole("button", { name: "Copy link" })));
+  const link = await screen.findByTestId("share-link");
+  await act(async () => fireEvent.click(within(link).getByRole("button", { name: "Copy link" })));
   expect(copies).toEqual([plan.id]);
   expect((within(screen.getByTestId("share-link")).getByRole("textbox") as HTMLInputElement).value).toBe(url);
   fireEvent.click(screen.getByRole("button", { name: "Close share" }));

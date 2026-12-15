@@ -725,24 +725,17 @@ def plan_share(db: DB, params: dict, body: dict) -> Any:
     if not share or not share.get("doc_id"):
         return plans.to_dto(db, plan)
     doc = share["doc_id"]
-    since = None
     try:
         if include_access:
-            # The share is committed. A change published by its access sync also files it in the
-            # Library. If sync has nothing to announce or fails, the filing still needs an event.
-            since = db.conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
-            try:
-                synced = plan_sync(db, params, {"include_access": True})
-            except ServiceError:
-                synced = _plan_now(db, plan_id)
+            with bus.defer_library_refresh(db, plan_id):
+                try:
+                    synced = plan_sync(db, params, {"include_access": True})
+                except ServiceError:
+                    synced = _plan_now(db, plan_id)
             return {**synced, "access": synced.get("access")}
     finally:
-        if since is None or not db.conn.execute(
-                "SELECT 1 FROM events WHERE id>? AND kind='visual.plan_changed'"
-                " AND json_extract(payload,'$.visual')=? AND json_extract(payload,'$.doc_id')=? LIMIT 1",
-                (since, plan_id, doc)).fetchone():
-            bus.publish(db, "library.plan_filed", repo_root=plan["visual"]["repo_root"], root_id=plan["root_id"],
-                        visual=plan_id, doc_id=doc)
+        bus.publish(db, "library.plan_filed", repo_root=plan["visual"]["repo_root"], root_id=plan["root_id"],
+                    visual=plan_id, doc_id=doc)
     return plans.to_dto(db, plan)
 
 

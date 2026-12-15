@@ -23,12 +23,13 @@ afterEach(() => {
   localStorage.removeItem("brindle.library.view");
 });
 
-it.each(["approval", "team share"])("shows a draft in its destination folder and refreshes it after %s", async (transition) => {
+it.each(["approval", "team share", "team share with panel dismissed"])("shows a draft in its destination folder and refreshes it after %s", async (transition) => {
+  const sharing = transition !== "approval";
   const repo = "/src/payments";
   const repos = [{ name: "Payments", repo_root: repo }];
   const owner = { kind: "user", id: "user_1" } as const;
   const team = { kind: "group", id: "t_1", name: "Payments team", can_share: true } as const;
-  const destination = { id: "designs", name: "Designs", repo: transition === "team share" ? null : repo, visibility: "private" } as const;
+  const destination = { id: "designs", name: "Designs", repo: sharing ? null : repo, visibility: "private" } as const;
   const folders: FolderGroup[] = [{ scope: owner, folders: [destination] }];
   const saved = { doc_id: "saved", title: "Saved plan", kind: "design", plan_repo: repo };
   const plan: Plan = {
@@ -45,13 +46,18 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
   let deliverShare!: () => void;
   const shareReply = new Promise<void>(resolve => { deliverShare = resolve; });
   const filedDoc = { doc_id: "filed", title: plan.title, kind: "design", plan_repo: repo };
+  const dismissed = transition.includes("dismissed");
+  const sharedPlan = { ...plan, shared: true, ...(dismissed ? { gate: { state: "ready", required: 0, signed: 0 } } : {}) };
   const syncedShare = async () => {
     await syncGate;
     store.dispatch({ type: "stream", message: { type: "event", id: 2, kind: "visual.plan_changed", ts: 2,
       repo_root: repo, root_id: plan.session, agent_id: null, workspace_id: null, task_id: null,
-      payload: { visual: plan.id, rev: 1, doc_id: filedDoc.doc_id } } });
+      payload: { visual: plan.id, rev: 1, doc_id: filedDoc.doc_id, library_refresh_deferred: true } } });
     await shareReply;
-    return Response.json({ ...plan, shared: true, access: { shared: true, people: [], scopes: [team] } });
+    store.dispatch({ type: "stream", message: { type: "event", id: 3, kind: "library.plan_filed", ts: 3,
+      repo_root: repo, root_id: plan.session, agent_id: null, workspace_id: null, task_id: null,
+      payload: { visual: plan.id, doc_id: filedDoc.doc_id } } });
+    return Response.json({ ...sharedPlan, access: { shared: true, people: [], scopes: [team] } });
   };
   const client = new DaemonClient({ baseUrl: "http://daemon.test", token: "t", fetch: async (input, init) => {
     const url = new URL(String(input));
@@ -71,12 +77,12 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
         return Response.json({ id: saved.doc_id, design: { folder: { id: destination.id, scope: owner }, rev: 1,
           ready: true, sign_offs: [{ sub: owner.id, rev: 1 }] } });
       case "/v1/analysis-docs/filed":
-        return Response.json({ id: filedDoc.doc_id, ...(transition === "team share"
+        return Response.json({ id: filedDoc.doc_id, ...(sharing
           ? { scope: owner, scopes: [owner, team],
             design: { folder: { id: destination.id, scope: owner }, rev: plan.rev, ready: true, reviewers: [], sign_offs: [] } }
           : { verdict: { approved: true } }) });
       case "/v1/sessions/boss/visuals": return Response.json([visual]);
-      case `/v1/plans/${plan.id}`: return Response.json({ ...plan, shared: filed });
+      case `/v1/plans/${plan.id}`: return Response.json(filed && sharing ? sharedPlan : plan);
       case `/v1/plans/${plan.id}/access`: return Response.json({ shared: false, people: [], scopes: [] });
       case `/v1/plans/${plan.id}/share`:
         draftingPlan = false;
@@ -86,7 +92,7 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
           repo_root: repo, root_id: plan.session, agent_id: null, workspace_id: null, task_id: null,
           payload: { visual: plan.id, doc_id: filedDoc.doc_id } } });
         return Response.json({ ...plan, shared: true });
-      case `/v1/plans/${plan.id}/sync`: return syncedShare();
+      case `/v1/plans/${plan.id}/sync`: return JSON.parse(String(init?.body)).include_access ? syncedShare() : Response.json(sharedPlan);
       case `/v1/plans/${plan.id}/invites`: return Response.json({ people: [] });
       case "/v1/library/work-items": return Response.json({ items: {}, remaining: [] });
       case "/v1/analysis-docs/scopes": return Response.json({ scopes: [team] });
@@ -100,7 +106,7 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
     const { docs, records } = useLibraryDocs(client, true, useLibraryChanges());
     if (route.screen !== "knowledge") throw new Error("Expected the Library route");
     return <>
-      {transition === "team share" && <ChatPeopleProvider client={client} conv="general">
+      {sharing && <ChatPeopleProvider client={client} conv="general">
         <MessageRow client={client} me={owner.id} navigate={navigate} message={{ id: "general:1", seq: 1, at: 1,
           text: "The earlier plan", by: { kind: "person", sub: owner.id }, library: [{ doc: saved.doc_id }] }} />
       </ChatPeopleProvider>}
@@ -145,8 +151,13 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
       await act(async () => { fireEvent.click(within(teamRow).getByRole("button", { name: "Share" })); });
+      if (dismissed) {
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(within(reader).queryByRole("complementary", { name: "Share" })).toBeNull();
+      }
       await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
       await act(async () => { finishSync(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
       await act(async () => { deliverShare(); });
       await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
     } finally {
@@ -156,6 +167,7 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
   const rail = within(screen.getByTestId("library-rail"));
   await waitFor(() => expect(within(rail.getByRole("button", { name: /Drafting/ })).getByText("1")).toBeTruthy());
   if (transition === "team share") expect(shareRequests).toEqual(shareTraffic);
+  if (dismissed) expect(shareRequests).toEqual(shareTraffic.filter(request => !request.endsWith("/invites")));
   fireEvent.click(folderButton());
   expect(screen.queryByTestId("plan-reader")).toBeNull();
   if (transition === "approval") {
@@ -167,7 +179,7 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
   }
   await waitFor(() => expect(screen.getByRole("region", { name: "Payments / Designs" })
     .querySelector(`[data-doc="${filedDoc.doc_id}"]`)?.getAttribute("data-stage"))
-    .toBe(transition === "team share" ? "in-review" : "approved"));
+    .toBe(sharing ? "in-review" : "approved"));
   await waitFor(() => expect(within(folderButton()).getByText("2")).toBeTruthy());
   expect(screen.getByRole("region", { name: "Payments / Designs" }).querySelector(`[data-doc="${plan.id}"]`)).toBeNull();
 });

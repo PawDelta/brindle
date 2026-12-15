@@ -306,8 +306,9 @@ function liveSnapshot(workspaces: WorkspaceDTO[], inbox: InboxItemDTO[], previou
 function applyMessage(state: AppState, m: StreamMessage): AppState {
   switch (m.type) {
     case "event": {
-      const changesLibrary = m.kind === "visual.plan_changed" || m.kind === "visual.published" || m.kind === "library.plan_filed"
-        || (m.kind === "visual.answered" && m.payload.option === "approved");
+      const changesLibrary = m.payload.library_refresh_deferred !== true && (m.kind === "visual.plan_changed"
+        || m.kind === "visual.published" || m.kind === "library.plan_filed"
+        || (m.kind === "visual.answered" && m.payload.option === "approved"));
       const doc = m.payload.doc_id;
       const libraryDocChanges = changesLibrary && typeof doc === "string"
         ? new Map(state.libraryDocChanges).set(doc, (state.libraryDocChanges.get(doc) ?? 0) + 1)
