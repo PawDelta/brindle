@@ -22,6 +22,8 @@ import { WorkItems, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
 import { WorkPanel, type Work } from "./WorkPanel";
 import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor } from "./Mentions";
+import { visualLink } from "./client";
+import { VISUAL_LINK, VisualLinkContext } from "./link";
 
 export type ReviewTab = "comments" | "decisions" | "tasks";
 
@@ -112,6 +114,19 @@ export function SupervisorReplying() {
   );
 }
 
+export function ThreadReplyText({ text }: { text: string }) {
+  const open = useContext(VisualLinkContext);
+  const match = VISUAL_LINK.exec(text);
+  const uri = match?.[0];
+  const id = uri && visualLink(uri);
+  if (!open || !match || !id) return <MentionText text={text} />;
+  return <>
+    <MentionText text={text.slice(0, match.index)} />
+    <a className="underline" href={uri} onClick={(event) => { event.preventDefault(); open(id); }}>Open visual</a>
+    <MentionText text={text.slice(match.index + match[0].length)} />
+  </>;
+}
+
 export function Thread({ thread: t, where, busy, can, accepts = true, limits, actions, onShow, active, judge, supervisorReplying }: {
   thread: PlanThreadDTO;
   where: string;
@@ -174,7 +189,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
                 <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)} />
                 <span className="ml-auto text-[11.5px] text-ink-3">{ago(r.at)}</span>
               </div>
-              <span className="whitespace-pre-wrap break-words"><NoteText id={r.id} parent={t.id}><MentionText text={r.text} /></NoteText></span>
+              <span className="whitespace-pre-wrap break-words"><NoteText id={r.id} parent={t.id}><ThreadReplyText text={r.text} /></NoteText></span>
               <NoteStatus id={r.id} parent={t.id} />
             </div>
           ))}

@@ -44,6 +44,7 @@ MAX_DETAIL = 500
 MAX_NOTE = 2000
 
 ID = re.compile(r"v_[0-9a-f]{12}")
+_REFERENCE = re.compile(rf"(?<![\w-]){ID.pattern}(?![\w-])")
 OPTION_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 _SEGMENT = re.compile(r"[A-Za-z0-9_.:-]+")
 
@@ -297,6 +298,25 @@ def for_session(db: DB, root_id: str) -> list[dict]:
         (root_id,),
     ).fetchall()
     return [_decode(r) for r in rows]
+
+
+def referenced_link(db: DB, root_id: str, question: str, *passages: str) -> str | None:
+    """Resolve a reference in the question or plan to a published visual in this session."""
+    rows = db.conn.execute("SELECT id, title, rev FROM visuals WHERE root_id=? AND kind!='plan'",
+                           (root_id,)).fetchall()
+    ids = set(_REFERENCE.findall(question))
+    for text in passages:
+        if ids:
+            break
+        ids = set(_REFERENCE.findall(text)) or {
+            row["id"] for row in rows if re.search(rf"(?<!\w){re.escape(row['title'])}(?!\w)", text, re.IGNORECASE)
+        }
+    if len(ids) == 1:
+        row = next((row for row in rows if row["id"] in ids), None)
+        if row is not None:
+            page(db, row["id"], str(row["rev"]))
+            return f"brindle://visual/{row['id']}"
+    return None
 
 
 def to_dto(db: DB, v: dict) -> dict:
