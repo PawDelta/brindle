@@ -179,5 +179,9 @@ export class DeepLinkInbox {
 export function useDeepLinks(inbox: DeepLinkInbox | undefined, navigate: (to: Route) => void, current: () => Route | null) {
   const latest = useRef({ navigate, current });
   latest.current = { navigate, current };
-  useEffect(() => inbox?.attach((raw) => latest.current.navigate(deepLinkRoute(raw, latest.current.current()))), [inbox]);
+  useEffect(() => inbox?.attach((raw) => {
+    // `brindle app` on Linux uses a bare URL to bring the app forward.
+    if (raw === "brindle://") return;
+    latest.current.navigate(deepLinkRoute(raw, latest.current.current()));
+  }), [inbox]);
 }
