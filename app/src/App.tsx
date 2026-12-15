@@ -65,7 +65,7 @@ import { KnowledgeScreen } from "./screens/Knowledge";
 import { NewSession } from "./screens/New";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
-import { MediaScreen, mediaEnabled } from "./media";
+import { MediaScreen, useMediaEnabled } from "./media";
 import { SessionScreen } from "./screens/Session";
 import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
@@ -191,6 +191,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     sheet,
   });
   const closeSession = useCloseSession(navigate);
+  const media = useMediaEnabled();
   const docsFrom = route.screen === "knowledge" ? route.from : undefined;
   const openAccount = () => navigate({ screen: "account" });
   switch (route.screen) {
@@ -228,7 +229,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "agents":
       return <AgentsScreen client={client} onNavigate={(to) => navigate(to === "providers" ? { screen: "settings", section: "providers", ask: ++providerAsks } : { screen: "knowledge" })} />;
     case "media":
-      return <MediaScreen enabled={mediaEnabled()} view={route.view} onView={(view) => navigate({ screen: "media", view })} />;
+      return <MediaScreen enabled={media} view={route.view} onView={(view) => navigate({ screen: "media", view })} />;
     /* One Settings, in tabs: the older Account and Project settings routes open it on their tab. */
     case "settings":
     case "project-settings":

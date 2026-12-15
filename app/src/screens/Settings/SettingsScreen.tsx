@@ -78,6 +78,7 @@ import { ProviderUpdatesSetting } from "./ProviderUpdatesSetting";
 import { debugState } from "../../api/debug";
 import { connected, factsOf, settingsNote, turnedOff } from "../../api/providers";
 import { VisualsSetting } from "./VisualsSetting";
+import { MediaSetting } from "../../media";
 import type { Install } from "../../api/providersInstall";
 import type { About as AboutInfo, AppUpdater, AppUpdates, CliLink, ReleaseBuildUpdater } from "../../api/tauri";
 import { plain } from "../../api/wording";
@@ -1455,6 +1456,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         {tab === "general" && <ProviderUpdatesSetting key={account?.org_id ?? ""} client={client} />}
         <VisualsSetting client={client} field="visuals_enabled" />
         <VisualsSetting client={client} />
+        <MediaSetting />
       <div className="border-t border-line">
         <Row label="Appearance">
           <ThemeToggle choices />

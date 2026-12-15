@@ -1,2 +1,3 @@
 export { MediaScreen } from "./MediaScreen";
-export { MEDIA_KEY, mediaEnabled } from "./enabled";
+export { MediaSetting } from "./MediaSetting";
+export { MEDIA_KEY, mediaEnabled, useMediaEnabled } from "./enabled";
