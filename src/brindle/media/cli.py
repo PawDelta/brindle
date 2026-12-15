@@ -46,6 +46,7 @@ def _show_status(store: MediaStore) -> None:
         typer.echo(f"  {account['platform']} {account['handle']} ({mode})")
 
     waiting = (DeliveryState.SCHEDULED.value, DeliveryState.DEFERRED.value)
+    # Queue size covers all active deliveries. Next post covers posts and threads.
     count = store.conn.execute(
         "SELECT COUNT(*) FROM media_deliveries WHERE state IN (?, ?, ?)",
         (*waiting, DeliveryState.SENDING.value),

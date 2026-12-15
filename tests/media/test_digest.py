@@ -90,7 +90,8 @@ def test_weekly_digest_uses_latest_live_post_stats(store):
 def test_bluesky_impressions_stay_missing(store):
     posted_at = "2026-12-12T12:00:00+00:00"
     account_id, post = _delivery(store, Platform.BLUESKY, "sky", posted_at)
-    reader = _Reader(metrics.PostStats(post, Platform.BLUESKY, datetime.fromisoformat(posted_at), likes=4, clicks=0))
+    reader = _Reader(metrics.PostStats(post, Platform.BLUESKY, datetime.fromisoformat(posted_at),
+                                       impressions=0, likes=4, clicks=0))
 
     report = digest.build(store, clock=_Clock(), readers={account_id: reader})
 
