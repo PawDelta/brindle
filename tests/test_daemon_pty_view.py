@@ -125,7 +125,7 @@ def _size(window: str) -> str:
 
 
 def _pane(window: str) -> str:
-    return tmux._tmux("capture-pane", "-p", "-t", window).stdout
+    return tmux._tmux("capture-pane", "-p", "-J", "-t", window).stdout     # -J: a wrapped line reads whole
 
 
 def _views() -> list[str]:
@@ -214,7 +214,8 @@ def test_a_view_shows_the_pane_types_into_it_and_goes_when_closed(db, monkeypatc
                     # A pane scrolled back (copy mode) swallows a bracketed paste whole unless it is left first.
                     tmux._tmux("copy-mode", "-t", window)
                     ws.send_json({"type": "input", "data": "\x1b[200~pasted-scrolled-back\x1b[201~"})
-                    _until(ws, lambda seen: b"pasted-scrolled-back" in seen)
+                    # From here the pane is asked directly: the view redraws what it likes, in pieces.
+                    _wait(window, lambda: "pasted-scrolled-back" in _pane(window))
                     # A write failing part way: the app hears what was lost (never what it was), and what's next goes.
                     real_write = os.write
 
@@ -233,24 +234,22 @@ def test_a_view_shows_the_pane_types_into_it_and_goes_when_closed(db, monkeypatc
                             said = ws.receive().get("text") or ""
                     assert json.loads(said) == {"input_lost": {"bytes": 10, "reason": "Input/output error"}}
                     ws.send_json({"type": "input", "data": "typed-after-the-loss"})
-                    _until(ws, lambda seen: b"typed-after-the-loss" in seen)
+                    _wait(window, lambda: "typed-after-the-loss" in _pane(window))
 
                     # The person's terminal typed in takes the window; the view focused takes it back.
                     other = subprocess.Popen([*tmux._argv(tmux.current_server()), "attach", "-t", "=agent"],
                                              stdin=slave, stdout=slave, stderr=slave, env=env,
                                              start_new_session=True)
                     # tmux can discard what is typed before its client has set the terminal up, so type once
-                    # it has attached (the window takes its size, less a status line). Polled, not
-                    # _until: the view is cropped, so what lands off its edge sends no frame. The
-                    # keystrokes must reach the pane before the focus, or one handled after it takes
-                    # the window back.
+                    # it has attached (the window takes its size, less a status line). The keystrokes
+                    # must reach the pane before the focus, or one handled after it takes the window back.
                     _wait(window, lambda: _size(window) == "100x29")
                     os.write(master, b"typed-in-the-terminal")
                     _wait(window, lambda: "typed-in-the-terminal" in _pane(window))
                     ws.send_json({"type": "focus"})
-                    _until(ws, lambda _: _size(window) == "60x20")
+                    _wait(window, lambda: _size(window) == "60x20")
                     ws.send_json({"type": "resize", "cols": 70, "rows": 22})
-                    _until(ws, lambda _: _size(window) == "70x22")
+                    _wait(window, lambda: _size(window) == "70x22")
                 finally:
                     watchdog.cancel()
             tmux._tmux("wait-for", "view-closed")
