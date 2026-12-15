@@ -379,7 +379,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return json.dumps([item.kind, item.visual_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind", "preflight", "plan_version", "product", "media_stories"):
+              "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -702,7 +702,7 @@ def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
 
 def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], dict[str, str]]:
     """Unread visuals and the question occurrences they replace."""
-    from brindle import visuals
+    from brindle import plans, visuals
 
     out = []
     questions = {}
@@ -732,6 +732,7 @@ def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], di
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
                                 request_id=str(v["rev"]) if visual_kind == "plan" else None,
+                                plan_writing=True if v.get("plan_state") == plans.WRITING else None,
                                 visual_id=v["id"], visual_kind=visual_kind, agent_id=root.id, workspace_id=root.workspace_id,
                                 root_id=root.id))
     return out, questions

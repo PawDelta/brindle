@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from threading import RLock
 
 from brindle.config import brindle_home
 
@@ -62,6 +63,7 @@ CREATE TABLE IF NOT EXISTS media_accounts (
     handle TEXT NOT NULL,
     dry_run INTEGER NOT NULL DEFAULT 1,
     paused INTEGER NOT NULL DEFAULT 0,
+    timezone TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS media_voice (
@@ -89,7 +91,8 @@ CREATE TABLE IF NOT EXISTS media_drafts (
     target TEXT,
     batch_id TEXT REFERENCES media_batches(id),
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    warm INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS media_deliveries (
     id TEXT PRIMARY KEY,
@@ -101,7 +104,10 @@ CREATE TABLE IF NOT EXISTS media_deliveries (
     state TEXT NOT NULL,                -- queue.DeliveryState
     dry_run INTEGER NOT NULL DEFAULT 1,
     remote_id TEXT,
+    permalink TEXT,
     sent_at TEXT,
+    text TEXT,
+    pacing_json TEXT,
     created_at TEXT NOT NULL,
     UNIQUE (draft_id, revision)
 );
@@ -138,6 +144,7 @@ class MediaStore:
         self.path = Path(path) if path is not None else media_db_path()
         self.switch_path = self.path.with_name(self.path.name + ".on")
         self._conn: sqlite3.Connection | None = None
+        self.queue_lock = RLock()
 
     def switched_on(self) -> bool:
         """Whether the person turned Media on. Reads nothing but the marker's existence."""
@@ -166,6 +173,24 @@ class MediaStore:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(SCHEMA)
+            # Media's first schema already has these tables in existing stores.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for table, columns in (
+                    ("media_accounts", {"timezone": "TEXT"}),
+                    ("media_drafts", {"warm": "INTEGER NOT NULL DEFAULT 0"}),
+                    ("media_deliveries", {
+                        "permalink": "TEXT", "text": "TEXT", "pacing_json": "TEXT",
+                    }),
+                ):
+                    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+                    for name, definition in columns.items():
+                        if name not in existing:
+                            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+                conn.commit()
+            except BaseException:
+                conn.close()
+                raise
             from brindle import private_file
             private_file.restrict_file(str(self.path))
             self._conn = conn

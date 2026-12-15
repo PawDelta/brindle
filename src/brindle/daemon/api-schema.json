@@ -4109,6 +4109,18 @@
           "default": null,
           "title": "Plan Version"
         },
+        "plan_writing": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Writing"
+        },
         "pr_head_sha": {
           "anyOf": [
             {
