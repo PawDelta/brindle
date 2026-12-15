@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from uuid import uuid4
 
-from brindle import airgap, config
+from brindle import airgap, bus, config
 from brindle.db import DB
 from brindle.pro.analysis_docs import FIREWALL, Refused, firewall_refused
 from brindle.redact import mask, mask_data
@@ -223,6 +223,8 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                                  (owner, doc, tail, row["seq"], body.get("decision"), body.get("rev")))
                 conn.execute("UPDATE plan_outbox SET state='sent', sent_at=NULL, payload=? WHERE seq=?",
                              (json.dumps(target), row["seq"]))
+                if tail == "/sign-offs":
+                    bus.publish(db, "visual.plan_changed", doc_id=doc)
         return view, _items(conn, owner, doc)
 
 
