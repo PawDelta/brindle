@@ -132,11 +132,18 @@ export const MODES: { id: Mode; name: string; hint: string }[] = [
 /* Whether the review column is collapsed: this viewer's choice, kept on this device. */
 export const REVIEW_COLLAPSED_KEY = "brindle.plan.reviewCollapsed";
 /* Whether a write made on `was` may still go on `now`, the doc as an earlier write left it: the
-   same plan, revision and state, read as the same account. The right the write itself needs is
-   the write's own check (a reply's: its thread open and comments allowed). */
+   same plan, revision and state, read as the same account. */
 function stillApplies(was: Plan, now: Plan): boolean {
   const me = (p: Plan) => (p as { me?: unknown }).me;
   return now.id === was.id && now.rev === was.rev && now.state === was.state && me(now) === me(was);
+}
+/* A write with no check of its own (a comment, a suggestion, an edit) needs every right the
+   account had when it was made: which one it used isn't known here. */
+const RIGHTS = ["can_comment", "can_suggest", "can_edit", "can_sign_off"] as const;
+function keepsRights(was: Plan, now: Plan): boolean {
+  const before = was as Partial<Record<(typeof RIGHTS)[number], unknown>>;
+  const after = now as typeof before;
+  return RIGHTS.every((right) => before[right] !== true || after[right] === true);
 }
 
 function storedCollapsed(): boolean {
@@ -964,7 +971,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       // The doc as that write left it: none once access to it was lost.
       const now = await writes.settled();
       if (!alive.current) return null;
-      if (!now || !stillApplies(plan, now) || (still && !still(now))) {
+      if (!now || !stillApplies(plan, now) || !(still ? still(now) : keepsRights(plan, now))) {
         // Said until the person next sends something: a later queued write doesn't clear it.
         keptError.current = "The plan changed while an earlier change was being sent. What you wrote is kept: check it and send it again.";
         setError(keptError.current);
@@ -1008,7 +1015,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     }
   };
   const write = async (work: () => Promise<Plan>, still?: (now: Plan) => boolean) => (await send(work, undefined, still)) !== null;
-  const threadOpen = (thread: number) => (now: Plan) => (now as { can_comment?: boolean }).can_comment !== false
+  // A reply needs only its thread open and, on a teammate's plan, comments granted (no word is no).
+  const threadOpen = (thread: number) => (now: Plan) => (!teammate || (now as { can_comment?: boolean }).can_comment === true)
     && (now.threads?.some((t) => t.id === thread && t.status === "open") ?? false);
   // After every render: the control to go through, only once the plan has been read back since the
   // failure (the write may have landed) and only while that control is on screen and enabled. An
