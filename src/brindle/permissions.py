@@ -3787,16 +3787,103 @@ def _tmux_controls(args: list[str]) -> bool:
     return False
 
 
+# xargs's options that take a value as the next word (attached: -n1, --max-args=1),
+# and those that take none; -e, -i and -l take only an attached one.
+_XARGS_VALUED = frozenset({"-a", "-E", "-I", "-L", "-n", "-P", "-s", "-d", "--arg-file", "--delimiter",
+                           "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"})
+_XARGS_FLAGS = frozenset({"-0", "-r", "-t", "-p", "-x", "-o", "--null", "--no-run-if-empty", "--verbose",
+                          "--interactive", "--exit", "--open-tty", "--show-limits"})
+_FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+
+def _env_split(args: list[str]) -> list[str] | None:
+    """What ``env args`` runs when it splits a string (-S, --split-string):
+    the string's words, then the rest; None without one, or when it can't be read."""
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("-S", "--split-string") or arg.startswith(("-S", "--split-string=")):
+            text = (args[index + 1] if index + 1 < len(args) else "") if arg in ("-S", "--split-string") \
+                else arg.split("=", 1)[1] if arg.startswith("--") else arg[2:]
+            rest = args[index + 2:] if arg in ("-S", "--split-string") else args[index + 1:]
+            try:
+                return [*shlex.split(text), *rest]
+            except ValueError:
+                return None
+        if arg in ("-u", "--unset", "-C", "--chdir"):
+            index += 2
+        elif arg.startswith("-") or _ASSIGNMENT.match(arg):
+            index += 1
+        else:
+            return None
+    return None
+
+
+def _runs_at(words: list[str], depth: int = 0) -> list[list[str]]:
+    """``words`` and every command it runs from an executable position: behind
+    a plain wrapper (_wrapped_forms), env -S's string, xargs's command or
+    find's -exec. An operand that is only data (git commit -m docker) is never
+    one; an xargs option brindle doesn't know makes each later word one."""
+    while words and _ASSIGNMENT.match(words[0]):
+        words = words[1:]
+    if not words or depth > 30:
+        return []
+    forms = _wrapped_forms(words)
+    runs = list(forms)
+    last = forms[-1]
+    program, args = os.path.basename(last[0]), last[1:]
+    inner: list[list[str]] = []
+    if program == "env" and (split := _env_split(args)) is not None:
+        inner.append(["env", *split])
+    elif program == "xargs":
+        index = 0
+        while index < len(args) and args[index].startswith("-") and args[index] != "-":
+            arg = args[index]
+            if arg == "--":
+                index += 1
+                break
+            if arg in _XARGS_VALUED:
+                index += 2
+            elif (arg in _XARGS_FLAGS or arg.startswith(("-e", "-i", "-l", "--eof", "--replace"))
+                  or any(arg.startswith(v + ("=" if v.startswith("--") else "")) and arg != v for v in _XARGS_VALUED)):
+                index += 1
+            else:
+                inner += [args[at:] for at in range(index, len(args))]    # can't tell where its command starts
+                index = len(args)
+        inner.append(args[index:])
+    elif program == "find":
+        for at, arg in enumerate(args):
+            if arg in _FIND_RUNS:
+                end = next((i for i in range(at + 1, len(args)) if args[i] in (";", "+")), len(args))
+                inner.append(args[at + 1:end])
+    for command in inner:
+        runs += _runs_at(command, depth + 1)
+    return runs
+
+
 def control_socket(req: Request) -> bool:
     """Whether a supervisor's shell command runs Docker, ssh-add or a tmux
-    command that does more than read (_tmux_controls), at any depth: behind a
-    wrapper, in sh -c, a substitution or a later part, as _program_invocations
-    finds them. A worker's or reviewer's request is never checked here."""
+    command that does more than read (_tmux_controls) from an executable
+    position (_runs_at) of any part: a later one, a substitution's, sh -c's
+    or eval's. A worker's or reviewer's request is never checked here."""
     if not req.supervisor or req.kind != "bash" or not req.command:
         return False
-    for program in _SOCKET_PROGRAMS:
-        for words in _program_invocations(req.command, program, loose=True):
-            if program != "tmux" or _tmux_controls(words[1:]):
+    argv = simple_argv(req.command)
+    if argv is not None:
+        segments = [argv]
+    else:
+        reader = _PartReader(req)
+        try:
+            reader.read(req.command)
+        except ValueError:
+            # What can't be read whole is still read part by part (env -S, xargs fed
+            # input): the parts found so far, and the scan's, are each checked.
+            reader.scan(req.command)
+        segments = [part.words for part in reader.parts]
+    for segment in segments:
+        for words in _runs_at(segment):
+            program = os.path.basename(words[0])
+            if program in _SOCKET_PROGRAMS and (program != "tmux" or _tmux_controls(words[1:])):
                 return True
     return False
 

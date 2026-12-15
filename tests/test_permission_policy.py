@@ -202,6 +202,8 @@ def _socket(command, why):
     _socket('tmux display-message -p "#(id)"', "a format's #() runs a shell command on the server"),
     _socket("tmux -L brindle", "no command opens a new session"),
     _socket('sh -c "env tmux source-file x"', "behind sh -c and env"),
+    _socket('env -S "tmux run-shell id"', "env's split string, which shell/unchecked alone would allow"),
+    _socket("echo x | xargs -n1 docker rm", "the command xargs runs, after its options"),
     _socket("docker ps", "docker"),
     _socket("git status && docker compose up -d", "docker compose in a later part"),
     _socket("docker-compose up", "docker-compose"),
@@ -209,11 +211,14 @@ def _socket(command, why):
     ("tmux ls", True, "allow"),
     pytest.param('tmux -L brindle list-panes -a -F "#{pane_id}"', True, "allow",
                  marks=pytest.mark.variant("a read-only command with options and a plain format")),
+    pytest.param("git commit -m docker", True, "allow",
+                 marks=pytest.mark.variant("a data operand is no program, though it names one")),
     pytest.param("docker ps", False, "allow", marks=pytest.mark.variant("workers are left as they were")),
 ])
 def test_control_socket_commands_a_supervisor_may_not_run(ws, command, supervisor, decision):
-    rules = [Rule("bash", program, "prefix", "allow") for program in ("tmux", "docker", "ssh-add")]
+    rules = [Rule("bash", program, "prefix", "allow") for program in ("tmux", "docker", "ssh-add", "git")]
     req = dataclasses.replace(bash(ws, command), supervisor=supervisor)
+    permissions.set_groups({"shell": {"subcategories": {"unchecked": "allow"}}})    # what can't be read is allowed
     assert decide(req, rules=rules, saved=[]).decision == decision
 
 
