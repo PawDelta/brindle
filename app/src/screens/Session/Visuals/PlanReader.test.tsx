@@ -432,8 +432,8 @@ const replyWith = async (thread: HTMLElement, text: string) => {
   return box;
 };
 
-it("sends a reply made while another write is still out once that one is back, unless that write closed its thread", async () => {
-  let plan = { ...doc(1, "Read this", { threads: [sharedNote(1), sharedNote(2), sharedNote(3)] }), me: "u-maya", author: "u-alex", can_comment: true };
+it("sends replies queued behind another write once it is back, but not one whose thread that write closed", async () => {
+  let plan ={ ...doc(1, "Read this", { threads: [sharedNote(1), sharedNote(2), sharedNote(3)] }), me: "u-maya", author: "u-alex", can_comment: true };
   const written: unknown[] = [];
   const back: (() => void)[] = [];
   const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
@@ -443,17 +443,17 @@ it("sends a reply made while another write is still out once that one is back, u
     } };
   render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
   await replyWith(await screen.findByTestId("thread-1"), "First.");
-  const second = await replyWith(screen.getByTestId("thread-2"), "Second.");
+  await replyWith(screen.getByTestId("thread-2"), "Second.");
   await replyWith(screen.getByTestId("thread-3"), "Third.");
   expect(written).toEqual(["First."]);
-  // By the time the first is back, someone has resolved the third reply's thread.
-  plan = { ...plan, threads: plan.threads!.map((t) => t.id === 3 ? { ...t, status: "resolved" as const } : t) };
-  await act(async () => back.shift()!());
-  expect(written).toEqual(["First.", "Second."]);
+  // Someone resolved the second reply's thread meanwhile: the third still goes, and the second's
+  // refusal stays on screen through it.
+  plan = { ...plan, threads: plan.threads!.map((t) => t.id === 2 ? { ...t, status: "resolved" as const } : t) };
+  while (back.length) await act(async () => back.shift()!());
+  expect(written).toEqual(["First.", "Third."]);
   expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
-  await act(async () => back.shift()!());
-  expect(second.isConnected).toBe(false);
-  expect(written).toEqual(["First.", "Second."]);
+  // The replies kept are saved for the plan: none may open in the next test's threads.
+  for (const id of [1, 2, 3]) savePlanDraft({ app: null, doc: JSON.stringify([plan.id, "u-maya"]) }, `reply:${id}`, null);
 });
 
 it("keeps a comment and says so when its receipt is for another account", async () => {
@@ -477,15 +477,18 @@ it("tags a reviewer on a shared plan by name, never their email, and sends the c
   const sam = "sam.lee@gmail.com";
   const bri = "brindle@gmail.com";
   // The Library knows Sam only by their email: its directory falls back to it as the name. Bri's
-  // directory row says only their email too, but the review knows their name.
-  const plan = { ...doc(1, passage, { gate: { state: "waiting", required: 2, signed: 0, waiting_on: [sam, bri],
-    reviewers: [{ sub: sam, name: null, required: true, status: "waiting" }, { sub: bri, name: "Brianna Lee", required: true, status: "waiting" }] },
+  // and Kim's directory rows say only their email too, but the review knows Bri's name and the
+  // plan saved Kim's.
+  const plan = { ...doc(1, passage, { gate: { state: "waiting", required: 3, signed: 0, waiting_on: [sam, bri, "u-kim"],
+    reviewers: [{ sub: sam, name: null, required: true, status: "waiting" }, { sub: bri, name: "Brianna Lee", required: true, status: "waiting" },
+      { sub: "u-kim", name: null, required: true, status: "waiting" }] },
   // Notes an earlier picker wrote with the email still name them, brindle@… included.
   threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "@sam.lee@gmail.com and @brindle@gmail.com, thoughts?",
     kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } }] }),
-  me: "u-maya", author: "u-alex", can_comment: true, teammate_names: { "u-alex": "Alex Kim", [sam]: sam, [bri]: bri } };
+  me: "u-maya", author: "u-alex", can_comment: true, teammate_names: { "u-alex": "Alex Kim", [sam]: sam, [bri]: bri, "u-kim": "Kim Park" } };
   const written: Record<string, unknown>[] = [];
-  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [{ sub: bri, email: bri, display_name: bri }] }),
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [{ sub: bri, email: bri, display_name: bri },
+    { sub: "u-kim", email: "kim.p@gmail.com", display_name: "kim.p@gmail.com" }] }),
     writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => { written.push(body); return plan; } };
   render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
   const thread = await screen.findByTestId("thread-1");
@@ -496,7 +499,7 @@ it("tags a reviewer on a shared plan by name, never their email, and sends the c
   const { box } = await commentOn(passage);
   fireEvent.change(box, { target: { value: "@" } });
   const offered = mentionRows().map((row) => row.textContent).join(" ");
-  expect([offered.includes("Sam Lee"), offered.includes("Brianna Lee"), offered.includes("@")]).toEqual([true, true, false]);
+  expect([offered.includes("Sam Lee"), offered.includes("Brianna Lee"), offered.includes("Kim Park"), offered.includes("@")]).toEqual([true, true, true, false]);
   fireEvent.change(box, { target: { value: "@sa" } });
   expect(mentionRows().map((row) => row.dataset.key)).toEqual([sam]);
   expect(mentionRows()[0].textContent).not.toContain("@");

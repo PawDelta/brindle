@@ -131,6 +131,16 @@ export const MODES: { id: Mode; name: string; hint: string }[] = [
 
 /* Whether the review column is collapsed: this viewer's choice, kept on this device. */
 export const REVIEW_COLLAPSED_KEY = "brindle.plan.reviewCollapsed";
+/* Whether a write made on `was` may still go on `now`, the doc as an earlier write left it: the
+   same plan, revision and state, read as the same account, which keeps every right it had. */
+const RIGHTS = ["can_comment", "can_suggest", "can_edit", "can_sign_off"] as const;
+function stillApplies(was: Plan, now: Plan): boolean {
+  const before = was as Partial<Record<(typeof RIGHTS)[number] | "me", unknown>>;
+  const after = now as typeof before;
+  return now.id === was.id && now.rev === was.rev && now.state === was.state && after.me === before.me
+    && RIGHTS.every((right) => before[right] !== true || after[right] === true);
+}
+
 function storedCollapsed(): boolean {
   try {
     return localStorage.getItem(REVIEW_COLLAPSED_KEY) === "1";
@@ -676,6 +686,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [draftKeptThere, setDraftKeptThere] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Why a queued write wasn't sent: kept on screen through the writes queued after it.
+  const keptError = useRef<string | null>(null);
   /* A write the network stopped: a calm note. Whether it landed can't be known (the request may
      have reached the Library before the answer timed out), so what the person drafted stays and the
      plan is read again. Try again goes through the control they used (`data-again`): it is offered
@@ -944,21 +956,27 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     // Another write is still out (a reply sent with Enter while a comment is on its way): this one
     // goes once it is back, in order, instead of being dropped without a word. That write may have
     // changed what this one was written against: then it isn't sent, and what was written stays.
+    let waited = false;
     while (!writes.begin()) {
       if (!writes.settled) {
         if (alive.current) setError("Another change is still being sent. What you wrote is kept: send it once that one is done.");
         return null;
       }
-      const now = (await writes.settled()) ?? plan;
+      waited = true;
+      // The doc as that write left it: none once access to it was lost.
+      const now = await writes.settled();
       if (!alive.current) return null;
-      const lost = (now as { can_comment?: boolean }).can_comment === false && (plan as { can_comment?: boolean }).can_comment !== false;
-      if (now.id !== plan.id || now.rev !== plan.rev || now.state !== plan.state || lost || (still && !still(now))) {
-        setError("The plan changed while an earlier change was being sent. What you wrote is kept: check it and send it again.");
+      if (!now || !stillApplies(plan, now) || (still && !still(now))) {
+        // Said until the person next sends something: a later queued write doesn't clear it.
+        keptError.current = "The plan changed while an earlier change was being sent. What you wrote is kept: check it and send it again.";
+        setError(keptError.current);
         return null;
       }
     }
+    // A write the person just asked for clears what earlier ones said; a queued one keeps it.
+    if (!waited) keptError.current = null;
     setBusy(true);
-    setError(null);
+    setError(keptError.current);
     setNet(null);
     // The footer control this write came from, if any (a card's or thread's write has none).
     const control = failedControl.current;
