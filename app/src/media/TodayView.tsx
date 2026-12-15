@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "../components/PageHeader";
 import { CheckIcon, ChevronRightIcon } from "../components/icons";
 import { main } from "../components/ui";
@@ -18,7 +18,7 @@ function KindIcon({ kind }: { kind: PostKind }) {
 }
 
 /* The row's columns: its time or state, the title and preview, the platform marks in their slots, a note. */
-const ROW = "grid w-full grid-cols-[80px_minmax(0,1fr)_72px] items-center min-[1100px]:grid-cols-[80px_minmax(0,1fr)_72px_112px] gap-x-3 px-3 py-[13px] text-left";
+const ROW = "grid w-full grid-cols-[80px_minmax(0,1fr)_72px] items-center min-[1280px]:grid-cols-[80px_minmax(0,1fr)_72px_112px] gap-x-3 px-3 py-[13px] text-left";
 
 function PostRow({ post, selected, onSelect }: { post: TodayPost; selected: boolean; onSelect: () => void }) {
   const first = post.slots[0]?.time;
@@ -51,7 +51,7 @@ function PostRow({ post, selected, onSelect }: { post: TodayPost; selected: bool
           <span className="block truncate text-[13px] leading-[19px] text-ink-2">{post.body}</span>
         </span>
         <MarkSlots slots={post.slots} />
-        <span className="hidden whitespace-nowrap text-right text-[13px] text-ink-2 min-[1100px]:block">{post.note}</span>
+        <span className="hidden whitespace-nowrap text-right text-[13px] text-ink-2 min-[1280px]:block">{post.note}</span>
       </button>
     </li>
   );
@@ -124,12 +124,18 @@ function ComingUp({ data }: { data: TodayData }) {
   );
 }
 
-export function TodayView({ data, onReview }: { data: TodayData; onReview?: () => void }) {
-  const [selected, setSelected] = useState(data.posts[0]?.id);
+export function TodayView({ data, onReview, focus }: { data: TodayData; onReview?: () => void; focus?: string }) {
+  // `focus` is the post or reply a search opened: it starts selected and is brought into view
+  const known = data.posts.some((p) => p.id === focus) || data.replies.some((r) => r.id === focus);
+  const [selected, setSelected] = useState(known ? focus : data.posts[0]?.id);
   const [sentOpen, setSentOpen] = useState(false);
   const replyCount = data.replies.reduce((n, r) => n + r.count, 0);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (known) root.current?.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest" });
+  }, [known]);
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={root} className="flex min-h-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>
         <PageHeader title={<>Today <span className="ml-1 text-[13px] font-normal text-ink-2">{data.dateLabel}</span></>}>
           <button type="button" className={`${main} gap-2`} onClick={onReview}>
@@ -156,14 +162,14 @@ export function TodayView({ data, onReview }: { data: TodayData; onReview?: () =
             </div>
             <ul>
               {data.replies.map((r) => (
-                <li key={r.id} className={`${ROW} border-t border-line first:border-t-0`}>
+                <li key={r.id} aria-current={selected === r.id || undefined} className={`${ROW} border-t border-line first:border-t-0 ${selected === r.id ? "rounded-md bg-surface-2" : ""}`}>
                   <span className="whitespace-nowrap text-[13px] text-ink-2">{r.when}</span>
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium leading-5">{r.title}</span>
                     <span className="block truncate text-[13px] leading-[19px] text-ink-2">{r.body}</span>
                   </span>
                   <MarkSlots slots={r.platforms.map((platform) => ({ platform }))} />
-                  <span className="hidden min-[1100px]:block" />
+                  <span className="hidden min-[1280px]:block" />
                 </li>
               ))}
             </ul>

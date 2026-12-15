@@ -75,7 +75,7 @@ export type Route =
   | { screen: "doc-link"; link: DocLink; from?: Route }
   | { screen: "agents" }
   /* brindle Media (src/media), reachable only while its switch is on (media/enabled.ts). */
-  | { screen: "media"; view?: MediaView }
+  | { screen: "media"; view?: MediaView; /* the post, reply, source or account a search opened */ item?: string }
   /* Settings, one place with tabs (settingsTab below). `tab`: the tab to open on;
      `section`: the tab it lives on, scrolled to on opening (a provider's problem opens
      Settings › Providers, the privacy notice opens the policy); `ask` counts the

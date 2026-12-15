@@ -229,7 +229,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "agents":
       return <AgentsScreen client={client} onNavigate={(to) => navigate(to === "providers" ? { screen: "settings", section: "providers", ask: ++providerAsks } : { screen: "knowledge" })} />;
     case "media":
-      return <MediaScreen enabled={media} view={route.view} />;
+      return <MediaScreen enabled={media} view={route.view} item={route.item} />;
     /* One Settings, in tabs: the older Account and Project settings routes open it on their tab. */
     case "settings":
     case "project-settings":
@@ -447,7 +447,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
         </div>
         {mediaOpen && shown.screen === "media" && (
           <div className="contents" inert={held}>
-            <MediaSidebar view={shown.view ?? "today"} onView={(view) => navigate({ screen: "media", view })} onDev={() => navigate({ screen: "new" })} onSettings={() => navigate({ screen: "settings" })} />
+            <MediaSidebar view={shown.view ?? "today"} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} onSettings={() => navigate({ screen: "settings" })} />
           </div>
         )}
         <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>

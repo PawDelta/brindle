@@ -29,14 +29,14 @@ function SourceRow({ source, rule, selected, onSelect }: { source: MediaSource; 
         type="button"
         onClick={onSelect}
         aria-current={selected || undefined}
-        className={`grid w-full grid-cols-[28px_minmax(0,1fr)] items-center min-[1100px]:grid-cols-[28px_minmax(0,1.15fr)_minmax(0,1fr)] gap-x-s1 px-3 py-[13px] text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
+        className={`grid w-full grid-cols-[28px_minmax(0,1fr)] items-center min-[1440px]:grid-cols-[28px_minmax(0,1.15fr)_minmax(0,1fr)] gap-x-s1 px-3 py-[13px] text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
       >
         <span className="self-start pt-0.5"><KindIcon kind={source.kind} /></span>
         <span className="min-w-0">
           <span className="block truncate text-sm font-medium leading-5">{source.name}</span>
           <span className="block truncate text-[13px] leading-[19px] text-ink-2">{source.detail}</span>
         </span>
-        <span data-rule className={`col-start-2 truncate text-sm min-[1100px]:col-start-auto ${selected ? "text-ink" : "text-ink-2"}`}>{rule}</span>
+        <span data-rule className={`col-start-2 truncate text-sm min-[1440px]:col-start-auto ${selected ? "text-ink" : "text-ink-2"}`}>{rule}</span>
       </button>
     </li>
   );
@@ -110,8 +110,8 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
   );
 }
 
-export function SourcesView({ data, onAdd }: { data: SourcesData; onAdd?: () => void }) {
-  const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
+export function SourcesView({ data, onAdd, focus }: { data: SourcesData; onAdd?: () => void; focus?: string }) {
+  const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.id === focus)?.id ?? data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
   /* A rule being edited is kept per source, so switching to another and back keeps what was typed. */
   const [edits, setEdits] = useState<Record<string, string>>({});
   const ruleOf = (s: MediaSource) => edits[s.id] ?? s.rule;
@@ -129,7 +129,7 @@ export function SourcesView({ data, onAdd }: { data: SourcesData; onAdd?: () => 
           </button>
         </PageHeader>
       </div>
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-s4 min-[1100px]:grid-cols-[minmax(0,1fr)_400px] overflow-y-auto px-7 pb-s3 pt-7">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-s4 min-[1280px]:grid-cols-[minmax(0,1fr)_400px] overflow-y-auto px-7 pb-s3 pt-7">
         <div className="space-y-s4">
           {groups.map((g) => (
             <section key={g.name} aria-label={g.name}>

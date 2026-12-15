@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "../components/PageHeader";
 import { ChevronDownIcon, PlusIcon } from "../components/icons";
 import { button } from "../components/ui";
@@ -30,14 +30,20 @@ function Avatar({ account, size }: { account: MediaAccount; size: number }) {
   );
 }
 
-function AccountRow({ account, selected, onSelect }: { account: MediaAccount; selected: boolean; onSelect: () => void }) {
+function AccountRow({ account, selected, reveal, onSelect }: { account: MediaAccount; selected: boolean; reveal?: boolean; onSelect: () => void }) {
+  const row = useRef<HTMLButtonElement>(null);
+  // a search that opened this account brings its row into view in the (scrolling) list
+  useEffect(() => {
+    if (reveal) row.current?.scrollIntoView?.({ block: "nearest" });
+  }, [reveal]);
   return (
     <li>
       <button
+        ref={row}
         type="button"
         onClick={onSelect}
         aria-current={selected || undefined}
-        className={`grid w-full grid-cols-[28px_minmax(0,1fr)_112px] items-center min-[1100px]:grid-cols-[28px_minmax(0,1fr)_92px_112px] gap-x-[14px] px-3 py-[6px] text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
+        className={`grid w-full grid-cols-[28px_minmax(0,1fr)_112px] items-center min-[1280px]:grid-cols-[28px_minmax(0,1fr)_92px_112px] gap-x-[14px] px-3 py-[6px] text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
       >
         <Avatar account={account} size={28} />
         <span className="min-w-0">
@@ -68,7 +74,7 @@ function Trailing({ account }: { account: MediaAccount }) {
 /* The followers, with the people icon, in a column of their own so the counts line up. */
 function Followers({ n }: { n?: number }) {
   return (
-    <span className="hidden items-center justify-end gap-1.5 whitespace-nowrap text-xs min-[1100px]:flex text-ink-2 tabular-nums">
+    <span className="hidden items-center justify-end gap-1.5 whitespace-nowrap text-xs min-[1280px]:flex text-ink-2 tabular-nums">
       {n !== undefined && (
         <>
           <PeopleIcon size={15} className="text-ink-3" />
@@ -129,10 +135,10 @@ function Detail({ account }: { account: MediaAccount }) {
   );
 }
 
-export function AccountsView({ accounts, onAdd }: { accounts: MediaAccount[]; onAdd?: () => void }) {
+export function AccountsView({ accounts, onAdd, focus }: { accounts: MediaAccount[]; onAdd?: () => void; focus?: string }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>(ALL);
-  const [selectedId, setSelectedId] = useState(accounts[0]?.id);
+  const [selectedId, setSelectedId] = useState(accounts.find((a) => a.id === focus)?.id ?? accounts[0]?.id);
   const q = query.trim().toLowerCase();
   const shown = accounts.filter(
     (a) => (filter === ALL || a.platform === filter) && (!q || a.name.toLowerCase().includes(q) || a.handle.toLowerCase().includes(q)),
@@ -150,8 +156,8 @@ export function AccountsView({ accounts, onAdd }: { accounts: MediaAccount[]; on
         </PageHeader>
       </div>
       {/* One row that may shrink to the pane (the lists scroll inside it), not one that grows to its content. */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1100px]:grid min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] min-[1100px]:grid-rows-[minmax(0,1fr)] min-[1100px]:overflow-hidden">
-        <div className="max-h-[360px] shrink-0 overflow-y-auto border-b border-line px-7 pb-s3 pt-[26px] min-[1100px]:max-h-none min-[1100px]:border-b-0 min-[1100px]:border-r">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1280px]:grid min-[1280px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] min-[1280px]:grid-rows-[minmax(0,1fr)] min-[1280px]:overflow-hidden">
+        <div className="max-h-[360px] shrink-0 overflow-y-auto border-b border-line px-7 pb-s3 pt-[26px] min-[1280px]:max-h-none min-[1280px]:border-b-0 min-[1280px]:border-r">
           <div className="flex gap-s1 px-3">
             <label className="relative min-w-0 flex-1">
               <span className="sr-only">Search accounts</span>
@@ -182,13 +188,13 @@ export function AccountsView({ accounts, onAdd }: { accounts: MediaAccount[]; on
               <div className="px-3 pb-1"><SectionHead count={g.items.length}>{g.name}</SectionHead></div>
               <ul>
                 {g.items.map((a) => (
-                  <AccountRow key={a.id} account={a} selected={a.id === selectedId} onSelect={() => setSelectedId(a.id)} />
+                  <AccountRow key={a.id} account={a} selected={a.id === selectedId} reveal={a.id === focus} onSelect={() => setSelectedId(a.id)} />
                 ))}
               </ul>
             </section>
           ))}
         </div>
-        <div className="min-[1100px]:overflow-y-auto">{selected && <Detail account={selected} />}</div>
+        <div className="min-[1280px]:overflow-y-auto">{selected && <Detail account={selected} />}</div>
       </div>
     </div>
   );

@@ -21,16 +21,17 @@ const WORKSPACE = "Coldframe";
 const PERSON = "Sam Ortiz";
 
 /* Search across what Media holds (posts, replies, sources, accounts); choosing a hit opens the view it lives in. */
-function searchables(): { key: string; label: string; hint: string; view: MediaView }[] {
+function searchables(): { key: string; label: string; hint: string; view: MediaView; item: string }[] {
   return [
-    ...TODAY.posts.map((p) => ({ key: `post-${p.id}`, label: p.title, hint: "Post", view: "today" as const })),
-    ...TODAY.replies.map((r) => ({ key: `reply-${r.id}`, label: r.title, hint: "Reply", view: "replies" as const })),
-    ...SOURCES.sources.map((s) => ({ key: `source-${s.id}`, label: s.name, hint: "Source", view: "sources" as const })),
-    ...ACCOUNTS.map((a) => ({ key: `account-${a.id}`, label: a.name, hint: `Account · ${a.handle}`, view: "accounts" as const })),
+    ...TODAY.posts.map((p) => ({ key: `post-${p.id}`, label: p.title, hint: "Post", view: "today" as const, item: p.id })),
+    // replies are drawn on Today (their own view is still to come)
+    ...TODAY.replies.map((r) => ({ key: `reply-${r.id}`, label: r.title, hint: "Reply", view: "today" as const, item: r.id })),
+    ...SOURCES.sources.map((s) => ({ key: `source-${s.id}`, label: s.name, hint: "Source", view: "sources" as const, item: s.id })),
+    ...ACCOUNTS.map((a) => ({ key: `account-${a.id}`, label: a.name, hint: `Account · ${a.handle}`, view: "accounts" as const, item: a.id })),
   ];
 }
 
-function MediaSearch({ onView }: { onView(view: MediaView): void }) {
+function MediaSearch({ onView }: { onView(view: MediaView, item?: string): void }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -46,8 +47,8 @@ function MediaSearch({ onView }: { onView(view: MediaView): void }) {
   }, []);
   const q = query.trim().toLowerCase();
   const hits = q ? searchables().filter((s) => s.label.toLowerCase().includes(q)).slice(0, 8) : [];
-  const choose = (view: MediaView) => {
-    onView(view);
+  const choose = (view: MediaView, item: string) => {
+    onView(view, item);
     setQuery("");
     setOpen(false);
   };
@@ -82,7 +83,7 @@ function MediaSearch({ onView }: { onView(view: MediaView): void }) {
           {hits.length === 0 && <li className="px-2 py-1.5 text-ink-3">Nothing found.</li>}
           {hits.map((h) => (
             <li key={h.key} role="option" aria-selected="false">
-              <button type="button" onClick={() => choose(h.view)} className="flex w-full flex-col rounded-md px-2 py-1.5 text-left hover:bg-surface-2">
+              <button type="button" onClick={() => choose(h.view, h.item)} className="flex w-full flex-col rounded-md px-2 py-1.5 text-left hover:bg-surface-2">
                 <span className="truncate text-ink">{h.label}</span>
                 <span className="truncate text-xs text-ink-3">{h.hint}</span>
               </button>
@@ -94,7 +95,7 @@ function MediaSearch({ onView }: { onView(view: MediaView): void }) {
   );
 }
 
-export function MediaSidebar({ view, onView, onDev, onSettings }: { view: MediaView; onView(view: MediaView): void; onDev(): void; onSettings(): void }) {
+export function MediaSidebar({ view, onView, onDev, onSettings }: { view: MediaView; onView(view: MediaView, item?: string): void; onDev(): void; onSettings(): void }) {
   const [switching, setSwitching] = useState(false);
   return (
     <aside className="flex min-h-0 w-[232px] shrink-0 flex-col border-r border-line bg-canvas-2 px-s1 pb-s1 pt-s2 text-[13px] text-ink" aria-label="Media sidebar">

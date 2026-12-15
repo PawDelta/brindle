@@ -24,13 +24,14 @@ function Placeholder({ title }: { title: string }) {
   );
 }
 
-export function MediaScreen({ enabled, view = "today" }: { enabled: boolean; view?: MediaView }) {
+export function MediaScreen({ enabled, view = "today", item }: { enabled: boolean; view?: MediaView; item?: string }) {
   if (!enabled) return null;
+  // `item` is what a search opened: the view starts with it selected (a new one starts the view afresh)
   return (
     <div data-media className="flex min-h-0 flex-1">
-      {view === "today" && <TodayView data={TODAY} />}
-      {view === "sources" && <SourcesView data={SOURCES} />}
-      {view === "accounts" && <AccountsView accounts={ACCOUNTS} />}
+      {view === "today" && <TodayView key={item} data={TODAY} focus={item} />}
+      {view === "sources" && <SourcesView key={item} data={SOURCES} focus={item} />}
+      {view === "accounts" && <AccountsView key={item} accounts={ACCOUNTS} focus={item} />}
       {TITLES[view] && <Placeholder title={TITLES[view]!} />}
     </div>
   );

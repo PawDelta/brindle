@@ -74,6 +74,14 @@ it("searches what Media holds from its sidebar, and a hit opens the view it live
   fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /Uploads/ }));
   expect(within(media).getByRole("button", { name: /Sources/ }).getAttribute("aria-current")).toBe("page");
   expect(screen.queryByRole("listbox", { name: "Search results" })).toBeNull();
+  // the hit itself is the selected source, not the view's default one
+  expect(await screen.findByRole("complementary", { name: "Uploads rule" })).toBeTruthy();
+
+  // a reply is drawn on Today: the hit opens it there, selected
+  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Media" }), { target: { value: "replies drafted" } });
+  fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /replies drafted/ }));
+  const reply = await screen.findByText("3 replies drafted", { selector: "li *" });
+  expect(reply.closest("li")!.getAttribute("aria-current")).toBe("true");
 });
 
 it("shows Media's own sidebar in the Dev sidebar's place while Media is open, and the Dev sidebar again on going back", async () => {
