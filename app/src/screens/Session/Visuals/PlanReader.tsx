@@ -74,7 +74,7 @@ import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPla
 import { StoreContext } from "../../../store/useStore";
 import { PlanDraftScope, usePlanDraft } from "./planDrafts";
 import { DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
-import { Mentions, mentionsBrindle, type MentionScope } from "./Mentions";
+import { Mentions, mentionName, mentionsBrindle, type MentionScope } from "./Mentions";
 
 /* The author's plan, through its host's server (readerClient.ts). */
 type Client = PlanReaderClient;
@@ -117,6 +117,8 @@ export interface Writes {
   end(plan: Plan | null, readBack?: (ok: boolean) => void): void;
   /* Read the doc again now (a read-back that failed, tried again). */
   readAgain?(): void;
+  /* Settles once no write is out: a write refused by `begin` waits for it, then begins again. */
+  settled?(): Promise<void>;
 }
 
 export type Mode = "viewing" | "suggesting" | "editing";
@@ -205,6 +207,8 @@ export function useDoc<P extends Plan>(source: DocSource<P>, version: unknown, f
   // Counts the times access to the doc was lost: the reply to a write begun before that must not
   // bring the doc back. Only a read made since can.
   const access = useRef(0);
+  // Writes waiting for the one out to end, in the order they were asked for.
+  const queued = useRef<(() => void)[]>([]);
   const writes = useMemo<Writes>(() => ({
     begin: () => {
       if (write.current.out) return false;
@@ -217,8 +221,15 @@ export function useDoc<P extends Plan>(source: DocSource<P>, version: unknown, f
       seq.current++;
       readBacks.current.push(...(readBack ? [readBack] : []));
       setAgain((n) => n + 1);
+      const next = queued.current;
+      queued.current = [];
+      for (const go of next) go();
     },
     readAgain: () => setAgain((n) => n + 1),
+    settled: () => new Promise<void>((resolve) => {
+      if (write.current.out) queued.current.push(resolve);
+      else resolve();
+    }),
   }), [place]);
   // Told when a read after a write settles (the latest read, begun after that write ended). A
   // failed one leaves them waiting for the next read that succeeds.
@@ -922,7 +933,16 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
      `work` answers null for a reply it drops (one for a plan or revision this reader has moved on
      from): nothing is placed, nothing is said, and the plan is read again. */
   const send = async (work: () => Promise<Plan | null>, refused?: (e: unknown) => void): Promise<Plan | null> => {
-    if (!writes.begin()) return null;
+    // Another write is still out (a reply sent with Enter while a comment is on its way): this one
+    // goes once it is back, in order, instead of being dropped without a word.
+    while (!writes.begin()) {
+      if (!writes.settled) {
+        if (alive.current) setError("Another change is still being sent. What you wrote is kept: send it once that one is done.");
+        return null;
+      }
+      await writes.settled();
+      if (!alive.current) return null;
+    }
     setBusy(true);
     setError(null);
     setNet(null);
@@ -942,6 +962,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       if (result.rev === undefined && "outbox" in result) {
         now = result.id === plan.id && "me" in result && result.me === teammate?.me
           ? Object.assign({}, plan, { outbox: result.outbox }) : null;
+        // A receipt for another account or plan (the sign-in changed while it was out) can't say
+        // this one was sent: the write counts as failed, so what was written stays.
+        if (!now && alive.current) setError("Couldn't confirm this was sent from the account on screen. What you wrote is kept: check the plan before sending it again.");
       }
       writes.end(now);
       return now;
@@ -1076,8 +1099,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // True once the draft is sent and cleared: false too when it was edited or cancelled while it
   // was being sent, which leaves the person's newer draft (or its absence) as it is.
   const sendDraft = async (text: string) => {
-    // A past revision on screen takes no writes: the draft waits for the latest.
-    if (!draft || draftStale || historical) return false;
+    if (!draft) return false;
+    // A past revision on screen takes no writes: the draft waits for the latest. Either way the
+    // draft stays, and the person is told why it didn't go.
+    if (historical || draftStale) {
+      setError(historical ? "This is an earlier revision. What you wrote is kept: go back to the latest to send it."
+        : "This part of the plan changed in a newer revision. What you wrote is kept: start again on the new text.");
+      return false;
+    }
     if (draft.kind === "suggest" && draftChange && (draftChange.before || draftChange.after)) {
       if (!suggestionReady) return false;
       return (await write(() => source.suggest(plan.rev, { section: draft.section, ...draftChange }, text))) && clearDraft();
@@ -1088,7 +1117,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const rail = draft.kind === "comment" && draft.rail;
     if (rail) {
       const request = source.requestChanges;
-      return !!request && (await reviewWrite(() => request(requestRevision, on, text))) && clearDraft();
+      if (!request) {
+        setError("Changes can't be requested from here. What you wrote is kept.");
+        return false;
+      }
+      return (await reviewWrite(() => request(requestRevision, on, text))) && clearDraft();
     }
     // A comment that says @brindle is a question for the supervisor (old drafts may say "ask").
     const question = mentionsBrindle(text) || (draft.kind as string) === "ask";
@@ -1406,7 +1439,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // plan: the Library's reply has no route to a supervisor, so a reviewer's reply box offers people.
   const mentionPeople = [...new Set([...(teammate?.author ? [teammate.author] : []), ...(gate?.reviewers ?? []).flatMap((r) => (r.sub ? [r.sub] : []))])]
     .filter((sub) => sub !== (teammate?.me ?? me))
-    .map((sub) => ({ key: sub, name: personName(nameOf(sub)) }))
+    .map((sub) => {
+      // Offered and written by name; an email (the account's id, or all the Library knows of
+      // them) is kept only so a note an earlier picker wrote with it still reads as them.
+      const known = personName(nameOf(sub));
+      const name = mentionName(known);
+      return { key: sub, name, aliases: [...new Set([sub, known])].filter((a) => a.includes("@") && a !== name) };
+    })
     .filter((p) => p.name !== "A teammate");
   const mentionScope: MentionScope = {
     people: mentionPeople,

@@ -415,6 +415,79 @@ it("narrows @ to a person on the plan, and a comment naming them stays between p
   expect(screen.getByTestId("thread-1").querySelector('[data-mention="brindle"]')).toBeNull();
 });
 
+const sharedNote = (id: number) => ({ id, rev: 1, author: "u-alex", author_name: "Alex Kim", at: id, text: `Note ${id}.`,
+  kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } });
+const replyWith = async (thread: HTMLElement, text: string) => {
+  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+  const box = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+  fireEvent.change(box, { target: { value: text } });
+  await act(async () => fireEvent.submit(box.closest("form")!));
+  return box;
+};
+
+it("sends a reply made while another write is still out once that one is back, instead of dropping it", async () => {
+  const plan = { ...doc(1, "Read this", { threads: [sharedNote(1), sharedNote(2)] }), me: "u-maya", author: "u-alex", can_comment: true };
+  const written: unknown[] = [];
+  const back: (() => void)[] = [];
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: (_id: string, _tail: string, body: Record<string, unknown>) => {
+      written.push(body.text);
+      return new Promise<typeof plan>((resolve) => back.push(() => resolve(plan)));
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  await replyWith(await screen.findByTestId("thread-1"), "First.");
+  const second = await replyWith(screen.getByTestId("thread-2"), "Second.");
+  expect(written).toEqual(["First."]);
+  await act(async () => back.shift()!());
+  expect(written).toEqual(["First.", "Second."]);
+  await act(async () => back.shift()!());
+  expect(second.isConnected).toBe(false);
+});
+
+it("keeps a comment and says so when its receipt is for another account", async () => {
+  const passage = "Workers run on your machine.";
+  const plan = { ...doc(1, passage), me: "u-maya", author: "u-alex", can_comment: true };
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    // The sign-in changed while it was out: the daemon queued it for that account.
+    writeSharedDesign: async () => ({ id: plan.id, me: "u-other", outbox: [] }) as unknown as typeof plan };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "Please check." } });
+  await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
+  expect(screen.getByTestId("thread-draft")).toBeTruthy();
+  expect(box.value).toBe("Please check.");
+  expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
+  fireEvent.click(within(screen.getByTestId("thread-draft")).getByRole("button", { name: "Cancel" }));
+});
+
+it("tags a reviewer on a shared plan by name, never their email, and sends the comment", async () => {
+  const passage = "Workers run on your machine.";
+  const sam = "sam.lee@gmail.com";
+  // The Library knows the reviewer only by their email: its directory falls back to it as the name.
+  const plan = { ...doc(1, passage, { gate: { state: "waiting", required: 1, signed: 0, waiting_on: [sam],
+    reviewers: [{ sub: sam, name: null, required: true, status: "waiting" }] },
+  // A note an earlier picker wrote with the email still names them.
+  threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "@sam.lee@gmail.com what do you think?",
+    kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } }] }),
+  me: "u-maya", author: "u-alex", can_comment: true, teammate_names: { "u-alex": "Alex Kim", [sam]: sam } };
+  const written: Record<string, unknown>[] = [];
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => { written.push(body); return plan; } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const old = (await screen.findByTestId("thread-1")).querySelector<HTMLElement>('[data-mention="person"]')!;
+  expect([old.textContent, old.dataset.key]).toEqual(["@Sam Lee", sam]);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "@sa" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual([sam]);
+  expect(mentionRows()[0].textContent).not.toContain("@");
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(box.value).toBe("@Sam Lee ");
+  fireEvent.change(box, { target: { value: `${box.value}can you check this?` } });
+  await act(async () => fireEvent.keyDown(box, { key: "Enter", metaKey: true }));
+  expect(written).toEqual([expect.objectContaining({ text: "@Sam Lee can you check this?" })]);
+  expect(written[0]).not.toHaveProperty("question");
+});
+
 it("design doc reader", async () => {
   // An emoji leads each section: the engine's offsets count it as one character, the screen as two.
   const summary = "🚀 Workers run on a **machine** the customer controls.";
