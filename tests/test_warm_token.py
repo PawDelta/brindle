@@ -300,6 +300,7 @@ def test_a_missing_entitlement_is_reloaded_and_recovers_after_a_failed_reload(pa
         assert sd._no_entitlement_why(store) == plans.SIGN_IN
     assert holder._flight is None and backend.paths().count("GET /entitlement") == 1
     assert holder.due_in() <= 0
+    clock.now += auth.ENTITLEMENT_BACKOFF_FIRST    # once the wait after the failure has passed...
     holder.renew()                              # ... a background pass tries it again
     assert holder.view.load().get("entitlement")
     assert backend.paths().count("GET /entitlement") == 2

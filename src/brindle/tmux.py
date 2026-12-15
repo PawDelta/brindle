@@ -196,7 +196,7 @@ def _start(base: list[str], args: tuple[str, ...], input: str | None = None,
         if authorize is not None:
             authorize()  # after command preparation, immediately before the external write
         try:
-            return subprocess.run(argv, capture_output=True, text=True, input=input, timeout=limit)
+            return subprocess.run(argv, capture_output=True, text=True, input=input, timeout=limit, cwd=Path.home() if Path.home().is_dir() else os.sep)
         finally:
             # Even a failed batch might have applied some of its commands.
             if _changes_panes(args):
@@ -2621,7 +2621,8 @@ class Psmux(Dialect):
         keeps its process, pid and start time, and gives it the session's files:
         so the files are read again once the process is suspended and can't be
         claimed (pidctl.windows_end's ``still``), and it is ended only if its
-        ``.pid`` file is still the spare's and no other names it. The default
+        ``.pid`` file is still the spare's, no other names it, and no client has
+        connected to its port (which a claim does before it renames a file). The default
         server is the person's own psmux's too: its spare is ended only if its
         program is in the engine folder this brindle runs from (``_engine``).
         Returns how many processes ended."""
@@ -2630,10 +2631,13 @@ class Psmux(Dialect):
         default = not name or name == DEFAULT_SOCKET
         prefix = "" if default else f"{name}__"
         spare = Path.home() / ".psmux" / f"{prefix}__warm__.pid"
+        # The spare's files as they are now: only these, unchanged, are its to delete
+        # once it has ended. A new spare may write its own under the same names meanwhile.
+        own = self._spare_files(spare.parent, prefix)
         try:
-            pid_text, _, began = spare.read_text().strip().partition(":")
+            pid_text, _, began = own[spare][3].decode().strip().partition(":")
             pid = int(pid_text)
-        except (OSError, ValueError, OverflowError):
+        except (KeyError, ValueError, OverflowError):
             return 0
         if pid <= 0 or not began.isdigit() or int(began) == 0:
             return 0
@@ -2647,8 +2651,10 @@ class Psmux(Dialect):
                 return 0
 
         def unclaimed() -> bool:
-            """Whether the suspended spare is still unclaimed: its file is the spare's, and no
-            session's names it. What can't be read is no proof."""
+            """Whether the suspended spare is still unclaimed: its file is the spare's, no
+            session's names it, and no client is connected to its port (``.port``): a
+            ``new-session`` claims it over that connection before it renames any file. What
+            can't be read is no proof."""
             here = f"{pid}:{began}"
             try:
                 if spare.read_text().strip() != here:
@@ -2659,7 +2665,10 @@ class Psmux(Dialect):
                             return False
                     except FileNotFoundError:
                         continue        # its session ended just now
-            except OSError:
+                port = int(spare.with_suffix(".port").read_text().strip())
+                if any(local == port and state != pidctl.TCP_LISTEN for local, _, state in pidctl.windows_tcp(pid)):
+                    return False
+            except (OSError, ValueError):
                 return False
             return True
 
@@ -2668,12 +2677,32 @@ class Psmux(Dialect):
                                    still=lambda: answers.append(unclaimed()) or answers[-1])
         # A spare that had ended already leaves its files; a claimed one's are a session's, or a new spare's.
         if ended or (False not in answers and self._runs(spare) is False):
-            for path in spare.parent.glob(f"{prefix}__warm__.*"):
+            now = self._spare_files(spare.parent, prefix)
+            for path, was in own.items():
+                if now.get(path) != was:
+                    continue        # written since: a new spare's
                 try:
                     path.unlink()
                 except OSError:
                     pass
         return ended
+
+    @staticmethod
+    def _spare_files(folder: Path, prefix: str) -> dict[Path, tuple[int, int, int, bytes]]:
+        """Each of a spare's files (``<prefix>__warm__.*``) by its identity: file id,
+        size, write time and content. One that can't be read is left out."""
+        found = {}
+        try:
+            paths = list(folder.glob(f"{prefix}__warm__.*"))
+        except OSError:
+            return found
+        for path in paths:
+            try:
+                st = path.stat()
+                found[path] = (st.st_ino, st.st_size, st.st_mtime_ns, path.read_bytes())
+            except OSError:
+                continue
+        return found
 
     @staticmethod
     def _engine() -> Path | None:

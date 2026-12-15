@@ -29,7 +29,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         self.served += 1
-        body = b"<html>not json</html>" if self.path == "/bad" else b'{"ok": true}'
+        body = self.server.bodies.get(self.path) \
+            or (b"<html>not json</html>" if self.path == "/bad" else b'{"ok": true}')
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -47,7 +48,7 @@ def server(monkeypatch):
     monkeypatch.setenv("BRINDLE_PRO_DEV", "1")
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.daemon_threads = True
-    srv.connections, srv.requests, srv.close_reused = [], [], False
+    srv.connections, srv.requests, srv.close_reused, srv.bodies = [], [], False, {}
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     yield srv, f"http://127.0.0.1:{srv.server_address[1]}"

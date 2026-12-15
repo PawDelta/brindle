@@ -34,7 +34,7 @@ from brindle.daemon.routes_visuals import ROUTES as VISUAL_ROUTES
 from brindle.daemon.routes_visuals import OrgMembersCache
 from brindle.pro.local_library import KeptFolders
 
-API_VERSION = "1.0"
+API_VERSION = "1.1"
 REQUEST_DEADLINE = 50.0   # seconds a read request's processes get (the app waits 60)
 log = logging.getLogger(__name__)
 

@@ -270,7 +270,8 @@ def _unpin(root: str | Path, ident: str) -> None:
             input=f"delete refs/brindle-trash/{ident}\ndelete refs/brindle-trash-index/{ident}\n")
 
 
-def put(root: str | Path, path: str | Path, *, force: bool = False) -> None:
+def put(root: str | Path, path: str | Path, *, force: bool = False) -> str:
+    """Move the worktree at ``path`` into the trash; returns its entry's id (what ``restore`` takes)."""
     from brindle.disk import _replace, size_of
 
     source = Path(path).absolute()
@@ -347,6 +348,7 @@ def put(root: str | Path, path: str | Path, *, force: bool = False) -> None:
                 rmtree(dest)
                 _unpin(root, ident)
             raise
+    return ident
 
 
 def _check_restored_registration(admin: Path, dest: Path, entry: dict, registered: list[dict]) -> None:

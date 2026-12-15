@@ -77,6 +77,118 @@ def test_supervisor_rebase_runs_before_publish_and_refuses_a_stale_draft(db, ses
     assert visuals.get(db, pid)["rev"] == visual_rev
 
 
+def _bases(db, pid):
+    return [r["id"] for r in db.conn.execute("SELECT id FROM plan_draft_bases WHERE plan_id=? ORDER BY rowid", (pid,))]
+
+
+@pytest.mark.parametrize("edit, code, meanwhile", [
+    ({"op": "rewrite", "id": "summary", "markdown": "Hosts."}, "invalid", False),
+    pytest.param({"op": "remove", "id": "nope"}, "invalid", False, marks=pytest.mark.variant(
+        "a refusal that needs the draft read: a hand-over before the ids are checked would keep a base")),
+    pytest.param({"op": "lede", "markdown": "x" * plans.MAX_MARKDOWN}, "too_big", False, marks=pytest.mark.variant(
+        "a refusal only propose makes, after the draft is read: a hand-over before it would keep a base")),
+    pytest.param({"op": "replace", "id": "summary", "markdown": HOSTS[0]["markdown"]}, "stale", True,
+                 marks=pytest.mark.variant("a refusal inside the write itself: a base written with it must not stay")),
+], ids=["an op that isn't one", "a section the draft doesn't have", "a plan grown too big",
+        "a draft someone changes as it lands"])
+def test_a_refused_edit_hands_over_no_new_base_of_the_draft(db, session, sent_back, monkeypatch, edit, code,
+                                                            meanwhile):
+    from brindle import plan_docs
+
+    pid, _, _, base = sent_back
+    while len(_bases(db, pid)) < plan_docs.MAX_BASES:    # as many as are kept: one more would push the first out
+        plans.read_draft(db, session[0], pid)
+    held = _bases(db, pid)
+    assert held[0] == base
+    if meanwhile:
+        replica, rebase = DraftReplica.open(db, DOC), plan_rebase.rebase
+
+        def concurrent_edit(before, local, remote):
+            result = rebase(before, local, remote)
+            replica.insert("summary", 0, "Teammate: ")
+            return result
+
+        monkeypatch.setattr(plan_rebase, "rebase", concurrent_edit)
+
+    with pytest.raises(ServiceError) as refused:
+        plans.edit(db, session[0], pid, [edit])
+
+    assert refused.value.code == code
+    assert _bases(db, pid) == held               # the base the supervisor holds is never pushed out
+    assert plans.get(db, pid)["state"] == "redirected"
+
+
+@pytest.mark.variant("the live draft's write publishes the title too: the same kept title as a solo plan's")
+def test_an_edit_that_clears_a_live_drafts_lede_keeps_the_plans_title(db, session, sent_back):
+    pid = sent_back[0]
+    title = visuals.get(db, pid)["title"]
+
+    plans.edit(db, session[0], pid, [{"op": "lede", "markdown": ""}])
+
+    assert visuals.get(db, pid)["title"] == title
+
+
+@pytest.mark.variant("a live edit that re-normalises sections it did not touch: their Markdown changes; fails on base")
+def test_an_edit_leaves_draft_text_it_did_not_touch_as_it_is(db, session, sent_back):
+    pid, lib, net, _ = sent_back
+    lib.draft.insert("summary", 0, "  ")     # a teammate indents the summary: text an edit of the lede never touches
+    sd.sync(db, pid, **net)
+
+    plans.edit(db, session[0], pid, [{"op": "lede", "markdown": "# Cloud workers\n\nWhere they run."}])
+
+    assert DraftReplica.open(db, DOC).text("summary") == "  " + SUMMARY
+
+
+@pytest.mark.variant("an empty list of decisions was taken as none passed, so a draft dropped it unsaid")
+def test_an_edit_that_clears_the_decisions_of_a_live_draft_says_it_wasnt_applied(db, session, sent_back):
+    pid = sent_back[0]
+    held = plans.get(db, pid)["decisions"]
+    assert held
+
+    p = plans.edit(db, session[0], pid, [{"op": "replace", "id": "summary", "markdown": HOSTS[0]["markdown"]}],
+                   decisions=[])
+
+    assert "decisions" in p["draft_write"]["not_applied"]
+    assert plans.get(db, pid)["decisions"] == held
+
+
+@pytest.fixture
+def doc_template(request, monkeypatch):
+    """The plan's doc template, set before the plan is made: None for the default, else its section titles."""
+    from brindle import doc_templates
+
+    if request.param:
+        monkeypatch.setattr(doc_templates, "default_template", lambda fmt: {
+            "id": "t", "name": "T", "default": True,
+            "sections": [{"title": t, "kind": "text", "required": True} for t in request.param]})
+    return request.param
+
+
+@pytest.mark.parametrize("doc_template", [pytest.param(None, marks=pytest.mark.variant(
+    "a plan that has Open questions: the kept decision re-anchored there was reported as changed decisions")),
+    ["Context"]], indirect=True,
+                         ids=["the default doc", "a template with no Open questions"])
+def test_an_edit_that_passes_no_decisions_reports_none_changed_in_a_draft(db, session, doc_template, sent_back):
+    from brindle import plan_docs
+
+    pid = sent_back[0]
+    held = plans.get(db, pid)["decisions"]
+    sections = [s["id"] for s in plan_docs.revision(db, pid)["sections"]]
+    assert held[0]["section"] == "summary"
+    assert (plan_docs.OPEN_QUESTIONS in sections) == (doc_template is None)
+
+    # Its decision is anchored to the section removed, so it would be re-anchored (to Open questions, which
+    # a plan without one would be given): not the supervisor's change, in a draft that keeps its sections.
+    p = plans.edit(db, session[0], pid, [{"op": "add", "id": "later", "title": "Later", "markdown": "Pick a region."},
+                                         {"op": "remove", "id": "summary"}])
+
+    notes = p["draft_write"]["not_applied"]
+    assert "decisions" not in notes and len(notes) == 2      # the section it added, the one it removed: no more
+    assert plans.get(db, pid)["decisions"] == held
+    assert [s["id"] for s in plan_docs.revision(db, pid)["sections"]] == sections
+    assert _bases(db, pid) == [sent_back[3]]     # an edit reads and writes in one call: it keeps no base
+
+
 @pytest.mark.parametrize("sections, after", [
     (HOSTS, HOSTS[0]["markdown"]),
     ([{"id": "later", "title": "Later", "markdown": "Pick a region."}], ""),

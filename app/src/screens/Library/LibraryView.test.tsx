@@ -7,6 +7,7 @@ import { useLibraryFolders } from "../../components/useLibraryFolders";
 import type { Route } from "../../routes";
 import { setReaderDoc } from "../../store/libraryReader";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
+import { Card } from "./LibraryBoard";
 import { docQueue } from "./libraryStages";
 
 afterEach(() => {
@@ -147,6 +148,24 @@ it("shows a personally filed team share on the team board for its author and tea
     cleanup();
     localStorage.clear();
   }
+});
+
+it("a board card opens from its own button, and a control in its footer does not open it", () => {
+  const onOpen = vi.fn();
+  const onFooter = vi.fn();
+  render(<Card doc={docs[0]} queue={queue} onOpen={onOpen} footer={<button type="button" onClick={onFooter}>Act</button>} />);
+  const [opener, control] = within(screen.getByRole("article")).getAllByRole("button");
+  fireEvent.click(control);
+  expect(onFooter).toHaveBeenCalledTimes(1);
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(opener.contains(control)).toBe(false);
+  // Enter, Space and the tab stop come with a native button, which jsdom does not drive from keys.
+  expect(opener.tagName).toBe("BUTTON");
+  opener.focus();
+  expect(document.activeElement).toBe(opener);
+  expect(opener.tabIndex).toBe(0);
+  fireEvent.click(opener);
+  expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
 type LibraryRoute = Extract<Route, { screen: "knowledge" }>;

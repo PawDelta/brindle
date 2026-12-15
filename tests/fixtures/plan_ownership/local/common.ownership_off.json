@@ -1,0 +1,2 @@
+{"status": 403, "body": {"error": {"code": "ownership_off",
+                                   "message": "Taking, assigning and releasing plans is turned off on this server."}}}

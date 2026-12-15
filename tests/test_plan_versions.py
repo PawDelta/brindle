@@ -476,7 +476,7 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
     from brindle.service.dto import InboxItemDTO
 
     doc = db.conn.execute("SELECT doc_id FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()[0]
-    monkeypatch.setattr(inbox_team, "items", lambda sub: [InboxItemDTO(kind=inbox_team.PROGRESS, reason="", doc=d)
+    monkeypatch.setattr(inbox_team, "items", lambda sub, db=None: [InboxItemDTO(kind=inbox_team.PROGRESS, reason="", doc=d)
                                                           for d in (doc, "another_doc")])
 
     def progress():

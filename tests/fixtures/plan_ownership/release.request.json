@@ -1,0 +1,9 @@
+{
+  "method": "POST",
+  "path": "/analysis-docs/doc_plan1/design/ownership/release",
+  "body": {
+    "note": "w3 is half done on its branch, pushed.",
+    "done": ["w1", "w2"],
+    "branches": [{"worker": "w3", "name": "feat/plan-w3", "pushed": true}]
+  }
+}

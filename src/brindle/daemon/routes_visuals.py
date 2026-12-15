@@ -1360,6 +1360,19 @@ class OrgMembersCache:
             self._expires = monotonic() + 60
             return self._members
 
+    def peek(self, sub: str, org_id: str) -> set[str] | None:
+        """The account ids of org ``org_id``'s members as read for account ``sub``, the account
+        itself among them, while that read is fresh; never a read of its own. None when it holds no
+        such read, or one is under way."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if self._key is None or self._key[1:] != (sub, org_id) or monotonic() >= self._expires:
+                return None
+            return {m["sub"] for m in self._members} | {sub}
+        finally:
+            self._lock.release()
+
 
 def _org_members(request: Request) -> tuple[Any, list[dict]]:
     """Check entitlement on every read, even when the directory is cached."""
@@ -1385,6 +1398,69 @@ def _directory_rows(members: Any, sub: str) -> list[dict]:
              "role": next((m[k] for k in ("policy_role", "role") if isinstance(m.get(k), str) and m[k]), "")}
             for m in members or []
             if isinstance(m, dict) and isinstance(m.get("sub"), str) and m["sub"] != sub]
+
+
+# Plan ownership on the board (docs/design/plan-ownership/spec.md 2.2), by Library document: the
+# person may have no local plan. Each answers PlanOwnershipReplyDTO; a server refusal keeps its
+# status, code and extra fields (plan_ownership.refusal), so the card can name who won a race.
+
+
+def _ownership_reply(got: dict) -> Any:
+    from brindle.service.dto import PlanOwnershipReplyDTO
+
+    return PlanOwnershipReplyDTO.model_validate(got).to_json()
+
+
+def ownership_take(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.take(db, params["id"]))
+
+
+def ownership_assign(db: DB, params: dict, body: dict, org_members: OrgMembersCache | None = None) -> Any:
+    """The person's Assign, with the plan's org directory this daemon already holds, if any
+    (``OrgMembersCache.peek``: never a read for this), so an assignee who isn't a member is refused
+    before a build's workers are stopped."""
+    from brindle import plan_ownership as po
+
+    share = po.share_account(db, params["id"])
+    members = org_members.peek(*share) if org_members is not None and share else None
+    return _ownership_reply(po.assign(db, params["id"], _get(body, "to"),
+                                      stop_workers=_get(body, "stop_workers", bool, default=False),
+                                      push=_get(body, "push", bool), expected_owner=_get(body, "expected_owner"),
+                                      members=members, take_over=_get(body, "take_over")))
+
+
+async def _ownership_assign_route(request: Request) -> Response:
+    cache = getattr(request.app.state, "org_members", None)
+
+    def ownership_assign_with_members(db: DB, params: dict, body: dict) -> Any:
+        return ownership_assign(db, params, body, cache)
+    return await _endpoint(ownership_assign_with_members)(request)
+
+
+def _ownership_build(db: DB, params: dict, body: dict, reply: Any) -> Any:
+    """The person's Build on the board: the session's work waits for the reply to be written."""
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.build_from_board(db, params["id"], _get(body, "rev", int, required=True),
+                                                reply=reply))
+
+
+def ownership_release(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.release(db, params["id"], _get(body, "note"),
+                                       stop_workers=_get(body, "stop_workers", bool, default=False),
+                                       push=_get(body, "push", bool), expected_owner=_get(body, "expected_owner"),
+                                       take_over=_get(body, "take_over")))
+
+
+def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.admin_release(db, params["id"], _get(body, "reason"),
+                                             expected_owner=_get(body, "expected_owner")))
 
 
 @_json
@@ -1430,6 +1506,13 @@ ROUTES = [
     Route("/v1/plans/{id}/reviewers/{sub}", _endpoint(plan_reviewer_delete), methods=["DELETE"]),
     Route("/v1/plans/{id}/share-link", _endpoint(plan_share_link_update), methods=["PUT"]),
     WebSocketRoute("/v1/visuals/{id}/live", visual_live),
+    Route("/v1/library/designs/{id}/ownership/take", _endpoint(ownership_take), methods=["POST"]),
+    Route("/v1/library/designs/{id}/ownership/assign", _ownership_assign_route, methods=["POST"]),
+    Route("/v1/library/designs/{id}/ownership/build", _PersonPlanAction(_ownership_build), methods=["POST"],
+          name="build_from_board"),
+    Route("/v1/library/designs/{id}/ownership/release", _endpoint(ownership_release), methods=["POST"]),
+    Route("/v1/library/designs/{id}/ownership/admin-release", _endpoint(ownership_admin_release),
+          methods=["POST"]),
     Route("/v1/library/designs/{id}/question", _endpoint(doc_question), methods=["POST"]),
     Route("/v1/library/designs/{id}/plan", library_design_plan),
     Route("/v1/library/designs/{id}/share-link", share_link),

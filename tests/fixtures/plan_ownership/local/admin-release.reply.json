@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "body": {
+    "ownership": {
+      "author": {"id": "u_maya", "name": "Maya"},
+      "owner": null,
+      "assigned": null,
+      "build": null,
+      "last_release": {"by": {"id": "u_alex", "name": "Alex"}, "at": 1796000500, "note": null, "done": ["w1"],
+                       "branches": [], "reason": "Sam has left the team."},
+      "awaiting_owner_sync": false,
+      "can": {"take": false, "assign": false, "build": false, "release": false, "admin_release": false}
+    },
+    "plan_id": null,
+    "session": null,
+    "work_saved": [],
+    "work_trashed": [],
+    "work_trashed_entries": [],
+    "worktrees_left": []
+  }
+}

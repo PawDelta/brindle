@@ -468,7 +468,7 @@ class _OrgCommands:
         # Kept before switching: an automatic switch decided meanwhile checks it under the
         # refresh lock (team_seat.settle), so this choice can't be overridden.
         kept = self._remember_personal(base, target)
-        ent = auth.switch_org(client, self.store, target)
+        ent = auth.switch_org(client, self.store, target, explicit=True)
         self._say(f"Now using org {ent.org_id} as {ent.role or 'member'} (plan {ent.plan}).")
         if not kept:
             self._say("brindle couldn't keep this choice: after you join a team it may "
@@ -723,7 +723,7 @@ class ProAccount(_OrgCommands):
             # A license signed before the plan gained settings sync: fetch a
             # fresh one once, rather than wait for its scheduled renewal.
             try:
-                auth.refresh(client, self.store)
+                auth.refresh(client, self.store, explicit=True)
                 license.clear_cache()
             except Exception:  # noqa: BLE001 - offline or logged out: sync says why
                 pass
@@ -834,7 +834,7 @@ class ProAccount(_OrgCommands):
         if back and back != ent.org_id:
             try:
                 if back in auth.member_orgs(client, self.store):    # else stay in the default org
-                    ent = auth.switch_org(client, self.store, back)
+                    ent = auth.switch_org(client, self.store, back, explicit=True)
                     returned = True
             except auth.AuthError:
                 log.debug("couldn't return to %s after login", back, exc_info=True)

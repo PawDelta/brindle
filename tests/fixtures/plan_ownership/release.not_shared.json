@@ -1,0 +1,2 @@
+{"status": 409, "body": {"error": "not_shared",
+                         "error_description": "Nobody else can see this plan, so it cannot be released."}}

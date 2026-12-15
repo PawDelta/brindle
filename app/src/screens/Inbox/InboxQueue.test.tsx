@@ -260,6 +260,21 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(row("signoff_progress").dataset.read).toBe("true"));
   });
 
+  it("shows a plan-ownership notice with who moved it to whom, and opens its plan read", async () => {
+    const { daemon, onNavigate } = mount([{
+      kind: "plan_moved", reason: "Moved the plan", inbox_group: "from_team", doc: "ad_9", detail: "Rate limits",
+      from_person: { sub: "u_ana", name: "Ana Ruiz" }, to_person: { sub: "u_chen", name: "Chen Wei" }, item_key: "ownership:ad_9", read: false,
+    }]);
+    const notice = await waitFor(() => within(screen.getByTestId("inbox-team")).getByTestId("inbox-row"));
+    expect([notice.dataset.kind, notice.dataset.new, notice.dataset.read]).toEqual(["plan_moved", "true", undefined]);
+    expect(notice.querySelector<HTMLElement>("[data-ownership-by]")?.dataset.ownershipBy).toBe("u_ana");
+    expect(notice.querySelector<HTMLElement>("[data-ownership-to]")?.dataset.ownershipTo).toBe("u_chen");
+    fireEvent.click(within(notice).getByTestId("row-go"));
+    expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ screen: "shared-design", doc: "ad_9" }));
+    await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toEqual([{ item_keys: ["ownership:ad_9"] }]));
+    await waitFor(() => expect(row("plan_moved").dataset.read).toBe("true"));
+  });
+
   it("opens a thread row inline with the Library's thread and posts a reply to that thread", async () => {
     const item = comment(11, "u_chen", "c:11");
     const { client, daemon, store, sync } = mount([item]);

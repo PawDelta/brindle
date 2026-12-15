@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mock: taking a plan from the Library board</title>
+<meta name="claude:search" content="An interactive mock of a proposed Library board where teammates take ownership of approved plans. Switch between five made-up people to take a plan, assign it to a teammate, build it, release it back to the pool and see the audit log. A five-column kanban-style board with an Inbox and activity panel on the side. Design prototype, clickable demo.">
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --line: #dcd9d2; --line-2: #c4c0b6;
+    --ink: #1d1c1a; --ink-2: #55524b; --ink-3: #85817a;
+    --accent: #b4541a; --accent-soft: #fbeee4; --pass: #2e7d4f; --build: #3b62c4; --review: #7a4fc0; --warn: #a1361f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17171a; --panel: #1f1f23; --line: #303036; --line-2: #45454d;
+      --ink: #ecebe8; --ink-2: #b9b7b1; --ink-3: #8b8983;
+      --accent: #e8935a; --accent-soft: #33261c; --pass: #5fc58a; --build: #7c9cf0; --review: #b193ee; --warn: #f08a72;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.45 -apple-system, "Segoe UI", system-ui, sans-serif; }
+  header { padding: 14px 18px 10px; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+  h1 { font-size: 15px; margin: 0; font-weight: 650; }
+  .sub { color: var(--ink-3); font-size: 12px; flex-basis: 100%; margin-top: -4px; }
+  .who { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .who span.l { color: var(--ink-3); font-size: 12px; margin-right: 2px; }
+  button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line-2); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover { border-color: var(--ink-3); }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.quiet { border-color: transparent; color: var(--ink-2); padding-inline: 6px; text-decoration: underline; }
+  select, input[type=text] { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line-2); border-radius: 6px; padding: 4px 6px; min-width: 0; max-width: 100%; }
+  label.race { color: var(--ink-2); font-size: 12px; display: flex; gap: 6px; align-items: center; margin-left: auto; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; min-height: 0; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  .board { display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)); overflow-x: auto; border-right: 1px solid var(--line); }
+  .col { padding: 12px 10px 20px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+  .col:last-child { border-right: 0; }
+  .col h2 { margin: 0 2px 2px; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); display: flex; align-items: center; gap: 7px; }
+  .col h2 i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .col h2 small { margin-left: auto; font: 11px ui-monospace, monospace; letter-spacing: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line-2); border-radius: 7px; padding: 10px 11px; display: grid; gap: 6px; }
+  .card.you { border-color: var(--accent); }
+  .card .top { display: flex; gap: 6px; color: var(--ink-3); font-size: 11.5px; }
+  .card .top span:last-child { margin-left: auto; white-space: nowrap; }
+  .card b.t { font-size: 13.5px; font-weight: 600; line-height: 1.3; }
+  .meta { color: var(--ink-3); font-size: 11.5px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+  .own { color: var(--ink-2); font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+  .own b { font-weight: 600; color: var(--ink); }
+  .own.none { color: var(--ink-3); }
+  .face { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--line); color: var(--ink-2); font-size: 10px; font-weight: 700; }
+  .bar { display: flex; gap: 2px; flex: 1; min-width: 60px; }
+  .bar i { height: 4px; flex: 1; border-radius: 1px; background: var(--line-2); }
+  .bar i.merged { background: var(--pass); } .bar i.working { background: var(--build); }
+  .foot { margin: 2px -11px -10px; padding: 7px 11px 9px; border-top: 1px solid var(--line); border-radius: 0 0 6px 6px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--ink-2); }
+  .foot .msg { flex-basis: 100%; }
+  .foot .err { color: var(--warn); flex-basis: 100%; }
+  aside { padding: 12px 14px 20px; display: grid; gap: 16px; align-content: start; }
+  aside h3 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
+  .item { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 7px 9px; margin-bottom: 6px; font-size: 12px; }
+  .item .acts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .empty { color: var(--ink-3); font-size: 12px; }
+  ol.log { margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--ink-2); max-height: 220px; overflow: auto; }
+  ol.log li { padding: 4px 0; border-bottom: 1px dashed var(--line); }
+  ol.log li code { font: 11px ui-monospace, monospace; color: var(--ink-3); }
+  .sess { font-size: 12px; }
+  .sess .split { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .chip { font: 11px ui-monospace, monospace; border: 1px solid var(--line-2); border-radius: 4px; padding: 1px 5px; color: var(--ink-2); }
+  .chip.merged { border-color: var(--pass); color: var(--pass); } .chip.working { border-color: var(--build); color: var(--build); }
+  .note { color: var(--ink-3); font-size: 11.5px; padding: 0 18px 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Library board: taking a plan</h1>
+  <div class="who" role="group" aria-label="View the board as"><span class="l">You are</span><span id="who"></span></div>
+  <label class="race"><input type="checkbox" id="race"> Someone else takes at the same moment</label>
+  <div class="sub" id="role"></div>
+</header>
+<main>
+  <div class="board" id="board"></div>
+  <aside>
+    <section><h3>Your Inbox</h3><div id="inbox"></div></section>
+    <section><h3>Your machine</h3><div id="machine"></div></section>
+    <section><h3>Audit log (organization)</h3><ol class="log" id="log"></ol></section>
+    <button class="quiet" data-act="reset">Reset the mock</button>
+  </aside>
+</main>
+<p class="note">A mock of the proposed design, with made-up people and plans. Nothing here is built. Switch person at the top to see each side.</p>
+
+<script>
+(function () {
+  var Q1 = "“", Q2 = "”", ARROW = " → ";
+  var PEOPLE = {
+    maya:  { name: "Maya",  access: "edit",    role: "Author of " + Q1 + "Offline mode for the reader" + Q2 + ". Edit access." },
+    jon:   { name: "Jon",   access: "edit",    role: "Teammate with edit access: may take an unassigned plan, or assign it to someone." },
+    priya: { name: "Priya", access: "comment", role: "Teammate with comment access: cannot take a plan, but can be assigned one." },
+    sam:   { name: "Sam",   access: "edit",    role: "Teammate with edit access, building " + Q1 + "Billing export" + Q2 + "." },
+    alex:  { name: "Alex",  access: "edit",    role: "Organization admin: may release any plan, with a reason." }
+  };
+  var COLS = [["drafting", "Drafting", "var(--ink-3)"], ["review", "In review", "var(--review)"], ["approved", "Approved", "var(--pass)"], ["building", "Building", "var(--build)"], ["shipped", "Shipped", "var(--ink-2)"]];
+  var S;
+
+  function fresh() {
+    return {
+      me: "jon", seq: 1, log: [], inbox: [], sessions: [], flash: {},
+      plans: [
+        { id: "p0", title: "Team chat", folder: "Product", stage: "drafting", author: "maya", owner: "maya", fixed: "by Maya" },
+        { id: "p5", title: "SSO audit log", folder: "Security", stage: "review", author: "sam", owner: "sam", fixed: "2 of 3 approvals" },
+        { id: "p1", title: "Offline mode for the reader", folder: "App", author: "maya", owner: null, build: null, tasks: t(5, 0, 0), rev: 3 },
+        { id: "p6", title: "Onboarding checklist", folder: "App", author: "sam", owner: "priya", assignedBy: "sam", build: null, tasks: t(3, 0, 0), rev: 2 },
+        { id: "p3", title: "Search filters", folder: "App", author: "maya", owner: "maya", build: null, tasks: t(4, 0, 0), rev: 2, legacy: true },
+        { id: "p2", title: "Billing export", folder: "Server", author: "maya", owner: "sam", build: { by: "sam" }, tasks: t(7, 3, 1), rev: 4, heard: "4 days ago" },
+        { id: "p4", title: "Plan versions", folder: "Library", author: "jon", owner: "jon", build: { by: "jon" }, tasks: t(6, 6, 0), rev: 5 }
+      ]
+    };
+  }
+  function t(n, merged, working) { var a = []; for (var i = 0; i < n; i++) a.push(i < merged ? "merged" : i < merged + working ? "working" : "queued"); return a; }
+  function nm(id) { return !id ? "nobody" : id === S.me ? "you" : PEOPLE[id].name; }
+  function full(id) { return id ? PEOPLE[id].name : "nobody (unassigned)"; }
+  function quoted(p) { return Q1 + p.title + Q2; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function plan(id) { return S.plans.filter(function (p) { return p.id === id; })[0]; }
+  function count(p, s) { return p.tasks.filter(function (x) { return x === s; }).length; }
+  // Approved until its owner presses Build; ownership alone does not move the card.
+  function stage(p) { return p.stage || (!p.build ? "approved" : count(p, "merged") === p.tasks.length ? "shipped" : "building"); }
+  function claimState(p) { return !p.build ? null : count(p, "merged") === p.tasks.length ? "shipped" : count(p, "merged") + count(p, "working") === 0 ? "claimed" : "building"; }
+  function log(event, text) { S.log.unshift({ event: event, text: text }); }
+  function tell(to, text) { if (to) S.inbox.unshift({ id: S.seq++, to: to, text: text }); }
+  function dropSession(p) { S.sessions = S.sessions.filter(function (s) { return s.plan !== p.id; }); }
+
+  // One conditional write decides who owns an unassigned plan: the first take wins, the loser is told in the reply.
+  function take(p, who) {
+    if (p.owner) return { ok: false, by: p.owner };
+    p.owner = who; p.assignedBy = null;
+    if (p.author !== who) tell(p.author, PEOPLE[who].name + " took the plan " + quoted(p) + ".");
+    log("plan taken", p.title + ", version " + p.rev + ": owner nobody" + ARROW + PEOPLE[who].name + "; author " + PEOPLE[p.author].name);
+    return { ok: true };
+  }
+  // Giving up a build: merged work counts as done, unfinished branches are named for the next owner.
+  function stopBuild(p, by) {
+    if (!p.build) return "";
+    var done = count(p, "merged"), left = count(p, "working");
+    p.lastRelease = { by: by, done: done, branches: left };
+    p.tasks = p.tasks.map(function (x) { return x === "working" ? "queued" : x; });
+    p.build = null; p.heard = null; dropSession(p);
+    return "; " + done + " tasks merged, " + left + " unfinished branch" + (left === 1 ? "" : "es") + " named";
+  }
+
+  var ACT = {
+    who: function (d) { S.me = d.id; S.flash = {}; },
+    reset: function () { S = fresh(); document.getElementById("race").checked = false; },
+    take: function (d) {
+      var p = plan(d.plan), me = S.me;
+      if (document.getElementById("race").checked) {
+        var other = me === "sam" ? "jon" : "sam";
+        take(p, other);
+        log("take refused: already taken", p.title + ": " + PEOPLE[me].name + " tried; " + PEOPLE[other].name + " owns it");
+        S.flash[p.id] = PEOPLE[other].name + " took this a moment ago. Nothing changed for you.";
+        document.getElementById("race").checked = false;
+        return;
+      }
+      take(p, me);
+    },
+    assign: function (d) {
+      var p = plan(d.plan), me = S.me, to = document.getElementById("to-" + p.id).value;
+      if (!to) return;
+      if (count(p, "working")) { S.flash[p.id] = "running"; return; }
+      var prev = p.owner, work = stopBuild(p, me);
+      p.owner = to; p.assignedBy = me;
+      tell(to, PEOPLE[me].name + " assigned you " + quoted(p) + ". It is yours now: build it, assign it on or release it. (You also get an email.)");
+      if (prev && prev !== me) tell(prev, PEOPLE[me].name + " assigned " + quoted(p) + " to " + PEOPLE[to].name + ".");
+      if (p.author !== me && p.author !== to && p.author !== prev) tell(p.author, quoted(p) + " is now owned by " + PEOPLE[to].name + ".");
+      log("plan assigned", p.title + ": by " + PEOPLE[me].name + "; owner " + full(prev) + ARROW + PEOPLE[to].name + work);
+    },
+    build: function (d) {
+      var p = plan(d.plan), me = S.me, prev = p.owner;
+      // Anyone with edit access can press Build on an Approved plan: it makes them the owner and claims the build.
+      if (prev !== me) {
+        p.owner = me; p.assignedBy = null;
+        if (prev) tell(prev, PEOPLE[me].name + " started building " + quoted(p) + ", which was yours. " + PEOPLE[me].name + " owns it now.");
+        if (p.author !== me && p.author !== prev) tell(p.author, PEOPLE[me].name + " took the plan " + quoted(p) + ".");
+        log("plan taken", p.title + ", version " + p.rev + ": owner " + full(prev) + ARROW + PEOPLE[me].name + " (by pressing Build)");
+      }
+      p.build = { by: me }; dropSession(p);
+      S.sessions.push({ plan: p.id, owner: me, imported: p.author !== me });
+      log("build claimed", p.title + ": " + PEOPLE[me].name + " pressed Build");
+    },
+    work: function (d) {
+      var p = plan(d.plan), i = p.tasks.indexOf("working");
+      if (i >= 0) p.tasks[i] = "merged"; else p.tasks[p.tasks.indexOf("queued")] = "working";
+      if (claimState(p) === "shipped") { log("plan shipped", p.title + ": owner " + PEOPLE[p.owner].name); if (p.author !== S.me) tell(p.author, quoted(p) + " shipped."); }
+    },
+    release: function (d) {
+      var p = plan(d.plan), me = S.me;
+      if (count(p, "working") && !d.force) { S.flash[p.id] = "running"; return; }
+      var prev = p.owner, work = stopBuild(p, me);
+      // Releasing relinquishes ownership: the plan is unassigned in Approved until someone takes it or is assigned it.
+      p.owner = null; p.assignedBy = null;
+      if (!p.lastRelease) p.lastRelease = { by: me, done: 0, branches: 0 };
+      p.lastRelease.by = me;
+      log("plan released", p.title + ": by " + PEOPLE[me].name + (prev !== me ? ", from " + full(prev) : "") + "; now unassigned" + work);
+      if (prev && prev !== me) tell(prev, PEOPLE[me].name + " released your plan " + quoted(p) + " back to unassigned.");
+      if (p.author !== me && p.author !== prev) tell(p.author, PEOPLE[me].name + " released " + quoted(p) + ". It is unassigned in Approved.");
+    },
+    adminAsk: function (d) { S.flash[d.plan] = "admin"; },
+    adminRelease: function (d) {
+      var p = plan(d.plan), me = S.me, reason = (document.getElementById("reason-" + p.id) || {}).value || "no reason given", from = p.owner;
+      var lost = count(p, "working"), work = stopBuild(p, me);
+      p.owner = null; p.assignedBy = null; p.legacy = false;
+      if (!p.lastRelease) p.lastRelease = { by: me, done: 0, branches: 0 };
+      p.lastRelease.by = me; p.lastRelease.branches = 0;
+      log("plan released by an admin", p.title + ": admin " + PEOPLE[me].name + ", released from " + full(from) + "; reason " + Q1 + reason + Q2 + (work ? "; merged work kept, " + lost + " unmerged left on their machine" : ""));
+      tell(from, "An admin (" + PEOPLE[me].name + ") released your plan " + quoted(p) + ". Reason: " + reason);
+    },
+    dismiss: function (d) { S.inbox = S.inbox.filter(function (i) { return i.id !== +d.item; }); }
+  };
+
+  function btn(act, label, data, cls) {
+    var attrs = Object.keys(data || {}).map(function (k) { return ' data-' + k + '="' + esc(data[k]) + '"'; }).join("");
+    return '<button data-act="' + act + '"' + attrs + (cls ? ' class="' + cls + '"' : "") + ">" + esc(label) + "</button>";
+  }
+  function assignControl(p) {
+    var others = Object.keys(PEOPLE).filter(function (k) { return k !== p.owner; });
+    return '<select id="to-' + p.id + '" aria-label="Teammate to assign this to"><option value="">Assign to...</option>' +
+      others.map(function (k) { return '<option value="' + k + '">' + (k === S.me ? "Me" : PEOPLE[k].name) + "</option>"; }).join("") + "</select>" + btn("assign", "Assign", { plan: p.id });
+  }
+
+  function foot(p) {
+    var me = S.me, st = claimState(p), mine = p.owner === me, flash = S.flash[p.id], out = [];
+    var admin = me === "alex", edit = PEOPLE[me].access === "edit";
+    if (p.stage || st === "shipped") return "";
+    if (flash && flash !== "running" && flash !== "admin") out.push('<span class="err" role="status">' + esc(flash) + "</span>");
+    if (flash === "running") out.push('<span class="err" role="status">Refused while a task is running. Stop the workers first.</span>');
+
+    if (!st) { // Approved: owned or unassigned, nobody building
+      if (p.legacy) {
+        out.push('<span class="msg">Waiting for the owner&rsquo;s app to update before it can change hands.</span>');
+        if (admin) out.push(btn("adminAsk", "Release as admin...", { plan: p.id }));
+      } else if (!p.owner) {
+        if (edit) { out.push(btn("take", "Take it", { plan: p.id }, "primary")); out.push(btn("build", "Build", { plan: p.id })); out.push(assignControl(p)); }
+        else out.push('<span class="msg">You have comment access. Someone with edit access can take this, or assign it to you.</span>');
+        if (p.lastRelease) out.push('<span class="msg">Released by ' + esc(nm(p.lastRelease.by)) + ": " + p.lastRelease.done + " merged" + (p.lastRelease.branches ? ", " + p.lastRelease.branches + " unfinished branch named for the next owner" : "") + ".</span>");
+      } else if (mine) {
+        out.push(btn("build", "Build", { plan: p.id }, "primary"));
+        out.push(btn("release", "Release", { plan: p.id }));
+        out.push(assignControl(p));
+      } else {
+        // Jira style: until Build starts, anyone with edit access can release it back or reassign it.
+        out.push('<span class="msg">' + esc(PEOPLE[p.owner].name) + " owns this and has not started building.</span>");
+        if (edit) { out.push(btn("build", "Build", { plan: p.id })); out.push(btn("release", "Release", { plan: p.id })); out.push(assignControl(p)); }
+      }
+    } else if (mine) { // build claimed or building, by you
+      out.push(btn("work", count(p, "working") ? "Simulate: task merges" : "Simulate: next task starts", { plan: p.id }));
+      out.push(flash === "running" ? btn("release", "Stop workers and release", { plan: p.id, force: 1 }) : btn("release", "Release", { plan: p.id }));
+      out.push(assignControl(p));
+    } else {
+      out.push('<span class="msg">' + esc(PEOPLE[p.owner].name) + " is building this.</span>");
+      if (admin) out.push(btn("adminAsk", "Release as admin...", { plan: p.id }));
+    }
+    if (flash === "admin" && admin) {
+      out.push('<input type="text" id="reason-' + p.id + '" placeholder="Reason (required, audited)" aria-label="Reason for the admin release" size="18">');
+      out.push(btn("adminRelease", "Release", { plan: p.id }, "primary"));
+    }
+    return out.length ? '<div class="foot">' + out.join("") + "</div>" : "";
+  }
+
+  function card(p) {
+    var st = claimState(p), me = S.me, own, meta = "";
+    if (p.fixed) {
+      own = '<div class="own"><span class="face">' + PEOPLE[p.author].name[0] + "</span><span>" + esc(p.fixed) + "</span></div>";
+    } else {
+      own = p.owner
+        ? '<div class="own"><span class="face" title="Owner">' + PEOPLE[p.owner].name[0] + "</span><span>Owner: <b>" + esc(nm(p.owner)) + "</b></span>" +
+          (p.assignedBy ? "<span>&middot; assigned by " + esc(nm(p.assignedBy)) + "</span>" : "") + "</div>"
+        : '<div class="own none"><span class="face" title="No owner">&ndash;</span><span>Unassigned</span></div>';
+      var merged = count(p, "merged"), bar = '<span class="bar" title="' + merged + " of " + p.tasks.length + ' merged">' + p.tasks.map(function (x) { return '<i class="' + x + '"></i>'; }).join("") + "</span>";
+      var line = st === "shipped" ? "merged" : st === "building" ? merged + " of " + p.tasks.length + " merged" : st === "claimed" ? "build claimed, not started" : "approved version " + p.rev;
+      meta = '<div class="meta">' + (st ? bar : "") + "<span>" + line + "</span>" + (p.heard && st === "building" ? "<span>last heard " + p.heard + "</span>" : "") + "</div>";
+    }
+    return '<article class="card' + (!p.fixed && p.owner === me && st !== "shipped" ? " you" : "") + '" aria-label="' + esc(p.title) + '">' +
+      '<div class="top"><span>' + esc(p.folder) + "</span><span>written by " + esc(nm(p.author)) + "</span></div>" +
+      '<b class="t">' + esc(p.title) + "</b>" + own + meta + foot(p) + "</article>";
+  }
+
+  function render() {
+    var me = S.me;
+    document.getElementById("who").innerHTML = Object.keys(PEOPLE).map(function (k) { return '<button data-act="who" data-id="' + k + '" aria-pressed="' + (k === me) + '"' + (k === me ? ' class="on"' : "") + ">" + PEOPLE[k].name + "</button>"; }).join(" ");
+    document.getElementById("role").textContent = PEOPLE[me].role;
+    document.getElementById("board").innerHTML = COLS.map(function (c) {
+      var cards = S.plans.filter(function (p) { return stage(p) === c[0]; });
+      return '<section class="col" aria-label="' + c[1] + '"><h2><i style="background:' + c[2] + '"></i>' + c[1] + "<small>" + cards.length + "</small></h2>" + cards.map(card).join("") + "</section>";
+    }).join("");
+
+    var mineInbox = S.inbox.filter(function (i) { return i.to === me; });
+    document.getElementById("inbox").innerHTML = mineInbox.length ? mineInbox.map(function (i) {
+      return '<div class="item">' + esc(i.text) + '<div class="acts">' + btn("dismiss", "Dismiss", { item: i.id }, "quiet") + "</div></div>";
+    }).join("") : '<p class="empty">Nothing waiting on you.</p>';
+
+    var bits = S.sessions.filter(function (s) { return s.owner === me; }).map(function (s) {
+      var p = plan(s.plan);
+      return '<div class="item sess"><b>New session: ' + esc(p.title) + "</b><br>" +
+        (s.imported ? "Imported version " + p.rev + ", written by " + esc(nm(p.author)) + ". Already approved: your supervisor assigns each task." : "Your own plan, built from your copy.") +
+        '<div class="split">' + p.tasks.map(function (x, i) { return '<span class="chip ' + x + '">w' + (i + 1) + (x === "merged" ? " done" : x === "working" ? " working" : "") + "</span>"; }).join("") + "</div></div>";
+    });
+    S.plans.forEach(function (p) {
+      if (p.stage || p.legacy) return;
+      if (p.owner === me && !p.build) bits.push('<div class="item sess"><b>Yours: ' + esc(p.title) + "</b><br>Nothing is on this machine yet. Build imports the approved version and starts a session.</div>");
+      if (p.author === me && p.owner && p.owner !== me) bits.push('<div class="item sess"><b>Your copy: ' + esc(p.title) + "</b><br>Owned by " + esc(PEOPLE[p.owner].name) + " now. Readable, with its history; it can no longer be revised or built here.</div>");
+    });
+    document.getElementById("machine").innerHTML = bits.length ? bits.join("") : '<p class="empty">No plan of yours to build yet.</p>';
+    document.getElementById("log").innerHTML = S.log.length ? S.log.map(function (l) { return "<li><code>" + esc(l.event) + "</code><br>" + esc(l.text) + "</li>"; }).join("") : '<li class="empty">No owner or build changes yet.</li>';
+  }
+
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("[data-act]") : null;
+    if (!b) return;
+    var before = JSON.stringify(S.flash);
+    ACT[b.getAttribute("data-act")](b.dataset);
+    if (JSON.stringify(S.flash) === before) S.flash = {};
+    render();
+  });
+
+  S = fresh();
+  render();
+})();
+</script>
+</body>
+</html>

@@ -469,6 +469,15 @@ check_codex_hook() {
       "$ENGINE_HOME/brindle/bin/codex-hook" --version 2>"$ENGINE_HOME/hook.trace")"; then
     check_version "engine: Codex's launcher" "$out"
     trace="$(cat "$ENGINE_HOME/hook.trace")"
+    # A signed app's hook goes through its launcher (brindle.app_install), a
+    # script outside the bundle: what counts is where that one goes.
+    local through
+    through="$(sed -n "s/^+ exec ['\"]*\(.*\/brindle\/bin\/engine-[0-9a-f]*\)['\"]* --version\$/\1/p" \
+      "$ENGINE_HOME/hook.trace")"
+    case "$through" in
+      "$ENGINE_HOME/brindle/bin/"*)
+        trace="$(isolated "$ENGINE_HOME" PATH=/usr/bin:/bin /bin/sh -x "$through" --version 2>&1 >/dev/null || true)" ;;
+    esac
     # Shells differ in whether they quote paths containing spaces in traces.
     case "$trace" in
       *"+ exec $ENGINE_DIR/"*|*"+ exec '$ENGINE_DIR/"*|*"+ exec \"$ENGINE_DIR/"*)

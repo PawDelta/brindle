@@ -390,7 +390,7 @@ class WarmToken:
     def _renew_entitlement(self, client: auth.Client, cur: dict) -> dict:
         from brindle.pro import license
 
-        got = auth._fetch_entitlement(client, cur["access_token"], None, cur.get("org_id"))
+        got = auth._fetch_entitlement(client, cur["access_token"], self.clock(), cur.get("org_id"))
         if got == 401:
             raise auth.AuthError("backend refused the access token", code="invalid_token")
         new = {**cur, "entitlement": got[0]}

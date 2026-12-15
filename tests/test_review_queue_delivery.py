@@ -29,7 +29,7 @@ def _library(backend, monkeypatch, requests):
         "features": TEAM, "seats": 5, "expires_at": int(time.time()) + HOUR})
     library = {"requests": list(requests)}
     backend.routes[QUEUE] = lambda f, h: (200 if backend._bearer(h) else 401, dict(library))
-    monkeypatch.setattr(auth, "UrllibTransport", lambda timeout=None: backend)   # the daemon's Library client
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)   # the daemon's Library client
     review_queue.clear()
     return library
 

@@ -27,8 +27,10 @@ import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
 import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
 import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
+import { useOwnership } from "../Library/PlanOwnership";
 
-export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient;
+export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient
+  & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>;
 
 const ReaderMarkdown = memo(Markdown);
 
@@ -594,17 +596,30 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
       live = false;
     };
   }, [client, docs, repo, changes]);
+  // Who owns each approved shared plan, and the board's actions on it, from a daemon that has the routes.
+  // Its requests and replies are kept here, by document, so a card changing column or a re-listed board keeps them.
+  const ownership = useOwnership(client, repo, (id) => records.get(id)?.design?.ownership);
   const placed = useMemo(() => placedFolders(folderGroups), [folderGroups]);
   const placements = useMemo(() => {
     const place = folderPlacement(placed);
     return new Map(docs.map((d) => [d.id, place(d, records.get(d.id))]));
   }, [docs, records, placed]);
-  const loadingBoardScope = !!boardScope && docs.length > 0 && recordedDocs !== docs;
+  /* A scoped board places each design by its record, so a fresh listing waits for its records. While
+     it does, a board already showing that scope stays as it was (a re-list after a change here, such
+     as a plan taken from the board), rather than blanking and losing what its cards were doing. */
+  const lastScoped = useRef<{ scope: string; docs: AnalysisDoc[] } | null>(null);
+  const reloadingBoardScope = !!boardScope && docs.length > 0 && recordedDocs !== docs;
+  const keptScoped = reloadingBoardScope && lastScoped.current?.scope === boardScope && lastScoped.current.docs.length > 0 ? lastScoped.current.docs : null;
+  const loadingBoardScope = reloadingBoardScope && !keptScoped;
   const scopedDocs = useMemo(() => {
     if (!boardScope) return docs;
+    if (keptScoped) return keptScoped;
     if (loadingBoardScope) return EMPTY_DOCS;
     return docs.filter((d) => inBoardScope(boardScope, d, records.get(d.id)));
-  }, [boardScope, docs, loadingBoardScope, records]);
+  }, [boardScope, docs, keptScoped, loadingBoardScope, records]);
+  // Only a re-list of the same listing keeps it: a new scope, session or repo (or a failed read) goes through "loading" and drops it.
+  if (listing.state !== "loaded") lastScoped.current = null;
+  else if (boardScope && !reloadingBoardScope) lastScoped.current = { scope: boardScope, docs: scopedDocs };
   const [reviewer, setReviewer] = useState("");
   const reviewers = [...new Set(scopedDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();
@@ -777,7 +792,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
         />
       )}
       {shown.length > 0 && layout === "board" && (
-        <LibraryBoard docs={shown} queue={queue} records={records} onOpen={openListed} folderOf={(id) => {
+        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} onOpen={openListed} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
           const draft = drafts.get(id);

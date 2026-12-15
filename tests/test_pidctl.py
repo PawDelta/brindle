@@ -2,6 +2,7 @@ import base64
 import ctypes
 import os
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -382,6 +383,23 @@ def test_what_a_closed_windows_pane_left_behind_is_ended(machine):
     assert set(left) == {32}
     assert procs.terminate(set(left), owned=left) == 1
     assert machine.kernel.ended == [32]
+
+
+@pytest.mark.parametrize("version", [4, 6])
+def test_a_windows_tcp_table_gives_one_processs_ports(version):
+    """GetExtendedTcpTable's TCP_TABLE_OWNER_PID_ALL rows, ports in network order: a
+    spare (5140) listening on 50211 and the connection it accepted there; a client's
+    row (another pid) whose remote port is 50211 is not the spare's."""
+    def row(state, local, remote, pid):
+        ports = local.to_bytes(2, "big") + b"\0\0", remote.to_bytes(2, "big") + b"\0\0"
+        if version == 4:
+            return struct.pack("<I4s4s4s4sI", state, b"\x7f\0\0\1", ports[0], b"\x7f\0\0\1", ports[1], pid)
+        return struct.pack("<16sI4s16sI4sII", b"\0" * 15 + b"\1", 0, ports[0], b"\0" * 15 + b"\1", 0, ports[1],
+                           state, pid)
+
+    rows = [row(2, 50211, 0, 5140), row(5, 50211, 50377, 5140), row(5, 50377, 50211, 6100)]
+    raw = struct.pack("<I", len(rows)) + b"".join(rows) + b"\0" * 8
+    assert pidctl._tcp_rows(raw, version, 5140) == [(50211, 0, pidctl.TCP_LISTEN), (50211, 50377, 5)]
 
 
 def test_a_windows_process_that_ends_as_it_is_killed_is_gone_not_refused(monkeypatch):

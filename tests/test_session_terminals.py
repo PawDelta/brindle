@@ -1,6 +1,7 @@
 """Closing a session ends the idle terminals of its workspaces (brindle.session_terminals).
 The multiplexer and the process table are faked; the DB is real."""
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -75,14 +76,22 @@ def test_closing_a_session_leaves_an_idle_terminal_that_changed_since_planning(d
     assert db.get_agent("w1").dismissed_at is not None    # the close itself went through
 
 
-def test_long_cmdlet_not_idle_in_a_powershell_pane(db, kept_worker, monkeypatch):
+@pytest.mark.parametrize("output", [
+    "its cursor below the prompt",
+    # Its last output looks like a prompt, without a newline: the cursor sits just after it.
+    "output that looks like a prompt"])
+def test_long_cmdlet_not_idle_in_a_powershell_pane(db, kept_worker, monkeypatch, output):
     """``Get-Content -Wait`` runs within PowerShell's own process: the pane's command
-    is still the shell and it has no child. Its cursor isn't at a prompt: in use."""
+    is still the shell and it has no child. It is writing output: in use."""
     monkeypatch.setattr(tmux, "DIALECT", tmux.Psmux())
     [s] = kept_worker.sessions
     s.panes[0].command = "pwsh"
     kept_worker.table[SHELL_PID] = procs.Proc(SHELL_PID, 1, "pwsh.exe", "pwsh.exe")
-    kept_worker.screens["%3"] = (["PS C:\\w\\feat> Get-Content -Wait app.log", "started on 8080", ""], 0, 2)
+    if output == "its cursor below the prompt":
+        kept_worker.screens["%3"] = (["PS C:\\w\\feat> Get-Content -Wait app.log", "started on 8080", ""], 0, 2)
+    else:
+        kept_worker.screens["%3"] = (["PS C:\\w\\feat> Get-Content -Wait app.log", "C:\\srv>", ""], 7, 1)
+        s.panes[0].activity = time.time()
 
     sessions.close_session(db, "boss")
 

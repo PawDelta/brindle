@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "body": {
+    "ownership": {
+      "author": {"id": "u_maya", "name": "Maya"},
+      "owner": {"id": "u_priya", "name": "Priya", "member": true, "since": 1796000300},
+      "assigned": null,
+      "build": {"by": {"id": "u_priya", "name": "Priya"}, "at": 1796000300, "state": "claimed", "rev": 3,
+                "merged": 0, "total": 0, "last_heard": null, "session": null},
+      "last_release": null,
+      "awaiting_owner_sync": false,
+      "can": {"take": false, "assign": true, "build": true, "release": true, "admin_release": false}
+    },
+    "plan_id": "v_imported1",
+    "session": "a_builder1",
+    "work_saved": [],
+    "work_trashed": [],
+    "work_trashed_entries": [],
+    "worktrees_left": []
+  }
+}
