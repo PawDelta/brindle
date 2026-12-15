@@ -1177,8 +1177,9 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
     text = body.get("text")
     show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
     if show_visual:
-        return _shared_design(repo, lambda r: r.comment(doc, body.get("rev"), _get(body, "anchor", dict), text,
-                                                        question=True, visual_db=db))
+        design, finish = _shared_design(repo, lambda r: r.ask_visual(
+            db, doc, body.get("rev"), _get(body, "anchor", dict), text))
+        return JSONResponse(design, background=BackgroundTask(finish)) if finish else design
 
     def work(r):
         return r.comment(doc, body.get("rev"), _get(body, "anchor", dict), text, question=question,

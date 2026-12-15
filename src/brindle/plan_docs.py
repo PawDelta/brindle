@@ -886,23 +886,25 @@ def asks_to_show_visual(text: str) -> bool:
     return bool(_SHOW_VISUAL.search(text))
 
 
-def visual_answer(db: DB, root_id: str | None, cur: dict, anchor: dict, text: str) -> tuple[str, str]:
-    """Find the referenced visual in the caller's authorized session, if there is one."""
+VISUAL_UNAVAILABLE = "I couldn’t find the referenced visual in this session."
+
+
+def visual_answer(db: DB, root_id: str, cur: dict, anchor: dict, text: str) -> tuple[str, str]:
+    """Find the referenced visual in the caller's authorized session."""
     try:
-        if root_id:
-            sid = anchor.get("section")
-            section = _section(cur, sid)
-            passage = cur["lede"] if sid == LEDE else ""
-            if section:
-                passage = f"{section['markdown']}\n{section.get('caption') or ''}"
-            link = visuals.referenced_link(db, root_id, text, anchor.get("quote") or "", passage, cur["markdown"])
-            if link:
-                return SUPERVISOR, f"Here’s the visual: {link}"
+        sid = anchor.get("section")
+        section = _section(cur, sid)
+        passage = cur["lede"] if sid == LEDE else ""
+        if section:
+            passage = f"{section['markdown']}\n{section.get('caption') or ''}"
+        link = visuals.referenced_link(db, root_id, text, anchor.get("quote") or "", passage, cur["markdown"])
+        if link:
+            return SUPERVISOR, f"Here’s the visual: {link}"
     except (ServiceError, OSError):
         pass
     except Exception as e:
         logging.getLogger(__name__).warning("Could not look up a plan visual (%s)", type(e).__name__)
-    return "system", "I couldn’t find the referenced visual in this session."
+    return "system", VISUAL_UNAVAILABLE
 
 
 def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any = None,
