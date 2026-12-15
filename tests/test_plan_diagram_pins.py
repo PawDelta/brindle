@@ -48,6 +48,7 @@ def test_a_node_pin_round_trips_and_reads_to_the_supervisor_as_where_it_is(db, s
     assert said[2].startswith('On "the diagram in Architecture": Label the arrows.')
 
 
+@pytest.mark.variant("a removed node must stay pinned and be reported to the supervisor as gone")
 def test_a_pin_whose_node_left_the_diagram_is_kept_and_marked_removed(db, session):
     boss, _ = session
     pid = _plan(db, boss)
