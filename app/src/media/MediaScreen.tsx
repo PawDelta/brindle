@@ -50,7 +50,7 @@ function Today({ client, focus, visit }: { client?: DaemonClient; focus?: string
 
 function Sources({ client, focus, visit }: { client?: DaemonClient; focus?: string; visit: number }) {
   const data = useLoaded<SourcesData>(client ? () => client.mediaSources() : null) ?? (client ? null : SOURCES);
-  return data && <SourcesView data={data} focus={focus} visit={visit} onRule={client && (async (id, rule, was) => { await client.setMediaSourceRule(id, rule, was); })} />;
+  return data && <SourcesView data={data} focus={focus} visit={visit} onRule={client && (async (id, rule, was) => (await client.setMediaSourceRule(id, rule, was)).rule)} />;
 }
 
 function Accounts({ client, focus, visit }: { client?: DaemonClient; focus?: string; visit: number }) {

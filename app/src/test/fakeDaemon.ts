@@ -2806,6 +2806,7 @@ export class FakeDaemon {
   /* The Media routes (src/brindle/daemon/routes_media.py), serving the media fixtures. */
   mediaOn = false;
   mediaRules: Record<string, string> = {};
+  mediaRuleWrites = 0;
   private mediaRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
     if (!path.startsWith("/media/")) return null;
     if (path === "/media/switch") {
@@ -2819,8 +2820,12 @@ export class FakeDaemon {
     }
     const rule = /^\/media\/sources\/([^/]+)\/rule$/.exec(path);
     if (rule && method === "PUT") {
-      this.mediaRules[rule[1]] = String(body.rule);
-      return json({ id: rule[1], rule: body.rule });
+      // The engine trims what it is given and refuses a write based on a rule it no longer holds.
+      const held = this.mediaRules[rule[1]] ?? MEDIA_SOURCES.sources.find((s) => s.id === rule[1])?.rule;
+      if (typeof body.was === "string" && body.was !== held) return error("conflict", "the rule changed since it was read", 409);
+      this.mediaRuleWrites++;
+      this.mediaRules[rule[1]] = String(body.rule).trim();
+      return json({ id: rule[1], rule: this.mediaRules[rule[1]] });
     }
     return null;
   }

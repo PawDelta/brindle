@@ -141,21 +141,29 @@ def put_source_rule(db: DB, params: dict, body: dict) -> Any:
     with closing(MediaStore()) as store:
         if not store.switched_on():
             raise ServiceError("conflict", "Media is off", 409)
-        row = store.conn.execute("SELECT id FROM media_sources WHERE id = ?", (params["id"],)).fetchone()
-        if row is None:
-            raise ServiceError("not_found", "no such source", 404)
         was = body.get("was")
-        stored = store.conn.execute("SELECT rule_json, visibility FROM media_sources WHERE id = ?",
-                                    (params["id"],)).fetchone()
-        current = _stored_rule(stored["rule_json"]) or rules.default_rule(Visibility(stored["visibility"])).text
-        if was is not None and was != current:
-            # The screen's copy is older than the engine's: never overwrite a newer rule.
-            raise ServiceError("conflict", "the rule changed since it was read", 409)
-        if text.strip() == current:
-            return {"id": params["id"], "rule": current}      # untouched: keep the stored reading as it is
-        rule = rules.parse_rule(text.strip())
-        store.conn.execute("UPDATE media_sources SET rule_json = ? WHERE id = ?", (_rule_json(rule), params["id"]))
-        return {"id": params["id"], "rule": rule.text}
+        conn = store.conn
+        conn.execute("BEGIN IMMEDIATE")      # read, compare and write as one step: two windows can't both pass the check
+        try:
+            stored = conn.execute("SELECT rule_json, visibility FROM media_sources WHERE id = ?",
+                                  (params["id"],)).fetchone()
+            if stored is None:
+                raise ServiceError("not_found", "no such source", 404)
+            current = _stored_rule(stored["rule_json"]) or rules.default_rule(Visibility(stored["visibility"])).text
+            if was is not None and was.strip() != current:
+                # The screen's copy is older than the engine's: never overwrite a newer rule.
+                raise ServiceError("conflict", "the rule changed since it was read", 409)
+            if text.strip() == current:
+                result = current      # untouched: keep the stored reading as it is
+            else:
+                rule = rules.parse_rule(text.strip())
+                conn.execute("UPDATE media_sources SET rule_json = ? WHERE id = ?", (_rule_json(rule), params["id"]))
+                result = rule.text
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        return {"id": params["id"], "rule": result}
 
 
 def get_accounts(db: DB, params: dict, body: dict) -> Any:

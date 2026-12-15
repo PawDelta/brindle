@@ -128,15 +128,47 @@ it("reads and writes through the daemon: the switch follows the engine, Sources 
   const rule = screen.getByLabelText("Rule") as HTMLInputElement;
   expect(rule.value).toBe("Only what the engine holds");
 
-  // passing through the field without a change writes nothing
+  // passing through the field writes nothing, even when the engine's rule has moved on since the screen read it
+  daemon.mediaRules["s4"] = "Changed from another window";
   fireEvent.blur(rule);
-  fireEvent.change(rule, { target: { value: "Background only" } });
+  expect(daemon.mediaRuleWrites).toBe(0);
+  daemon.mediaRules["s4"] = "Only what the engine holds";
+
+  // a save the engine words differently (it trims) is the baseline for the next one
+  fireEvent.change(rule, { target: { value: "Background only " } });
   fireEvent.blur(rule);
   await waitFor(() => expect(daemon.mediaRules["s4"]).toBe("Background only"));
+  fireEvent.change(rule, { target: { value: "Ask me each time" } });
+  fireEvent.blur(rule);
+  await waitFor(() => expect(daemon.mediaRules["s4"]).toBe("Ask me each time"));
+  expect(screen.queryByRole("alert")).toBeNull();
 
   // the engine's switch turned off from a terminal: the app follows when the window comes back
   expect(document.querySelector("[data-media]")).toBeTruthy();
   daemon.mediaOn = false;
   window.dispatchEvent(new Event("focus"));
   await waitFor(() => expect(document.querySelector("[data-media]")).toBeNull());
+});
+
+it("keeps the switch the person set when a read of the engine's old value answers after it", async () => {
+  const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root] });
+  const { client } = connectDaemon(daemon);
+  const { syncMediaEnabled, setMediaEnabled, mediaEnabled } = await import("./enabled");
+  localStorage.clear();
+  // a read begun before the write, answering after it with the marker it saw
+  const late = client.mediaSwitch.bind(client);
+  let release!: () => void;
+  client.mediaSwitch = async () => { const seen = await late(); await new Promise<void>((r) => { release = r; }); return seen; };
+  const read = syncMediaEnabled(client);
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+  await setMediaEnabled(true, client);
+  release();
+  await read;
+  expect(mediaEnabled()).toBe(true);
+  // a read that starts while a write is pending is never sent
+  client.mediaSwitch = late;
+  const write = setMediaEnabled(false, client);
+  await syncMediaEnabled(client);
+  await write;
+  expect(mediaEnabled()).toBe(false);
 });

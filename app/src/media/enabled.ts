@@ -26,16 +26,18 @@ function remember(on: boolean): void {
   for (const l of listeners) l();
 }
 
-/* Each read or write is numbered: an answer that a newer one has overtaken is dropped, so a slow read
-   can't undo a switch the person has just flipped. */
-let latest = 0;
+/* A write is the person's own act and its answer wins. A read that began while a write was pending, or that a
+   write overtook before it answered, is dropped: it may have seen the marker before the engine changed it. */
+let writing = 0;
+let writes = 0;
 
 /* Ask the engine for its switch and show it. An engine that can't answer leaves what was last known. */
 export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
-  const mine = ++latest;
+  if (writing > 0) return;
+  const seen = writes;
   try {
     const { enabled } = await client.mediaSwitch();
-    if (mine === latest) remember(enabled);
+    if (writing === 0 && writes === seen) remember(enabled);
   } catch {
     // Keep the last value.
   }
@@ -44,12 +46,15 @@ export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
 /* Flip the switch in the engine, and show what it answers. Without a client (the demo) only the app's copy changes. */
 export async function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<void> {
   if (!client) return remember(on);
-  const mine = ++latest;
+  writing++;
+  const mine = ++writes;
   try {
     const { enabled } = await client.setMediaSwitch(on);
-    if (mine === latest) remember(enabled);
+    if (mine === writes) remember(enabled);
   } catch {
     // The engine refused or is away: the switch stays where it was.
+  } finally {
+    writing--;
   }
 }
 

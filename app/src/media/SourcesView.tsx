@@ -112,7 +112,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle, fai
   );
 }
 
-export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: SourcesData; onAdd?: () => void; /* A rule settled: picked from a suggestion, or typed and left. */ onRule?: (id: string, rule: string, was: string) => Promise<void>; focus?: string; visit?: number }) {
+export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: SourcesData; onAdd?: () => void; /* A rule settled: picked from a suggestion, or typed and left. */ onRule?: (id: string, rule: string, was: string) => Promise<string>; focus?: string; visit?: number }) {
   const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.id === focus)?.id ?? data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
   // a search that opens a source selects it again on each visit, even when it is the one searched for before
   useEffect(() => {
@@ -131,10 +131,10 @@ export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: Sourc
     if (!onRule) return;
     queue.current[source.id] = (queue.current[source.id] ?? Promise.resolve()).then(async () => {
       const was = held.current[source.id] ?? source.rule;
-      if (rule === was) return;
+      if (rule.trim() === was) return;
       try {
-        await onRule(source.id, rule, was);
-        held.current[source.id] = rule;
+        // The engine's own wording of the rule is the baseline for the next save.
+        held.current[source.id] = await onRule(source.id, rule, was);
         setFailed((f) => ({ ...f, [source.id]: false }));
       } catch {
         setFailed((f) => ({ ...f, [source.id]: true }));
