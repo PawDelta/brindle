@@ -2,6 +2,8 @@ import shutil
 import sqlite3
 from datetime import datetime, timezone
 
+import pytest
+
 from brindle.media import agent, settings
 from brindle.media.store import MediaStore
 
@@ -51,14 +53,21 @@ def _disabled_wal_store_copied_without_shm(target):
     conn.close()
 
 
-def test_media_off_means_a_run_does_nothing(tmp_path):
-    # An old store is the hard case: opening it at all (to read a setting or set up the
-    # schema) would change its bytes or add -shm, which a fresh folder would not show.
-    folder = tmp_path / "home"
-    _disabled_wal_store_copied_without_shm(folder)
+@pytest.mark.parametrize("restored_wal", [
+    pytest.param(False, id="fresh-install"),
+    pytest.param(
+        True,
+        marks=pytest.mark.variant("Opening a restored WAL store can change existing files."),
+        id="restored-wal",
+    ),
+])
+def test_media_off_means_a_run_does_nothing(tmp_path, restored_wal):
+    folder = tmp_path
+    if restored_wal:
+        folder = tmp_path / "home"
+        _disabled_wal_store_copied_without_shm(folder)
     before = _files(folder)
-    store = MediaStore(folder / "media.db")     # a new process opening the store
-    store = MediaStore(tmp_path / "media.db")     # a new process opening the store
+    store = MediaStore(folder / "media.db")
     spy = _Spy()
 
     assert settings.load(store).enabled is False
