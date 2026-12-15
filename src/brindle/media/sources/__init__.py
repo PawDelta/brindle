@@ -15,6 +15,7 @@ directly: it only becomes ``SourceItem`` rows that drafting reads.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -30,6 +31,7 @@ from brindle.media.types import SourceItem, Visibility
 # redirects, enforce public peer addresses for web/feed URLs (including DNS
 # resolution and connection), and cap response bytes before buffering.
 HttpGet = Callable[[str], tuple[int, bytes]]
+log = logging.getLogger(__name__)
 
 
 class SourceError(Exception):
@@ -89,6 +91,8 @@ def collect(store: MediaStore, connectors: list[Connector], clock: Clock) -> lis
     conn = store.conn
     fetched = []
     for connector in connectors:
+        if not store.switched_on():
+            return []
         source = conn.execute(
             "SELECT kind FROM media_sources WHERE id = ? AND paused = 0", (connector.source_id,),
         ).fetchone()
@@ -96,7 +100,11 @@ def collect(store: MediaStore, connectors: list[Connector], clock: Clock) -> lis
             continue
         # Feeds can deliver backdated entries. Let the unique key, rather
         # than a publication-time watermark, determine what has been read.
-        items = connector.fetch(since=None)
+        try:
+            items = connector.fetch(since=None)
+        except SourceError:
+            log.warning("Media could not read a source")
+            continue
         if not store.switched_on():
             return []
         if items:
