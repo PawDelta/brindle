@@ -1267,8 +1267,7 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
     stamps: dict[str, dict[str, float]] = {}    # per session: its start, its chat up, its end
     try:
         server = tmux.current_server()
-        # The environment as this start found it, for every session: each resume writes the
-        # credentials it chose to os.environ, which must not decide the next one's.
+        # Give every returning session the same snapshot of the startup environment.
         env = {k: v for k, v in os.environ.items() if v and not secrets.is_job_secret(k)}
         db = DB()
         try:
