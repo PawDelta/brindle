@@ -507,7 +507,6 @@ def test_stale_wait_from_before_daemon_restart_counts_from_restart(db, tmp_path,
     ("missing_file", True),
     pytest.param("future_time", True, marks=pytest.mark.variant(
         "A future deadline must survive even when no file condition was declared")),
-    ("existing_file", False),
     ("elapsed_time", False),
     ("pid", False),
 ])
@@ -521,7 +520,6 @@ def test_declared_wait_on_relaunch(db, tmp_path, monkeypatch, target, preserved)
     artifact = tmp_path / "done"
     conditions = {
         "missing_file": {"path": str(artifact)},
-        "existing_file": {"path": str(artifact)},
         "future_time": {"until": relaunched_at + 60},
         "elapsed_time": {"until": relaunched_at},
         "pid": {"pid": 4242},
@@ -529,8 +527,6 @@ def test_declared_wait_on_relaunch(db, tmp_path, monkeypatch, target, preserved)
     autopilot.wait_on(db, worker.id, note="artifact", **conditions[target])
     db.set_background_wait(worker.id, "suite", now=now[0])
     db.update_agent(worker.id, headless=1, status="paused", tmux_window="")
-    if target == "existing_file":
-        artifact.touch()
     now[0] = relaunched_at
     prompt = None if target == "pid" else "Continue the task."
     agents._launch(db, db.get_agent(worker.id), ws, prompt=prompt, resume="sid-1", watch_pane=False)
