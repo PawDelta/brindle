@@ -1195,7 +1195,7 @@ def test_resume_reads_only_needed_keys_and_key_timing(db, root, monkeypatch, cap
 
     for name, store in stores.items():
         store._read.lock = ReadLock()
-        monkeypatch.setenv(name, "")   # restore the environment changed by resume
+        monkeypatch.setenv(name, "")
     for name, value in zip(names, ("saved-session-value", "fresh-recovery-value")):
         db.set_session_credential("chat", name, "saved-session-value")
         monkeypatch.setenv(name, value)
@@ -1427,17 +1427,22 @@ def test_a_start_waits_for_room_and_a_stop_ends_the_wait(db, root, monkeypatch):
 
 
 @pytest.mark.variant("another session changing the process environment must not replace a failed agent's recovery credential")
-def test_a_failed_agent_gets_its_own_sessions_key_while_another_session_resumes(db, root, monkeypatch):
+@pytest.mark.parametrize("inherited", [None, "unrelated"])
+def test_a_failed_agent_gets_its_own_sessions_key_while_another_session_resumes(db, root, monkeypatch, inherited):
     from brindle import procs
 
     name = "ANTHROPIC_API_KEY"
-    monkeypatch.setenv(name, "unrelated")
+    if inherited is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, inherited)
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
     add(db, root, "boss", status="failed")
     seen = []
 
     def launch(db_, a, ws, **kw):
-        os.environ[name] = "another-sessions-choice"
+        assert os.environ.get(name) == inherited  # the daemon still sees its original Claude login
+        monkeypatch.setenv(name, "another-sessions-choice")
         seen.append(agents.agent_env(ws, a.id, a).get(name))
 
     monkeypatch.setattr(agents, "_launch", launch)
