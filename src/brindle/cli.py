@@ -2545,6 +2545,10 @@ def rules_accept(key: str = typer.Argument(..., help="The suggestion's key (or i
     except learned_rules.LearnedRulesError as e:
         _fail(str(e))
     typer.echo(f"✓ added rule {r.key} to {path}")
+    if path.is_relative_to(repo):
+        typer.echo("It applies now.")
+    else:
+        typer.echo("It applies once this branch is committed and merged.")
     typer.echo("  commit it so the rule is reviewed and shared; check it with "
                "`brindle profile show developer`")
 

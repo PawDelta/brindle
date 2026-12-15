@@ -370,3 +370,23 @@ def test_rules_accept_worktree_writes_the_checkout_it_runs_in(db, repo, tmp_path
     [added] = after[len(before):].decode().splitlines()
     assert added.startswith("- Name the exception.") and f"rule {s.key}" in added
     assert not (tree / "sub" / ".brindle").exists()
+
+
+@pytest.mark.variant("learned.md is ignored in the worktree: written there, removing the worktree would delete the rule")
+def test_rules_accept_where_the_pack_is_ignored_writes_the_main_checkout(db, repo, tmp_path, monkeypatch, pro):
+    from typer.testing import CliRunner
+
+    from brindle.cli import app
+
+    (repo / ".git" / "info" / "exclude").write_text(".brindle/\n")
+    tree = tmp_path / "session"
+    git.add_worktree(repo, tree, "session", "main")
+    s = suggest_one(db, git.main_repo_root(str(repo)),
+                    lambda ids: [{"title": "bare except", "rule": "Name the exception.", "findings": ids}])
+    monkeypatch.chdir(tree)
+
+    res = CliRunner().invoke(app, ["rules", "accept", s.key])
+
+    assert res.exit_code == 0, res.output
+    assert f"rule {s.key}" in learned_pack_path(repo).read_text()
+    assert not learned_pack_path(tree).exists()
