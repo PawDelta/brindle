@@ -8,6 +8,7 @@ The queue claims each delivery before the runner calls its adapter.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta, timezone
@@ -170,7 +171,7 @@ def record(store: MediaStore, delivery_id: str, receipt: Receipt, clock: Clock) 
         )
 
 
-def send_due(store: MediaStore, clock: Clock, adapters: dict[str, Adapter]) -> list[Receipt]:
+def send_due(store: MediaStore, clock: Clock, adapters: Mapping[str, Adapter]) -> list[Receipt]:
     """Dispatch one delivery per configured account using its account-bound adapter."""
     receipts = []
     remaining = set(adapters)

@@ -111,7 +111,7 @@ def _evidence(row: sqlite3.Row, events: list[rules.Happened], now: datetime) -> 
 
 _SOURCE_ITEMS = (
     "SELECT i.*, s.visibility AS source_visibility, s.rule_json FROM media_source_items i "
-    "JOIN media_sources s ON s.id = i.source_id WHERE s.paused = 0 AND "
+    "JOIN media_sources s ON s.id = i.source_id WHERE s.paused = 0"
 )
 
 
@@ -128,7 +128,7 @@ def draft_evidence(store: MediaStore, draft: Draft, now: datetime) -> tuple[Evid
     return tuple(
         _evidence(row, events, now)
         for key in draft.source_item_ids
-        if (row := store.conn.execute(_SOURCE_ITEMS + "i.id = ?", (key,)).fetchone()) is not None
+        if (row := store.conn.execute(_SOURCE_ITEMS + " AND i.id = ?", (key,)).fetchone()) is not None
     )
 
 
@@ -191,19 +191,24 @@ def review(text: str, platform: Platform, voice: Voice, evidence: tuple[Evidence
     return tuple(reasons)
 
 
-def write_drafts(store: MediaStore, *, items: list[SourceItem], accounts: list[Account],
+def write_drafts(store: MediaStore, *, items: list[SourceItem] | None = None, accounts: list[Account],
                  voice: Voice, writer: DraftWriter, clock: Clock) -> list[Draft]:
-    """Draft from ``items`` for every unpaused account and store the drafts.
-    A release from a public source makes one post per account, MEDIUM stakes;
-    an item that may only be background yields no draft quoting it."""
-    if not store.switched_on() or not items or not accounts:
+    """Draft from the requested items or all stored items when ``items`` is omitted.
+
+    Reading stored items lets a pass resume after collection and reconsider
+    source rules when an embargo ends. Existing drafts keep their revisions.
+    """
+    if not store.switched_on() or not accounts or items == [] or not store.exists():
         return []
+    if items is None:
+        rows = store.conn.execute(_SOURCE_ITEMS + " ORDER BY i.fetched_at, i.rowid").fetchall()
+    else:
+        rows = [store.conn.execute(_SOURCE_ITEMS + " AND i.source_id = ? AND i.external_id = ?",
+                                   (item.source_id, item.external_id)).fetchone() for item in items]
     now = clock.now()
     events = _events(store)
     written = []
-    for item in items:
-        row = store.conn.execute(_SOURCE_ITEMS + "i.source_id = ? AND i.external_id = ?",
-                                 (item.source_id, item.external_id)).fetchone()
+    for row in rows:
         if row is None:
             continue
         source = _evidence(row, events, now)
