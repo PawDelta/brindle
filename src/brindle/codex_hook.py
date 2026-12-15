@@ -341,10 +341,10 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
         if windows:
             rows = ["\t".join([app or "", *a]) for a, app in known]
             # The script first: a list without it is one nothing reads.
-            write_executable(launcher.with_name("codex-hook.ps1"), _WINDOWS_SCRIPT, encoding)
-            write_executable(launcher, "\n".join([_WINDOWS_HEADER, *rows]) + "\n", encoding)
+            _replace(launcher.with_name("codex-hook.ps1"), _WINDOWS_SCRIPT, encoding)
+            _replace(launcher, "\n".join([_WINDOWS_HEADER, *rows]) + "\n", encoding)
         else:
-            write_executable(launcher, _sh_launcher(known), encoding)
+            _replace(launcher, _sh_launcher(known), encoding)
         return [str(launcher)]
     except OSError:
         return argv
@@ -364,7 +364,7 @@ def _sh_launcher(known: list[tuple[list[str], str | None]]) -> str:
     return "\n".join([*lines, 'echo "brindle is not installed any more" >&2', "exit 127"]) + "\n"
 
 
-def write_executable(path: Path, body: str, encoding: str | None = None) -> None:
+def _replace(path: Path, body: str, encoding: str | None) -> None:
     """Give ``path`` the text ``body``, executable, whole or not at all."""
     try:
         if path.read_text(encoding=encoding) == body and os.access(path, os.X_OK):
@@ -372,7 +372,7 @@ def write_executable(path: Path, body: str, encoding: str | None = None) -> None
     except (OSError, ValueError):
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".codex-hook.")
     try:
         with os.fdopen(fd, "w", encoding=encoding) as f:
             f.write(body)

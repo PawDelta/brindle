@@ -316,14 +316,15 @@ CODEX_DENIED_READS = ("~/.aws", "~/.ssh", "~/.gnupg", "~/.npmrc", "~/.netrc", "~
 CODEX_PROFILE = "brindle-worker"
 
 
-def _codex_denied_reads() -> list[str]:
+def _codex_denied_reads(*, include_personal: bool = True) -> list[str]:
     from brindle import keystore
     from brindle.daemon import lifecycle
     from brindle.pro import credentials
 
     from brindle import github_connect
 
-    return [*CODEX_DENIED_READS, str(lifecycle.info_path()), str(brindle_home() / keystore.KEYS_SERVICE),
+    return [*(CODEX_DENIED_READS if include_personal else ()),
+            str(lifecycle.info_path()), str(brindle_home() / keystore.KEYS_SERVICE),
             str(credentials.file_store_dir()), *github_connect.store_paths(),
             os.path.join(codex_home(), "auth.json")]
 
@@ -406,7 +407,9 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
     """The ``-c`` flags for a Codex agent's sandbox. With the permission
     policy on: a permissions profile for this launch only, the person's own
     default (else Codex's workspace sandbox) plus brindle's writable build
-    caches, with every credential store read-denied. Where Codex would ignore
+    caches and credential store denies. Interactive supervisors have network
+    access and can use their personal CLI sign-ins, with brindle's stores and
+    Codex's auth file still denied. Where Codex would ignore
     that profile (codex_sandbox_base) the launch is refused if someone set the
     policy on; if it's only on by default, this agent runs as with the policy
     off instead and whoever watches it is told once (codex_hook.skip_policy).
@@ -429,12 +432,14 @@ def _codex_sandbox(ctx: LaunchContext) -> list[str]:
         return plain
     if document:
         base = ":read-only"
-    entries ={**{root: "write" for root in roots}, **{path: "deny" for path in _codex_denied_reads()}}
+    supervisor = ctx.mode == "interactive"
+    denied = _codex_denied_reads(include_personal=not supervisor)
+    entries = {**{root: "write" for root in roots}, **{path: "deny" for path in denied}}
     table = "{" + ",".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in entries.items()) + "}"
     flags = ["-c", f"default_permissions={json.dumps(CODEX_PROFILE)}",
              "-c", f"permissions.{CODEX_PROFILE}.extends={json.dumps(base)}",
              "-c", f"permissions.{CODEX_PROFILE}.filesystem={table}"]
-    if ctx.mode == "interactive":
+    if supervisor:
         flags += ["-c", f"permissions.{CODEX_PROFILE}.network={{enabled=true}}"]
     return flags
 
@@ -3289,13 +3294,6 @@ class Codex(Provider):
         spec = mcp_server_spec(ctx.agent_id)
         # Codex appends the event's JSON as the last argument.
         notify = [*brindle_invocation(), "_hook", "codex-notify", "--agent", ctx.agent_id]
-        shell_env = {**_uv_cache_env(ctx), **_venv_path_env(ctx), **_no_browser_env(ctx)}
-        if ctx.mode == "interactive" and not pidctl.WINDOWS:  # The credential relay uses the daemon's Unix socket.
-            from brindle import github_connect
-
-            base = (ctx.profile.env or {}).get("PATH", os.environ.get("PATH", ""))
-            wrapper_dir = github_connect.install_codex_gh(own_invocation(), base)
-            shell_env["PATH"] = os.pathsep.join(p for p in (wrapper_dir, shell_env.get("PATH", base)) if p)
         argv = [
             codex_binary(),
             "-c", f"mcp_servers.brindle.command={json.dumps(spec['command'])}",
@@ -3315,7 +3313,7 @@ class Codex(Provider):
               if ctx.profile.hidden_brindle_tools else ()),
             "-c", f"notify={json.dumps(notify)}",
             # Only this launch's shell commands; the person's config.toml is untouched.
-            *(a for k, v in shell_env.items()
+            *(a for k, v in {**_uv_cache_env(ctx), **_venv_path_env(ctx), **_no_browser_env(ctx)}.items()
               for a in ("-c", f"shell_environment_policy.set.{k}={json.dumps(v)}")),
             *_codex_sandbox(ctx),
         ]

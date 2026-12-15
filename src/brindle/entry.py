@@ -87,11 +87,6 @@ def run() -> None:
 
         raise SystemExit(cloud_login.interactive_sign_in())
 
-    if len(sys.argv) >= 3 and sys.argv[1] == "_codex-gh":
-        from brindle import github_connect
-
-        raise SystemExit(github_connect.codex_gh(sys.argv[2], sys.argv[3:]))
-
     if len(sys.argv) > 4 and sys.argv[1] == "_launch-env" and sys.argv[3] == "--":
         from brindle import login_shell_env
 
