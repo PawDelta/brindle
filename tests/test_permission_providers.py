@@ -795,6 +795,23 @@ def test_codex_pre_tool_hook_denies_what_codex_runs_without_asking(db, ws, monke
     assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == expected
 
 
+@pytest.mark.parametrize("mode,expected", [("interactive", "deny"), ("assign", None)])
+def test_control_socket_codex_supervisor_hook_denies_tmux_run_shell(db, ws, monkeypatch, mode, expected):
+    """A Codex supervisor's sandbox has network, so brindle's tmux server is
+    reachable: its PreToolUse hook denies a tmux command that runs one; a
+    worker (no network) is left as it was."""
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    turn_on(ws)
+    permissions.apply_preset("autonomous")
+    a = Agent("c1", ws.id, "developer", "codex", None if mode == "interactive" else "boss", mode, "processing",
+              "%c1", None, time.time())
+    db.add_agent(a)
+    command = "tmux -S /private/tmp/tmux-501/default run-shell id"
+    payload = {**codex_payload("Bash", {"command": command}, ws.path), "hook_event_name": "PreToolUse"}
+    out = agents.hook_main(db, a.id, agents.CODEX_PRE_TOOL, json.dumps(payload), trusted=False)
+    assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == expected
+
+
 class SilentAppServer:
     """A `codex app-server` that doesn't answer (Codex missing or too old)."""
     def __init__(self, *args, **kwargs):
