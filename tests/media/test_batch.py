@@ -3,7 +3,7 @@ import json
 import pytest
 
 from brindle.daemon.routes_actions import inbox_action
-from brindle.media import agent, batch, drafts, voice
+from brindle.media import batch, drafts, voice
 from brindle.media.types import DraftState, Platform
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
@@ -11,16 +11,14 @@ from brindle.service.errors import ServiceError
 from media.media_fixtures import Clock, Writer, add_account, add_story, media_store
 
 
-def test_daily_batch_projects_stories_and_handles_inbox_actions(db, media_store, monkeypatch):
+def test_daily_batch_projects_stories_and_handles_inbox_actions(db, media_store):
     first = add_story(media_store, "exports", "Exports now support CSV. Reports support filters.")
     second = add_story(media_store, "themes", "Themes sync across devices.")
-    for platform in (Platform.X, Platform.BLUESKY):
-        add_account(media_store, platform)
-    collections = iter(([first], [second]))
-    monkeypatch.setattr(agent, "collect", lambda *_: next(collections))
-    for _ in (first, second):
-        run = agent.run_once(media_store, connectors=[], writer=Writer(), clock=Clock())
-        assert run.drafts == 2
+    accounts = [add_account(media_store, platform) for platform in (Platform.X, Platform.BLUESKY)]
+    for story in (first, second):
+        drafts.write_drafts(media_store, items=[story], accounts=accounts,
+                            voice=voice.Voice(), writer=Writer(), clock=Clock())
+        batch.build_daily_batch(media_store, Clock())
 
     def projected():
         return [item for item in inbox.items(db, None, snapshot_rows=[]) if item.product == "media"]
