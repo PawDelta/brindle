@@ -33,10 +33,17 @@ def _files(folder):
     return {p.name: p.read_bytes() for p in folder.iterdir()}
 
 
-@pytest.mark.parametrize("history", ["fresh", "turned_on_then_off"])
+def _wal_format_store(path):
+    """A store as the earliest skeleton made it: in WAL mode."""
+    store = MediaStore(path)
+    store.conn.execute("PRAGMA journal_mode=WAL")
+    return store
+
+
+@pytest.mark.parametrize("history", ["fresh", "turned_on_then_off_in_wal_format"])
 def test_media_off_means_a_run_does_nothing(tmp_path, history):
-    if history == "turned_on_then_off":
-        earlier = MediaStore(tmp_path / "media.db")
+    if history == "turned_on_then_off_in_wal_format":
+        earlier = _wal_format_store(tmp_path / "media.db")
         settings.set_enabled(earlier, True)
         settings.set_enabled(earlier, False)
         earlier.close()
@@ -50,3 +57,12 @@ def test_media_off_means_a_run_does_nothing(tmp_path, history):
     assert result.ran is False
     assert spy.calls == 0
     assert _files(tmp_path) == before   # nothing created or changed on disk while off
+
+
+def test_the_switch_sees_a_change_still_in_the_wal(tmp_path):
+    writer = _wal_format_store(tmp_path / "media.db")
+    writer.conn.execute("PRAGMA wal_autocheckpoint=0")    # keep the change in the -wal file
+    settings.set_enabled(writer, True)                    # writer stays open, as another process would
+
+    assert settings.is_enabled(MediaStore(tmp_path / "media.db")) is True
+    writer.close()

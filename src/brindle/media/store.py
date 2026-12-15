@@ -124,6 +124,29 @@ def media_db_path() -> Path:
     return brindle_home() / "media.db"
 
 
+def _is_wal_format(path: Path) -> bool:
+    """Whether the file's header says WAL mode (bytes 18 and 19 are 2)."""
+    with open(path, "rb") as f:
+        header = f.read(20)
+    return len(header) == 20 and header[18] == 2 and header[19] == 2
+
+
+def _read_only(path: Path) -> sqlite3.Connection:
+    """A connection that reads ``path`` without creating or changing any file.
+
+    A rollback-journal store opens read-only and creates nothing. A WAL-format
+    store would get a -shm file from a read-only open, so when it has no -wal
+    file (every committed change is then in the main file) it is read as
+    immutable, which opens no sidecar. When a -wal file exists, a writer has
+    the store open or left changes in it: those are read through it with a
+    read-only open, which uses the sidecars already there.
+    """
+    uri = path.resolve().as_uri()
+    if _is_wal_format(path) and not Path(f"{path}-wal").exists():
+        return sqlite3.connect(uri + "?immutable=1", uri=True)
+    return sqlite3.connect(uri + "?mode=ro", uri=True, timeout=_BUSY_WAIT_S)
+
+
 class MediaStore:
     """Media's SQLite file. Opened, and its tables created, on first use."""
 
@@ -143,8 +166,10 @@ class MediaStore:
                                    check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
-            # The default rollback journal, not WAL: a read-only reader (read_setting) then leaves
-            # no -wal/-shm files beside a store Media no longer uses.
+            # The rollback journal, not WAL: a read-only reader (read_setting) then leaves no
+            # -wal/-shm files beside a store Media no longer uses. A store first made in WAL mode
+            # (the earliest skeleton) is switched back here, at its next write.
+            conn.execute("PRAGMA journal_mode=DELETE")
             conn.executescript(SCHEMA)
             from brindle import private_file
             private_file.restrict_file(str(self.path))
@@ -158,8 +183,7 @@ class MediaStore:
         if self._conn is not None:
             conn = self._conn
         elif self.path.exists():
-            conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True,
-                                   timeout=_BUSY_WAIT_S)
+            conn = _read_only(self.path)
         else:
             return None
         try:
