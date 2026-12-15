@@ -14,7 +14,8 @@ that would have prevented it. When a group's findings span
 suggested: in the supervisor's ``get_progress`` and in ``brindle rules
 suggest``. A person decides:
 
-- ``brindle rules accept <key>`` adds the rule to ``.brindle/rules/learned.md``,
+- ``brindle rules accept <key>`` adds the rule to ``.brindle/rules/learned.md``
+  in the checkout it runs in,
   a rule pack every profile in the repo gets (``profiles.load_rule_packs``):
   its text joins the agents' prompts, and when the finding maps to a
   ``deny_patterns``, ``deny_deps`` or ``require_tests_for`` rule, that is
@@ -531,13 +532,22 @@ def reject(db: DB, repo_root: str, key: str) -> LearnedRule:
     return r
 
 
-def accept(db: DB, repo_root: str, key: str) -> tuple[LearnedRule, Path]:
-    """Add the rule to the repo's ``.brindle/rules/learned.md``."""
+def accept(db: DB, repo_root: str, key: str, checkout: str | None = None) -> tuple[LearnedRule, Path]:
+    """Add the rule to ``.brindle/rules/learned.md`` in ``checkout``, the
+    checkout to commit it from (default ``repo_root``, the main one, which the
+    rule is filed under either way). Where git ignores that file there, it goes
+    to the main checkout: nothing would ever commit it from the worktree."""
     require_entitled()
     r = find(db, repo_root, key)
     if r.status == "accepted":
         raise LearnedRulesError(f"rule {r.key} is already in .brindle/rules/learned.md")
-    path = write_rule(repo_root, r)
+    from brindle import git
+    from brindle.profiles import learned_pack_path
+
+    # An ignored file in a linked worktree shows as clean and goes when the worktree does.
+    if checkout and git.ok(["check-ignore", "-q", str(learned_pack_path(checkout))], checkout):
+        checkout = None
+    path = write_rule(checkout or repo_root, r)
     r.status, r.decided_at = "accepted", time.time()
     db.save_learned_rule(r)
     return r, path
