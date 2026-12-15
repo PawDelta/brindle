@@ -16,8 +16,8 @@
    As on the web, the token alone opens the plan: the other segments are slugs for people to read
    and are never sent anywhere. The plan is read through the link as the account signed in
    (screens/Session/Visuals/SharedLinkReader), so the link's own checks decide what opens, the same
-   as for its web page. A link is only ever parsed: nothing in it is run, fetched or followed, and
-   one that doesn't parse opens the calm "couldn't open this link" page and nothing else. */
+   as for its web page. A link is only ever parsed: nothing in it is run, fetched or followed. A
+   malformed link to a supported destination opens the "couldn't open this link" page. */
 
 import { useEffect, useRef } from "react";
 import type { Route } from "../routes";
@@ -179,5 +179,10 @@ export class DeepLinkInbox {
 export function useDeepLinks(inbox: DeepLinkInbox | undefined, navigate: (to: Route) => void, current: () => Route | null) {
   const latest = useRef({ navigate, current });
   latest.current = { navigate, current };
-  useEffect(() => inbox?.attach((raw) => latest.current.navigate(deepLinkRoute(raw, latest.current.current()))), [inbox]);
+  useEffect(() => inbox?.attach((raw) => {
+    // `brindle app` on Linux uses a bare URL to bring the app forward. Session visual links
+    // belong to the session's chat. Only destinations handled here get a page of their own.
+    if (!/^brindle:\/\/(?:plan|doc|org|inbox)(?:[/?#]|$)/.test(raw)) return;
+    latest.current.navigate(deepLinkRoute(raw, latest.current.current()));
+  }), [inbox]);
 }
