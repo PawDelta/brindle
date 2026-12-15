@@ -36,16 +36,22 @@ export const TODAY: TodayData = {
     },
   ],
   replies: [
-    { id: "r1", when: "by 12:00", title: "3 replies drafted", body: "Questions on wildcard certificates and on the removed rate_limit option.", platforms: ["x", "bluesky"] },
-    { id: "r2", when: "You send", title: "2 for you to send", body: "A direct message and a quote post, from your account.", platforms: ["x"] },
+    { id: "r1", when: "by 12:00", title: "3 replies drafted", count: 3, body: "Questions on wildcard certificates and on the removed rate_limit option.", platforms: ["x", "bluesky"] },
+    { id: "r2", when: "You send", title: "2 for you to send", count: 2, body: "A direct message and a quote post, from your account.", platforms: ["x"] },
   ],
   events: [
-    { id: "e0", time: "08:00", title: "2.14 lands today", done: true, stat: "1.4k views", slots: [{ platform: "x", time: "" }] },
+    { id: "e0", time: "09:00", title: "2.14 lands today", done: true, stat: "1.4k views", slots: [{ platform: "x", time: "" }] },
     { id: "e1", time: "10:30", title: "Coldframe 2.14 is out", slots: [{ platform: "x", time: "10:30" }, { platform: "bluesky", time: "11:00", flagged: true }, { platform: "linkedin", time: "12:00" }] },
     { id: "e2", time: "13:00", title: "Health checks, your way", extra: "Thread", slots: [{ platform: "x", time: "13:00" }, { platform: "bluesky", time: "13:00" }] },
     { id: "e3", time: "15:30", title: "Metrics, per host", slots: [{ platform: "linkedin", time: "" }] },
     { id: "e4", time: "17:00", title: "rate_limit and burst are gone", slots: [{ platform: "x", time: "" }] },
   ],
+};
+
+/* What Media's sidebar counts: the day's posts and replies, and the drafts waiting. */
+export const NAV_COUNTS = {
+  today: TODAY.posts.length + TODAY.replies.reduce((n, r) => n + r.count, 0),
+  drafts: 3,
 };
 
 export const SOURCES: SourcesData = {
@@ -96,8 +102,8 @@ const settings = (posts: string, postsNote: string): MediaAccount["settings"] =>
   { label: "Voice", value: "Plain" },
 ];
 
-const acct = (id: string, platform: MediaAccount["platform"], group: string, name: string, handle: string, followers: number | undefined, state: MediaAccount["state"] = "connected"): MediaAccount =>
-  ({ id, platform, group, name, handle, followers, state, settings: settings("After your OK", "Threads, images, video") });
+const acct = (id: string, platform: MediaAccount["platform"], group: string, name: string, handle: string, followers: number | undefined, state: MediaAccount["state"] = "connected", tone?: number): MediaAccount =>
+  ({ id, platform, group, name, handle, followers, state, person: group === "LinkedIn profiles", tone, settings: settings("After your OK", "Threads, images, video") });
 
 export const ACCOUNTS: MediaAccount[] = [
   acct("a1", "x", "X", "Coldframe", "@coldframehq", 9306),
@@ -107,9 +113,9 @@ export const ACCOUNTS: MediaAccount[] = [
   acct("a5", "bluesky", "Bluesky", "Coldframe Status", "@coldframestatus.bsky.social", 611),
   acct("a6", "linkedin", "LinkedIn pages", "Coldframe", "Page", 4812),
   acct("a7", "linkedin", "LinkedIn pages", "Coldframe Engineering", "Showcase page", undefined, "not-connected"),
-  acct("a8", "linkedin", "LinkedIn profiles", "Sam Ortiz", "Developer relations", 1930),
-  acct("a9", "linkedin", "LinkedIn profiles", "Noor Haddad", "Co-founder", 3402),
-  acct("a10", "linkedin", "LinkedIn profiles", "Kasia Wróbel", "Community", 860),
-  acct("a11", "linkedin", "LinkedIn profiles", "Ivo Petrov", "Staff engineer", 1115),
-  acct("a12", "linkedin", "LinkedIn profiles", "Haruka Mori", "Engineering lead", undefined, "invited"),
+  acct("a8", "linkedin", "LinkedIn profiles", "Sam Ortiz", "Developer relations", 1930, "connected", 0),
+  acct("a9", "linkedin", "LinkedIn profiles", "Noor Haddad", "Co-founder", 3402, "connected", 1),
+  acct("a10", "linkedin", "LinkedIn profiles", "Kasia Wróbel", "Community", 860, "connected", 2),
+  acct("a11", "linkedin", "LinkedIn profiles", "Ivo Petrov", "Staff engineer", 1115, "connected", 3),
+  acct("a12", "linkedin", "LinkedIn profiles", "Haruka Mori", "Engineering lead", undefined, "invited", 4),
 ];

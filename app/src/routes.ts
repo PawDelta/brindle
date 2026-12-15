@@ -33,7 +33,7 @@ export interface SessionRef {
 export type SheetRef = { kind: "review" } | { kind: "changes" } | { kind: "visual"; id: string };
 
 /* Media's three views. */
-export type MediaView = "today" | "sources" | "accounts";
+export type MediaView = "today" | "calendar" | "drafts" | "replies" | "sources" | "accounts";
 
 /* The Library's views: its designs ("docs"), and its Sources. */
 export type KnowledgeView = "map" | "docs" | "imported" | "decisions" | "kept";
