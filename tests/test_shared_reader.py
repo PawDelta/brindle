@@ -323,9 +323,11 @@ def test_ask_the_supervisor_goes_by_doc_and_thread_after_the_reply(lib, app, mon
 
 
 @pytest.mark.parametrize("pin", [
-    {"node": "Gone", "removed": True},
-    {"point": {"x": 12.0, "y": 3.5}, "src": "0123456789abcdef", "changed": True},
-], ids=["node", "point"])
+    pytest.param({"node": "Gone", "removed": True}, id="node",
+                 marks=pytest.mark.variant("the node id and its removed mark must both survive")),
+    pytest.param({"point": {"x": 12.0, "y": 3.5}, "src": "0123456789abcdef", "changed": True}, id="point",
+                 marks=pytest.mark.variant("the point, drawing digest and changed mark must all survive")),
+])
 def test_a_pinned_diagram_anchor_survives_the_library_and_the_reader(pin):
     # A teammate's pin on a figure: the Library's wire shape, pulled here and read by the author.
     wire = {"kind": "diagram", "section": "flow", **pin}
