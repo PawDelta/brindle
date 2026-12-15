@@ -54,6 +54,7 @@ esac
 APP="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$APP/.." && pwd)"
 CARGO_OUT="${CARGO_TARGET_DIR:-$APP/src-tauri/target}"
+export BRINDLE_NO_ACTIVE_PING=1
 
 echo "dev.sh: quit the installed brindle app first; it refuses a daemon started by hand (engine conflict)." >&2
 
@@ -66,7 +67,7 @@ if [ "$MODE" = bundle ]; then
     exit 1
   fi
   echo "dev.sh: opening $BUNDLE_APP"
-  open "$BUNDLE_APP"
+  open --env BRINDLE_NO_ACTIVE_PING=1 "$BUNDLE_APP"
   exit 0
 fi
 

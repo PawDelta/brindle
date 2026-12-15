@@ -71,6 +71,7 @@ rm -f "$CAST"
 # limit" lines and no usage figures in the Costs section. The whole directory
 # goes at the end.
 export BRINDLE_HOME
+export BRINDLE_NO_ACTIVE_PING=1
 BRINDLE_HOME=$(mktemp -d -t brindle-demo-rec)
 mkdir -p "$BRINDLE_HOME/quota.json"
 # Not signed in: Pro credentials are read from this home only, never from
