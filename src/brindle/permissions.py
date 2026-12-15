@@ -3794,6 +3794,16 @@ _XARGS_VALUED = frozenset({"-a", "-E", "-I", "-L", "-n", "-P", "-s", "-d", "--ar
 _XARGS_FLAGS = frozenset({"-0", "-r", "-t", "-p", "-x", "-o", "--null", "--no-run-if-empty", "--verbose",
                           "--interactive", "--exit", "--open-tty", "--show-limits"})
 _FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+# find's primaries (GNU and BSD) whose next word is their operand, never an action (-name -exec).
+_FIND_OPERAND = frozenset({
+    "-amin", "-anewer", "-atime", "-cmin", "-cnewer", "-ctime", "-fstype", "-gid", "-group", "-ilname", "-iname",
+    "-inum", "-ipath", "-iregex", "-iwholename", "-links", "-lname", "-maxdepth", "-mindepth", "-mmin", "-mtime",
+    "-name", "-newer", "-path", "-perm", "-regex", "-samefile", "-size", "-type", "-uid", "-used", "-user",
+    "-wholename", "-xtype", "-context", "-fprint", "-fprint0", "-fls", "-printf", "-regextype", "-files0-from",
+    "-Bmin", "-Bnewer", "-Btime", "-flags",
+})
+# find's options before its paths: alone (-H -L -P, BSD -E -X -d -s -x) or with a value (-D, BSD -f).
+_FIND_LEADING = frozenset({"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"})
 
 
 # env's options that take a value (GNU and macOS: -P altpath, -L/-U user), short and long.
@@ -3802,8 +3812,9 @@ _ENV_LONG_VALUED = frozenset({"--unset", "--chdir", "--split-string"})
 
 
 def _env_runs(args: list[str]) -> list[str] | None:
-    """The command ``env args`` runs, its split string (-S, also in a cluster
-    such as -iS) read as words; None when it runs none or the string can't be read."""
+    """The command ``env args`` runs; with a split string (-S, also in a
+    cluster such as -iS), env again with the string's words, as env goes on
+    reading options in them. None when it runs none or the string can't be read."""
     index = 0
     while index < len(args):
         arg = args[index]
@@ -3833,65 +3844,90 @@ def _env_runs(args: list[str]) -> list[str] | None:
                     break
         if text is not None:
             try:
-                return [*shlex.split(text), *args[index:]] or None
+                return ["env", *shlex.split(text), *args[index:]]
             except ValueError:
                 return None
     return args[index:] or None
 
 
 def _runs_at(words: list[str], depth: int = 0) -> list[list[str]]:
-    """``words`` and every command it runs from an executable position: behind
-    a plain wrapper (_wrapped_forms), env -S's string, xargs's command or
-    find's -exec. An operand that is only data (git commit -m docker) is never
-    one; an xargs option brindle doesn't know makes each later word one."""
-    while words and _ASSIGNMENT.match(words[0]):
-        words = words[1:]
-    if not words or depth > 30:
-        return []
-    forms = _wrapped_forms(words)
-    runs = list(forms)
-    # Every form, not just the innermost: _unwrapped reads some env options its own
-    # way (env - x takes - for the program), so env's own reading is kept too.
-    for form in forms:
-        for command in _launched(form):
-            runs += _runs_at(command, depth + 1)
+    """``words`` and every command it runs from an executable position: what
+    env (_env_runs, its own reading), xargs (_xargs_runs), find's actions
+    (_find_actions) or another plain wrapper (_unwrapped) runs. An operand
+    that is only data (git commit -m docker) is never one. Each argv is read
+    once, by one reading, so nested wrappers cost no more than their length."""
+    runs: list[list[str]] = []
+    # Every step drops a word (env -S: a word's quoting), so this ends; the bound is only a guard.
+    while words is not None and depth <= 10_000:
+        while words and _ASSIGNMENT.match(words[0]):
+            words = words[1:]
+        if not words:
+            break
+        runs.append(words)
+        program, args = os.path.basename(words[0]), words[1:]
+        depth += 1
+        if program == "env":
+            words = _env_runs(args)
+        elif program == "xargs":
+            words, guesses = _xargs_runs(args)
+            runs += guesses
+        elif program == "find":
+            for action in _find_actions(args):    # disjoint slices: their total is this argv's length
+                runs += _runs_at(action, depth)
+            break
+        else:
+            words = _unwrapped(words)
     return runs
 
 
-def _launched(words: list[str]) -> list[list[str]]:
-    """The commands env (_env_runs), xargs or find's actions launch from ``words``."""
-    program, args = os.path.basename(words[0]), words[1:]
-    inner: list[list[str]] = []
-    if program == "env" and (command := _env_runs(args)) is not None:
-        inner.append(command)
-    elif program == "xargs":
-        index = 0
-        while index < len(args) and args[index].startswith("-") and args[index] != "-":
-            arg = args[index]
-            if arg == "--":
-                index += 1
-                break
-            if arg in _XARGS_VALUED:
-                index += 2
-            elif (arg in _XARGS_FLAGS or arg.startswith(("-e", "-i", "-l", "--eof", "--replace"))
-                  or any(arg.startswith(v + ("=" if v.startswith("--") else "")) and arg != v for v in _XARGS_VALUED)):
-                index += 1
-            else:
-                inner += [args[at:] for at in range(index, len(args))]    # can't tell where its command starts
-                index = len(args)
-        inner.append(args[index:])
-    elif program == "find":
-        # An action's command runs to its ; (or a {} +); the next action starts after that.
-        at = 0
-        while at < len(args):
-            if args[at] not in _FIND_RUNS:
-                at += 1
-                continue
-            end = next((i for i in range(at + 1, len(args))
+def _xargs_runs(args: list[str]) -> tuple[list[str] | None, list[list[str]]]:
+    """The command ``xargs args`` runs, and, after an option brindle doesn't
+    know (which might take the next word), each later word that names a
+    _SOCKET_PROGRAMS program, as the command it would head."""
+    index, guesses = 0, []
+    while index < len(args) and args[index].startswith("-") and args[index] != "-":
+        arg = args[index]
+        if arg == "--":
+            index += 1
+            break
+        if arg in _XARGS_VALUED:
+            index += 2
+            continue
+        if not (arg in _XARGS_FLAGS or arg.startswith(("-e", "-i", "-l", "--eof", "--replace"))
+                or any(arg.startswith(v + ("=" if v.startswith("--") else "")) and arg != v for v in _XARGS_VALUED)):
+            guesses += [args[at:] for at in range(index + 1, len(args))
+                        if os.path.basename(args[at]) in _SOCKET_PROGRAMS]
+        index += 1
+    return args[index:] or None, guesses
+
+
+def _find_actions(args: list[str]) -> list[list[str]]:
+    """The commands find's -exec/-execdir/-ok/-okdir actions run: each to its
+    ; (or a {} +), past the options before the paths and each primary's
+    operand (-name -exec names a file; _FIND_OPERAND)."""
+    index = 0
+    while index < len(args) and (args[index] in _FIND_LEADING or args[index] in ("-D", "-f")
+                                 or re.fullmatch(r"-O\d*", args[index])):
+        index += 2 if args[index] in ("-D", "-f") else 1
+    while index < len(args) and not args[index].startswith("-") and args[index] not in ("(", "!", ","):
+        index += 1    # the paths
+    actions = []
+    while index < len(args):
+        word = args[index]
+        if word in _FIND_RUNS:
+            end = next((i for i in range(index + 1, len(args))
                         if args[i] == ";" or args[i] == "+" and args[i - 1] == "{}"), len(args))
-            inner.append(args[at + 1:end])
-            at = end + 1
-    return inner
+            actions.append(args[index + 1:end])
+            index = end + 1
+        elif word in _FIND_OPERAND or re.fullmatch(r"-newer[aBcmt]{2}", word):
+            index += 2
+        elif word == "-fprintf":
+            index += 3
+        elif word == "-depth" and index + 1 < len(args) and re.fullmatch(r"[-+]?\d+", args[index + 1]):
+            index += 2    # BSD's -depth n
+        else:
+            index += 1
+    return actions
 
 
 def control_socket(req: Request) -> bool:
