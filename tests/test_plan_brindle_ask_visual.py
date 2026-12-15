@@ -58,7 +58,7 @@ def test_asking_to_see_the_plans_visual_finishes_the_thread(db, session, monkeyp
 
 
 @pytest.mark.parametrize("case", [
-    "available",
+    pytest.param("available", marks=pytest.mark.variant("the plain case on a shared plan: the visual is found and shown")),
     pytest.param("missing", marks=pytest.mark.variant("a missing local page must still get a terminal reply")),
     pytest.param("other_org", marks=pytest.mark.variant("a share in another org cannot authorize a local visual")),
     pytest.param("teammate", marks=pytest.mark.variant("the Library author must own the local share")),
