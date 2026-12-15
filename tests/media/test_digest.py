@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -9,16 +9,21 @@ from brindle.media.types import Platform
 
 
 class _Clock:
+    def __init__(self):
+        self.current = datetime(2026, 12, 15, 9, tzinfo=timezone.utc)
+
     def now(self):
-        return datetime(2026, 12, 15, 9, tzinfo=timezone.utc)
+        now = self.current
+        self.current += timedelta(seconds=1)
+        return now
 
 
-class _Adapter:
-    def __init__(self, values):
-        self.values = values
+class _Reader:
+    def __init__(self, *posts):
+        self.posts = {post.post_id: post for post in posts}
 
-    def stats(self, account, remote_id):
-        return self.values[account.id, remote_id]
+    def read_stats(self, post_ids):
+        return [self.posts[post_id] for post_id in post_ids]
 
 
 @pytest.fixture
@@ -54,35 +59,40 @@ def _delivery(store, platform, ref, stamp, *, state="sent", kind="post", dry_run
 
 def test_weekly_digest_uses_latest_live_post_stats(store):
     clock = _Clock()
-    release = _delivery(store, Platform.X, "release", "2026-12-07T00:00:00+00:00")
-    thread = _delivery(store, Platform.X, "thread", "2026-12-13T18:59:00-05:00", kind="thread")
+    release_at = "2026-12-07T00:00:00+00:00"
+    thread_at = "2026-12-13T18:59:00-05:00"
+    account_id, release = _delivery(store, Platform.X, "release", release_at)
+    _, thread = _delivery(store, Platform.X, "thread", thread_at, kind="thread")
     _delivery(store, Platform.X, "next-week", "2026-12-13T19:00:00-05:00")
     _delivery(store, Platform.X, "dry-run", "2026-12-08T12:00:00+00:00", dry_run=True)
     _delivery(store, Platform.X, "reply", "2026-12-08T13:00:00+00:00", kind="reply")
-    adapter = _Adapter({release: {"impressions": 40, "clicks": 2},
-                        thread: {"impressions": 60, "clicks": 0, "profile_visits": 0}})
-    metrics.collect(store, "release", clock=clock, adapter=adapter)
-    adapter.values[release] = {"impressions": 80, "profile_visits": 3, "clicks": 7}
-    metrics.collect(store, "release", clock=clock, adapter=adapter)
-    metrics.collect(store, "thread", clock=clock, adapter=adapter)
+    reader = _Reader(
+        metrics.PostStats(release, Platform.X, datetime.fromisoformat(release_at), impressions=40, clicks=2),
+        metrics.PostStats(thread, Platform.X, datetime.fromisoformat(thread_at), impressions=60,
+                          clicks=0, profile_visits=0),
+    )
+    digest.build(store, clock=clock, readers={account_id: reader})
+    reader.posts[release] = metrics.PostStats(
+        release, Platform.X, datetime.fromisoformat(release_at), impressions=80, profile_visits=3, clicks=7,
+    )
 
-    report = digest.build(store, clock=clock)
+    report = digest.build(store, clock=clock, readers={account_id: reader})
 
     assert report.week == "2026-12-07"
     assert report.totals == report.by_platform[Platform.X] == digest.Totals(2, 140, 3, 7)
-    assert release[1] in report.what_worked
-    assert release[1] in report.what_will_change
+    assert release in report.what_worked
+    assert release in report.what_will_change
     row = store.conn.execute("SELECT week, body_json FROM media_digests").fetchone()
     assert row["week"] == report.week
     assert json.loads(row["body_json"])["totals"]["clicks"] == report.totals.clicks
 
 
 def test_bluesky_impressions_stay_missing(store):
-    post = _delivery(store, Platform.BLUESKY, "sky", "2026-12-12T12:00:00+00:00")
-    clock = _Clock()
-    metrics.collect(store, "sky", clock=clock, adapter=_Adapter({post: {"likes": 4, "clicks": 0}}))
+    posted_at = "2026-12-12T12:00:00+00:00"
+    account_id, post = _delivery(store, Platform.BLUESKY, "sky", posted_at)
+    reader = _Reader(metrics.PostStats(post, Platform.BLUESKY, datetime.fromisoformat(posted_at), likes=4, clicks=0))
 
-    report = digest.build(store, clock=clock)
+    report = digest.build(store, clock=_Clock(), readers={account_id: reader})
 
     assert report.totals == report.by_platform[Platform.BLUESKY] == digest.Totals(1, None, None, 0)
     row = store.conn.execute("SELECT value FROM media_metrics WHERE name = 'impressions'").fetchone()
