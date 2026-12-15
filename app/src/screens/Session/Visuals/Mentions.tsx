@@ -13,7 +13,20 @@ import { Avatar } from "./PlanCards";
 export interface MentionPerson {
   /* Who they are to the plan (an account id), for the list's key and avatar colour. */
   key: string;
+  /* What the list offers and a pick writes: a name, never an email address (mentionName). */
   name: string;
+  /* Other words a sent note may name them by: the email address an earlier picker wrote. */
+  aliases?: string[];
+}
+
+/* A person's name as a mention says it. Someone known only by an email address is named from its
+   first part ("sam.lee@gmail.com" → "Sam Lee"): an address isn't a name, and its second "@" would
+   read as another mention. */
+export function mentionName(name: string): string {
+  const at = name.indexOf("@");
+  if (at < 0) return name;
+  const words = name.slice(0, at).split(/[\s._+-]+/).filter(Boolean);
+  return words.map((w) => w[0].toUpperCase() + w.slice(1)).join(" ") || "A teammate";
 }
 
 /* What the boxes on screen offer: the people on the plan, a tooltip for where @brindle goes,
@@ -67,16 +80,20 @@ const chip = "rounded-[3px] bg-surface-2 px-1 py-px font-medium text-ink shadow-
    always reads "@brindle", however it was typed. */
 export function MentionText({ text }: { text: string }) {
   const { people } = useContext(Mentions);
-  const names = people.map((p) => p.name).filter(Boolean).sort((a, b) => b.length - a.length).map(escape);
-  const found = new RegExp(`(^|[^\\w@])@(brindle${names.map((n) => `|${n}`).join("")})(?![\\w-])`, "gi");
+  const said = (p: MentionPerson) => [p.name, ...(p.aliases ?? [])].filter(Boolean);
+  // Longest first, brindle among them: "@brindle@gmail.com" is a person's old email mention, and
+  // a name the text runs on from with "@" ("@brindle@…") isn't that name.
+  const names = ["brindle", ...people.flatMap(said)].sort((a, b) => b.length - a.length).map(escape);
+  const found = new RegExp(`(^|[^\\w@])@(${names.join("|")})(?![\\w@-])`, "gi");
   const parts: ReactNode[] = [];
   let at = 0;
   for (const m of text.matchAll(found)) {
     const start = m.index + m[1].length;
     const name = m[2];
     const brindle = name.toLowerCase() === "brindle";
+    const person = people.find((p) => said(p).some((n) => n.toLowerCase() === name.toLowerCase()));
     parts.push(text.slice(at, start));
-    parts.push(<span key={start} className={chip} data-mention={brindle ? "brindle" : "person"}>{`@${brindle ? "brindle" : people.find((p) => p.name.toLowerCase() === name.toLowerCase())?.name ?? name}`}</span>);
+    parts.push(<span key={start} className={chip} data-mention={brindle ? "brindle" : "person"} data-key={brindle ? undefined : person?.key}>{`@${brindle ? "brindle" : person?.name ?? name}`}</span>);
     at = start + 1 + name.length;
   }
   if (!parts.length) return text;
