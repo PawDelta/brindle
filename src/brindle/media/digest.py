@@ -113,7 +113,7 @@ def _save(store: MediaStore, report: WeeklyDigest, now: datetime, *, delivered: 
 
 
 def deliver_weekly(store: MediaStore, now: datetime) -> WeeklyDigest | None:
-    """Deliver the previous UTC week's digest using the latest stored observations."""
+    """Deliver the previous UTC week's digest from the local runner's latest stored observations."""
     if not settings.is_enabled(store):
         return None
     now = now.astimezone(timezone.utc)
