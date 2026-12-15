@@ -691,6 +691,72 @@ def test_codex_launch_venv_path(ws, monkeypatch, mode, profile_path, base):
     assert f"shell_environment_policy.set.PATH={json.dumps(want)}" in launch_argv(ws, mode, env)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="GitHub credential relay uses a Unix socket")
+def test_codex_supervisor_gh_wrapper(ws, tmp_path, monkeypatch, capsys):
+    import tomllib
+
+    from brindle import entry, providers, spawn
+    from brindle.daemon import holds
+
+    turn_on(ws)
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    monkeypatch.setattr(providers, "own_invocation",
+                        lambda: [sys.executable, "-c", "import json, sys; print(json.dumps(sys.argv))"])
+    real_gh = tmp_path / "gh"
+    real_gh.touch(mode=0o700)
+    token = "fake-supervisor-credential"
+    replies = iter([{"answer": f"username=git\npassword={token}\n"}, {"answer": ""}])
+    monkeypatch.setattr(holds, "call", lambda *_: next(replies))
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+
+    argv = launch_argv(ws, mode="interactive", env={"PATH": str(tmp_path)})
+    assert "permissions.brindle-worker.network={enabled=true}" in argv
+    [filesystem] = [a.split("=", 1)[1] for a in argv if a.startswith("permissions.brindle-worker.filesystem=")]
+    assert tomllib.loads(f"paths={filesystem}")["paths"]["~/.config/gh"] == "deny"
+    assert not any(token in arg or "GH_TOKEN" in arg for arg in argv)
+    [path] = [json.loads(a.split("=", 1)[1]) for a in argv if a.startswith("shell_environment_policy.set.PATH=")]
+    wrapper_dir, original_path = path.split(os.pathsep, 1)
+    assert original_path == str(tmp_path)
+    wrapper = Path(wrapper_dir) / "gh"
+    assert os.access(wrapper, os.X_OK)
+    assert token not in wrapper.read_text()
+
+    def run_gh(program, args, env):
+        assert Path(program) == real_gh
+        assert args[1:] == ["pr", "list", "--", "literal argument"]
+        assert env["GH_TOKEN"] == token
+        assert Path(env["GH_CONFIG_DIR"]).is_relative_to(brindle_home())
+        assert Path(env["GH_CONFIG_DIR"]).is_dir()
+        raise SystemExit(0)
+
+    monkeypatch.setenv("PATH", wrapper_dir)
+    launch = spawn.read([str(wrapper), "pr", "list", "--", "literal argument"])
+    assert launch.returncode == 0, launch.stderr
+    monkeypatch.setattr(os, "execve", run_gh)
+    monkeypatch.setattr(sys, "argv", json.loads(launch.stdout))
+    with pytest.raises(SystemExit) as used:
+        entry.main()
+    assert used.value.code == 0
+    assert "GH_TOKEN" not in os.environ
+    with pytest.raises(SystemExit) as disconnected:
+        entry.main()
+    assert disconnected.value.code != 0
+    out, err = capsys.readouterr()
+    assert not out and token not in err
+    assert len(err.splitlines()) == 1 and "GitHub" in err and "brindle" in err
+
+
+def test_codex_worker_launch_omits_supervisor_gh(ws, monkeypatch):
+    turn_on(ws)
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    venv_bin = Path(ws.path) / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    worker_path = os.pathsep.join((str(venv_bin), "/usr/bin"))
+    for mode in ("handoff", "handoff_detached", "assign", "review", "doc_question"):
+        argv = launch_argv(ws, mode=mode, env={"PATH": "/usr/bin"})
+        assert f"shell_environment_policy.set.PATH={json.dumps(worker_path)}" in argv
+        assert not any(a.startswith("permissions.brindle-worker.network=") or "GH_TOKEN" in a for a in argv)
+
 
 def test_codex_launch_trusts_and_passes_the_hook_when_the_policy_is_on(ws, monkeypatch):
     monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
@@ -723,6 +789,8 @@ def _sandboxed(command):
                  marks=pytest.mark.variant("every part allowed: no answer")),
     _sandboxed("env"),
     _sandboxed("printenv GH_TOKEN"),
+    pytest.param("standard", "brindle _codex-gh /usr/bin/gh auth token", "deny", marks=pytest.mark.variant(
+        "direct invocation of the Codex gh helper would bypass the gh credential check")),
     _sandboxed("cat ~/.aws/credentials"),
     _sandboxed("git reset --hard"),
     _sandboxed("git push --force"),

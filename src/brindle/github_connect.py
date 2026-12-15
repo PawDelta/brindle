@@ -41,6 +41,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import functools
+import hashlib
 import http.client
 import json
 import os
@@ -660,6 +661,53 @@ def _ask_daemon(action: str, request: str, unanswered: str) -> str:
 
     got = holds.call(CREDENTIAL_PATH, {"action": action, "request": request}, ASK_DAEMON_SECONDS)
     return got["answer"] if got and isinstance(got.get("answer"), str) else unanswered
+
+
+def _codex_gh_dir() -> Path:
+    from brindle.config import brindle_home
+
+    return brindle_home().absolute() / "codex-supervisor-gh"
+
+
+def install_codex_gh(invocation: list[str], path: str) -> str:
+    """Install the credential-free launcher and config directory before entering Codex's sandbox."""
+    from brindle.codex_hook import write_executable
+
+    root = _codex_gh_dir()
+    (root / "config").mkdir(mode=0o700, parents=True, exist_ok=True)
+    # The launcher's executable is chosen outside the sandbox, before shell
+    # commands can change PATH. Supervisors with different PATHs can coexist.
+    managed_root = Path(os.path.realpath(root))
+    search = os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p)
+                             and not Path(os.path.realpath(p)).is_relative_to(managed_root))
+    exe = shutil.which("gh", path=search) or ""
+    bin_dir = root / "bin" / hashlib.sha256(os.fsencode(exe)).hexdigest()
+    command = shlex.join([*invocation, "_codex-gh", exe])
+    script = f'#!/bin/sh\nBRINDLE_HOME={shlex.quote(str(root.parent))} exec {command} "$@"\n'
+    write_executable(bin_dir / "gh", script)
+    return str(bin_dir)
+
+
+def codex_gh(exe: str, argv: list[str]) -> int:
+    """Replace the launcher with gh, giving only that process the current GitHub token."""
+    request = f"protocol={ORIGIN[0]}\nhost={ORIGIN[1]}\n\n"
+    reply = ""
+    with contextlib.suppress(Exception):  # Credential relay failures can contain private data.
+        reply = _ask_daemon("get", request, "")
+    fields = dict(line.split("=", 1) for line in reply.splitlines() if "=" in line)
+    token = fields.get("password")
+    if not token:
+        print("brindle: Connect GitHub in brindle to use gh.", file=sys.stderr)
+        return 1
+    if not exe:
+        print("brindle: Install GitHub CLI on PATH, then restart the Codex session.", file=sys.stderr)
+        return 127
+    env = {**os.environ, "GH_TOKEN": token, "GH_CONFIG_DIR": str(_codex_gh_dir() / "config")}
+    try:
+        os.execve(exe, [exe, *argv], env)
+    except (OSError, ValueError):
+        print("brindle: Could not start gh.", file=sys.stderr)
+        return 127
 
 
 def main(argv: list[str]) -> int:
