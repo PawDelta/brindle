@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PlanSectionDTO } from "../../../api/schema";
 import { Diagram } from "./DocDiagram";
 
@@ -12,6 +12,11 @@ vi.mock("mermaid", () => ({
   },
 }));
 
+beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    measureText: (text: string) => ({ width: text.length * 7 }),
+  } as CanvasRenderingContext2D);
+});
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.documentElement.removeAttribute("style"); });
 
 const textOf = (blob: Blob) => new Promise<string>((resolve) => {
@@ -95,24 +100,29 @@ it("downloads a mermaid diagram as a standalone SVG", async () => {
   await waitFor(() => expect(screen.getByRole("status").textContent).not.toBe(""));
 });
 
-it("copies a diagram to the clipboard as a PNG", async () => {
+it("copies a small-viewBox diagram to the clipboard at its displayed size", async () => {
   const items: Record<string, Promise<Blob>>[] = [];
   vi.stubGlobal("ClipboardItem", class { constructor(public data: Record<string, Promise<Blob>>) { items.push(data); } });
   const write = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { ...navigator, clipboard: { write } });
   // jsdom has no canvas, and an image loads as soon as it is given its source.
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({} as Record<string, unknown>, { get: (target, key) => (target[key as string] ??= vi.fn()) }) as never);
+  const canvas = vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(new Proxy({
+    measureText: (text: string) => ({ width: text.length * 7 }),
+  } as Record<string, unknown>, { get: (target, key) => (target[key as string] ??= vi.fn()) }) as never);
   vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob(["png"], { type: "image/png" })));
   const images: string[] = [];
   vi.stubGlobal("Image", class {
     onload?: () => void;
     set src(src: string) { images.push(decodeURIComponent(src)); queueMicrotask(() => this.onload?.()); }
   });
-  render(<Diagram section={section("svg", SVG)} figure={1} source={SOURCE} pins={[{ id: 1, point: { x: 5, y: 5 } }]} />);
+  const { container } = render(<Diagram section={section("svg", '<svg viewBox="0 0 10 5"><rect width="10" height="5"/></svg>')} figure={1} source={SOURCE} pins={[{ id: 1, point: { x: 5, y: 2 } }]} />);
+  const displayed = { width: 400, height: 200 };
+  vi.spyOn(container.querySelector("[data-diagram-scroll] svg")!, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect(displayed));
   expect(document.querySelector("[data-pin]")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Copy image" }));
   await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
   expect((await items[0]["image/png"]).type).toBe("image/png");
+  expect(canvas.mock.contexts[0]).toHaveProperty("width", displayed.width * 2);
   // What the PNG is drawn from names the plan's revision and figure, and has none of the page's pins.
   expect(images).toHaveLength(1);
   const drawn = parse(images[0]);

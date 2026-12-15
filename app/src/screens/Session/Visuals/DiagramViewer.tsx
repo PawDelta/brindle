@@ -34,10 +34,11 @@ export function DiagramViewer({ section, figure, pins, onClose, onComment, activ
   /* The figure's comments, and the one being written. */
   rail?: ReactNode;
 }) {
-  const { node } = useDrawing(section);
+  const { node, width } = useDrawing(section);
   const { zoom, anchor, step } = useZoom();
   const drawingRef = useRef<HTMLDivElement>(null);
   const { box, spots } = useDrawingGeometry(drawingRef, pins);
+  const stageWidth = width ? (zoom === 1 ? width : `calc(${width} * ${zoom})`) : box ? `${box.w * zoom}px` : undefined;
   const pane = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -141,8 +142,8 @@ export function DiagramViewer({ section, figure, pins, onClose, onComment, activ
       <div className="flex min-h-0 flex-1">
         <div ref={pane} className={`min-h-0 min-w-0 flex-1 overflow-auto p-s3 cursor-grab active:cursor-grabbing`} data-testid="diagram-viewer-pane"
           onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
-          {/* The drawing at its own size times the zoom; its markers are placed in shares of it. */}
-          <div className="relative mx-auto select-none" data-testid="diagram-viewer-stage" style={box ? { width: `${box.w * zoom}px` } : undefined} onClick={pin}>
+          {/* Markers are placed in shares of the drawing, independent of its display width. */}
+          <div className="relative mx-auto select-none" data-testid="diagram-viewer-stage" style={{ width: stageWidth }} onClick={pin}>
             <div ref={drawingRef} className={`[&>*]:w-full! [&_svg]:block [&_svg]:h-auto! [&_svg]:w-full! [&_svg]:max-w-none! ${section.kind === "mermaid" && onComment ? "[&_.edgeLabel]:cursor-pointer [&_.node]:cursor-pointer" : ""}`}>
               {node ?? <pre className="whitespace-pre-wrap font-mono text-[12.5px] text-ink-2">{section.markdown}</pre>}
             </div>

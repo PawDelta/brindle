@@ -27,7 +27,7 @@
    live board; Send back sends the person's picks and threads back to the supervisor,
    who publishes a new revision. A write names the revision on screen: a newer one is a 409. */
 
-import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, Plan, PlanAnchor, PlanChange, PlanVersion, PlanVersionAction, SharedDesign, VisualDTO } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
 import { openExternal } from "../../../api/open";
@@ -152,6 +152,7 @@ export interface ReaderChrome {
   title?: string;
   badges?: ReactNode;
   actions?: ReactNode;
+  exportPlan?(revision: Pick<Plan, "rev" | "markdown">): ReactNode;
   modes: typeof MODES;
   allowed(mode: Mode): boolean;
   onMode(mode: Mode): void;
@@ -298,7 +299,6 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   onChanged(visual: VisualDTO): void;
 }) {
   useEscBack(onBack);
-  const [exporting, setExporting] = useState(false);
   const [mode, setMode] = useState<Mode>("viewing");
   const store = useContext(StoreContext);
   const currentPlan = useRef<Plan | null>(null);
@@ -377,6 +377,11 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   // version's text is frozen (a new draft changes it), and an earlier version is only read.
   const allowed = (m: Mode) => m === "viewing" || (!viewed && !!shown && (m === "editing" ? shown.state === "open" && !isFrozen(shown) : shown.state !== "approved"));
   const current = allowed(mode) ? mode : "viewing";
+  const exportPlan = exportClient && shown ? (revision: Pick<Plan, "rev" | "markdown">) => (
+    <PlanExport key={`${shown.id}:${visual.rev}:${revision.rev}`} client={exportClient} repo={repo}
+      source={{ kind: "plan", id: shown.id, visualRev: visual.rev, rev: revision.rev, markdown: revision.markdown }}
+      picture={picture} title={visual.title} />
+  ) : undefined;
   const lead = (
     <>
       <BackButton onBack={onBack} asking={asking} label={backLabel} />
@@ -391,9 +396,6 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   const actions = (
     <div className="flex max-w-full shrink-0 items-center gap-2">
       {client.keepVisual && client.unkeepVisual && <KeepButton client={client as Required<Pick<ReaderClient, "keepVisual" | "unkeepVisual">>} visual={visual} onKept={onChanged} />}
-      {exportClient && shown && (
-        <ExportButton key={`${shown.id}:${shown.rev}`} client={exportClient} repo={repo} open={exporting} onOpenChange={setExporting} source={{ kind: "plan", id: shown.id, rev: shown.rev, markdown: shown.markdown }} picture={picture} title={visual.title} />
-      )}
     </div>
   );
   return (
@@ -413,7 +415,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client, buildElsewhere }} plan={viewed?.doc ? versionPlan(shown, viewed.doc) : shown} mode={current} writes={writes} work={work}
           versions={{ shown: viewed?.doc ? { version: viewed.version, state: viewed.doc.state, readOnly: true } : currentVersion(shown), current: shown, onPick: pickVersion }}
           shareLink={planLinkTarget(client, shown.id, repo)} initialShare={initialShare}
-          chrome={{ lead, title: visual.title, badges, actions, modes: MODES, allowed, onMode: setMode, onBack }}
+          chrome={{ lead, title: visual.title, badges, actions, exportPlan, modes: MODES, allowed, onMode: setMode, onBack }}
           top={shown.state === "approved" ? (
             <section aria-label="Plan board" className="flex min-w-0 flex-col gap-3.5">
               <Tasks plan={shown} shared={overlaps(shown)} />
@@ -430,6 +432,11 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
     </div>
     </ReaderClientContext.Provider>
   );
+}
+
+function PlanExport(props: Pick<ComponentProps<typeof ExportButton>, "client" | "repo" | "source" | "picture" | "title">) {
+  const [open, setOpen] = useState(false);
+  return <ExportButton {...props} open={open} onOpenChange={setOpen} />;
 }
 
 const LEDE = "lede";
@@ -1018,7 +1025,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const figure = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-diagram]");
     setPicked(figure?.dataset.diagram ? { ...at, kind: "diagram", section: figure.dataset.diagram } : null);
   };
-  // `typed` is text already written in a comment being replaced (a re-pin in the viewer keeps it).
+  // `typed` carries over the text of a comment when it moves to a drawing.
   const begin = (next: Draft, typed = "") => {
     // A comment written on the page opens in the margin: a hidden margin comes back for it.
     // The text re-wraps as it narrows, so the draft is brought into view once the margin has placed it.
@@ -1039,7 +1046,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const offer = (kind: "comment" | "suggest") => {
     if (!picked) return;
-    if (picked.kind === "diagram") return begin({ kind: "comment", anchor: { kind: "diagram", section: picked.section }, where: `Figure ${figures.get(picked.section) ?? "?"}` });
+    if (picked.kind === "diagram") return commentOnDiagram({ kind: "diagram", section: picked.section });
     const { section, start, quote } = picked;
     if (kind === "suggest") return suggestAt(section, start, quote);
     begin({ kind: "comment", anchor: { kind: "text", section, start, quote }, where: partName(section) });
@@ -1054,6 +1061,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     void work.create({ kind: "passage", section, quote });
   };
   const comment = (anchor: PlanAnchor, on: string) => begin({ kind: "comment", anchor, where: on });
+  const commentOnDiagram = (anchor: Extract<PlanAnchor, { kind: "diagram" }>) =>
+    begin({ kind: "comment", anchor, where: `Figure ${figures.get(anchor.section) ?? "?"}` }, draft?.kind === "comment" ? drafting?.text : undefined);
   const draftText = drafting?.replacement ?? null;
   const setDraftText = (replacement: string) => { if (drafting) setDrafting({ ...drafting, replacement }); };
   const setDraftReason = (text: string) => { if (drafting) setDrafting({ ...drafting, text }); };
@@ -1347,7 +1356,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           </span>
         </h3>
         {freeFormNotes(s.id, diagram
-          ? figureOf(s, commentButton(() => comment({ kind: "diagram", section: s.id }, `Figure ${figures.get(s.id)}`)))
+          ? figureOf(s, commentButton(() => commentOnDiagram({ kind: "diagram", section: s.id })))
           : textBody(s.id, s.title))}
       </section>
     );
@@ -1707,6 +1716,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   );
   const toolbarActions = <>
     {chrome?.actions}
+    {!fullHistory && chrome?.exportPlan?.(historical?.comparison.revision ?? receivedPlan)}
     {client?.cancelPlan && !readOnly && (open || plan.state === "writing" || plan.state === "redirected") && (
       <Menu label="More" buttonClass={quiet} place="down" open={more !== null} again="cancel" testid="plan-more-menu"
         onOpenChange={show => setMore(show ? "menu" : null)}>
@@ -2084,7 +2094,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const diagramViewer = viewed && (
     <DiagramViewer key={viewed.id} section={viewed} figure={figures.get(viewed.id) ?? 1} pins={pinsOf(viewed.id)} onClose={closeViewer}
-      onComment={canComment ? (anchor) => begin({ kind: "comment", anchor, where: `Figure ${figures.get(viewed.id) ?? "?"}` }, drafting?.draft.kind === "comment" ? drafting.text : "") : undefined}
+      onComment={canComment ? commentOnDiagram : undefined}
       active={activeThread} onPinHover={setHoveredPin} onPinShow={followPin}
       rail={<>
         {draftInViewer && draft && <DraftCard key={JSON.stringify(draft.kind === "comment" ? draft.anchor : null)} draft={draft} number={Math.max(0, ...threads.map((t) => t.id)) + 1} stale={draftStale} busy={busy}

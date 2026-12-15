@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ExportButton } from "./ExportButton";
 import { picturePlan } from "./planPicture";
@@ -7,6 +7,8 @@ import { PinLayer } from "./DocDiagram";
 import { ReaderChrome } from "./VisualReader";
 import type { VisualFrameProps } from "./frame";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
+import type { Plan, PlanVersion, VisualDTO } from "../../../api/client";
+import { PlanReader } from "./PlanReader";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -141,6 +143,63 @@ it("leaves a picture that won't load out of the PNG and draws the rest", async (
   await expect(picturePlan(container.querySelector("article")!)).resolves.toBeInstanceOf(Blob);
   expect(ctx.drawImage).toHaveBeenCalledTimes(1);
   expect(ctx.fillText).toHaveBeenCalledWith("After", expect.any(Number), expect.any(Number), expect.any(Number));
+});
+
+const plan: Plan = { id: "p1", session: "boss", title: "Plan", rev: 4, state: "open", lede: "", markdown: "# Latest",
+  sections: [{ id: "goals", title: "Goals", markdown: "Latest passage." }], decisions: [], split: [], queued: 0, created_at: 1 };
+const visual: VisualDTO = { id: plan.id, session: plan.session, title: plan.title, by: "supervisor", kind: "plan", rev: 3, kept: false, unread: false, created_at: 1 };
+const earlier = { ...plan, rev: 2, markdown: "# Earlier", sections: [{ id: "goals", title: "Goals", markdown: "Earlier passage." }] };
+const archived: PlanVersion = { ...earlier, plan_id: plan.id, version: 1, latest: false, draft: false, state: "archived" };
+const readPlan = async () => plan;
+const planClient = {
+  plan: readPlan, commentPlan: readPlan, replyPlan: readPlan, resolvePlanThread: readPlan, suggestPlan: readPlan,
+  acceptPlanSuggestion: readPlan, rejectPlanSuggestion: readPlan, editPlan: readPlan, confirmPlan: readPlan,
+};
+
+it.each(["draft", "Version", "History"])("exports the viewed revision of the %s against the current visual", async (from) => {
+  const api = client();
+  const checked: (string | undefined)[] = [];
+  vi.mocked(api.exportVisual!).mockImplementation(async (_id, rev, _html, _destination, markdown) => {
+    if (rev !== visual.rev) throw new Error("The visual changed");
+    checked.push(markdown);
+    return { filename: `${visual.title}.md`, mime: "text/markdown", content_b64: btoa(markdown ?? "") };
+  });
+  const { images } = drawing();
+  const reader = {
+    ...api, ...planClient, planVersion: async () => archived,
+    planHistory: async () => ({ events: [{ id: "r2", kind: "revision" as const, actor: "person", at: 2, rev: 2, version: null }] }),
+    planRevisionChanges: async () => ({ revision: earlier, previous: null, changes: [] }),
+  };
+  render(<PlanReader client={reader} visual={visual} initialVersion={from === "Version" ? 1 : undefined} onBack={() => {}} onChanged={() => {}} />);
+  if (from === "History") {
+    await screen.findByText("Latest passage.");
+    await act(async () => fireEvent.click(screen.getByTestId("plan-rev").closest("button")!));
+    const history = await screen.findByTestId("doc-history");
+    await act(async () => fireEvent.click(within(history).getByRole("button")));
+  }
+  const viewed = from === "draft" ? plan : earlier;
+  expect(await within(await screen.findByTestId("plan-doc")).findByText(viewed.sections[0].markdown)).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByTestId("visual-export")));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "PNG image" })));
+  const footer = images.find((src) => src.includes("data-export-footer"));
+  expect(footer).toEqual(expect.stringContaining(`data-revision="${viewed.rev}"`));
+  expect(checked).toEqual([viewed.markdown]);
+  const saved = vi.mocked(HTMLAnchorElement.prototype.click).mock.contexts[0] as HTMLAnchorElement;
+  expect(saved.download).toBe(`${visual.title}.png`);
+});
+
+it("offers no export while an archived version is opening or after its read fails", async () => {
+  let fail!: (reason: Error) => void;
+  const reader = {
+    ...client(), ...planClient,
+    planVersion: () => new Promise<PlanVersion>((_resolve, reject) => { fail = reject; }),
+  };
+  render(<PlanReader client={reader} visual={visual} initialVersion={1} onBack={() => {}} onChanged={() => {}} />);
+  await screen.findByTestId("plan-version");
+  expect.soft(screen.queryByTestId("visual-export")).toBeNull();
+  await act(async () => fail(new Error("Unavailable")));
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.queryByTestId("visual-export")).toBeNull();
 });
 
 it("paints a solid colour whose last channel is 0, such as pure red", async () => {

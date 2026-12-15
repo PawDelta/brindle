@@ -72,6 +72,8 @@ def test_a_pin_whose_node_left_the_diagram_is_kept_and_marked_removed(db, sessio
     pytest.param({"point": {"x": 1}}, marks=pytest.mark.variant("a point missing a coordinate")),
     pytest.param({"point": {"x": 1, "y": float("inf")}}, marks=pytest.mark.variant("non-finite coordinates")),
     pytest.param({"point": {"x": True, "y": 1}}, marks=pytest.mark.variant("a bool is not a coordinate")),
+    pytest.param({"point": {"x": 10 ** 400, "y": 1}}, id="oversized-integer",
+                 marks=pytest.mark.variant("an integer outside the range of float")),
 ])
 def test_a_malformed_diagram_pin_is_refused(db, session, anchor):
     boss, _ = session
@@ -103,6 +105,23 @@ def test_a_malformed_diagram_pin_is_refused(db, session, anchor):
 def test_ids_mermaid_makes_up_are_there_until_what_they_name_goes(source, there, gone):
     assert plan_docs._has_node(source, there)
     assert not plan_docs._has_node(source, gone)
+
+
+@pytest.mark.parametrize("revised, node, named", [
+    pytest.param("mindmap\n  Root\n    Phase 1", "1", (), id="mindmap-inherited-id",
+                 marks=pytest.mark.variant("a surviving mindmap node inherits the deleted node's ordinal")),
+    pytest.param('classDiagram\n  class Animal\n  note for Animal "Second note mentions note0"', "note0",
+                 ("class note0", "class `note0`", "Animal <|-- note0", "note0 --|> Animal",
+                  "note0~T~ --> Animal", "Animal --> note0~T~", "note0~T~ : +member()",
+                  "Container~T~ --> note0", "note0 ~T~ --> Animal", "Container ~T~ --> note0",
+                  "Animal --> note0 ~T;U~", "note0 ~T;U~ : +member()"),
+                 id="class-inherited-id",
+                 marks=pytest.mark.variant("a surviving class note inherits the deleted note's ordinal")),
+])
+def test_an_old_pin_does_not_follow_an_ordinal_reassigned_after_deletion(revised, node, named):
+    assert plan_docs._pin_where({"node": node}, revised, "mermaid") == {"removed": True}
+    for statement in named:
+        assert plan_docs._pin_where({"node": node}, f"classDiagram\n  {statement}", "mermaid") == {}, statement
 
 
 def test_a_pin_on_a_node_the_diagram_does_not_have_is_stale(db, session):

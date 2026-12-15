@@ -591,10 +591,24 @@ def _has_node(source: str, node: str) -> bool:
     def word(w: str) -> bool:
         return re.search(rf"(?<![A-Za-z0-9_]){re.escape(w)}(?![A-Za-z0-9_])", source) is not None
 
-    if word(node):
-        return True
     body = re.sub(r"\A\s*---[ \t]*\n.*?\n[ \t]*---|%%\{.*?\}%%|%%[^\n]*", "", source, flags=re.S)
     kind = next(iter(body.split()), "").removesuffix("-v2")
+    # A label can contain the spelling of an ordinal, which Mermaid can reuse after deletion.
+    if kind.lower() == "mindmap" and re.fullmatch(r"[0-9]+", node):
+        return False
+    if kind == "classDiagram" and re.fullmatch(r"note[0-9]+", node):
+        # A real class can also be named note0. Only class syntax establishes that identity.
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', body)
+        generic = r"(?:[^\S\r\n]*~[^~]*~)?"
+        name = rf"(?:{node}|`{node}`)(?![\w-]){generic}"
+        relation = r"(?:<\||[<*o)])?(?:--|\.\.)(?:\|>|[>*o(])?"
+        peer = rf"(?:`[^`\n]+`|[\w.]+){generic}"
+        return re.search(rf"(?:^|;)\s*(?:class\s+{name}|{name}\s*:|"
+                         rf"{name}\s*(?:\"\"\s*)?{relation}\s*(?:\"\"\s*)?{peer}|"
+                         rf"{peer}\s*(?:\"\"\s*)?{relation}\s*(?:\"\"\s*)?{name})",
+                         code, re.M) is not None
+    if word(node):
+        return True
 
     def end(w: str) -> bool:
         entity = re.fullmatch(r"entity-(.+)-\d+", w) if kind == "erDiagram" else None
@@ -639,7 +653,7 @@ def _pin(p: dict, section: dict, raw: dict) -> dict:
     if point is not None:
         coords = [point.get(k) for k in ("x", "y")] if isinstance(point, dict) and set(point) == {"x", "y"} else []
         if len(coords) != 2 or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                                       and math.isfinite(v) and abs(v) <= MAX_COORD for v in coords):
+                                       and abs(v) <= MAX_COORD and math.isfinite(v) for v in coords):
             raise ServiceError("invalid", "a diagram anchor's point is {x, y}: finite numbers in the drawing's "
                                "viewBox units", 400)
         return {"point": {"x": float(coords[0]), "y": float(coords[1])}, "src": _digest(section["markdown"])}

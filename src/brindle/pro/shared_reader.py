@@ -152,6 +152,13 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
     author = history[0].get("author") if history else view.get("author")
     threads = [t for t in (_thread(x, me) for x in view.get("threads") or []) if t]
     for thread in threads:
+        anchor = thread["anchor"]
+        if anchor["kind"] == "diagram":
+            anchor.pop("removed", None)
+            anchor.pop("changed", None)
+            figure = plan_docs._section(content, anchor.get("section"))
+            if figure and figure["kind"] in plan_docs.DIAGRAMS:
+                anchor.update(plan_docs._pin_where(sd._anchor(anchor, None) or {}, figure["markdown"], figure["kind"]))
         for row in [thread, *thread["replies"]]:
             row["author_name"] = (names or {}).get(row["author"], "A teammate") if row["author"] != plan_docs.PERSON else None
     sign_off = view.get("sign_off") if review else None

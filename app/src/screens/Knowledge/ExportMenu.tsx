@@ -27,7 +27,7 @@ export type ExportClient = Pick<DaemonClient, "exportDoc" | "docPolicy" | "docEx
 export type ExportSource =
   | { kind: "doc"; id: string }
   | { kind: "visual"; id: string; rev: number; html: string }
-  | { kind: "plan"; id: string; rev: number; markdown: string };
+  | { kind: "plan"; id: string; rev: number; markdown: string; visualRev?: number };
 
 export interface ExportMenuProps {
   client: ExportClient;
@@ -166,7 +166,7 @@ export function ExportMenu({ client, id, source, title, repo, pickFolder, onSaid
       return isDoc ? `Exported ${got.filename}.` : `Exported ${formatName} to your download location: ${got.filename}.`;
     });
 
-  /* The engine checks the plan as for its Markdown (the version is current, nothing secret in it)
+  /* The engine checks the plan as for its Markdown (the visual is current, nothing secret in it)
      and names the file; the picture itself is taken here, of the page as shown. */
   const downloadPicture = () =>
     act("png", async () => {
@@ -192,7 +192,9 @@ export function ExportMenu({ client, id, source, title, repo, pickFolder, onSaid
       return { ...got, name, mime, bytes: bytesOf(got.content_b64) };
     }
     if (!client.exportVisual) throw new Error("This engine cannot export visuals yet.");
-    const got = await client.exportVisual(src.id, src.rev, src.kind === "visual" ? src.html : "", destination, src.kind === "plan" ? src.markdown : undefined);
+    // The snapshot endpoint checks the live visual even when the plan text is from its archive.
+    const rev = src.kind === "plan" ? src.visualRev ?? src.rev : src.rev;
+    const got = await client.exportVisual(src.id, rev, src.kind === "visual" ? src.html : "", destination, src.kind === "plan" ? src.markdown : undefined);
     return { ...got, name: got.filename.replace(/\.[^.]+$/, ""), bytes: bytesOf(got.content_b64) };
   };
 

@@ -28,6 +28,7 @@ const clear = (color: string) => {
 };
 const px = (value: string) => parseFloat(value) || 0;
 const scrolls = (overflow: string) => overflow !== "" && overflow !== "visible";
+const scrollable = (overflow: string) => overflow === "auto" || overflow === "scroll";
 // SVG presentation the page's stylesheet gives a diagram; an image of it sees none of that CSS.
 const PAINT = ["color", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray", "stroke-dashoffset",
   "stroke-linecap", "stroke-linejoin", "opacity", "font-family", "font-size", "font-weight", "font-style", "text-anchor", "dominant-baseline", "visibility", "display"];
@@ -51,8 +52,17 @@ export interface DiagramExport {
 const SVG_NS = "http://www.w3.org/2000/svg";
 // The footer's height in CSS px, below the picture.
 const FOOTER = 22;
+const FOOTER_FONT = 11;
+const FOOTER_INSET = 8;
 const clip = (text: string) => (text.length > 90 ? `${text.slice(0, 89)}…` : text);
 const footerLine = (f: ExportFooter) => [clip(f.title), f.figure ? `Figure ${f.figure}` : "", `revision ${f.rev}`].filter(Boolean).join(" · ");
+
+function footerWidth(f: ExportFooter, ctx: CanvasRenderingContext2D | null): number {
+  const line = footerLine(f);
+  if (ctx) ctx.font = `${FOOTER_FONT}px sans-serif`;
+  const metrics = ctx?.measureText(line);
+  return Math.ceil(Math.max(metrics?.width ?? line.length * FOOTER_FONT, metrics?.actualBoundingBoxRight ?? 0) + 2 * FOOTER_INSET);
+}
 
 /* The footer, as a group in the units of the drawing it sits under: `unit` is one CSS px in them. */
 function footerGroup(f: ExportFooter, x: number, y: number, unit: number, color: string): SVGGElement {
@@ -61,11 +71,11 @@ function footerGroup(f: ExportFooter, x: number, y: number, unit: number, color:
   g.setAttribute("data-revision", String(f.rev));
   if (f.figure) g.setAttribute("data-figure", String(f.figure));
   const text = document.createElementNS(SVG_NS, "text");
-  text.setAttribute("x", String(x + 8 * unit));
+  text.setAttribute("x", String(x + FOOTER_INSET * unit));
   text.setAttribute("y", String(y + 15 * unit));
   text.setAttribute("fill", color);
   text.setAttribute("font-family", "sans-serif");
-  text.setAttribute("font-size", String(11 * unit));
+  text.setAttribute("font-size", String(FOOTER_FONT * unit));
   text.textContent = footerLine(f);
   g.appendChild(text);
   return g;
@@ -88,26 +98,32 @@ function footerImage(f: ExportFooter, width: number, color: string, background: 
    `scale` pixels per CSS pixel, with its source footer under it. */
 export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportFooter): Promise<Blob> {
   const box = root.getBoundingClientRect();
-  const width = Math.ceil(Math.max(box.width, root.scrollWidth));
+  const pageWidth = Math.ceil(Math.max(box.width, root.scrollWidth));
+  let width = pageWidth;
   const content = Math.ceil(Math.max(box.height, root.scrollHeight));
   if (!width || !content) throw new Error("The plan isn't on screen.");
   const height = content + (footer ? FOOTER : 0);
-  const s = fit(width, height, scale);
   const origin = { x: box.left - root.scrollLeft, y: box.top - root.scrollTop };
-  const at = (r: { left: number; top: number; width: number; height: number }): Rect => ({ x: r.left - origin.x, y: r.top - origin.y, w: r.width, h: r.height });
+  const at = (r: DOMRect, offset: number): Rect => ({ x: r.left - origin.x + offset, y: r.top - origin.y, w: r.width, h: r.height });
+  const margin = root.querySelector('[data-testid="plan-margin"]');
+  const column = margin?.previousElementSibling;
+  const columnEnd = column ? column.getBoundingClientRect().right - origin.x : 0;
+  let marginOffset = 0;
 
   const ops: Op[] = [];
   walk(root, 1, true);
   const ground = backdrop(root);
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("This window can't draw a picture.");
   if (footer) {
+    width = Math.max(width, footerWidth(footer, ctx));
     const r = { x: 0, y: content, w: width, h: FOOTER };
     ops.push({ k: "image", image: footerImage(footer, width, getComputedStyle(root).color || "#000000", ground), r, alpha: 1 });
   }
-  const canvas = document.createElement("canvas");
+  const s = fit(width, height, scale);
   canvas.width = Math.max(1, Math.round(width * s));
   canvas.height = Math.max(1, Math.round(height * s));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("This window can't draw a picture.");
   // A picture that won't load is left out; the rest of the plan is still drawn.
   const images = await Promise.all(ops.map((op) => (op.k === "image" ? op.image.catch(() => null) : null)));
   ctx.scale(s, s);
@@ -117,7 +133,7 @@ export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportF
   return encode(canvas);
 
   // `zoom` is the CSS zoom in effect (DocZoom.tsx): the rects include it, computed lengths don't.
-  function walk(el: Element, alpha: number, top = false, zoom = 1) {
+  function walk(el: Element, alpha: number, top = false, zoom = 1, offset = 0) {
     if (SKIP.has(el.localName) || el.hasAttribute("data-no-picture")) return;
     const style = getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden") return;
@@ -125,7 +141,23 @@ export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportF
     if (opacity <= 0) return;
     alpha *= opacity;
     zoom *= px(style.zoom) || 1;
-    const rects = [...el.getClientRects()].map(at).filter((r) => r.w > 0 && r.h > 0);
+    if (el === margin) {
+      // The text column is visited first. Keep its original gap to the notes after widening it.
+      offset += marginOffset;
+      width = Math.max(width, Math.ceil(pageWidth + marginOffset));
+    }
+    const rects = [...el.getClientRects()].map((r) => at(r, offset)).filter((r) => r.w > 0 && r.h > 0);
+    const overflowX = style.overflowX || style.overflow;
+    const overflowY = style.overflowY || style.overflow;
+    const box = rects[0];
+    if (!top && box && scrollable(overflowX) && el.scrollWidth > el.clientWidth) {
+      // Expand the scrollport and undo its scroll for descendants. The DOM stays where the reader left it.
+      box.w += (el.scrollWidth - el.clientWidth) * zoom;
+      const right = box.x + box.w;
+      width = Math.max(width, Math.ceil(right));
+      if (column?.contains(el)) marginOffset = Math.max(marginOffset, right - columnEnd);
+      offset += el.scrollLeft * zoom;
+    }
     if (!top) rects.forEach((r) => decorate(r, style, alpha, zoom));
     if (el instanceof SVGSVGElement) {
       const r = rects[0];
@@ -137,11 +169,11 @@ export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportF
       return;
     }
     if (style.display === "list-item" && style.listStyleType !== "none" && rects[0]) marker(el, rects[0], style, alpha, zoom);
-    const clips = !top && rects[0] && (scrolls(style.overflowX) || scrolls(style.overflowY));
-    if (clips) ops.push({ k: "clip", r: rects[0] });
+    const clips = !top && box && (scrolls(overflowX) || scrolls(overflowY));
+    if (clips) ops.push({ k: "clip", r: box });
     for (const node of el.childNodes) {
-      if (node.nodeType === Node.TEXT_NODE) text(node as Text, style, alpha, zoom);
-      else if (node.nodeType === Node.ELEMENT_NODE) walk(node as Element, alpha, false, zoom);
+      if (node.nodeType === Node.TEXT_NODE) text(node as Text, style, alpha, zoom, offset);
+      else if (node.nodeType === Node.ELEMENT_NODE) walk(node as Element, alpha, false, zoom, offset);
     }
     if (clips) ops.push({ k: "unclip" });
   }
@@ -166,7 +198,7 @@ export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportF
   }
 
   // The words of a text node, gathered into one run per line as the browser laid them out.
-  function text(node: Text, style: CSSStyleDeclaration, alpha: number, zoom: number) {
+  function text(node: Text, style: CSSStyleDeclaration, alpha: number, zoom: number, offset: number) {
     const data = node.data;
     const range = document.createRange();
     const spacing = px(style.letterSpacing) ? `${px(style.letterSpacing) * zoom}px` : "normal";
@@ -181,7 +213,7 @@ export async function picturePlan(root: HTMLElement, scale = 2, footer?: ExportF
       const start = word.index, end = start + word[0].length;
       range.setStart(node, start);
       range.setEnd(node, end);
-      const r = [...(range.getClientRects?.() ?? [])].map(at).find((x) => x.w > 0 && x.h > 0);
+      const r = [...(range.getClientRects?.() ?? [])].map((r) => at(r, offset)).find((x) => x.w > 0 && x.h > 0);
       if (!r) continue;
       if (run && Math.abs(run.r.y - r.y) < 1) {
         run.end = end;
@@ -308,7 +340,7 @@ function resolved(value: string, el: Element, style: CSSStyleDeclaration) {
 
 /* A diagram as a file that stands alone: its paint written into each element as resolved colours (the
    page's CSS and theme variables don't reach a file), a viewBox, a size, and no foreign content. */
-export function standaloneSvg(svg: SVGSVGElement, width: number, height: number, background?: string, extra: DiagramExport = {}): string {
+export function standaloneSvg(svg: SVGSVGElement, width: number, height: number, background?: string, extra: DiagramExport = {}, exportWidth?: number): string {
   const copy = svg.cloneNode(true) as SVGSVGElement;
   const from = [svg, ...svg.querySelectorAll("*")];
   const to = [copy, ...copy.querySelectorAll("*")];
@@ -324,21 +356,30 @@ export function standaloneSvg(svg: SVGSVGElement, width: number, height: number,
     }
   });
   if (extra.number) numberBoxes(svg, copy);
-  copy.querySelectorAll("foreignObject, script, image, a").forEach((el) => el.remove());
+  copy.querySelectorAll("foreignObject, script, image").forEach((el) => el.remove());
+  copy.querySelectorAll("a").forEach((link) => {
+    const group = document.createElementNS(SVG_NS, "g");
+    for (const attr of link.attributes) {
+      if (attr.name !== "href" && attr.name !== "xlink:href") group.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+    }
+    group.append(...link.childNodes);
+    link.replaceWith(group);
+  });
   copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   if (!copy.getAttribute("viewBox")) {
     const [w, h] = [svg.getAttribute("width"), svg.getAttribute("height")].map((v) => parseFloat(v ?? ""));
     if (w > 0 && h > 0) copy.setAttribute("viewBox", `0 0 ${w} ${h}`);
   }
-  copy.setAttribute("width", String(width));
   copy.setAttribute("height", String(height));
   if (extra.footer) {
-    // `height` already includes the footer's band: the viewBox grows by the same share of its own units.
+    // Use the drawing's original scale to extend the viewBox around the footer.
+    exportWidth ??= Math.max(width, footerWidth(extra.footer, document.createElement("canvas").getContext("2d")));
     const [x, y, w, h] = (copy.getAttribute("viewBox") ?? `0 0 ${width} ${height - FOOTER}`).trim().split(/[\s,]+/).map(Number);
     const unit = w / width;
-    copy.setAttribute("viewBox", `${x} ${y} ${w} ${h + FOOTER * unit}`);
+    copy.setAttribute("viewBox", `${x} ${y} ${exportWidth * unit} ${h + FOOTER * unit}`);
     copy.appendChild(footerGroup(extra.footer, x, y + h, unit, getComputedStyle(svg).color || "#000000"));
   }
+  copy.setAttribute("width", String(exportWidth ?? width));
   if (background) {
     const [x, y, w, h] = (copy.getAttribute("viewBox") ?? `0 0 ${width} ${height}`).trim().split(/[\s,]+/).map(Number);
     const rect = document.createElementNS(SVG_NS, "rect");
@@ -372,10 +413,9 @@ function numberBoxes(svg: SVGSVGElement, copy: SVGSVGElement) {
 }
 
 /* A diagram at its natural size (its viewBox, else its own width and height, else as shown), on the page's backdrop. */
-function diagramSize(svg: SVGSVGElement) {
+function diagramSize(svg: SVGSVGElement, shown = svg.getBoundingClientRect()) {
   const box = (svg.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
   const attrs = [svg.getAttribute("width"), svg.getAttribute("height")].map((v) => parseFloat(v ?? ""));
-  const shown = svg.getBoundingClientRect();
   const [width, height] = box.length === 4 && box[2] > 0 && box[3] > 0 ? [box[2], box[3]] : attrs[0] > 0 && attrs[1] > 0 ? attrs : [shown.width, shown.height];
   if (!(width > 0 && height > 0)) throw new Error("The diagram isn't on screen.");
   return { width, height };
@@ -390,16 +430,20 @@ export function diagramSvg(svg: SVGSVGElement, extra: DiagramExport = {}): strin
 
 /* A diagram as a PNG at `scale` pixels per CSS pixel; the drawing is the same standalone svg as the file. */
 export async function pictureDiagram(svg: SVGSVGElement, scale = 2, extra: DiagramExport = {}): Promise<Blob> {
-  const size = diagramSize(svg);
-  const { width } = size;
-  const height = size.height + (extra.footer ? FOOTER : 0);
-  const s = fit(width, height, scale);
-  const image = await load(new Image(), dataUrl(standaloneSvg(svg, width, height, undefined, extra)));
+  const shown = svg.getBoundingClientRect();
+  const size = diagramSize(svg, shown);
+  // Small viewBox units can fill the reader's column. Keep that width in the raster,
+  // and keep the natural resolution of drawings that the reader scales down.
+  const drawingWidth = Math.max(size.width, shown.width);
+  const height = size.height * (drawingWidth / size.width) + (extra.footer ? FOOTER : 0);
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(width * s));
-  canvas.height = Math.max(1, Math.round(height * s));
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("This window can't draw a picture.");
+  const width = extra.footer ? Math.max(drawingWidth, footerWidth(extra.footer, ctx)) : drawingWidth;
+  const s = fit(width, height, scale);
+  const image = await load(new Image(), dataUrl(standaloneSvg(svg, drawingWidth, height, undefined, extra, width)));
+  canvas.width = Math.max(1, Math.round(width * s));
+  canvas.height = Math.max(1, Math.round(height * s));
   ctx.scale(s, s);
   ctx.fillStyle = backdrop(svg);
   ctx.fillRect(0, 0, width, height);

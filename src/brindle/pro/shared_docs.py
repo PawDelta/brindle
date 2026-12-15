@@ -1826,6 +1826,23 @@ def author_delivery(db: DB, plan_id: str) -> list[dict]:
             for i, (row, state, code) in items.items()]
 
 
+def _refused_pin(status: int, resp: dict, anchor: dict) -> bool:
+    """An older Library can reject the extra fields of a diagram pin."""
+    fields = {"node", "point", "src"}
+    if status != 422 or anchor.get("kind") != "diagram" or not fields.intersection(anchor):
+        return False
+    detail = resp.get("detail")
+    if isinstance(detail, list) and detail:
+        return any(isinstance(error, dict) and "anchor" in (error.get("loc") or ()) for error in detail)
+    invalid = resp.get("fields")
+    if resp.get("error") == "invalid_request" and invalid == ["<unknown>"]:
+        return True
+    if isinstance(invalid, list) and invalid:
+        return any(isinstance(field, str) and (field in fields or field.split(".", 1)[0] == "anchor")
+                   for field in invalid)
+    return False
+
+
 def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict, replica=None) -> None:
     """Make thread or reply ``t`` in the Library, placed by revision ``on``,
     or, on a live draft (``replica``), by the draft's text and the anchor's
@@ -1850,7 +1867,8 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
         if t["kind"] == "comment":
             # _where drops a point pin's drawing digest; the Library must get it back, or it reads as changed
             digest = {"src": anchor["src"]} if anchor.get("point") and isinstance(anchor.get("src"), str) else {}
-            anchor = {k: v for k, v in where.items() if k not in ("state", "prefix", "suffix", "cursor")}
+            anchor = {k: v for k, v in where.items()
+                      if k not in ("state", "prefix", "suffix", "cursor", "removed", "changed")}
             tail, body = "/comments", {"anchor": {**anchor, **digest, **cursor}, "text": t["body"]}
         else:
             tail, body = "/suggestions", {"section": where["section"], "start": where["start"],
@@ -1861,6 +1879,10 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
     if t["question"] and t["parent_id"] is None:     # a reply's question was asked of this machine's supervisor
         body["question"] = True
     status, resp = head.write(tail, body)
+    pin = body.get("anchor", {})
+    if _refused_pin(status, resp, pin):
+        whole = {"kind": "diagram", "section": pin["section"]}
+        status, resp = head.write(tail, {**body, "anchor": whole})
     with db.tx() as c:
         if status == 200:
             _link_own(c, plan_id, owner, _known(c, plan_id), head.view.get("threads"))

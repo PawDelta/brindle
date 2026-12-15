@@ -219,6 +219,8 @@ export function nodeAt(target: Element, svg: Element): string | null {
   if (!part || !svg.contains(part)) return null;
   const id = part.getAttribute("data-id") ?? part.querySelector("[data-id]")?.getAttribute("data-id")
     ?? /flowchart-(.+)-\d+$/.exec(part.id)?.[1] ?? null;
+  // Mermaid can give a surviving item the ordinal of a deleted mindmap node or class note.
+  if (part.classList.contains("mindmap-node") || (id && /^note\d+$/.test(id) && part.querySelector(".noteLabel"))) return null;
   return id && NODE_ID.test(id) ? id : null;
 }
 

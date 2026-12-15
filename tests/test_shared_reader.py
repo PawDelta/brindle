@@ -346,3 +346,17 @@ def test_a_library_pin_that_is_not_a_valid_node_or_point_is_read_as_the_whole_fi
 def test_a_point_pin_from_the_library_without_its_drawing_digest_is_not_called_changed():
     pulled = sd._anchor({"kind": "diagram", "section": "flow", "point": {"x": 1.0, "y": 2.0}}, None)
     assert plan_docs._pin_where(pulled, "flowchart TD\nA-->B", "mermaid") == {}
+
+
+def test_reader_places_pins_against_the_displayed_diagram():
+    old = "flowchart TD\nAuth-->Api"
+    figure = {"id": "flow", "title": "Flow", "kind": "mermaid", "markdown": "flowchart TD\nGateway-->Api"}
+    pins = [{"node": "Auth"}, {"point": {"x": 1, "y": 2}, "src": plan_docs._digest(old)}, {"node": "Api"}]
+    threads = [{"id": i, "kind": "comment", "status": "open", "rev": 1, "author": "u_author",
+                "anchor": {"kind": "diagram", "section": "flow", **pin}} for i, pin in enumerate(pins, 1)]
+    threads[-1]["anchor"]["removed"] = True  # a stored mark from an earlier drawing
+    read = shared_reader._dto(DOC, {**CONTENT, "rev": 2, "sections": [figure], "threads": threads}, "user_1")
+    removed, changed, retained = [thread["anchor"] for thread in read["threads"]]
+    assert removed["removed"] is True
+    assert changed["changed"] is True
+    assert retained["removed"] is False
