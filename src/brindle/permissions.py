@@ -3796,27 +3796,47 @@ _XARGS_FLAGS = frozenset({"-0", "-r", "-t", "-p", "-x", "-o", "--null", "--no-ru
 _FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 
 
-def _env_split(args: list[str]) -> list[str] | None:
-    """What ``env args`` runs when it splits a string (-S, --split-string):
-    the string's words, then the rest; None without one, or when it can't be read."""
+# env's options that take a value (GNU and macOS: -P altpath, -L/-U user), short and long.
+_ENV_VALUED = frozenset("uCPLUS")
+_ENV_LONG_VALUED = frozenset({"--unset", "--chdir", "--split-string"})
+
+
+def _env_runs(args: list[str]) -> list[str] | None:
+    """The command ``env args`` runs, its split string (-S, also in a cluster
+    such as -iS) read as words; None when it runs none or the string can't be read."""
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg in ("-S", "--split-string") or arg.startswith(("-S", "--split-string=")):
-            text = (args[index + 1] if index + 1 < len(args) else "") if arg in ("-S", "--split-string") \
-                else arg.split("=", 1)[1] if arg.startswith("--") else arg[2:]
-            rest = args[index + 2:] if arg in ("-S", "--split-string") else args[index + 1:]
+        if arg == "--":
+            index += 1
+            break
+        if arg == "-" or _ASSIGNMENT.match(arg):    # - is the old spelling of -i
+            index += 1
+            continue
+        if not arg.startswith("-"):
+            break
+        text = None
+        if arg.startswith("--"):
+            name, equals, value = arg.partition("=")
+            index += 2 if name in _ENV_LONG_VALUED and not equals else 1
+            if name == "--split-string":
+                text = value if equals else args[index - 1] if index - 1 < len(args) else ""
+        else:
+            index += 1
+            for at, char in enumerate(arg[1:], 2):
+                if char in _ENV_VALUED:
+                    value = arg[at:]
+                    if not value:
+                        value = args[index] if index < len(args) else ""
+                        index += 1
+                    text = value if char == "S" else None
+                    break
+        if text is not None:
             try:
-                return [*shlex.split(text), *rest]
+                return [*shlex.split(text), *args[index:]] or None
             except ValueError:
                 return None
-        if arg in ("-u", "--unset", "-C", "--chdir"):
-            index += 2
-        elif arg.startswith("-") or _ASSIGNMENT.match(arg):
-            index += 1
-        else:
-            return None
-    return None
+    return args[index:] or None
 
 
 def _runs_at(words: list[str], depth: int = 0) -> list[list[str]]:
@@ -3830,11 +3850,20 @@ def _runs_at(words: list[str], depth: int = 0) -> list[list[str]]:
         return []
     forms = _wrapped_forms(words)
     runs = list(forms)
-    last = forms[-1]
-    program, args = os.path.basename(last[0]), last[1:]
+    # Every form, not just the innermost: _unwrapped reads some env options its own
+    # way (env - x takes - for the program), so env's own reading is kept too.
+    for form in forms:
+        for command in _launched(form):
+            runs += _runs_at(command, depth + 1)
+    return runs
+
+
+def _launched(words: list[str]) -> list[list[str]]:
+    """The commands env (_env_runs), xargs or find's actions launch from ``words``."""
+    program, args = os.path.basename(words[0]), words[1:]
     inner: list[list[str]] = []
-    if program == "env" and (split := _env_split(args)) is not None:
-        inner.append(["env", *split])
+    if program == "env" and (command := _env_runs(args)) is not None:
+        inner.append(command)
     elif program == "xargs":
         index = 0
         while index < len(args) and args[index].startswith("-") and args[index] != "-":
@@ -3852,13 +3881,17 @@ def _runs_at(words: list[str], depth: int = 0) -> list[list[str]]:
                 index = len(args)
         inner.append(args[index:])
     elif program == "find":
-        for at, arg in enumerate(args):
-            if arg in _FIND_RUNS:
-                end = next((i for i in range(at + 1, len(args)) if args[i] in (";", "+")), len(args))
-                inner.append(args[at + 1:end])
-    for command in inner:
-        runs += _runs_at(command, depth + 1)
-    return runs
+        # An action's command runs to its ; (or a {} +); the next action starts after that.
+        at = 0
+        while at < len(args):
+            if args[at] not in _FIND_RUNS:
+                at += 1
+                continue
+            end = next((i for i in range(at + 1, len(args))
+                        if args[i] == ";" or args[i] == "+" and args[i - 1] == "{}"), len(args))
+            inner.append(args[at + 1:end])
+            at = end + 1
+    return inner
 
 
 def control_socket(req: Request) -> bool:

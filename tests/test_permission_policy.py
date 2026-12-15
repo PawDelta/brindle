@@ -203,6 +203,9 @@ def _socket(command, why):
     _socket("tmux -L brindle", "no command opens a new session"),
     _socket('sh -c "env tmux source-file x"', "behind sh -c and env"),
     _socket('env -S "tmux run-shell id"', "env's split string, which shell/unchecked alone would allow"),
+    _socket('env -iS "docker ps"', "a split string after another option in one cluster"),
+    _socket("env -P /usr/bin tmux run-shell id", "an env option the shared unwrapper doesn't know (macOS -P)"),
+    _socket("env - ssh-add -L", "env's old - for -i, which the shared unwrapper takes for the program"),
     _socket("echo x | xargs -n1 docker rm", "the command xargs runs, after its options"),
     _socket("docker ps", "docker"),
     _socket("git status && docker compose up -d", "docker compose in a later part"),
@@ -213,10 +216,12 @@ def _socket(command, why):
                  marks=pytest.mark.variant("a read-only command with options and a plain format")),
     pytest.param("git commit -m docker", True, "allow",
                  marks=pytest.mark.variant("a data operand is no program, though it names one")),
+    pytest.param("find . -exec echo -exec docker ';'", True, "allow",
+                 marks=pytest.mark.variant("a find action's own arguments are data, not another action")),
     pytest.param("docker ps", False, "allow", marks=pytest.mark.variant("workers are left as they were")),
 ])
 def test_control_socket_commands_a_supervisor_may_not_run(ws, command, supervisor, decision):
-    rules = [Rule("bash", program, "prefix", "allow") for program in ("tmux", "docker", "ssh-add", "git")]
+    rules = [Rule("bash", program, "prefix", "allow") for program in ("tmux", "docker", "ssh-add", "git", "find")]
     req = dataclasses.replace(bash(ws, command), supervisor=supervisor)
     permissions.set_groups({"shell": {"subcategories": {"unchecked": "allow"}}})    # what can't be read is allowed
     assert decide(req, rules=rules, saved=[]).decision == decision
