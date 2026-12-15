@@ -5571,9 +5571,10 @@ class DB:
         record_spell: bool = True,
         pid: int | None = None,
         *,
+        since: float | None = None,
         background_session_ref: str | None = None,
     ) -> AgentWait | None:
-        """``pid``: clear only a wait still on that process."""
+        """Clear only the matching process or wait start when supplied."""
         now = time.time() if now is None else now
         with self.tx() as c:
             if background_session_ref is not None and c.execute(
@@ -5587,8 +5588,6 @@ class DB:
             ).fetchone()
             if pid is not None and (row is None or row["pid"] != pid):
                 return None
-            if kind in (None, "background") and (ended := self._take_ended_wait_tx(c, agent_id)) and record_spell:
-                self._record_wait_spell_tx(c, agent_id, ended["ended"] - ended["since"], now)
             mark_wait = None
             if kind in (None, "declared"):
                 mark_row = c.execute(
@@ -5597,6 +5596,11 @@ class DB:
                 ).fetchone()
                 if mark_row is not None:
                     mark_wait = self._mark_to_declared_wait(agent_id, mark_row["value"])
+            current_since = row["since"] if row is not None else mark_wait.since if mark_wait else None
+            if since is not None and current_since != since:
+                return None
+            if kind in (None, "background") and (ended := self._take_ended_wait_tx(c, agent_id)) and record_spell:
+                self._record_wait_spell_tx(c, agent_id, ended["ended"] - ended["since"], now)
             if row is None and mark_wait is None:
                 return None
             cleared: list[AgentWait] = []

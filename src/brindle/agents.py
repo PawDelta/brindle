@@ -2330,6 +2330,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     # Background tasks belong to the old process. Declared file and time
     # conditions can outlive it, and their wait clock starts again here.
     db.clear_agent_wait(agent.id, kind="background", record_spell=False)
+    db.rearm_agent_waits(agent_id=agent.id)
+    invalidated_since = None
     if agent.mode != "interactive":
         wait = db.get_agent_wait(agent.id, kind="declared")
         if wait is not None:
@@ -2341,13 +2343,12 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             elif wait.pid is not None:
                 reason = f"PID {wait.pid} cannot be carried across a process restart"
             if reason:
-                db.clear_agent_wait(agent.id, kind="declared", record_spell=False)
+                invalidated_since = wait.since
                 notice = f"Your declared wait on {wait.description} was cleared on relaunch because {reason}."
                 prompt = f"{prompt}\n\n{notice}" if prompt else f"{notice} Continue with the next step."
-    db.rearm_agent_waits(agent_id=agent.id)
     if agent.headless:
         _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,
-                         prompt_sender=prompt_sender)
+                         prompt_sender=prompt_sender, invalidated_since=invalidated_since)
         return
     if provider.prompt_after_ready:
         # Typed in once it's ready, after a warm-up carrying its instructions
@@ -2357,6 +2358,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         for text in (provider.warmup(profile), prompt):
             if text:
                 db.enqueue(agent.id, text, None)
+        if invalidated_since is not None:
+            db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=invalidated_since)
+            invalidated_since = None
         prompt = None
     # Recorded before launching: the agent's hooks may fire within milliseconds.
     status = "processing" if prompt else "starting"
@@ -2441,6 +2445,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         finally:
             agent.__dict__.pop("_opening_pane", None)
         agent.__dict__.pop("_review_launch", None)
+    # Keep the wait available to reconstruct the notice if opening the pane fails.
+    if invalidated_since is not None and provider.name != "shell":
+        db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=invalidated_since)
     if (spent := _window_seconds.get()) is not None:
         spent.append(time.monotonic() - opening)
     from brindle import launch_health
@@ -2458,6 +2465,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
 
     if provider.name == "shell" and prompt:
         tmux.paste(target, prompt)
+        if invalidated_since is not None:
+            db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=invalidated_since)
         from brindle import launch_health
         launch_health.delivered(db, agent)
     if background_setup:
@@ -2544,11 +2553,13 @@ KEPT_CONTINUE = (
 
 def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, m=_UNREAD,
-                     prompt_sender: str | None = None) -> None:
+                     prompt_sender: str | None = None, invalidated_since: float | None = None) -> None:
     from brindle.providers import brindle_invocation
 
     if prompt:
         db.enqueue(agent.id, prompt, prompt_sender)
+        if invalidated_since is not None:
+            db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=invalidated_since)
     elif (resume and agent.mode in REPORTING_MODES and agent.result is None
           and (agent.provider != "native"
                or (not db.pending_count(agent.id) and db.mark(agent.id, NATIVE_RECOVERY) is None))):

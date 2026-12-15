@@ -551,6 +551,40 @@ def test_declared_wait_on_relaunch(db, tmp_path, monkeypatch, target, preserved)
         assert str(next(iter(conditions[target].values()))) in delivered
 
 
+def test_pane_relaunch_delivers_wait_explanation_after_failed_open(db, tmp_path, monkeypatch):
+    now = 1_000_000.0
+    monkeypatch.setattr(agents.time, "time", lambda: now)
+    ws, _, worker = _setup_workspace(db, tmp_path, now)
+    artifact = tmp_path / "done"
+    autopilot.wait_on(db, worker.id, note="artifact", path=str(artifact))
+    artifact.touch()
+    db.update_agent(worker.id, status="paused", tmux_window="")
+    monkeypatch.setattr("brindle.prompt_answer.finish_launch", lambda *a: True)
+    monkeypatch.setattr(agents, "_detach", lambda *a: None)
+
+    def fail_open(*args, **kwargs):
+        raise agents.tmux.TmuxError("pane could not open")
+
+    def launch():
+        agents._launch(db, db.get_agent(worker.id), ws, prompt="Continue the task.",
+                       resume="sid-1", watch_pane=False)
+
+    monkeypatch.setattr(agents, "_open_window", fail_open)
+    with pytest.raises(agents.tmux.TmuxError):
+        launch()
+
+    opened = []
+
+    def open_window(db, agent, workspace, label, argv, watch_pane, **kwargs):
+        opened.extend(argv)
+        return "@9"
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    launch()
+    assert any(str(artifact) in arg and "artifact" in arg for arg in opened)
+    assert db.get_agent_wait(worker.id, kind="declared") is None
+
+
 def test_scheduler_load_distinguishes_background_pid_and_time_file_waits(db, tmp_path, monkeypatch):
     now = [time.time()]
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
