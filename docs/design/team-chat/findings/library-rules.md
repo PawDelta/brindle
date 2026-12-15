@@ -262,25 +262,30 @@ Received: 0
 The server answers the owner's GET /analysis-docs, /analysis-docs/scopes, /analysis-docs/{id}/design and
 /me/inbox with HTTP 429 `rate_limited`; the daemon's Library listing then falls back to this Mac's plans.
 
-## F-library-rules-7: Ask for access is refused for the member it is for: the server answers 404
+## F-library-rules-7: An access request never reaches an owner who is in two Team organizations
 
 - UC: UC-36
 - journey: library-rules
 - browser: chromium, webkit
 - step: UC-36 [library-link] a member who may not read the linked plan sees its title and kind and asks for access; the request is in the owner's Inbox
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-3/library-rules.real.ts-UC-3-e985c--s-Inbox-F-library-rules-7--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-3/library-rules.real.ts-UC-3-e985c--s-Inbox-F-library-rules-7--webkit/trace.zip
-- suspected cause: pawdelta-web backend/pro_api/analysis_designs.py request_access opens the design with `_open` (editing._open), which needs the caller to read it, so a person who may not read the plan gets 404 `not_found`: exactly the person Ask for access is offered to. The app hides it: app/src/screens/Chat/MessageAttachments.tsx sets "Asked" before the request and puts "Ask for access" back when it fails, with no message
-- repo: both
+- suspected cause: confirmed by tracing the server. pawdelta-web backend/pro_api/analysis_designs.py
+  `_people_org` names the org of a plan shared with no org from the caller's current org, which is their personal
+  org when they are in two or more Team orgs. The member (one Team org) is let ask, and the request is saved and
+  its Inbox row written; the owner (two) then gets `not_found` from `_people_org`, so analysis_inbox
+  `_grant_reaches` leaves the row out of GET /me/inbox. Granting goes through the same function
+  (`_person_target`), so the owner could not grant it either (not tried)
+- repo: pawdelta-web
 - state: open
-- fix: the server takes the request and shows it in the owner's Inbox (pawdelta-web session-4,
-  team-chat/fix-server-last), and the daemon takes its short reply instead of failing on it (shared_reader;
-  tests/test_recipient_access.py test_asking_for_a_design_you_may_not_read_succeeds). Browser confirmation is
-  pending: the step keeps its mark until a journey run passes it
+- fix: partly fixed. The member's request is now accepted (it was 404 `not_found`): the server takes it and the
+  daemon takes its short reply (shared_reader; tests/test_recipient_access.py
+  test_asking_for_a_design_you_may_not_read_succeeds). Left to fix, on the server: the owner's side has to find
+  the same org as the requester's, for example the one the request was asked through, so the step keeps its mark
 
 ### Steps to reproduce
 
-1. The journey's part 3: the owner links a plan shared with the organization into a channel message, then
-   takes the organization's share off (the driver's `library-rules/unshare`).
+1. The journey's part 3: the owner, who owns two Team organizations, links a plan shared with one into a channel
+   message, then takes the organization's share off (the driver's `library-rules/unshare`).
 2. As the member, open the channel: the message's Library card shows the plan's title and kind, no Open,
    and **Ask for access**. Press it.
 3. As the owner, open the Inbox.
