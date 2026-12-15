@@ -40,10 +40,19 @@ export interface MentionScope {
 
 export const Mentions = createContext<MentionScope>({ people: [], repliesReach: false });
 
-const BRINDLE = /(^|[^\w@])@brindle(?![\w-])/i;
+const BRINDLE = /(^|[^\w@])@brindle(?![\w-])/gi;
 
-/* Whether a note asks brindle: it names it, anywhere in the sentence. */
-export const mentionsBrindle = (text: string) => BRINDLE.test(text);
+export type PickedMention = { start: number; end: number; kind: "brindle" | "person" };
+
+/* A picked person keeps their identity even when their name matches a supervisor mention. */
+export function mentionsBrindle(text: string, picked: PickedMention[] = []): boolean {
+  for (const match of text.matchAll(BRINDLE)) {
+    const start = match.index + match[1].length;
+    const mention = picked.find((mention) => mention.start <= start && start < mention.end);
+    if (mention?.kind !== "person") return true;
+  }
+  return false;
+}
 
 export const isBrindleAuthor = (note: Pick<PlanReplyDTO, "author" | "from_supervisor">) =>
   note.from_supervisor === true || note.author === "supervisor";
@@ -101,7 +110,36 @@ export function MentionText({ text }: { text: string }) {
   return <>{parts}</>;
 }
 
-type Row = { key: string; name: string; hint?: string };
+type Row = { key: string; name: string; kind: PickedMention["kind"]; hint?: string };
+
+/* Keep picks outside the replaced range, moving any that follow it with the rest of the text. */
+function movePicks(picked: PickedMention[], start: number, oldEnd: number, newEnd: number) {
+  const shift = newEnd - oldEnd;
+  return picked.flatMap((mention) => {
+    if (mention.end <= start) return [mention];
+    if (mention.start >= oldEnd) return [{ ...mention, start: mention.start + shift, end: mention.end + shift }];
+    return [];
+  });
+}
+
+function editPicks(picked: PickedMention[], before: string, after: string, caret: number) {
+  if (!picked.length || before === after) return picked;
+  // Use the caret to tell identical text on either side of the edit apart.
+  const suffix = after.slice(caret);
+  let oldEnd = before.length;
+  let newEnd = after.length;
+  if (before.endsWith(suffix)) {
+    oldEnd -= suffix.length;
+    newEnd = caret;
+  }
+  let start = 0;
+  while (start < oldEnd && start < newEnd && before[start] === after[start]) start++;
+  while (oldEnd > start && newEnd > start && before[oldEnd - 1] === after[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  return movePicks(picked, start, oldEnd, newEnd);
+}
 
 /* Where the caret sits in a box, from its top left: a hidden copy of the box's text up to it. */
 function caretAt(el: HTMLInputElement | HTMLTextAreaElement, index: number) {
@@ -123,12 +161,13 @@ function caretAt(el: HTMLInputElement | HTMLTextAreaElement, index: number) {
 }
 
 /* A comment or reply box that offers mentions. */
-export function MentionBox({ multiline = false, reply = false, value, onText, className, wrapClass = "", label, placeholder, autoFocus }: {
+export function MentionBox({ multiline = false, reply = false, value, picked = [], onText, className, wrapClass = "", label, placeholder, autoFocus }: {
   multiline?: boolean;
   /* A reply box: brindle is offered only where a reply reaches it. */
   reply?: boolean;
   value: string;
-  onText(text: string): void;
+  picked?: PickedMention[];
+  onText(text: string, picked: PickedMention[]): void;
   className: string;
   wrapClass?: string;
   label: string;
@@ -158,8 +197,9 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
 
   const q = token?.query.toLowerCase() ?? "";
   const rows: Row[] = token ? [
-    ...(offersBrindle && "brindle".startsWith(q) ? [{ key: "brindle", name: "brindle", hint }] : []),
-    ...people.filter((p) => !q || p.name.toLowerCase().startsWith(q) || p.name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q))),
+    ...(offersBrindle && "brindle".startsWith(q) ? [{ key: "brindle", name: "brindle", kind: "brindle" as const, hint }] : []),
+    ...people.filter((p) => !q || p.name.toLowerCase().startsWith(q) || p.name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q)))
+      .map((p) => ({ ...p, kind: "person" as const })),
   ] : [];
   const open = rows.length > 0;
   const chosen = Math.min(active, rows.length - 1);
@@ -178,10 +218,14 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
     // The whole word is replaced, the part after the caret too ("@bri|ndle"); what follows it
     // (a comma, the rest of the sentence) stays, and a space is added only at the end of the text.
     const rest = value.slice(token.start + 1 + token.query.length).replace(/^[\w-]+/, "");
-    const word = `@${row.key === "brindle" ? "brindle" : row.name}${rest ? "" : " "}`;
+    const mention = `@${row.name}`;
+    const word = rest ? mention : mention + " ";
     caret.current = token.start + word.length;
     setToken(null);
-    onText(value.slice(0, token.start) + word + rest);
+    onText(value.slice(0, token.start) + word + rest, [
+      ...movePicks(picked, token.start, value.length - rest.length, token.start + word.length),
+      { start: token.start, end: token.start + mention.length, kind: row.kind },
+    ]);
     box.current?.focus();
   };
   const keys = (e: KeyboardEvent) => {
@@ -195,7 +239,10 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
   const props = {
     ref: box, className, "aria-label": label, placeholder, autoFocus, value,
     "aria-autocomplete": "list" as const, "data-mentions": open ? "open" : undefined,
-    onChange: (e: { target: HTMLInputElement | HTMLTextAreaElement }) => { onText(e.target.value); read(e.target); },
+    onChange: ({ target }: { target: HTMLInputElement | HTMLTextAreaElement }) => {
+      onText(target.value, editPicks(picked, value, target.value, target.selectionEnd ?? target.value.length));
+      read(target);
+    },
     // The caret moved by a key or a click. (Not onSelect: React fires it during the keydown that
     // picks a row, with the box's old text, which would open the list again.)
     onKeyUp: (e: { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => read(e.currentTarget),
@@ -211,14 +258,14 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
           className="absolute z-20 m-0 grid w-[236px] list-none rounded-[6px] border border-line-strong bg-canvas p-1 font-sans text-[12.5px] leading-[1.2] shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)]"
           onMouseDown={(e) => e.preventDefault()}>
           {rows.map((row, i) => (
-            <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.key === "brindle" ? "brindle" : "person"} data-key={row.key} title={row.hint}
-              className={`flex h-7 cursor-pointer items-center gap-2 rounded-[4px] px-[7px] text-ink ${i === chosen ? "bg-surface-2" : ""} ${row.key === "brindle" && rows.length > 1 ? "relative mb-[9px] after:absolute after:inset-x-0 after:-bottom-[5px] after:h-px after:bg-line" : ""}`}
+            <li key={`${row.kind}:${row.key}`} role="option" aria-selected={i === chosen} data-mention={row.kind} data-key={row.key} title={row.hint}
+              className={`flex h-7 cursor-pointer items-center gap-2 rounded-[4px] px-[7px] text-ink ${i === chosen ? "bg-surface-2" : ""} ${row.kind === "brindle" && rows.length > 1 ? "relative mb-[9px] after:absolute after:inset-x-0 after:-bottom-[5px] after:h-px after:bg-line" : ""}`}
               onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
-              {row.key === "brindle"
+              {row.kind === "brindle"
                 ? <BrindleAvatar small />
                 : <Avatar who={row.name} small />}
               <span className="min-w-0 flex-1 truncate font-medium">{row.name}</span>
-              {row.key === "brindle" && <span data-mention-hint className="shrink-0 text-[11px] text-ink-3">your supervisor</span>}
+              {row.kind === "brindle" && <span data-mention-hint className="shrink-0 text-[11px] text-ink-3">your supervisor</span>}
             </li>
           ))}
         </ul>
