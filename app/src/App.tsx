@@ -65,7 +65,7 @@ import { KnowledgeScreen } from "./screens/Knowledge";
 import { NewSession } from "./screens/New";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
-import { MediaScreen, MediaSidebar, useMediaEnabled } from "./media";
+import { MediaScreen, MediaSidebar, syncMediaEnabled, useMediaEnabled } from "./media";
 import { SessionScreen } from "./screens/Session";
 import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
@@ -229,7 +229,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "agents":
       return <AgentsScreen client={client} onNavigate={(to) => navigate(to === "providers" ? { screen: "settings", section: "providers", ask: ++providerAsks } : { screen: "knowledge" })} />;
     case "media":
-      return <MediaScreen enabled={media} view={route.view} item={route.item} visit={visit} />;
+      return <MediaScreen client={client} enabled={media} view={route.view} item={route.item} visit={visit} />;
     /* One Settings, in tabs: the older Account and Project settings routes open it on their tab. */
     case "settings":
     case "project-settings":
@@ -321,6 +321,15 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     });
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(painted); };
   }, []);
+  // The Media switch is the engine's: ask it, so the sidebar follows `brindle media on|off` too.
+  // (`brindle media on|off` from a terminal), and again whenever the window comes back to the front.
+  useEffect(() => {
+    if (!client) return;
+    const sync = () => void syncMediaEnabled(client);
+    sync();
+    window.addEventListener("focus", sync);
+    return () => window.removeEventListener("focus", sync);
+  }, [client]);
   // Until the sessions are known the app shows the empty state, quietly; then it lands.
   const [route, setRoute] = useState<Route | null>(initialRoute ?? null);
   /* Counts the navigations: one to the route already open still counts (Settings opens its tab again). */

@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
+import type { DaemonClient } from "../api/client";
 
-/* The Media switch, as the app reads it. Off unless the person turned Media on, in Settings › General
-   (MediaSetting.tsx). Until the engine reports its own switch (Media's marker file, `brindle media on|off`)
-   to the app, the app keeps the person's choice here, and the screens read fixtures. */
+/* The Media switch, as the app reads it. The engine owns it (Media's marker file, `brindle media on|off`,
+   GET and PUT /v1/media/switch); this file keeps the last value the engine reported, so the sidebar and
+   the screens draw at once and redraw when it flips. Off until the engine says otherwise. */
 export const MEDIA_KEY = "brindle.media.on";
 
 const listeners = new Set<() => void>();
@@ -15,7 +16,7 @@ export function mediaEnabled(): boolean {
   }
 }
 
-export function setMediaEnabled(on: boolean): void {
+function remember(on: boolean): void {
   try {
     if (on) localStorage.setItem(MEDIA_KEY, "1");
     else localStorage.removeItem(MEDIA_KEY);
@@ -23,6 +24,41 @@ export function setMediaEnabled(on: boolean): void {
     // No storage: Media stays off.
   }
   for (const l of listeners) l();
+}
+
+/* A write is the person's own act and its answer wins. A read that began while a write was pending, or that a
+   write overtook before it answered, is dropped: it may have seen the marker before the engine changed it. */
+let writing = 0;
+let writes = 0;
+let reads = 0;
+
+/* Ask the engine for its switch and show it. An engine that can't answer leaves what was last known. */
+export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
+  if (writing > 0) return;
+  const seen = writes;
+  const mine = ++reads;
+  try {
+    const { enabled } = await client.mediaSwitch();
+    // Only the newest read counts: an older one answering late may carry a value the engine has since left.
+    if (writing === 0 && writes === seen && mine === reads) remember(enabled);
+  } catch {
+    // Keep the last value.
+  }
+}
+
+/* Flip the switch in the engine, and show what it answers. Without a client (the demo) only the app's copy changes. */
+export async function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<void> {
+  if (!client) return remember(on);
+  writing++;
+  const mine = ++writes;
+  try {
+    const { enabled } = await client.setMediaSwitch(on);
+    if (mine === writes) remember(enabled);
+  } catch {
+    // The engine refused or is away: the switch stays where it was.
+  } finally {
+    writing--;
+  }
 }
 
 function subscribe(listener: () => void): () => void {

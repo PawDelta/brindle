@@ -1,7 +1,8 @@
+import type { DaemonClient } from "../api/client";
 import { setMediaEnabled, useMediaEnabled } from "./enabled";
 
-/* Settings › General: the Media switch. Off by default; on, Media shows in the sidebar. */
-export function MediaSetting() {
+/* Settings › General: the Media switch, the engine's own. Off by default; on, Media shows in the sidebar. */
+export function MediaSetting({ client }: { client?: DaemonClient }) {
   const on = useMediaEnabled();
   return (
     <div className="flex items-center justify-between gap-s3 px-s2 py-s2">
@@ -15,7 +16,7 @@ export function MediaSetting() {
         aria-label="Media"
         aria-checked={on}
         className="rounded-md border border-line px-s2 py-s1"
-        onClick={() => setMediaEnabled(!on)}
+        onClick={() => void setMediaEnabled(!on, client)}
       >
         {on ? "On" : "Off"}
       </button>
