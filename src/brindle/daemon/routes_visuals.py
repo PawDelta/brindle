@@ -589,13 +589,26 @@ def plan_revision(db: DB, request: Request) -> Any:
     return plan_docs.revision_dto(db, request.path_params["id"], request.path_params["n"])
 
 
+_QUESTION_MENTION = re.compile(r"(?<![\w@])@(brindle|supervisor)(?![\w-])", re.IGNORECASE | re.ASCII)
+
+
+def _comment_question(body: dict) -> bool:
+    if not _get(body, "question", bool, default=False):
+        return False
+    text = body.get("text")
+    mentions = {name.lower() for name in _QUESTION_MENTION.findall(text)} if isinstance(text, str) else set()
+    # Older readers sent question=True for @supervisor. Keep explicit questions from
+    # older Ask controls and route a tagged question when it names @brindle.
+    return "supervisor" not in mentions or "brindle" in mentions
+
+
 def plan_comment(db: DB, params: dict, body: dict) -> Any:
     """A comment anchored on the revision on screen, or (``parent``) a reply."""
     from brindle import plan_docs
 
     plan_id = params["id"]
     parent = _get(body, "parent", int)
-    question = _get(body, "question", bool, default=False)
+    question = _comment_question(body)
     tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), body.get("text"),
                            _get(body, "attachments", list), parent=parent, question=question)
     if question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent)):
@@ -1151,7 +1164,7 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
     supervisor, which starts it only once this answer has been written."""
     doc, repo, parent = params["doc_id"], _get(body, "repo"), _get(body, "parent", int)
     request_changes = _get(body, "request_changes", bool, default=False)
-    question = _get(body, "question", bool, default=False)
+    question = _comment_question(body)
     if request_changes and (parent is not None or question):
         raise ServiceError("invalid", "a change request needs its own comment", 400)
     if parent is not None:
