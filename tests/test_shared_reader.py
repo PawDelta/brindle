@@ -362,3 +362,25 @@ def test_reader_places_pins_against_the_displayed_diagram():
     assert removed["removed"] is True
     assert changed["changed"] is True
     assert retained["removed"] is False
+
+
+@pytest.mark.parametrize("question", [
+    pytest.param(False, id="outbox", marks=pytest.mark.variant("the outbox must match the comment it re-sent")),
+    pytest.param(True, id="question", marks=pytest.mark.variant("a question skips the outbox")),
+])
+def test_an_older_library_takes_a_teammates_pin_on_the_whole_figure(lib, app, question):
+    def old_comment(form, headers):
+        if set(form["anchor"]) - {"kind", "section"}:
+            return 422, {"error": "invalid_request", "fields": ["<unknown>"]}
+        return lib.comment(form, headers)
+
+    lib.calls.routes[f"POST {DESIGN}/comments"] = old_comment
+    lib.content["sections"].append({"id": "flow", "title": "Flow", "kind": "mermaid", "markdown": "flowchart TD\nA-->B"})
+    got = app.post(f"{ROUTE}/comments", json={"rev": 1, "text": "Too tight.", "question": question,
+                                              "anchor": {"kind": "diagram", "section": "flow", "node": "A"}})
+    assert got.status_code == 200, got.text
+    [delivered] = lib.threads
+    assert delivered["text"] == "Too tight." and "node" not in delivered["anchor"]
+    if not question:
+        [item] = got.json()["outbox"]
+        assert item["state"] == "sent" and item["body"]["thread_item"] == delivered["id"]

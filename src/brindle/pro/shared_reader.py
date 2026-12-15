@@ -210,7 +210,7 @@ def _deliver(db, me, doc_id, client, store, **options):
     from brindle import plan_outbox
 
     def call(path, payload):
-        return ad.api("POST", sd._path(doc_id, path), payload, client=client, store=store)
+        return _call_design(doc_id, "POST", path, payload, client, store)
 
     def load():
         return ad.api("GET", sd._path(doc_id), client=client, store=store)
@@ -306,13 +306,26 @@ def _ask(doc_id: str, method: str, tail: str, body: dict | None, client, store) 
     return _asked(doc_id, lambda call: call(method, tail, body), client, store)
 
 
+def _call_design(doc_id: str, method: str, tail: str, body: dict | None, client, store) -> dict:
+    """One Library call under the design. A pin an older Library rejects is sent
+    again on the whole figure, so the comment itself still arrives."""
+    path = sd._path(doc_id, tail)
+    status, resp = ad._call(method, path, body, client=client, store=store)
+    pin = (body or {}).get("anchor") or {}
+    if tail == "/comments" and sd._refused_pin(status, resp, pin):
+        body = {**body, "anchor": {"kind": "diagram", "section": pin.get("section")}}
+        status, resp = ad._call(method, path, body, client=client, store=store)
+    if status != 200:
+        raise ad.Refused.from_response(status, resp, body)
+    return resp if isinstance(resp, dict) else {}
+
+
 def _asked(doc_id: str, work, client, store) -> dict:
     """The design as ``work`` leaves it: ``work(call)`` makes its Library calls
     with ``call(method, tail, body)``, under the design, and returns the view."""
     client, store = ad._session(client, store)
     me = ad.require_entitlement(store).sub
-    view = work(lambda method, tail, body=None: ad.api(method, sd._path(doc_id, tail), body,
-                                                       client=client, store=store))
+    view = work(lambda method, tail, body=None: _call_design(doc_id, method, tail, body, client, store))
     names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
     return _dto(doc_id, _titled(doc_id, view, client, store), me, names=names)
 
