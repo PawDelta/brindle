@@ -143,7 +143,8 @@ class MediaStore:
                                    check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA journal_mode=WAL")
+            # The default rollback journal, not WAL: a read-only reader (read_setting) then leaves
+            # no -wal/-shm files beside a store Media no longer uses.
             conn.executescript(SCHEMA)
             from brindle import private_file
             private_file.restrict_file(str(self.path))
@@ -151,10 +152,24 @@ class MediaStore:
         return self._conn
 
     def read_setting(self, key: str) -> str | None:
-        if not self.exists():
+        """A stored setting, or None. Never creates or changes anything on disk: an
+        unopened store is read through a read-only connection, without setting up
+        the schema, so a switched-off Media leaves its file as it was."""
+        if self._conn is not None:
+            conn = self._conn
+        elif self.path.exists():
+            conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True,
+                                   timeout=_BUSY_WAIT_S)
+        else:
             return None
-        row = self.conn.execute("SELECT value FROM media_settings WHERE key = ?", (key,)).fetchone()
-        return None if row is None else row["value"]
+        try:
+            row = conn.execute("SELECT value FROM media_settings WHERE key = ?", (key,)).fetchone()
+        except sqlite3.OperationalError:     # no settings table yet: nothing was ever set
+            return None
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        return None if row is None else row[0]
 
     def write_setting(self, key: str, value: str) -> None:
         self.conn.execute(

@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from brindle.media import agent, settings
 from brindle.media.store import MediaStore
 
@@ -27,8 +29,19 @@ class _Spy:
         return None
 
 
-def test_media_is_off_by_default_and_a_run_does_nothing(tmp_path):
-    store = MediaStore(tmp_path / "media.db")
+def _files(folder):
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+@pytest.mark.parametrize("history", ["fresh", "turned_on_then_off"])
+def test_media_off_means_a_run_does_nothing(tmp_path, history):
+    if history == "turned_on_then_off":
+        earlier = MediaStore(tmp_path / "media.db")
+        settings.set_enabled(earlier, True)
+        settings.set_enabled(earlier, False)
+        earlier.close()
+    before = _files(tmp_path)
+    store = MediaStore(tmp_path / "media.db")     # a new process opening the store
     spy = _Spy()
 
     assert settings.load(store).enabled is False
@@ -36,4 +49,4 @@ def test_media_is_off_by_default_and_a_run_does_nothing(tmp_path):
 
     assert result.ran is False
     assert spy.calls == 0
-    assert not store.exists()       # nothing written to disk while off
+    assert _files(tmp_path) == before   # nothing created or changed on disk while off
