@@ -265,7 +265,7 @@ None.
 - evidence: intermittent (failed once in three Chromium runs); trace app/e2e/out-real/chromium-settings-off/settings-off.real.ts-UC-91-7ac93-nd-the-next-request-arrives-chromium/trace.zip. The member's daemon held the request's message at once and published `inbox.changed` only 30s later, at its periodic poll
 - suspected cause: pawdelta-web backend/pro_api/chat_requests.py `_tell` writes the assignee's Inbox row (`analysis_inbox.chat_item`, after the reply) and appends no `inbox` person event, unlike chat.py `_after_send`, so nothing tells the member's device to read its Inbox
 - repo: pawdelta-web
-- state: open
+- state: fixed (pawdelta-web session-4 7e2b7af sends the assignee the inbox person event; UC-91 passed in chromium and webkit on 2026-12-14)
 
 ### Steps to reproduce
 
