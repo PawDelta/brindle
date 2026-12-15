@@ -56,6 +56,8 @@ class Adapter(Protocol):
 
     def send(self, account: Account, draft: Draft, clock: Clock) -> Receipt: ...
 
+    def read_stats(self, post_ids: list[str]) -> list[PostStats]: ...
+
 
 class PublishError(Exception):
     """A sanitized adapter failure suitable for a receipt."""
@@ -70,10 +72,8 @@ class PublishingAdapter:
         self.previews: list[Preview] = []
 
     def read_stats(self, post_ids: list[str]) -> list[PostStats]:
-        """Dry-run adapters have no platform observations."""
-        if self.dry_run or not post_ids:
-            return []
-        raise NotImplementedError("Live platform stats reads are not implemented")
+        """Return no observations for publishing adapters without a stats transport."""
+        return []
 
     def send(self, account: Account, draft: Draft, clock: Clock) -> Receipt:
         if account.platform != self.platform or draft.platform != self.platform or draft.account_id != account.id:
