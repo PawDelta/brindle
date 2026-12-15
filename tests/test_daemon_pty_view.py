@@ -117,7 +117,7 @@ def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch
 def _wait(window: str, done) -> None:
     end = time.monotonic() + 10.0    # a deadline, not a poll count: a window that never resizes fails here
     while not done():
-        assert time.monotonic() < end, _size(window)
+        assert time.monotonic() < end, (_size(window), _pane(window))
 
 
 def _size(window: str) -> str:
@@ -239,12 +239,14 @@ def test_a_view_shows_the_pane_types_into_it_and_goes_when_closed(db, monkeypatc
                     other = subprocess.Popen([*tmux._argv(tmux.current_server()), "attach", "-t", "=agent"],
                                              stdin=slave, stdout=slave, stderr=slave, env=env,
                                              start_new_session=True)
+                    # tmux can discard what is typed before its client has set the terminal up, so type once
+                    # it has attached (the window takes its size, less a status line). Polled, not
+                    # _until: the view is cropped, so what lands off its edge sends no frame. The
+                    # keystrokes must reach the pane before the focus, or one handled after it takes
+                    # the window back.
+                    _wait(window, lambda: _size(window) == "100x29")
                     os.write(master, b"typed-in-the-terminal")
-                    # Attaching alone already sizes the window to it: wait for its keystrokes
-                    # to reach the pane too, or one handled after the focus takes the window back.
-                    # Polled, not _until: the view is cropped, so what lands off its edge sends no frame.
-                    _wait(window, lambda: _size(window) == "100x29"      # its status line takes a row
-                          and "typed-in-the-terminal" in _pane(window))
+                    _wait(window, lambda: "typed-in-the-terminal" in _pane(window))
                     ws.send_json({"type": "focus"})
                     _until(ws, lambda _: _size(window) == "60x20")
                     ws.send_json({"type": "resize", "cols": 70, "rows": 22})
