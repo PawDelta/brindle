@@ -5,19 +5,41 @@ from typing import Any
 from urllib.parse import urlencode
 
 from brindle.media.adapters import HttpClient, PublishError, PublishingAdapter
+from brindle.media.metrics import PostStats
 from brindle.media.types import Account, Draft, DraftKind, Platform
 
 _POST = "app.bsky.feed.post"
+_GET_POSTS = "https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts"
 
 
 class BlueskyAdapter(PublishingAdapter):
     platform = Platform.BLUESKY
 
     def __init__(self, client: HttpClient | None = None, *, did: str = "",
-                 pds: str = "https://bsky.social", dry_run: bool = True) -> None:
-        super().__init__(client, dry_run=dry_run)
+                 pds: str = "https://bsky.social", dry_run: bool = True,
+                 account: Account | None = None) -> None:
+        super().__init__(client, dry_run=dry_run, account=account)
         self.did = did
         self.xrpc = f"{pds.rstrip('/')}/xrpc"
+
+    def _read_stats(self, post_ids: list[str]) -> list[PostStats]:
+        stats = []
+        for start in range(0, len(post_ids), 25):
+            uris = post_ids[start:start + 25]
+            query = urlencode({"uris": uris}, doseq=True)
+            body = self._stats_body(f"{_GET_POSTS}?{query}")
+            for post in body.get("posts", []):
+                try:
+                    uri = post["uri"]
+                    posted_at = datetime.fromisoformat(post["record"]["createdAt"])
+                    if uri in uris and posted_at.tzinfo is not None:
+                        stats.append(PostStats(
+                            uri, self.platform, posted_at, likes=post.get("likeCount"),
+                            reposts=post.get("repostCount"), replies=post.get("replyCount"),
+                        ))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        return stats
 
     def _publish(self, account: Account, draft: Draft, now: datetime) -> tuple[str, str | None]:
         if draft.kind is DraftKind.DM:
@@ -54,7 +76,7 @@ class BlueskyAdapter(PublishingAdapter):
             raise PublishError("blocked")
         query = urlencode({"uris": target})
         response = self._request(
-            None, "GET", f"https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts?{query}",
+            None, "GET", f"{_GET_POSTS}?{query}",
         )
         posts = response.body.get("posts", [])
         if not posts or posts[0].get("uri") != target:

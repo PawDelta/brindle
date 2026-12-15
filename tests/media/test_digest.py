@@ -8,7 +8,7 @@ from brindle.media.adapters.x import XAdapter
 from brindle.media.store import MediaStore
 from brindle.media.types import Platform
 
-from media.media_fixtures import Writer
+from media.media_fixtures import Writer, add_delivery as _delivery
 
 
 class _Clock:
@@ -35,29 +35,6 @@ def store(tmp_path):
     settings.set_enabled(store, True)
     yield store
     store.close()
-
-
-def _delivery(store, platform, ref, stamp, *, state="sent", kind="post", dry_run=False, paused=False):
-    account_id = f"{platform.value}-{paused}"
-    store.conn.execute(
-        """INSERT INTO media_accounts (id, platform, handle, dry_run, paused, created_at)
-           VALUES (?, ?, ?, 0, ?, ?) ON CONFLICT(id) DO NOTHING""",
-        (account_id, platform.value, f"@{account_id}", paused, stamp),
-    )
-    store.conn.execute(
-        """INSERT INTO media_drafts
-             (id, account_id, platform, kind, text, stakes, state, content_hash, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'low', ?, ?, ?, ?)""",
-        (ref, account_id, platform.value, kind, ref, state, ref, stamp, stamp),
-    )
-    store.conn.execute(
-        """INSERT INTO media_deliveries
-             (id, draft_id, revision, account_id, kind, due_at, state, dry_run, remote_id, sent_at, created_at)
-           VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (ref, ref, account_id, kind, stamp, state, dry_run,
-         f"remote-{ref}" if state == "sent" else None, stamp if state == "sent" else None, stamp),
-    )
-    return account_id, f"remote-{ref}"
 
 
 def test_weekly_digest_uses_latest_live_post_stats(store):

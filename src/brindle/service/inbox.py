@@ -553,12 +553,20 @@ def _media_items() -> list[InboxItemDTO]:
     from contextlib import closing
     from sqlite3 import Error
 
-    from brindle.media import batch
+    from brindle.media import batch, digest
     from brindle.media.store import MediaStore
 
     try:
         with closing(MediaStore()) as store:
             batches = batch.inbox_items(store)
+            digests = [
+                InboxItemDTO(
+                    kind="media_digest", product=batch.PRODUCT, request_id=report.week,
+                    reason=f"Media digest · Week of {report.week}",
+                    detail=digest.inbox_text(report), inbox_group="from_team",
+                )
+                for report in digest.inbox_items(store)
+            ]
     except (Error, OSError, ValueError, KeyError):
         # A damaged or unavailable Media store must not break the Dev Inbox.
         return []
@@ -577,7 +585,7 @@ def _media_items() -> list[InboxItemDTO]:
             ],
         )
         for item in batches
-    ]
+    ] + digests
 
 
 def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
