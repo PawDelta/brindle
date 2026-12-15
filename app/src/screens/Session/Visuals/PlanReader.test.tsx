@@ -433,7 +433,7 @@ const replyWith = async (thread: HTMLElement, text: string) => {
 };
 
 it("sends replies queued behind another write once it is back, but not one whose thread that write closed", async () => {
-  let plan ={ ...doc(1, "Read this", { threads: [sharedNote(1), sharedNote(2), sharedNote(3)] }), me: "u-maya", author: "u-alex", can_comment: true };
+  let plan = { ...doc(1, "Read this", { threads: [sharedNote(1), sharedNote(2), sharedNote(3)] }), me: "u-maya", author: "u-alex", can_comment: true, can_suggest: true, can_sign_off: true };
   const written: unknown[] = [];
   const back: (() => void)[] = [];
   const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
@@ -446,9 +446,9 @@ it("sends replies queued behind another write once it is back, but not one whose
   await replyWith(screen.getByTestId("thread-2"), "Second.");
   await replyWith(screen.getByTestId("thread-3"), "Third.");
   expect(written).toEqual(["First."]);
-  // Someone resolved the second reply's thread meanwhile: the third still goes, and the second's
-  // refusal stays on screen through it.
-  plan = { ...plan, threads: plan.threads!.map((t) => t.id === 2 ? { ...t, status: "resolved" as const } : t) };
+  // Someone resolved the second reply's thread meanwhile, and took away suggesting and signing off:
+  // the third still goes, as comments are still allowed, and the second's refusal stays on screen.
+  plan = { ...plan, can_suggest: false, can_sign_off: false, threads: plan.threads!.map((t) => t.id === 2 ? { ...t, status: "resolved" as const } : t) };
   while (back.length) await act(async () => back.shift()!());
   expect(written).toEqual(["First.", "Third."]);
   expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
