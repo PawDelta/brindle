@@ -56,8 +56,22 @@ COMMON_NAME = 40           # a name found in more test files than this picks no 
 SKIP_NAMES = {"__init__", "main", "run"}
 
 
-def _git(*args: str, cwd: Path = ROOT) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+def _git(*args: str, cwd: Path | None = None) -> str:
+    return subprocess.run(["git", *args], cwd=cwd or ROOT, check=True, capture_output=True, text=True).stdout
+
+
+def judged_base(base: str) -> str:
+    """The commit the branch's new tests are judged against. A local branch
+    such as brindle's checkout of main is not moved by fetches, so it can lag
+    its origin copy: then every test landed on origin since would count as
+    the branch's own. When ``base`` is behind ``origin/<base>``, judge from
+    where the branch left origin instead."""
+    try:
+        since = _git("merge-base", f"origin/{base}", "HEAD").strip()
+        _git("merge-base", "--is-ancestor", base, since)
+    except subprocess.CalledProcessError:
+        return base         # no origin copy (a session branch, a commit) or not behind it
+    return since
 
 
 def changed_test_files(base: str) -> list[str]:
@@ -623,6 +637,7 @@ def main(argv=None) -> int:
 
     if windows_allowlist.allowlisted(ROOT) is not None:
         print(f"Windows: judging only the test files that import here; {windows_allowlist.LIST} lists the rest")
+    args.base = judged_base(args.base)
     added = new_tests(args.base)
     to_check = [n for n, reason in added.items() if reason is None]
     missing: list[str] = []
