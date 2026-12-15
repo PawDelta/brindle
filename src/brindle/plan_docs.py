@@ -46,6 +46,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import math
 import re
 import secrets
@@ -457,7 +458,7 @@ def _body(cur: dict, sid: str) -> str | None:
     return next((s["markdown"] for s in cur["sections"] if s["id"] == sid), None)
 
 
-def _section(cur: dict, sid: str) -> dict | None:
+def _section(cur: dict, sid: str | None) -> dict | None:
     return next((s for s in cur["sections"] if s["id"] == sid), None)
 
 
@@ -838,10 +839,19 @@ def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
 
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
          attachments: list[dict], parent: int | None = None, after: str | None = None, question: bool = False,
-         origin: str | None = None, *, failed_question_id: int | None = None) -> int:
+         origin: str | None = None, *, failed_question_id: int | None = None,
+         visual_answer: tuple[str, str] | None = None) -> int:
     with db.tx() as c:
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
                           question=question, origin=origin, failed_question_id=failed_question_id)
+        # Save the lookup result with its question so the reader never sees an unanswered visual ask.
+        if visual_answer is not None:
+            answer_author, answer_text = visual_answer
+            found = answer_author == SUPERVISOR
+            rid = file_thread(c, p["id"], rev, "reply", None, answer_author, answer_text,
+                              parent=parent if parent is not None else tid, failed_question_id=None if found else tid)
+            if found:
+                c.execute("UPDATE plan_threads SET from_supervisor=1 WHERE id=?", (rid,))
         if not question and parent is None:
             from brindle import plans
 
@@ -865,9 +875,41 @@ def file_thread(c, plan_id: str, rev: int, kind: str, anchor: dict | None, autho
          json.dumps(attachments or []), now, now, question, origin, failed_question_id)).lastrowid)
 
 
+_SHOW_VISUAL = re.compile(
+    r"\b(?:show(?: me)?|open|link(?: me to)?|where (?:is|can I see))\s+(?:the|this|that)\s+visual"
+    r"(?=\s*(?:[.!?,:]|$|\b(?:please|you mentioned)\b|brindle://visual/|v_))",
+    re.IGNORECASE,
+)
+
+
+def asks_to_show_visual(text: str) -> bool:
+    return bool(_SHOW_VISUAL.search(text))
+
+
+VISUAL_UNAVAILABLE = "I couldn’t find the referenced visual in this session."
+
+
+def visual_answer(db: DB, root_id: str, cur: dict, anchor: dict, text: str) -> tuple[str, str]:
+    """Find the referenced visual in the caller's authorized session."""
+    try:
+        sid = anchor.get("section")
+        section = _section(cur, sid)
+        passage = cur["lede"] if sid == LEDE else ""
+        if section:
+            passage = f"{section['markdown']}\n{section.get('caption') or ''}"
+        link = visuals.referenced_link(db, root_id, text, anchor.get("quote") or "", passage, cur["markdown"])
+        if link:
+            return SUPERVISOR, f"Here’s the visual: {link}"
+    except (ServiceError, OSError):
+        pass
+    except Exception as e:
+        logging.getLogger(__name__).warning("Could not look up a plan visual (%s)", type(e).__name__)
+    return "system", VISUAL_UNAVAILABLE
+
+
 def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any = None,
             attachments: Any = None, *, parent: Any = None, author: str = PERSON, question: bool = False,
-            origin: str | None = None, failed_question_id: int | None = None) -> int:
+            origin: str | None = None, failed_question_id: int | None = None, show_visual: bool = False) -> int:
     """A comment anchored in revision ``rev`` (the one on screen), or, with
     ``parent``, a reply to that thread. Returns the new thread or reply's id.
     ``origin``: what made it, kept with it so it can be found again (unique)."""
@@ -881,13 +923,17 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
+        answer = visual_answer(db, p["root_id"], current(db, p), json.loads(thread["anchor"]), text) if show_visual else None
         return _add(db, p, p["rev"], "reply", None, author, text, _attachments(db, p, attachments),
-                    parent=thread["id"], question=question, origin=origin, failed_question_id=failed_question_id)
+                    parent=thread["id"], question=question, origin=origin, failed_question_id=failed_question_id,
+                    visual_answer=answer)
     _on_screen(p, rev)
     replica = draft(db, p)
-    where = _with_cursor(replica, _anchor(p, current(db, p, replica), anchor))
+    cur = current(db, p, replica)
+    where = _with_cursor(replica, _anchor(p, cur, anchor))
+    answer = visual_answer(db, p["root_id"], cur, where, text) if show_visual else None
     return _add(db, p, p["rev"], "comment", where, author, text, _attachments(db, p, attachments), question=question,
-                origin=origin)
+                origin=origin, visual_answer=answer)
 
 
 def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True, *, author: str) -> None:

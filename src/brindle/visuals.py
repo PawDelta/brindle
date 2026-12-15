@@ -44,6 +44,7 @@ MAX_DETAIL = 500
 MAX_NOTE = 2000
 
 ID = re.compile(r"v_[0-9a-f]{12}")
+_REFERENCE = re.compile(rf"(?<![\w-]){ID.pattern}(?![\w-])")
 OPTION_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 _SEGMENT = re.compile(r"[A-Za-z0-9_.:-]+")
 
@@ -229,10 +230,9 @@ def _choices(raw: Any, html: str) -> list[dict] | None:
 
 # -- rows -----------------------------------------------------------------------------
 
-_WITH_INBOX_QUESTION = (
-    "SELECT v.*, b.occurrence AS question_occurrence, b.asked_by AS question_asked_by FROM visuals v "
-    "LEFT JOIN inbox_visual_questions b ON b.visual_id=v.id AND b.rev=v.rev"
-)
+_VISUAL_FIELDS = "v.*, b.occurrence AS question_occurrence, b.asked_by AS question_asked_by"
+_VISUALS_WITH_QUESTION = "FROM visuals v LEFT JOIN inbox_visual_questions b ON b.visual_id=v.id AND b.rev=v.rev"
+_WITH_INBOX_QUESTION = f"SELECT {_VISUAL_FIELDS} {_VISUALS_WITH_QUESTION}"
 
 
 def _decode(row) -> dict:
@@ -297,6 +297,25 @@ def for_session(db: DB, root_id: str) -> list[dict]:
         (root_id,),
     ).fetchall()
     return [_decode(r) for r in rows]
+
+
+def referenced_link(db: DB, root_id: str, question: str, *passages: str) -> str | None:
+    """Resolve a reference in the question or plan to a published visual in this session."""
+    rows = db.conn.execute("SELECT id, title, rev FROM visuals WHERE root_id=? AND kind!='plan'",
+                           (root_id,)).fetchall()
+    ids = set(_REFERENCE.findall(question))
+    for text in passages:
+        if ids:
+            break
+        ids = set(_REFERENCE.findall(text)) or {
+            row["id"] for row in rows if re.search(rf"(?<!\w){re.escape(row['title'])}(?!\w)", text, re.IGNORECASE)
+        }
+    if len(ids) == 1:
+        row = next((row for row in rows if row["id"] in ids), None)
+        if row is not None:
+            page(db, row["id"], str(row["rev"]))
+            return f"brindle://visual/{row['id']}"
+    return None
 
 
 def to_dto(db: DB, v: dict) -> dict:
@@ -779,19 +798,19 @@ def inbox_pending(db: DB, repo_root: str | None) -> list[dict]:
     if not enabled():
         return []
     # Keep a bound visual in place while its answer is claimed and being sent, so the fallback cannot flash back.
-    sql = (_WITH_INBOX_QUESTION + " WHERE ("
-           "((options IS NOT NULL OR choices IS NOT NULL) AND dismissed_rev < v.rev"
-           " AND (answer IS NULL OR (b.occurrence <> '' AND json_extract(answer, '$.delivered') IS NULL))) OR "
-           "(options IS NULL AND choices IS NULL AND read_rev < v.rev))"
-           " AND (kind <> 'plan' OR (EXISTS (SELECT 1 FROM agents a WHERE a.id=v.root_id"
+    sql = (f"SELECT {_VISUAL_FIELDS}, p.state AS plan_state {_VISUALS_WITH_QUESTION}"
+           " LEFT JOIN plans p ON p.id=v.id AND v.kind='plan' WHERE ("
+           "((v.options IS NOT NULL OR v.choices IS NOT NULL) AND v.dismissed_rev < v.rev"
+           " AND (v.answer IS NULL OR (b.occurrence <> '' AND json_extract(v.answer, '$.delivered') IS NULL))) OR "
+           "(v.options IS NULL AND v.choices IS NULL AND v.read_rev < v.rev))"
+           " AND (v.kind <> 'plan' OR (EXISTS (SELECT 1 FROM agents a WHERE a.id=v.root_id"
            " AND a.dismissed_at IS NULL AND a.status <> 'done')"
-           " AND EXISTS (SELECT 1 FROM plans p WHERE p.id=v.id"
-           " AND p.state IN ('open','redirected','writing'))))")
+           " AND p.state IN ('open','redirected','writing')))")
     args = []
     if repo_root is not None:
-        sql += f" AND {paths.sql_same('repo_root')}"
+        sql += f" AND {paths.sql_same('v.repo_root')}"
         args.append(paths.sql_arg(repo_root))
-    return [_decode(r) for r in db.conn.execute(sql + " ORDER BY created_at, id", args)]
+    return [_decode(r) for r in db.conn.execute(sql + " ORDER BY v.created_at, v.id", args)]
 
 
 # -- keeping --------------------------------------------------------------------------
