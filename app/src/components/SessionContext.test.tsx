@@ -1,11 +1,14 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { connectDaemon, inTestContext } from "../test/harness";
 import { REPO, root } from "../test/fixtures";
 import { SessionContext } from "./SessionContext";
 
 describe("SessionContext chat tag", () => {
+  // Without globals nothing unmounts between tests, and they run in any order.
+  afterEach(cleanup);
+
   it("shows the session's tag as the server kept it before any rename (F-settings-off-7)", async () => {
     const session = (id: string) => ({ id, workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship ls --json" });
     const daemon = new FakeDaemon({
