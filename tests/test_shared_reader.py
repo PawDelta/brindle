@@ -350,6 +350,7 @@ def test_a_point_pin_from_the_library_without_its_drawing_digest_is_not_called_c
     assert plan_docs._pin_where(pulled, "flowchart TD\nA-->B", "mermaid") == {}
 
 
+@pytest.mark.variant("a teammate must see removed and changed marks for the drawing on screen, not stored ones")
 def test_reader_places_pins_against_the_displayed_diagram():
     old = "flowchart TD\nAuth-->Api"
     figure = {"id": "flow", "title": "Flow", "kind": "mermaid", "markdown": "flowchart TD\nGateway-->Api"}
