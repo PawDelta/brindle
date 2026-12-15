@@ -14,21 +14,12 @@ from datetime import timedelta, timezone
 
 from brindle.media import batch, drafts, metrics, queue, settings, sources, voice
 from brindle.media.adapters import Adapter
-from brindle.media.adapters.bluesky import BlueskyAdapter
-from brindle.media.adapters.linkedin import LinkedInAdapter
-from brindle.media.adapters.x import XAdapter
+from brindle.media.adapters.local import build_adapters
 from brindle.media.clock import Clock
 from brindle.media.drafts import DraftWriter
 from brindle.media.sources import Connector
 from brindle.media.store import MediaStore
 from brindle.media.types import Account, DraftState, Platform
-
-
-_DRY_RUN_ADAPTERS = {
-    Platform.X: XAdapter,
-    Platform.BLUESKY: BlueskyAdapter,
-    Platform.LINKEDIN: LinkedInAdapter,
-}
 
 
 @dataclass(frozen=True)
@@ -39,6 +30,15 @@ class RunResult:
     sent: int = 0
 
 
+def active_accounts(store: MediaStore) -> list[Account]:
+    return [
+        Account(row["id"], Platform(row["platform"]), row["handle"], bool(row["dry_run"]))
+        for row in store.conn.execute(
+            "SELECT id, platform, handle, dry_run FROM media_accounts WHERE paused = 0 ORDER BY id"
+        )
+    ]
+
+
 def run_once(store: MediaStore, *, clock: Clock, connectors: list[Connector],
              writer: DraftWriter, adapters: Mapping[str, Adapter] | None = None) -> RunResult:
     """Run one pass with dry-run adapters by default, or use the supplied account adapters."""
@@ -47,16 +47,11 @@ def run_once(store: MediaStore, *, clock: Clock, connectors: list[Connector],
     if not store.exists():
         return RunResult(ran=True)
 
-    accounts = [
-        Account(row["id"], Platform(row["platform"]), row["handle"], bool(row["dry_run"]))
-        for row in store.conn.execute(
-            "SELECT id, platform, handle, dry_run FROM media_accounts WHERE paused = 0 ORDER BY id"
-        )
-    ]
+    accounts = active_accounts(store)
     for draft in drafts.list_drafts(store, state=DraftState.APPROVED.value):
         queue.schedule(store, draft.id, clock)
     if adapters is None:
-        adapters = {account.id: _DRY_RUN_ADAPTERS[account.platform]() for account in accounts}
+        adapters = build_adapters(accounts)
     receipts = queue.send_due(store, clock, adapters)
     sent = sum(not receipt.problems and (receipt.dry_run or bool(receipt.remote_id)) for receipt in receipts)
 

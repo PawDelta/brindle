@@ -1,13 +1,15 @@
+import http.client
 import json
 import socket
 from contextlib import closing
 from datetime import timedelta
+from io import BytesIO
 from urllib.parse import urlsplit
 
 import pytest
 from typer.testing import CliRunner
 
-from brindle import model_access
+from brindle import keystore, model_access
 from brindle.daemon import lifecycle
 from brindle.media import batch, cli, digest, entry
 from brindle.media import clock as media_clock
@@ -104,3 +106,81 @@ def test_media_transport_rejects_private_dns_answers(monkeypatch):
     monkeypatch.setattr(socket, "socket", unexpected_socket)
     with pytest.raises(SourceError):
         transport.get_source("http://example.com")
+
+
+def test_live_tick_publishes_and_cli_refreshes_weekly_inbox(brindle_home, monkeypatch):
+    class FakeClock(Clock):
+        elapsed = timedelta()
+
+        def now(self):
+            return super().now() + self.elapsed
+
+    class Response(BytesIO):
+        status = 200
+
+        def getheaders(self):
+            return []
+
+    class FakeHTTPSConnection:
+        def __init__(self, host, port, **kwargs):
+            assert host == "api.x.com"
+
+        def request(self, method, path, body, headers):
+            requests.append((method, path))
+            assert headers["Authorization"] == "Bearer fake-live-token"
+            assert urlsplit(path).path == "/2/tweets"
+            if method == "POST":
+                assert json.loads(body)["text"] == "A live post"
+                self.payload = {"data": {"id": "42"}}
+            else:
+                self.payload = {"data": [{"id": "42", "created_at": posted_at.isoformat(),
+                                          "public_metrics": {"impression_count": impressions}}]}
+
+        def getresponse(self):
+            return Response(json.dumps(self.payload).encode())
+
+        def close(self):
+            pass
+
+    clock = FakeClock()
+    posted_at = clock.now()
+    impressions = 3
+    requests = []
+    monkeypatch.setenv(keystore.FORCE_ENV, "file")
+    monkeypatch.setattr(http.client, "HTTPSConnection", FakeHTTPSConnection)
+    monkeypatch.setattr(media_clock, "SystemClock", lambda: clock)
+    monkeypatch.setattr(cli, "SystemClock", lambda: clock)
+
+    with closing(MediaStore()) as store:
+        store.set_switch(True)
+        store.write_setting("dry_run", "0")
+        stamp = posted_at.isoformat()
+        for account_id, dry_run, post in (
+            ("live", 0, "A live post"), ("dry", 1, "A preview"), ("missing", 0, "A post without credentials"),
+        ):
+            store.conn.execute(
+                "INSERT INTO media_accounts (id, platform, handle, dry_run, created_at) VALUES (?, 'x', ?, ?, ?)",
+                (account_id, f"@{account_id}", dry_run, stamp),
+            )
+            store.conn.execute(
+                """INSERT INTO media_drafts
+                     (id, account_id, platform, kind, text, stakes, state, content_hash, created_at, updated_at)
+                   VALUES (?, ?, 'x', 'post', ?, 'low', 'approved', ?, ?, ?)""",
+                (account_id, account_id, post, account_id, stamp, stamp),
+            )
+        keystore.default_store("brindle-media-x", "live").save({"value": "fake-live-token"})
+        keystore.default_store("brindle-media-x", "dry").save({"value": "fake-dry-token"})
+
+        lifecycle._media_sweep()
+        assert [tuple(row) for row in store.conn.execute(
+            "SELECT account_id, state, dry_run, remote_id FROM media_deliveries ORDER BY account_id"
+        )] == [("dry", "sent", 1, None), ("live", "sent", 0, "42"), ("missing", "sent", 1, None)]
+        assert [method for method, _ in requests] == ["POST", "GET"]
+
+        impressions = 17
+        clock.elapsed += timedelta(days=7)
+        result = CliRunner().invoke(cli.app, ["run"])
+        assert result.exit_code == 0, result.exception
+        assert [method for method, _ in requests] == ["POST", "GET", "GET"]
+        [report] = [item for item in digest.inbox_items(store) if item.totals.posts]
+        assert (report.totals.posts, report.totals.impressions) == (1, impressions)
