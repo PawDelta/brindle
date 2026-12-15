@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PageHeader } from "../components/PageHeader";
 import { PlusIcon } from "../components/icons";
 import { button, quiet } from "../components/ui";
@@ -110,8 +110,13 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
   );
 }
 
-export function SourcesView({ data, onAdd, focus }: { data: SourcesData; onAdd?: () => void; focus?: string }) {
+export function SourcesView({ data, onAdd, focus, visit }: { data: SourcesData; onAdd?: () => void; focus?: string; visit?: number }) {
   const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.id === focus)?.id ?? data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
+  // a search that opens a source selects it again on each visit, even when it is the one searched for before
+  useEffect(() => {
+    const hit = data.sources.find((s) => s.id === focus);
+    if (hit) setSelectedId(hit.id);
+  }, [data.sources, focus, visit]);
   /* A rule being edited is kept per source, so switching to another and back keeps what was typed. */
   const [edits, setEdits] = useState<Record<string, string>>({});
   const ruleOf = (s: MediaSource) => edits[s.id] ?? s.rule;

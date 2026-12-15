@@ -47,8 +47,8 @@ function PostRow({ post, selected, onSelect }: { post: TodayPost; selected: bool
           </span>
         </span>
         <span className="min-w-0">
-          <span className="block truncate text-sm font-medium leading-5">{post.title}</span>
-          <span className="block truncate text-[13px] leading-[19px] text-ink-2">{post.body}</span>
+          <span className="block text-sm font-medium leading-5 min-[1440px]:truncate">{post.title}</span>
+          <span className="block text-[13px] leading-[19px] text-ink-2 min-[1440px]:truncate">{post.body}</span>
         </span>
         <MarkSlots slots={post.slots} />
         <span className="hidden whitespace-nowrap text-right text-[13px] text-ink-2 min-[1280px]:block">{post.note}</span>
@@ -124,16 +124,19 @@ function ComingUp({ data }: { data: TodayData }) {
   );
 }
 
-export function TodayView({ data, onReview, focus }: { data: TodayData; onReview?: () => void; focus?: string }) {
-  // `focus` is the post or reply a search opened: it starts selected and is brought into view
+export function TodayView({ data, onReview, focus, visit }: { data: TodayData; onReview?: () => void; focus?: string; visit?: number }) {
+  // `focus` is the post or reply a search opened: it is selected on each visit and brought into view
   const known = data.posts.some((p) => p.id === focus) || data.replies.some((r) => r.id === focus);
   const [selected, setSelected] = useState(known ? focus : data.posts[0]?.id);
   const [sentOpen, setSentOpen] = useState(false);
   const replyCount = data.replies.reduce((n, r) => n + r.count, 0);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (known) root.current?.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest" });
-  }, [known]);
+    if (known) setSelected(focus);
+  }, [known, focus, visit]);
+  useEffect(() => {
+    if (known && selected === focus) root.current?.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest" });
+  }, [known, focus, selected, visit]);
   return (
     <div ref={root} className="flex min-h-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>
@@ -165,8 +168,8 @@ export function TodayView({ data, onReview, focus }: { data: TodayData; onReview
                 <li key={r.id} aria-current={selected === r.id || undefined} className={`${ROW} border-t border-line first:border-t-0 ${selected === r.id ? "rounded-md bg-surface-2" : ""}`}>
                   <span className="whitespace-nowrap text-[13px] text-ink-2">{r.when}</span>
                   <span className="min-w-0">
-                    <span className="block truncate text-sm font-medium leading-5">{r.title}</span>
-                    <span className="block truncate text-[13px] leading-[19px] text-ink-2">{r.body}</span>
+                    <span className="block text-sm font-medium leading-5 min-[1440px]:truncate">{r.title}</span>
+                    <span className="block text-[13px] leading-[19px] text-ink-2 min-[1440px]:truncate">{r.body}</span>
                   </span>
                   <MarkSlots slots={r.platforms.map((platform) => ({ platform }))} />
                   <span className="hidden min-[1280px]:block" />

@@ -77,6 +77,17 @@ it("searches what Media holds from its sidebar, and a hit opens the view it live
   // the hit itself is the selected source, not the view's default one
   expect(await screen.findByRole("complementary", { name: "Uploads rule" })).toBeTruthy();
 
+  // the view stays mounted: a rule edited on the way is still there, and searching for the same source again
+  // selects it again after another was picked by hand
+  const search = () => within(media).getByRole("searchbox", { name: "Search Media" });
+  fireEvent.change(screen.getByLabelText("Rule"), { target: { value: "Edited rule" } });
+  fireEvent.click(screen.getByRole("button", { name: /Support inbox/ }));
+  expect(screen.getByRole("complementary", { name: "Support inbox rule" })).toBeTruthy();
+  fireEvent.change(search(), { target: { value: "uploads" } });
+  fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /Uploads/ }));
+  expect(await screen.findByRole("complementary", { name: "Uploads rule" })).toBeTruthy();
+  expect((screen.getByLabelText("Rule") as HTMLInputElement).value).toBe("Edited rule");
+
   // a reply is drawn on Today: the hit opens it there, selected
   fireEvent.change(within(media).getByRole("searchbox", { name: "Search Media" }), { target: { value: "replies drafted" } });
   fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /replies drafted/ }));

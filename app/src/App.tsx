@@ -229,7 +229,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     case "agents":
       return <AgentsScreen client={client} onNavigate={(to) => navigate(to === "providers" ? { screen: "settings", section: "providers", ask: ++providerAsks } : { screen: "knowledge" })} />;
     case "media":
-      return <MediaScreen enabled={media} view={route.view} item={route.item} />;
+      return <MediaScreen enabled={media} view={route.view} item={route.item} visit={visit} />;
     /* One Settings, in tabs: the older Account and Project settings routes open it on their tab. */
     case "settings":
     case "project-settings":

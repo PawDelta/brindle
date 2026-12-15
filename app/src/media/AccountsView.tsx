@@ -30,11 +30,11 @@ function Avatar({ account, size }: { account: MediaAccount; size: number }) {
   );
 }
 
-function AccountRow({ account, selected, reveal, onSelect }: { account: MediaAccount; selected: boolean; reveal?: boolean; onSelect: () => void }) {
+function AccountRow({ account, selected, reveal, onSelect }: { account: MediaAccount; selected: boolean; reveal?: number; onSelect: () => void }) {
   const row = useRef<HTMLButtonElement>(null);
-  // a search that opened this account brings its row into view in the (scrolling) list
+  // a search that opened this account (`reveal` is that visit's number) brings its row into view in the scrolling list
   useEffect(() => {
-    if (reveal) row.current?.scrollIntoView?.({ block: "nearest" });
+    if (reveal !== undefined) row.current?.scrollIntoView?.({ block: "nearest" });
   }, [reveal]);
   return (
     <li>
@@ -135,10 +135,18 @@ function Detail({ account }: { account: MediaAccount }) {
   );
 }
 
-export function AccountsView({ accounts, onAdd, focus }: { accounts: MediaAccount[]; onAdd?: () => void; focus?: string }) {
+export function AccountsView({ accounts, onAdd, focus, visit }: { accounts: MediaAccount[]; onAdd?: () => void; focus?: string; visit?: number }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>(ALL);
   const [selectedId, setSelectedId] = useState(accounts.find((a) => a.id === focus)?.id ?? accounts[0]?.id);
+  // a search that opens an account selects it on each visit, and drops a search or filter that would hide it
+  useEffect(() => {
+    const hit = accounts.find((a) => a.id === focus);
+    if (!hit) return;
+    setSelectedId(hit.id);
+    setQuery("");
+    setFilter(ALL);
+  }, [accounts, focus, visit]);
   const q = query.trim().toLowerCase();
   const shown = accounts.filter(
     (a) => (filter === ALL || a.platform === filter) && (!q || a.name.toLowerCase().includes(q) || a.handle.toLowerCase().includes(q)),
@@ -188,7 +196,7 @@ export function AccountsView({ accounts, onAdd, focus }: { accounts: MediaAccoun
               <div className="px-3 pb-1"><SectionHead count={g.items.length}>{g.name}</SectionHead></div>
               <ul>
                 {g.items.map((a) => (
-                  <AccountRow key={a.id} account={a} selected={a.id === selectedId} reveal={a.id === focus} onSelect={() => setSelectedId(a.id)} />
+                  <AccountRow key={a.id} account={a} selected={a.id === selectedId} reveal={a.id === focus ? visit ?? 0 : undefined} onSelect={() => setSelectedId(a.id)} />
                 ))}
               </ul>
             </section>

@@ -24,14 +24,15 @@ function Placeholder({ title }: { title: string }) {
   );
 }
 
-export function MediaScreen({ enabled, view = "today", item }: { enabled: boolean; view?: MediaView; item?: string }) {
+/* `item` is what a search opened and `visit` the shell's count of navigations: the view stays mounted (so a
+   source's rule edits survive) and selects the item again on each navigation, even a repeated hit. */
+export function MediaScreen({ enabled, view = "today", item, visit = 0 }: { enabled: boolean; view?: MediaView; item?: string; visit?: number }) {
   if (!enabled) return null;
-  // `item` is what a search opened: the view starts with it selected (a new one starts the view afresh)
   return (
     <div data-media className="flex min-h-0 flex-1">
-      {view === "today" && <TodayView key={item} data={TODAY} focus={item} />}
-      {view === "sources" && <SourcesView key={item} data={SOURCES} focus={item} />}
-      {view === "accounts" && <AccountsView key={item} accounts={ACCOUNTS} focus={item} />}
+      {view === "today" && <TodayView data={TODAY} focus={item} visit={visit} />}
+      {view === "sources" && <SourcesView data={SOURCES} focus={item} visit={visit} />}
+      {view === "accounts" && <AccountsView accounts={ACCOUNTS} focus={item} visit={visit} />}
       {TITLES[view] && <Placeholder title={TITLES[view]!} />}
     </div>
   );
