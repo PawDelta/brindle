@@ -691,6 +691,44 @@ def test_codex_launch_venv_path(ws, monkeypatch, mode, profile_path, base):
     assert f"shell_environment_policy.set.PATH={json.dumps(want)}" in launch_argv(ws, mode, env)
 
 
+def codex_launch_filesystem(argv):
+    import tomllib
+
+    [filesystem] = [a.split("=", 1)[1] for a in argv if a.startswith("permissions.brindle-worker.filesystem=")]
+    return tomllib.loads(f"paths={filesystem}")["paths"]
+
+
+def test_codex_supervisor_can_use_personal_cli_signins(ws, monkeypatch):
+    from brindle import github_connect, keystore, providers
+    from brindle.daemon import lifecycle
+    from brindle.pro import credentials
+
+    turn_on(ws)
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    argv = launch_argv(ws, mode="interactive")
+    assert "permissions.brindle-worker.network={enabled=true}" in argv
+    filesystem = codex_launch_filesystem(argv)
+    denied = {path for path, access in filesystem.items() if access == "deny"}
+    assert "~/.config/gh" not in denied
+    assert denied.isdisjoint(providers.CODEX_DENIED_READS)
+    assert denied >= {str(lifecycle.info_path()), str(brindle_home() / keystore.KEYS_SERVICE),
+                      str(credentials.file_store_dir()), *github_connect.store_paths(),
+                      str(codex_hook.codex_home() / "auth.json")}
+    assert not any(a.startswith("shell_environment_policy.set.PATH=") or "GH_TOKEN" in a for a in argv)
+
+
+@pytest.mark.variant("catches the supervisor network and credential access leaking to worker, review or doc-question launches")
+def test_codex_worker_launch_keeps_stricter_profile_than_supervisor(ws, monkeypatch):
+    from brindle import providers
+
+    turn_on(ws)
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    for mode in ("handoff", "handoff_detached", "assign", "review", "doc_question"):
+        argv = launch_argv(ws, mode=mode)
+        assert not any(a.startswith("permissions.brindle-worker.network=") for a in argv)
+        denied = {path for path, access in codex_launch_filesystem(argv).items() if access == "deny"}
+        assert denied >= {"~/.config/gh", *providers.CODEX_DENIED_READS, str(codex_hook.codex_home() / "auth.json")}
+
 
 def test_codex_launch_trusts_and_passes_the_hook_when_the_policy_is_on(ws, monkeypatch):
     monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
@@ -754,6 +792,24 @@ def test_codex_pre_tool_hook_denies_what_codex_runs_without_asking(db, ws, monke
     assert codex_hook.status() == codex_hook.TRUSTED   # trusted with the PermissionRequest hook
     payload = {**codex_payload("Bash", {"command": command}, ws.path), "hook_event_name": "PreToolUse"}
     out = agents.hook_main(db, a.id, hook_event_of(hook), json.dumps(payload), trusted=False)
+    assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == expected
+
+
+@pytest.mark.variant("end to end through the Codex hook: only an interactive agent's request is held to the supervisor rules")
+@pytest.mark.parametrize("mode,expected", [("interactive", "deny"), ("assign", None)])
+def test_control_socket_codex_supervisor_hook_denies_tmux_run_shell(db, ws, monkeypatch, mode, expected):
+    """A Codex supervisor's sandbox has network, so brindle's tmux server is
+    reachable: its PreToolUse hook denies a tmux command that runs one; a
+    worker (no network) is left as it was."""
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    turn_on(ws)
+    permissions.apply_preset("autonomous")
+    a = Agent("c1", ws.id, "developer", "codex", None if mode == "interactive" else "boss", mode, "processing",
+              "%c1", None, time.time())
+    db.add_agent(a)
+    command = "tmux -S /private/tmp/tmux-501/default run-shell id"
+    payload = {**codex_payload("Bash", {"command": command}, ws.path), "hook_event_name": "PreToolUse"}
+    out = agents.hook_main(db, a.id, agents.CODEX_PRE_TOOL, json.dumps(payload), trusted=False)
     assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == expected
 
 
