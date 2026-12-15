@@ -7143,7 +7143,8 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
         cfg = load_repo_config(ws.repo_root)
         if cfg.permission_policy != "on":
             return None
-        req = permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
+        req = asked_by(agent, permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root,
+                                                      agent=agent.id))
         if req is None:
             return _pre_tool_unchecked("the request names no tool") if unasked else None
         try:
@@ -7209,7 +7210,8 @@ def codex_pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
             return None
         if permissions.codex_terminal_input(payload):
             return permissions.codex_pre_tool_output(permissions.Decision("deny", permissions.TERMINAL_INPUT))
-        reqs = permissions.from_codex(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
+        reqs = asked_by(agent, permissions.from_codex(payload, worktree=ws.path, repo_root=ws.repo_root,
+                                                      agent=agent.id))
         if not reqs:
             return None
         rules = [*permissions.all_rules(ws.repo_root), *profile_rules_for(agent.profile, ws.repo_root)]
@@ -7313,7 +7315,8 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         if provider == "codex":
             # No tool_use_id in Codex's payload: nothing to pair an approval
             # with, so nothing is kept for learning.
-            reqs = permissions.from_codex(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
+            reqs = asked_by(agent, permissions.from_codex(payload, worktree=ws.path, repo_root=ws.repo_root,
+                                                          agent=agent.id))
             if not reqs:
                 return None
             decision = codex_policy_decision(agent, ws, cfg, reqs, profile_rules, session, review_only=review_only)
@@ -7353,6 +7356,7 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
             for other in also:   # the same call in its other forms: one answer, each saved use spent once
                 reqs = [*(reqs or []), *(permissions.from_opencode(
                     other, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id) or [])]
+            reqs = asked_by(agent, reqs)
             if opencode_unasked and (not reqs or any(permissions.unread(r) for r in reqs)):
                 return opencode.UNCHECKED
             if not reqs:
@@ -7377,7 +7381,8 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
             _record_permission(db, agent, ws, req.summary(), f"deny: {decision.reason}")
             _note_decision(db, agent, ws, req.kind, req.summary(), decision)
             return {"decision": "deny", "reason": f"brindle: {decision.reason}"}
-        req = permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root, agent=agent.id)
+        req = asked_by(agent, permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root,
+                                                      agent=agent.id))
         if req is None:
             return None
         question = req.tool == "AskUserQuestion"
@@ -7492,6 +7497,19 @@ def _subagent_of(payload: dict) -> str | None:
     dialog comes (brindle.daemon.holds)."""
     subagent = payload.get("agent_id")
     return subagent if isinstance(subagent, str) and subagent else None
+
+
+def asked_by(agent: Agent, reqs):
+    """``reqs`` (a permissions.Request, a list of them, or None) marked as a
+    supervisor's when ``agent`` is one (an interactive session), whose
+    requests the policy holds to more (permissions.control_socket)."""
+    from dataclasses import replace
+
+    if agent.mode != "interactive" or not reqs:
+        return reqs
+    if isinstance(reqs, list):
+        return [replace(r, supervisor=True) for r in reqs]
+    return replace(reqs, supervisor=True)
 
 
 def _session_of(db: DB, agent: Agent) -> str | None:
