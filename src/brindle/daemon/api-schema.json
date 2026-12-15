@@ -6903,8 +6903,34 @@
       "type": "object"
     },
     "PlanAnchorDTO": {
-      "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection, a decision (optionally one option) or a whole section, the\nask, the lede or the split. ``state``: where it is in the current\nrevision: ``current``, ``moved`` (found elsewhere) or ``detached`` (gone).",
+      "$defs": {
+        "PlanPointDTO": {
+          "description": "A spot in a diagram's drawing, in its viewBox units.",
+          "properties": {
+            "x": {
+              "title": "X",
+              "type": "number"
+            },
+            "y": {
+              "title": "Y",
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "title": "PlanPointDTO",
+          "type": "object"
+        }
+      },
+      "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection (optionally one ``node`` of it, or a ``point`` in its drawing),\na decision (optionally one option) or a whole section, the ask, the\nlede or the split. ``state``: where it is in the current revision:\n``current``, ``moved`` (found elsewhere) or ``detached`` (gone). A diagram\npin is kept when the diagram changes: ``removed`` says its node is no\nlonger in the diagram, ``changed`` that a point's drawing was edited.",
       "properties": {
+        "changed": {
+          "default": false,
+          "title": "Changed",
+          "type": "boolean"
+        },
         "decision": {
           "anyOf": [
             {
@@ -6939,6 +6965,18 @@
           "title": "Kind",
           "type": "string"
         },
+        "node": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node"
+        },
         "option": {
           "anyOf": [
             {
@@ -6951,6 +6989,17 @@
           "default": null,
           "title": "Option"
         },
+        "point": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanPointDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "quote": {
           "anyOf": [
             {
@@ -6962,6 +7011,11 @@
           ],
           "default": null,
           "title": "Quote"
+        },
+        "removed": {
+          "default": false,
+          "title": "Removed",
+          "type": "boolean"
         },
         "section": {
           "anyOf": [
@@ -7262,8 +7316,13 @@
           "type": "object"
         },
         "PlanAnchorDTO": {
-          "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection, a decision (optionally one option) or a whole section, the\nask, the lede or the split. ``state``: where it is in the current\nrevision: ``current``, ``moved`` (found elsewhere) or ``detached`` (gone).",
+          "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection (optionally one ``node`` of it, or a ``point`` in its drawing),\na decision (optionally one option) or a whole section, the ask, the\nlede or the split. ``state``: where it is in the current revision:\n``current``, ``moved`` (found elsewhere) or ``detached`` (gone). A diagram\npin is kept when the diagram changes: ``removed`` says its node is no\nlonger in the diagram, ``changed`` that a point's drawing was edited.",
           "properties": {
+            "changed": {
+              "default": false,
+              "title": "Changed",
+              "type": "boolean"
+            },
             "decision": {
               "anyOf": [
                 {
@@ -7298,6 +7357,18 @@
               "title": "Kind",
               "type": "string"
             },
+            "node": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Node"
+            },
             "option": {
               "anyOf": [
                 {
@@ -7310,6 +7381,17 @@
               "default": null,
               "title": "Option"
             },
+            "point": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPointDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "quote": {
               "anyOf": [
                 {
@@ -7321,6 +7403,11 @@
               ],
               "default": null,
               "title": "Quote"
+            },
+            "removed": {
+              "default": false,
+              "title": "Removed",
+              "type": "boolean"
             },
             "section": {
               "anyOf": [
@@ -8089,6 +8176,25 @@
             "ways_out"
           ],
           "title": "PlanPausedDTO",
+          "type": "object"
+        },
+        "PlanPointDTO": {
+          "description": "A spot in a diagram's drawing, in its viewBox units.",
+          "properties": {
+            "x": {
+              "title": "X",
+              "type": "number"
+            },
+            "y": {
+              "title": "Y",
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "title": "PlanPointDTO",
           "type": "object"
         },
         "PlanPolicyOpenDTO": {
@@ -11466,6 +11572,25 @@
       "title": "PlanPersonDTO",
       "type": "object"
     },
+    "PlanPointDTO": {
+      "description": "A spot in a diagram's drawing, in its viewBox units.",
+      "properties": {
+        "x": {
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "PlanPointDTO",
+      "type": "object"
+    },
     "PlanPolicyOpenDTO": {
       "description": "Someone a review rule counts who has read the doc, and when they last did.",
       "properties": {
@@ -12191,8 +12316,13 @@
     "PlanThreadDTO": {
       "$defs": {
         "PlanAnchorDTO": {
-          "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection, a decision (optionally one option) or a whole section, the\nask, the lede or the split. ``state``: where it is in the current\nrevision: ``current``, ``moved`` (found elsewhere) or ``detached`` (gone).",
+          "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection (optionally one ``node`` of it, or a ``point`` in its drawing),\na decision (optionally one option) or a whole section, the ask, the\nlede or the split. ``state``: where it is in the current revision:\n``current``, ``moved`` (found elsewhere) or ``detached`` (gone). A diagram\npin is kept when the diagram changes: ``removed`` says its node is no\nlonger in the diagram, ``changed`` that a point's drawing was edited.",
           "properties": {
+            "changed": {
+              "default": false,
+              "title": "Changed",
+              "type": "boolean"
+            },
             "decision": {
               "anyOf": [
                 {
@@ -12227,6 +12357,18 @@
               "title": "Kind",
               "type": "string"
             },
+            "node": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Node"
+            },
             "option": {
               "anyOf": [
                 {
@@ -12239,6 +12381,17 @@
               "default": null,
               "title": "Option"
             },
+            "point": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPointDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "quote": {
               "anyOf": [
                 {
@@ -12250,6 +12403,11 @@
               ],
               "default": null,
               "title": "Quote"
+            },
+            "removed": {
+              "default": false,
+              "title": "Removed",
+              "type": "boolean"
             },
             "section": {
               "anyOf": [
@@ -12290,6 +12448,25 @@
             "kind"
           ],
           "title": "PlanAnchorDTO",
+          "type": "object"
+        },
+        "PlanPointDTO": {
+          "description": "A spot in a diagram's drawing, in its viewBox units.",
+          "properties": {
+            "x": {
+              "title": "X",
+              "type": "number"
+            },
+            "y": {
+              "title": "Y",
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "title": "PlanPointDTO",
           "type": "object"
         },
         "PlanReplyDTO": {
@@ -12719,8 +12896,13 @@
           "type": "object"
         },
         "PlanAnchorDTO": {
-          "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection, a decision (optionally one option) or a whole section, the\nask, the lede or the split. ``state``: where it is in the current\nrevision: ``current``, ``moved`` (found elsewhere) or ``detached`` (gone).",
+          "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection (optionally one ``node`` of it, or a ``point`` in its drawing),\na decision (optionally one option) or a whole section, the ask, the\nlede or the split. ``state``: where it is in the current revision:\n``current``, ``moved`` (found elsewhere) or ``detached`` (gone). A diagram\npin is kept when the diagram changes: ``removed`` says its node is no\nlonger in the diagram, ``changed`` that a point's drawing was edited.",
           "properties": {
+            "changed": {
+              "default": false,
+              "title": "Changed",
+              "type": "boolean"
+            },
             "decision": {
               "anyOf": [
                 {
@@ -12755,6 +12937,18 @@
               "title": "Kind",
               "type": "string"
             },
+            "node": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Node"
+            },
             "option": {
               "anyOf": [
                 {
@@ -12767,6 +12961,17 @@
               "default": null,
               "title": "Option"
             },
+            "point": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPointDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "quote": {
               "anyOf": [
                 {
@@ -12778,6 +12983,11 @@
               ],
               "default": null,
               "title": "Quote"
+            },
+            "removed": {
+              "default": false,
+              "title": "Removed",
+              "type": "boolean"
             },
             "section": {
               "anyOf": [
@@ -13795,6 +14005,25 @@
             "ways_out"
           ],
           "title": "PlanPausedDTO",
+          "type": "object"
+        },
+        "PlanPointDTO": {
+          "description": "A spot in a diagram's drawing, in its viewBox units.",
+          "properties": {
+            "x": {
+              "title": "X",
+              "type": "number"
+            },
+            "y": {
+              "title": "Y",
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "title": "PlanPointDTO",
           "type": "object"
         },
         "PlanPolicyOpenDTO": {
@@ -18096,8 +18325,13 @@
           "type": "object"
         },
         "PlanAnchorDTO": {
-          "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection, a decision (optionally one option) or a whole section, the\nask, the lede or the split. ``state``: where it is in the current\nrevision: ``current``, ``moved`` (found elsewhere) or ``detached`` (gone).",
+          "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection (optionally one ``node`` of it, or a ``point`` in its drawing),\na decision (optionally one option) or a whole section, the ask, the\nlede or the split. ``state``: where it is in the current revision:\n``current``, ``moved`` (found elsewhere) or ``detached`` (gone). A diagram\npin is kept when the diagram changes: ``removed`` says its node is no\nlonger in the diagram, ``changed`` that a point's drawing was edited.",
           "properties": {
+            "changed": {
+              "default": false,
+              "title": "Changed",
+              "type": "boolean"
+            },
             "decision": {
               "anyOf": [
                 {
@@ -18132,6 +18366,18 @@
               "title": "Kind",
               "type": "string"
             },
+            "node": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Node"
+            },
             "option": {
               "anyOf": [
                 {
@@ -18144,6 +18390,17 @@
               "default": null,
               "title": "Option"
             },
+            "point": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPointDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "quote": {
               "anyOf": [
                 {
@@ -18155,6 +18412,11 @@
               ],
               "default": null,
               "title": "Quote"
+            },
+            "removed": {
+              "default": false,
+              "title": "Removed",
+              "type": "boolean"
             },
             "section": {
               "anyOf": [
@@ -18923,6 +19185,25 @@
             "ways_out"
           ],
           "title": "PlanPausedDTO",
+          "type": "object"
+        },
+        "PlanPointDTO": {
+          "description": "A spot in a diagram's drawing, in its viewBox units.",
+          "properties": {
+            "x": {
+              "title": "X",
+              "type": "number"
+            },
+            "y": {
+              "title": "Y",
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "title": "PlanPointDTO",
           "type": "object"
         },
         "PlanPolicyOpenDTO": {
