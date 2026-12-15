@@ -33,7 +33,7 @@ def test_a_recovery_reads_the_profile_library_at_most_once_and_lists_no_project_
         for name, env in ((profile, key_env), ("unrelated", "GOOGLE_CLOUD_LOCATION")):
             (agents_dir / f"{name}.md").write_text(f"---\nname: {name}\ndescription: x\nprovider: claude\n"
                                                    f"model: sonnet\napi_key_env: {env}\n---\nprompt\n")
-            monkeypatch.setenv(env, "")      # what the resume writes to the environment is put back
+            monkeypatch.setenv(env, "")
         stored = {key_env: "rotated-value", "GOOGLE_CLOUD_LOCATION": "another-profiles-value"}
     config = tmp_path / "claude"
     for n in range(30):

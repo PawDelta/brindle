@@ -114,14 +114,16 @@ struct Listener {
 /// socket a page could open, UDP for WebRTC's STUN), recording each arrival.
 fn listen() -> Listener {
     let hits: Hits = Default::default();
-    let (tcp, udp) = (1..=20)
-        .find_map(|_| {
-            let tcp = TcpListener::bind("127.0.0.1:0").ok()?;
-            let port = tcp.local_addr().ok()?.port();
-            let udp = UdpSocket::bind(("127.0.0.1", port)).ok()?;
-            Some((tcp, udp))
-        })
-        .expect("a loopback port free for both TCP and UDP");
+    // Not port 0: the port Windows picks for TCP can be one it refuses for UDP,
+    // and its next picks may sit right beside it. These candidates are far apart,
+    // and above every port a browser refuses to fetch (the highest is 10080),
+    // where a probe would be stopped before it reached the listener.
+    let bind = |port: u16| Ok::<_, std::io::Error>((TcpListener::bind(("127.0.0.1", port))?, UdpSocket::bind(("127.0.0.1", port))?));
+    let mut refused = None;
+    let (tcp, udp) = (20_000..49_000)
+        .step_by(131)
+        .find_map(|port| bind(port).map_err(|e| refused = Some(e)).ok())
+        .unwrap_or_else(|| panic!("no loopback port free for both TCP and UDP; last refusal: {refused:?}"));
     let port = tcp.local_addr().unwrap().port();
     let tcp_hits = hits.clone();
     std::thread::spawn(move || {
