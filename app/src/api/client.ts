@@ -1685,11 +1685,12 @@ export interface SessionConflict {
    digest, choice}: the person's answer to the request the item showed.
    "choose" takes {token, choice} or {token, text}: one of a question item's `choices`, or the person's own words,
    given in the agent's question menu; `token` is the item's request_id (a newer question refuses it with a 409). */
-export type InboxAction = "answer" | "choose" |"approve" | "reject" | "accept" | "decline" | "review" | "merge" | "read" | "permission" | "dismiss" | "pr-not-now" | "provider-update";
+export type InboxAction = "answer" | "choose" |"approve" | "reject" | "accept" | "decline" | "review" | "merge" | "read" | "permission" | "dismiss" | "pr-not-now" | "provider-update" | "media-approve" | "media-edit" | "media-skip";
 
 /* What an action answers: a message or status, a reviewer, or a job id. */
 export interface InboxActionResult {
   message?: string;
+  revision?: number;
   status?: string;
   reviewer?: string | null;
   checks_running?: boolean;

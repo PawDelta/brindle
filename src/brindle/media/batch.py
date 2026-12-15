@@ -1,34 +1,39 @@
 """The daily batch: once a day, the drafts awaiting approval go into the
-person's normal Inbox as one item under the Media filter (there is no separate
-Media inbox). Inside it they are grouped by account and kind, with Approve,
-Edit, Skip and "Approve all similar".
+person's normal Inbox as one item under the Media filter. Inside it they are
+grouped by story, with Approve, Edit and Skip for each platform's draft.
 
 Media never writes Dev's database. The Inbox reads Media's items through
 ``inbox_items``, which ``service/inbox.py`` projects alongside Dev's items
 with ``product == "media"`` for the filter.
 
 An approval is bound to a draft's exact revision; an edit makes a new revision
-(which goes back to asking), a skip ends the draft. An edit or skip of a kind
-the person had automated sends that kind back to asking.
+that needs approval, and a skip ends the draft.
 """
 
 from __future__ import annotations
 
+import json
+from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
-from brindle.media.clock import Clock
+from brindle.media import drafts, rules, voice
+from brindle.media.clock import Clock, SystemClock
 from brindle.media.store import MediaStore
-from brindle.media.types import DraftKind
+from brindle.media.types import Draft, DraftKind, DraftState, Stakes, Visibility
 
 PRODUCT = "media"     # the Inbox filter Media's items appear under
 
 
 @dataclass(frozen=True)
 class BatchGroup:
-    account_id: str
-    kind: DraftKind
-    draft_ids: tuple[str, ...]
+    story_id: str
+    title: str
+    drafts: tuple[Draft, ...]
+
+    @property
+    def draft_ids(self) -> tuple[str, ...]:
+        return tuple(draft.id for draft in self.drafts)
 
 
 @dataclass(frozen=True)
@@ -52,37 +57,195 @@ class MediaInboxItem:
     title: str            # plain words, e.g. "8 drafts for today"
     count: int
     day: date
+    groups: tuple[BatchGroup, ...]
+
+
+class DraftConflict(ValueError):
+    """The action could not be applied to the draft as shown."""
+
+
+def _groups(store: MediaStore, waiting: list[Draft], now: datetime) -> tuple[BatchGroup, ...]:
+    current_voice = voice.load(store)
+    stories: dict[str, list[Draft]] = defaultdict(list)
+    titles = {}
+    for draft in waiting:
+        evidence = drafts.draft_evidence(store, draft, now)
+        if drafts.review(draft.text, draft.platform, current_voice, evidence):
+            continue
+        story = evidence[0]
+        source = story.quotable()
+        titles[story.id] = (source.title[:160] if source else "") or "Story"
+        stories[story.id].append(draft)
+    return tuple(BatchGroup(key, titles[key], tuple(group)) for key, group in stories.items())
 
 
 def build_daily_batch(store: MediaStore, clock: Clock) -> Batch | None:
     """Gather today's (in the clock's day) drafts awaiting approval and not yet
     in a batch into today's batch. One batch a day: a second call the same day
     adds new drafts to it rather than making another. None when nothing waits."""
-    raise NotImplementedError("batch.build_daily_batch: worker 2")
+    if not store.switched_on() or not store.exists():
+        return None
+    now = clock.now()
+    day = now.date()
+    batch_id = day.isoformat()
+    conn = store.conn
+    conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        row = conn.execute("SELECT id FROM media_batches WHERE day = ?", (day.isoformat(),)).fetchone()
+        if row is not None:
+            batch_id = row["id"]
+        pending = [
+            draft for draft in drafts.list_drafts(store)
+            if draft.state in (DraftState.AWAITING_APPROVAL, DraftState.EMBARGOED)
+            and draft.batch_id in (None, batch_id)
+        ]
+        groups = _groups(store, pending, now)
+        if not groups:
+            return None
+        if row is None:
+            conn.execute("INSERT INTO media_batches (id, day, created_at) VALUES (?, ?, ?)",
+                         (batch_id, day.isoformat(), now.isoformat()))
+        for group in groups:
+            for draft in group.drafts:
+                if draft.batch_id is None:
+                    conn.execute(
+                        "UPDATE media_drafts SET batch_id = ?, state = ?, "
+                        "reasons_json = '[]', updated_at = ? WHERE id = ?",
+                        (batch_id, DraftState.AWAITING_APPROVAL.value, now.isoformat(), draft.id),
+                    )
+                    draft.batch_id = batch_id
+                    draft.state = DraftState.AWAITING_APPROVAL
+                    draft.reasons = ()
+    return Batch(batch_id, day, groups)
 
 
-def inbox_items(store: MediaStore) -> list[MediaInboxItem]:
+def _waiting_by_batch(store: MediaStore) -> dict[str, list[Draft]]:
+    waiting: dict[str, list[Draft]] = defaultdict(list)
+    for draft in drafts.list_drafts(store, state=DraftState.AWAITING_APPROVAL.value):
+        if draft.batch_id is not None:
+            waiting[draft.batch_id].append(draft)
+    return waiting
+
+
+def inbox_items(store: MediaStore, clock: Clock | None = None) -> list[MediaInboxItem]:
     """The Media items for the Inbox: one per batch with drafts still waiting.
     Empty (and the store untouched) while Media is off."""
-    raise NotImplementedError("batch.inbox_items: worker 2")
+    if not store.switched_on() or not store.exists():
+        return []
+    waiting = _waiting_by_batch(store)
+    if not waiting:
+        return []
+    now = (clock or SystemClock()).now()
+    items = []
+    for row in store.conn.execute("SELECT id, day FROM media_batches ORDER BY day DESC"):
+        groups = _groups(store, waiting.get(row["id"], []), now)
+        day = date.fromisoformat(row["day"])
+        batch = Batch(row["id"], day, groups)
+        if batch.count:
+            noun = "draft" if batch.count == 1 else "drafts"
+            items.append(MediaInboxItem(batch.id, PRODUCT, batch.id,
+                                        f"{batch.count} Media {noun}", batch.count, day, groups))
+    return items
 
 
-def approve(store: MediaStore, draft_id: str, revision: int, clock: Clock) -> None:
+def _waiting_draft(store: MediaStore, draft_id: str, revision: int | None,
+                   batch_id: str | None) -> Draft:
+    if store.switched_on() and store.exists():
+        row = store.conn.execute("SELECT * FROM media_drafts WHERE id = ?", (draft_id,)).fetchone()
+        if row is not None:
+            draft = drafts.from_row(row)
+            if (draft.state is DraftState.AWAITING_APPROVAL
+                    and (revision is None or draft.revision == revision)
+                    and (batch_id is None or draft.batch_id == batch_id)):
+                return draft
+    raise DraftConflict("This draft has changed. Open the latest version in the Inbox.")
+
+
+def _transition(store: MediaStore, draft: Draft, state: DraftState, now: datetime) -> None:
+    result = store.conn.execute(
+        "UPDATE media_drafts SET state = ?, updated_at = ? WHERE id = ? AND revision = ? "
+        "AND state = ? AND content_hash = ?",
+        (state.value, now.isoformat(), draft.id, draft.revision,
+         DraftState.AWAITING_APPROVAL.value, drafts.content_hash(draft.text)),
+    )
+    if not result.rowcount:
+        raise DraftConflict("This draft has changed. Open the latest version in the Inbox.")
+
+
+def approve(store: MediaStore, draft_id: str, revision: int, clock: Clock, *,
+            batch_id: str | None = None) -> None:
     """Approve exactly this revision; a stale revision is refused."""
-    raise NotImplementedError("batch.approve: worker 2")
+    if not store.switched_on() or not store.exists():
+        raise DraftConflict("This Media draft is unavailable.")
+    now = clock.now()
+    conn = store.conn
+    conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        draft = _waiting_draft(store, draft_id, revision, batch_id)
+        evidence = drafts.draft_evidence(store, draft, now)
+        problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence)
+        if problems:
+            raise DraftConflict(" ".join(problems))
+        state = DraftState.YOU_SEND if draft.kind in (DraftKind.REPLY, DraftKind.DM) else DraftState.APPROVED
+        _transition(store, draft, state, now)
 
 
 def approve_all_similar(store: MediaStore, batch_id: str, account_id: str, kind: DraftKind,
                         revisions: dict[str, int], clock: Clock) -> list[str]:
     """Approve the shown, LOW-stakes drafts of one account and kind, each at the
     revision the person saw. Returns the ids approved."""
-    raise NotImplementedError("batch.approve_all_similar: worker 2")
+    approved = []
+    now = clock.now()
+    for draft_id, revision in revisions.items():
+        try:
+            draft = _waiting_draft(store, draft_id, revision, batch_id)
+            if (draft.account_id != account_id or draft.kind is not kind
+                    or draft.stakes is not Stakes.LOW):
+                continue
+            evidence = drafts.draft_evidence(store, draft, now)
+            if any(source.item.visibility is Visibility.PRIVATE
+                   or source.decision.outcome is rules.Outcome.ASK for source in evidence):
+                continue
+            approve(store, draft_id, revision, clock, batch_id=batch_id)
+        except DraftConflict:
+            continue
+        approved.append(draft_id)
+    return approved
 
 
-def skip(store: MediaStore, draft_id: str, clock: Clock) -> None:
-    raise NotImplementedError("batch.skip: worker 2")
+def skip(store: MediaStore, draft_id: str, clock: Clock, *,
+         revision: int | None = None, batch_id: str | None = None) -> None:
+    draft = _waiting_draft(store, draft_id, revision, batch_id)
+    _transition(store, draft, DraftState.SKIPPED, clock.now())
 
 
-def edit(store: MediaStore, draft_id: str, text: str, clock: Clock) -> int:
+def edit(store: MediaStore, draft_id: str, text: str, clock: Clock, *,
+         revision: int | None = None, batch_id: str | None = None) -> int:
     """Store the person's text as a new revision and return its number."""
-    raise NotImplementedError("batch.edit: worker 2")
+    if not store.switched_on() or not store.exists():
+        raise DraftConflict("This Media draft is unavailable.")
+    now = clock.now()
+    conn = store.conn
+    conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        draft = _waiting_draft(store, draft_id, revision, batch_id)
+        evidence = drafts.draft_evidence(store, draft, now)
+        current_voice = voice.load(store)
+        problems = drafts.review(text, draft.platform, current_voice, evidence)
+        if problems:
+            raise DraftConflict(" ".join(problems))
+        if draft.text == text:
+            return draft.revision
+        changed = conn.execute(
+            "UPDATE media_drafts SET text = ?, revision = revision + 1, content_hash = ?, "
+            "updated_at = ? WHERE id = ? AND revision = ? AND state = ? AND content_hash = ?",
+            (text, drafts.content_hash(text), now.isoformat(), draft.id, draft.revision,
+             DraftState.AWAITING_APPROVAL.value, drafts.content_hash(draft.text)),
+        )
+        if not changed.rowcount:
+            raise DraftConflict("This draft has changed. Open the latest version in the Inbox.")
+        if all(source.item.visibility is Visibility.PUBLIC for source in evidence) and not drafts.review(
+            draft.text, draft.platform, current_voice, evidence
+        ):
+            voice.learn_from_edit(store, draft.text, text, clock)
+    return draft.revision + 1

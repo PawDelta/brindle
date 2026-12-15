@@ -29,6 +29,8 @@ from brindle.service.dto import (
     InboxActionDTO,
     InboxChoiceDTO,
     InboxItemDTO,
+    MediaDraftDTO,
+    MediaStoryDTO,
     PermissionChoiceDTO,
     PermissionDTO,
     PlanOfferDTO,
@@ -377,7 +379,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return json.dumps([item.kind, item.visual_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind", "preflight", "plan_version"):
+              "visual_kind", "preflight", "plan_version", "product", "media_stories"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -544,7 +546,38 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
                 if i.kind == "visual" and i.visual_id in visual_questions}
     return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
-            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
+            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing] + _media_items()
+
+
+def _media_items() -> list[InboxItemDTO]:
+    from contextlib import closing
+    from sqlite3 import Error
+
+    from brindle.media import batch
+    from brindle.media.store import MediaStore
+
+    try:
+        with closing(MediaStore()) as store:
+            batches = batch.inbox_items(store)
+    except (Error, OSError, ValueError, KeyError):
+        # A damaged or unavailable Media store must not break the Dev Inbox.
+        return []
+    return [
+        InboxItemDTO(
+            kind="media_batch", product=item.product, reason=item.title,
+            request_id=item.batch_id, detail=item.day.isoformat(), inbox_group="needs_you",
+            media_stories=[
+                MediaStoryDTO(
+                    id=group.story_id, title=group.title,
+                    drafts=[MediaDraftDTO(id=draft.id, platform=draft.platform.value,
+                                          text=draft.text, revision=draft.revision)
+                            for draft in group.drafts],
+                )
+                for group in item.groups
+            ],
+        )
+        for item in batches
+    ]
 
 
 def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

@@ -42,6 +42,8 @@ export interface ApiSchema {
   InboxItemDTO: InboxItemDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
+  MediaDraftDTO: MediaDraftDTO;
+  MediaStoryDTO: MediaStoryDTO;
   MilestoneDTO: MilestoneDTO;
   NativeSubagentDTO: NativeSubagentDTO;
   OrgApprovalPolicyDTO: OrgApprovalPolicyDTO;
@@ -769,12 +771,14 @@ export interface InboxItemDTO {
   inbox_group?: string | null;
   item_key?: string | null;
   kind: string;
+  media_stories?: MediaStoryDTO[] | null;
   notice_id?: string | null;
   permission?: PermissionDTO | null;
   plan_offer?: PlanOfferDTO | null;
   plan_version?: number | null;
   pr_head_sha?: string | null;
   preflight?: PreflightItemDTO | null;
+  product?: "media" | null;
   read?: boolean | null;
   reason: string;
   request_id?: string | null;
@@ -798,6 +802,25 @@ export interface InboxItemDTO {
 export interface PersonDTO {
   name?: string | null;
   sub: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaStoryDTO".
+ */
+export interface MediaStoryDTO {
+  drafts: MediaDraftDTO[];
+  id: string;
+  title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaDraftDTO".
+ */
+export interface MediaDraftDTO {
+  id: string;
+  platform: string;
+  revision: number;
+  text: string;
 }
 /**
  * A tool-permission request waiting on the person. ``via``: "hook"

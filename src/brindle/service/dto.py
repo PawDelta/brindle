@@ -303,9 +303,24 @@ class SignoffDTO(_DTO):
     waiting: list[PersonDTO] = []
 
 
+class MediaDraftDTO(_DTO):
+    id: str
+    platform: str
+    text: str
+    revision: int
+
+
+class MediaStoryDTO(_DTO):
+    id: str
+    title: str
+    drafts: list[MediaDraftDTO]
+
+
 class InboxItemDTO(_DTO):
     kind: str
     reason: str
+    product: Literal["media"] | None = None
+    media_stories: list[MediaStoryDTO] | None = None
     # Which part of the Inbox the row belongs in: "needs_you" or "from_team".
     # Unrelated to ``section``, a document request's heading.
     inbox_group: str | None = None
