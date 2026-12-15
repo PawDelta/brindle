@@ -453,27 +453,50 @@ test("UC-62 [notifications, sidebar] while notifications are paused, a Paused ma
   }
 });
 
-/* Slack's sign-in, in the browser at the address the server gave: Slack sends the browser back to the
-   server's callback with a code, as the fake workspace accepts it. `then` is the server's callback. */
+/* Slack's sign-in, in the browser at the address the server gave: brindle's confirmation page, Continue to
+   Slack, and Slack sending the browser back to the server's callback with a code, as the fake workspace
+   accepts it. `callback` is that callback. brindle's public address (https://brindle.local) is no real host
+   here, so the local server answers it. */
 async function slackSignIn(p: Page, click: () => Promise<void>, callback: string, code: string) {
   const { base } = await drive<{ base: string }>("slack");
   const context = p.context();
+  const site = "https://brindle.local";
+  const goto = (to: string) => ({ status: 200, contentType: "text/html",
+    // A page that sends the browser on (WebKit's route cannot answer a redirect).
+    body: `<!doctype html><script>location.replace(${JSON.stringify(to)})</script>` });
+  await context.route(`${site}/**`, async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const headers = await request.allHeaders();
+    // WebKit sends an intercepted request without the browser's cookies for the address: add them.
+    const jar = await context.cookies(request.url());
+    if (jar.length) headers.cookie = jar.map((c) => `${c.name}=${c.value}`).join("; ");
+    const answer = await route.fetch({ url: base + url.pathname.split("/api/brindle/v1")[1] + url.search,
+      headers, maxRedirects: 0 });
+    if (answer.status() !== 303) return route.fulfill({ response: answer });
+    // The attempt's cookie, kept for brindle's public address as a browser keeps it.
+    const [pair, ...attributes] = answer.headers()["set-cookie"].split(";").map((part) => part.trim());
+    const path = attributes.find((a) => a.toLowerCase().startsWith("path="))?.slice(5) ?? "/";
+    const [name, ...value] = pair.split("=");
+    await context.addCookies([{ name, value: value.join("="), domain: url.hostname, path, secure: true,
+      httpOnly: true, sameSite: "Lax" }]);
+    return route.fulfill(goto(answer.headers()["location"]));
+  });
   await context.route("https://slack.com/**", (route) => {
     const state = new URL(route.request().url()).searchParams.get("state") ?? "";
-    const back = `${base}${callback}?${new URLSearchParams({ code, state })}`;
-    // A page that sends the browser on, as Slack's sign-in does (WebKit's route cannot answer a 302).
-    return route.fulfill({ status: 200, contentType: "text/html",
-      body: `<!doctype html><script>location.replace(${JSON.stringify(back)})</script>` });
+    return route.fulfill(goto(`${site}/api/brindle/v1${callback}?${new URLSearchParams({ code, state })}`));
   });
   try {
     const popup = context.waitForEvent("page");
     await click();
     const tab = await popup;
+    await tab.getByRole("button", { name: "Continue to Slack" }).click();
     await expect.poll(() => tab.url()).toContain(callback);
     await tab.waitForLoadState();
     await tab.close();
   } finally {
     await context.unroute("https://slack.com/**");
+    await context.unroute(`${site}/**`);
   }
 }
 

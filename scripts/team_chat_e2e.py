@@ -1265,6 +1265,29 @@ def section_a3(run: Run) -> None:
     run.check("a3", "revoking an outside agent stops its token (UC-68)", revoke_stops_token)
 
 
+class _Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def _slack_continue(base: str, url: str) -> tuple[str, str]:
+    """The person's browser at brindle's confirmation page: open it and press Continue, which sends them to
+    Slack. Gives Slack's address and the attempt's cookie, which the callback needs."""
+    parts = urllib.parse.urlsplit(url)
+    local = base + parts.path.split("/api/brindle/v1", 1)[1] + "?" + parts.query
+    with urllib.request.urlopen(local, timeout=30):
+        pass
+    post = urllib.request.Request(local, data=b"", method="POST",
+                                  headers={"Origin": f"{parts.scheme}://{parts.netloc}"})
+    try:
+        urllib.request.build_opener(_Stay).open(post, timeout=30)
+    except urllib.error.HTTPError as e:
+        if e.code == 303:
+            return e.headers["Location"], e.headers["Set-Cookie"].split(";")[0]
+        raise Failed(f"Continue on the confirmation page: HTTP {e.code}") from e
+    raise Failed("Continue on the confirmation page did not redirect to Slack")
+
+
 def _slack_signed(secret: str, payload: dict) -> tuple[bytes, dict]:
     """A body and Slack's v0 signature headers for it (HMAC-SHA256 over "v0:<timestamp>:<body>")."""
     import hashlib
@@ -1293,12 +1316,18 @@ def section_b2(run: Run) -> None:
         return next((c for c in d.api("GET", "/chat").get("conversations") or [] if c["conv"] == conv), {})
 
     def finish_sign_in(url: str, callback: str, code: str) -> dict:
-        """Slack's redirect back to the server, as the browser follows it: the address's state, and a code."""
+        """The browser's part: confirm, then Slack's redirect back with its address's state and a code."""
+        url, cookie = _slack_continue(seed["base"], url)
+        if not url.startswith("https://slack.com/"):
+            raise Failed(f"the confirmation page did not send the browser to Slack: {url}")
         state = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("state", [""])[0]
         query = urllib.parse.urlencode({"code": code, "state": state})
-        status, got = http("GET", f"{seed['base']}{callback}?{query}", "")
-        if status != 200:
-            raise Failed(f"the server's {callback}: HTTP {status} {got}")
+        req = urllib.request.Request(f"{seed['base']}{callback}?{query}", headers={"Cookie": cookie})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                got = json.load(resp)
+        except urllib.error.HTTPError as e:
+            raise Failed(f"the server's {callback}: HTTP {e.code} {e.read()[:300]!r}") from e
         return got
 
     def connects() -> str:
@@ -1308,8 +1337,8 @@ def section_b2(run: Run) -> None:
         for d in (owner, member):
             wait_link_settled(d, "connect, subscribe and catch up")
         started = owner.api("POST", "/chat/slack/connect")
-        if not started.get("url", "").startswith("https://slack.com/"):
-            raise Failed(f"connecting did not answer Slack's address: {started}")
+        if not started.get("url", "").startswith("https://"):
+            raise Failed(f"connecting did not answer an address to open: {started}")
         finish_sign_in(started["url"], "/chat/slack/oauth/callback", "e2e-install")
         state = owner.api("GET", "/chat/slack")
         if not state.get("connected") or (state.get("team") or {}).get("id") != fake["team"]:
