@@ -3348,10 +3348,11 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         _gate_check()
         if a.dismissed_at is not None:
             db.update_agent(a.id, dismissed_at=None)  # running again: show it again
+        plan_reopen = None
         if a.id == root_id:
             from brindle import plans
 
-            plans.reopen_with_session(db, a.id)   # the session's draft, closed with it, is its draft again
+            plan_reopen = plans.reopen_with_session(db, a.id)
         before = "paused" if a.status == "done" else a.status    # a launch records its status before its window opens
         steps: dict[str, float] = {}
         step_token = _launch_steps.set(steps if timing.enabled else None)
@@ -3361,10 +3362,22 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
                 _launch(db, a, ws, prompt=prompt, resume=ref,
                         watch_pane=watch_pane and a.id == root_id, background_setup=True)
         except Cancelled:
+            if plan_reopen is not None:
+                from brindle import plans
+
+                plans.restore_closed_after_failed_resume(db, plan_reopen)
             raise
         except LaunchTaken:
+            if plan_reopen is not None:
+                from brindle import plans
+
+                plans.restore_closed_after_failed_resume(db, plan_reopen)
             return        # someone else's now: its status with it
         except Exception as e:  # noqa: BLE001 - told to its chat, or raised
+            if plan_reopen is not None:
+                from brindle import plans
+
+                plans.restore_closed_after_failed_resume(db, plan_reopen)
             _close_failed_launch(db, a)
             db.set_status(a.id, before)
             if not _chat_is_up(db, root_id, list(resumed), candidates):
