@@ -75,7 +75,8 @@ export const unread = (row: Row) => row.items.some((i) => i.read === false);
 
 /* What a row shows, to tell a row the person cleared from the same row changed since (new comments, another sign-off). */
 export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) =>
-  prDecision(i) ?? [i.item_key, i.reason, i.excerpt, i.signoff?.signed, i.detail, i.request_id]));
+  prDecision(i) ?? [i.item_key, i.reason, i.excerpt, i.signoff?.signed, i.detail, i.request_id,
+    ...(i.media_stories?.flatMap((story) => story.drafts.map((draft) => [draft.id, draft.revision])) ?? [])]));
 
 /* The kinds, as tabs once the queue holds more than eight items. */
 export const TABS: { key: string; label: string; kinds: string[] }[] = [
@@ -86,6 +87,7 @@ export const TABS: { key: string; label: string; kinds: string[] }[] = [
   { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
   { key: "comments", label: "Comments", kinds: ["shared_doc_comment", "doc"] },
   { key: "notices", label: "Notices", kinds: ["org_notice", "org_blocked"] },
+  { key: "media", label: "Media", kinds: ["media_batch"] },
 ];
 export const TABS_FROM = 8;
 

@@ -3404,6 +3404,60 @@
           "title": "InboxChoiceDTO",
           "type": "object"
         },
+        "MediaDraftDTO": {
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "revision": {
+              "title": "Revision",
+              "type": "integer"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "platform",
+            "text",
+            "revision"
+          ],
+          "title": "MediaDraftDTO",
+          "type": "object"
+        },
+        "MediaStoryDTO": {
+          "properties": {
+            "drafts": {
+              "items": {
+                "$ref": "#/$defs/MediaDraftDTO"
+              },
+              "title": "Drafts",
+              "type": "array"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "drafts"
+          ],
+          "title": "MediaStoryDTO",
+          "type": "object"
+        },
         "PermissionChoiceDTO": {
           "properties": {
             "choice": {
@@ -3994,6 +4048,21 @@
           "title": "Kind",
           "type": "string"
         },
+        "media_stories": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/MediaStoryDTO"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Media Stories"
+        },
         "notice_id": {
           "anyOf": [
             {
@@ -4074,6 +4143,19 @@
             }
           ],
           "default": null
+        },
+        "product": {
+          "anyOf": [
+            {
+              "const": "media",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Product"
         },
         "read": {
           "anyOf": [
@@ -4396,6 +4478,90 @@
         "name"
       ],
       "title": "LibraryFolderDTO",
+      "type": "object"
+    },
+    "MediaDraftDTO": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "platform",
+        "text",
+        "revision"
+      ],
+      "title": "MediaDraftDTO",
+      "type": "object"
+    },
+    "MediaStoryDTO": {
+      "$defs": {
+        "MediaDraftDTO": {
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "revision": {
+              "title": "Revision",
+              "type": "integer"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "platform",
+            "text",
+            "revision"
+          ],
+          "title": "MediaDraftDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "drafts": {
+          "items": {
+            "$ref": "#/$defs/MediaDraftDTO"
+          },
+          "title": "Drafts",
+          "type": "array"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "drafts"
+      ],
+      "title": "MediaStoryDTO",
       "type": "object"
     },
     "MilestoneDTO": {
