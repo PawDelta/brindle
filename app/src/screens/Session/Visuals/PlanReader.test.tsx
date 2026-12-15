@@ -422,6 +422,26 @@ it("narrows @ to a person on the plan, and a comment naming them stays between p
   expect(screen.getByTestId("thread-1").querySelector('[data-mention="brindle"]')).toBeNull();
 });
 
+it("posts an ordinary comment when the picker names a teammate called Brindle", async () => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage, { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-reviewer"],
+    reviewers: [{ sub: "u-reviewer", name: "Brindle", required: true, status: "waiting" }] } });
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text, question) => (plan = { ...plan, threads: [
+      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, question, status: "open", at: 1 },
+    ] }),
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "@bri" } });
+  fireEvent.click(mentionRows().find((row) => row.dataset.key === "u-reviewer")!);
+  fireEvent.change(box, { target: { value: `${box.value}can you check this?` } });
+  fireEvent.change(box, { target: { value: `  ${box.value}`, selectionStart: 2, selectionEnd: 2 } });
+  await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
+  expect(plan.threads![0]).toMatchObject({ text: "@Brindle can you check this?", question: false });
+});
+
 const sharedNote = (id: number) => ({ id, rev: 1, author: "u-alex", author_name: "Alex Kim", at: id, text: `Note ${id}.`,
   kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } });
 const replyWith = async (thread: HTMLElement, text: string) => {

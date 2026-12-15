@@ -74,7 +74,7 @@ import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPla
 import { StoreContext } from "../../../store/useStore";
 import { PlanDraftScope, usePlanDraft } from "./planDrafts";
 import { DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
-import { Mentions, mentionName, mentionsBrindle, type MentionScope } from "./Mentions";
+import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedMention } from "./Mentions";
 
 /* The author's plan, through its host's server (readerClient.ts). */
 type Client = PlanReaderClient;
@@ -709,7 +709,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [picked, setPicked] = useState<Picked | null>(null);
   // What the person is writing belongs to the text it was started on (`source`): the doc stays
   // open across revisions, and a draft begun on one must not be sent against another's text.
-  const [savedDraft, setDrafting, clearDraft] = usePlanDraft<{ draft: Draft; source: string; text: string; replacement: string | null }>("comment");
+  const [savedDraft, setDrafting, clearDraft] = usePlanDraft<{
+    draft: Draft; source: string; text: string; replacement: string | null; pickedMentions?: PickedMention[];
+  }>("comment");
   const drafting = (savedDraft?.draft.kind === "suggest" ? canSuggest : canComment) ? savedDraft : null;
   const draft = drafting?.draft ?? null;
   const [box, setEditing] = useState<{ section: string; text: string; source: string } | null>(null);
@@ -1088,15 +1090,16 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const figure = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-diagram]");
     setPicked(figure?.dataset.diagram ? { ...at, kind: "diagram", section: figure.dataset.diagram } : null);
   };
-  // `typed` carries over the text of a comment when it moves to a drawing.
-  const begin = (next: Draft, typed = "") => {
+  // Carry over the text and picks of a comment when it moves to a drawing.
+  const begin = (next: Draft, previous?: { text: string; pickedMentions?: PickedMention[] } | null) => {
     // A comment written on the page opens in the margin: a hidden margin comes back for it.
     // The text re-wraps as it narrows, so the draft is brought into view once the margin has placed it.
     if (marginHidden && !(next.kind === "comment" && next.rail)) {
       setCommentsHidden(false);
       setRevealDraft(true);
     }
-    setDrafting({ draft: next, source: sourceOf(anchorOf(next)), text: typed, replacement: next.kind === "suggest" ? bodyOf(next.section) : null });
+    setDrafting({ draft: next, source: sourceOf(anchorOf(next)), text: previous?.text ?? "", pickedMentions: previous?.pickedMentions,
+      replacement: next.kind === "suggest" ? bodyOf(next.section) : null });
     setPicked(null);
     setTab("comments");
     window.getSelection()?.removeAllRanges();
@@ -1125,10 +1128,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const comment = (anchor: PlanAnchor, on: string) => begin({ kind: "comment", anchor, where: on });
   const commentOnDiagram = (anchor: Extract<PlanAnchor, { kind: "diagram" }>) =>
-    begin({ kind: "comment", anchor, where: `Figure ${figures.get(anchor.section) ?? "?"}` }, draft?.kind === "comment" ? drafting?.text : undefined);
+    begin({ kind: "comment", anchor, where: `Figure ${figures.get(anchor.section) ?? "?"}` }, draft?.kind === "comment" ? drafting : undefined);
   const draftText = drafting?.replacement ?? null;
   const setDraftText = (replacement: string) => { if (drafting) setDrafting({ ...drafting, replacement }); };
-  const setDraftReason = (text: string) => { if (drafting) setDrafting({ ...drafting, text }); };
+  const setDraftReason = (text: string, pickedMentions?: PickedMention[]) => {
+    if (drafting) setDrafting({ ...drafting, text, pickedMentions });
+  };
   // What the suggestion being typed changes: one replaced range of its section (start in code points).
   const draftChange = draft?.kind === "suggest" && draftText !== null ? changeBetween(bodyOf(draft.section), draftText) : null;
   // A suggestion is typed only in Suggesting, on text that isn't locked; a locked version takes none.
@@ -1138,8 +1143,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // text changed under it (a newer revision) isn't sent: its range no longer says what was meant.
   // True once the draft is sent and cleared: false too when it was edited or cancelled while it
   // was being sent, which leaves the person's newer draft (or its absence) as it is.
-  const sendDraft = async (text: string) => {
-    if (!draft) return false;
+  const sendDraft = async () => {
+    if (!drafting || !draft) return false;
+    const text = drafting.text.trim();
     // A past revision on screen takes no writes: the draft waits for the latest. Either way the
     // draft stays, and the person is told why it didn't go.
     if (historical || draftStale) {
@@ -1151,7 +1157,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       if (!suggestionReady) return false;
       return (await write(() => source.suggest(plan.rev, { section: draft.section, ...draftChange }, text))) && clearDraft();
     }
-    if (!text.trim()) return false;
+    if (!text) return false;
     const on = anchorOf(draft);
     const start = on.kind === "text" ? toPoints(bodyOf(on.section), on.start) : 0;
     const rail = draft.kind === "comment" && draft.rail;
@@ -1164,7 +1170,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       return (await reviewWrite(() => request(requestRevision, on, text))) && clearDraft();
     }
     // A comment that says @brindle is a question for the supervisor (old drafts may say "ask").
-    const question = mentionsBrindle(text) || (draft.kind as string) === "ask";
+    const question = mentionsBrindle(drafting.text, drafting.pickedMentions) || (draft.kind as string) === "ask";
     return (await write(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, question))) && clearDraft();
   };
 
@@ -1615,7 +1621,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const draftInViewer = !!viewed && draft?.kind === "comment" && !draft.rail && draft.anchor.kind === "diagram" && draft.anchor.section === viewed.id;
   const reviewerDraft = teammate && canComment && open && railDraft &&
     <DraftCard draft={draft} number={Math.max(0, ...threads.map(t => t.id)) + 1} stale={draftStale} busy={busy || !!historical}
-      text={drafting?.text ?? ""} onText={setDraftReason} onSend={text => void sendDraft(text)} onCancel={() => setDrafting(null)}
+      text={drafting?.text ?? ""} onText={setDraftReason} onSend={() => void sendDraft()} onCancel={() => setDrafting(null)}
       {...(designDoc ? { className: "grid gap-1.5 font-sans text-[12.5px] leading-normal text-ink-2" } : {})} />;
   const startRequest = () => begin({ kind: "comment", rail: true, where: plan.title, anchor: { kind: "section", section: LEDE } });
   // What a request note is written against: this plan, this revision and version, while this
@@ -1634,7 +1640,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     // Opens the note only if the comment went out and was still the draft (one edited or cancelled
     // while it was being sent is left as the person left it), and only on the plan it was pressed
     // on: a newer revision read in meanwhile would get a note already stale.
-    if (draft && drafting?.text.trim() && (!(await sendDraft(drafting.text.trim())) || !alive.current || requestNow.current !== requestOn)) return;
+    if (draft && drafting?.text.trim() && (!(await sendDraft()) || !alive.current || requestNow.current !== requestOn)) return;
     startRequest();
   };
   const requestChanges = teammate && canComment && source.requestChanges && open && (designDoc ? (
@@ -1775,7 +1781,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <div className="flex items-center gap-2">
         <button type="button" className={quiet} onClick={() => setDrafting(null)}>Discard all</button>
         <button type="button" className={main} disabled={busy || draftStale || !suggestionReady || !!historical}
-          onClick={() => void sendDraft((drafting?.text ?? "").trim())}>Send 1 suggestion</button>
+          onClick={() => void sendDraft()}>Send 1 suggestion</button>
       </div>
     </>
   );
@@ -1992,7 +1998,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       ...(draft && !railDraft && !draftInViewer && draftAt ? [{
         key: "draft", lit: true, ...draftAt,
         node: <DraftCard key={`${draft.kind}:${draft.where}`} draft={draft} number={Math.max(0, ...threads.map((t) => t.id)) + 1} stale={draftStale} busy={busy}
-          text={drafting?.text ?? ""} onText={setDraftReason} onSend={(text) => void sendDraft(text)} onCancel={() => setDrafting(null)} change={draftChange}
+          text={drafting?.text ?? ""} pickedMentions={drafting?.pickedMentions} onText={setDraftReason} onSend={() => void sendDraft()} onCancel={() => setDrafting(null)} change={draftChange}
           className="grid gap-1.5 border-l border-branch pb-0.5 pl-[13px] pt-px font-sans text-[12.5px] leading-normal text-ink-2" />,
       }] : []),
     ];
@@ -2177,7 +2183,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       active={activeThread} onPinHover={setHoveredPin} onPinShow={followPin}
       rail={<>
         {draftInViewer && draft && <DraftCard key={JSON.stringify(draft.kind === "comment" ? draft.anchor : null)} draft={draft} number={Math.max(0, ...threads.map((t) => t.id)) + 1} stale={draftStale} busy={busy}
-          text={drafting?.text ?? ""} onText={setDraftReason} onSend={(text) => void sendDraft(text)} onCancel={() => setDrafting(null)} />}
+          text={drafting?.text ?? ""} pickedMentions={drafting?.pickedMentions} onText={setDraftReason} onSend={() => void sendDraft()} onCancel={() => setDrafting(null)} />}
         {diagramThreads(viewed.id).map((t) => (
           <div key={t.id} data-pin-thread={t.id} onMouseEnter={() => setHoveredPin(t.id)} onMouseLeave={() => setHoveredPin(null)}>
             <Thread thread={t} where={where(t)} busy={busy} can={open} accepts={!frozenText} actions={actions} onShow={() => followPin(t.id)}
@@ -2285,8 +2291,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           )}
         {!sharePanelOpen && (columnOpen ? (
           <Review plan={plan} accepts={!frozenText} inlineThreads={inlineThreads} resolvedInMargin={resolvedNotes.length > 0} tab={draft ? "comments" : tab} onTab={setTab} todo={todo} decided={decided} onJump={jump} where={where} draft={railDraft || draftInViewer ? null : draft} draftStale={draftStale} busy={busy}
-            draftText={drafting?.text ?? ""} onDraftText={setDraftReason}
-            onDraftSend={(text) => void sendDraft(text)} onDraftCancel={() => setDrafting(null)} draftChange={draftChange}
+            draftText={drafting?.text ?? ""} pickedMentions={drafting?.pickedMentions} onDraftText={setDraftReason}
+            onDraftSend={() => void sendDraft()} onDraftCancel={() => setDrafting(null)} draftChange={draftChange}
             actions={actions} limits={teammate ? { reply: canComment, resolve: canResolve } : undefined} onShow={showThread} shared={sharedFiles} onCollapse={() => { setDrafting(null); collapse(true); }}
             active={activeThread} judge={teammate ? authorName : undefined}
             workItems={workItems} work={work} canLink={!teammate || canComment} />
