@@ -1445,6 +1445,15 @@ CREATE TABLE IF NOT EXISTS doc_questions (
     state TEXT NOT NULL,
     PRIMARY KEY (doc_id, thread_id, owner)
 );
+CREATE TABLE IF NOT EXISTS doc_visual_replies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    org_id TEXT,
+    thread_id INTEGER,
+    question TEXT NOT NULL,
+    attempted_answer TEXT NOT NULL
+);
 -- Votes on a plan's decisions (Confirm A): one per voter and decision.
 CREATE TABLE IF NOT EXISTS plan_outbox (
     seq INTEGER PRIMARY KEY,
