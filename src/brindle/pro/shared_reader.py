@@ -488,14 +488,44 @@ def restore(doc_id: str, rev: Any, from_rev: Any, *, client=None, store=None) ->
 
 
 def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = False, request_changes: bool = False,
-            client=None, store=None) -> dict:
+            visual_db: DB | None = None, client=None, store=None) -> dict:
     """A comment on the revision on screen, optionally a change request or a question for the supervisor."""
     if not isinstance(anchor, dict):
         raise ServiceError("invalid", "a comment is anchored on part of the plan", 400)
     body = {"rev": _rev(rev), "anchor": anchor, "text": _text(text), **({"question": True} if question else {})}
     if request_changes:
         body["request_changes"] = True
+    if visual_db is not None:
+        return _ask_visual(visual_db, doc_id, body, client, store)
     return _ask(doc_id, "POST", "/comments", body, client, store)
+
+
+def _ask_visual(db: DB, doc_id: str, body: dict, client, store) -> dict:
+    """Save the question and its terminal reply before returning the Library view."""
+    client, store = ad._session(client, store)
+    ent = ad.require_entitlement(store)
+
+    def work(call):
+        view = call("POST", "/comments", body)
+        thread_id = asked_thread(view, body["text"], author=ent.sub)
+        if thread_id is None:
+            raise RuntimeError("the Library's answer did not include the saved visual question")
+
+        root = None
+        # Only the author's own share binds the Library document to a local session.
+        if ent.sub and view.get("author") == ent.sub:
+            root = db.conn.execute("SELECT p.root_id FROM plans p JOIN plan_shares s ON s.plan_id=p.id"
+                                   " WHERE s.doc_id=? AND s.owner=? AND (s.org_id IS NULL OR s.org_id=?)",
+                                   (doc_id, ent.sub, ent.org_id)).fetchone()
+        author, answer = plan_docs.visual_answer(db, root["root_id"] if root else None, sd._readable(view),
+                                                 _anchor(body["anchor"]) or {}, body["text"])
+        current = ad.require_entitlement(store)
+        if (current.sub, current.org_id) != (ent.sub, ent.org_id):
+            raise ServiceError("forbidden", "the signed-in account changed", 403)
+        return call("POST", "/comments", {"rev": view["rev"], "parent": thread_id, "text": answer,
+                                         "from_supervisor": author == plan_docs.SUPERVISOR})
+
+    return _asked(doc_id, work, client, store)
 
 
 def reply(doc_id: str, rev: Any, parent: Any, text: Any, *, client=None, store=None) -> dict:
@@ -583,11 +613,13 @@ def _rev_now(doc_id: str, client, store) -> int | None:
     return now if type(now) is int else None
 
 
-def asked_thread(design: dict, text: str) -> int | None:
+def asked_thread(design: dict, text: str, *, author: str = plan_docs.PERSON) -> int | None:
     """The thread a question just saved made, for :mod:`brindle.pro.doc_questions`:
     the newest question of this account's with those words."""
-    return max((t["id"] for t in design["threads"]
-                if t["question"] and t["author"] == plan_docs.PERSON and t["text"] == mask(text)), default=None)
+    text = mask(text)
+    return max((t["id"] for t in design.get("threads") or [] if isinstance(t, dict)
+                and isinstance(t.get("id"), int) and t.get("question") is True and t.get("author") == author
+                and mask(t.get("text") or "") == text), default=None)
 
 
 # -- a design opened from its share link (the app's brindle://plan/… deep link) -------------------------

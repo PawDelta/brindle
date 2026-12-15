@@ -1164,6 +1164,8 @@ def shared_design_receipts(db: DB, params: dict, body: dict) -> Any:
 def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
     """A comment, a reply (``parent``), or a question for the person's own
     supervisor, which starts it only once this answer has been written."""
+    from brindle import plan_docs
+
     doc, repo, parent = params["doc_id"], _get(body, "repo"), _get(body, "parent", int)
     request_changes = _get(body, "request_changes", bool, default=False)
     question = _comment_question(body)
@@ -1172,8 +1174,14 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
     if parent is not None:
         return _plan_change(db, body, lambda r: r.reply(doc, body.get("rev"), parent, body.get("text")))
 
+    text = body.get("text")
+    show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
+    if show_visual:
+        return _shared_design(repo, lambda r: r.comment(doc, body.get("rev"), _get(body, "anchor", dict), text,
+                                                        question=True, visual_db=db))
+
     def work(r):
-        return r.comment(doc, body.get("rev"), _get(body, "anchor", dict), body.get("text"), question=question,
+        return r.comment(doc, body.get("rev"), _get(body, "anchor", dict), text, question=question,
                          request_changes=request_changes)
 
     design = _shared_design(repo, work) if question else _plan_change(db, body, work)
@@ -1181,7 +1189,7 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
         return design
     from brindle.pro import doc_questions, shared_reader
 
-    thread = shared_reader.asked_thread(design, body.get("text"))
+    thread = shared_reader.asked_thread(design, text)
     if thread is None:
         log.warning("brindle: a question saved on design %s wasn't found in the Library's answer", doc)
         return design

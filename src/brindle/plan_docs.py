@@ -886,21 +886,22 @@ def asks_to_show_visual(text: str) -> bool:
     return bool(_SHOW_VISUAL.search(text))
 
 
-def _visual_answer(db: DB, p: dict, cur: dict, anchor: dict, text: str) -> tuple[str, str]:
+def visual_answer(db: DB, root_id: str | None, cur: dict, anchor: dict, text: str) -> tuple[str, str]:
+    """Find the referenced visual in the caller's authorized session, if there is one."""
     try:
-        sid = anchor.get("section")
-        section = _section(cur, sid)
-        passage = cur["lede"] if sid == LEDE else ""
-        if section:
-            passage = f"{section['markdown']}\n{section.get('caption') or ''}"
-        link = visuals.referenced_link(db, p["root_id"], text, anchor.get("quote") or "", passage, cur["markdown"])
+        if root_id:
+            sid = anchor.get("section")
+            section = _section(cur, sid)
+            passage = cur["lede"] if sid == LEDE else ""
+            if section:
+                passage = f"{section['markdown']}\n{section.get('caption') or ''}"
+            link = visuals.referenced_link(db, root_id, text, anchor.get("quote") or "", passage, cur["markdown"])
+            if link:
+                return SUPERVISOR, f"Here’s the visual: {link}"
     except (ServiceError, OSError):
-        link = None
+        pass
     except Exception as e:
         logging.getLogger(__name__).warning("Could not look up a plan visual (%s)", type(e).__name__)
-        link = None
-    if link:
-        return SUPERVISOR, f"Here’s the visual: {link}"
     return "system", "I couldn’t find the referenced visual in this session."
 
 
@@ -920,7 +921,7 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
-        answer = _visual_answer(db, p, current(db, p), json.loads(thread["anchor"]), text) if show_visual else None
+        answer = visual_answer(db, p["root_id"], current(db, p), json.loads(thread["anchor"]), text) if show_visual else None
         return _add(db, p, p["rev"], "reply", None, author, text, _attachments(db, p, attachments),
                     parent=thread["id"], question=question, origin=origin, failed_question_id=failed_question_id,
                     visual_answer=answer)
@@ -928,7 +929,7 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     replica = draft(db, p)
     cur = current(db, p, replica)
     where = _with_cursor(replica, _anchor(p, cur, anchor))
-    answer = _visual_answer(db, p, cur, where, text) if show_visual else None
+    answer = visual_answer(db, p["root_id"], cur, where, text) if show_visual else None
     return _add(db, p, p["rev"], "comment", where, author, text, _attachments(db, p, attachments), question=question,
                 origin=origin, visual_answer=answer)
 
