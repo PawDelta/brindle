@@ -35,6 +35,8 @@ export interface TodayReply {
   when: string;
   title: string;
   body: string;
+  /* How many replies the row stands for ("3 replies drafted"): the section's count adds them up. */
+  count: number;
   platforms: Platform[];
 }
 
@@ -99,6 +101,10 @@ export interface MediaAccount {
   name: string;
   handle: string;
   followers?: number;
+  /* A person's own profile, drawn with their face; the rest are the brand's and wear its logo. */
+  person?: boolean;
+  /* Which of the faces' colourings a person wears (PersonFace). */
+  tone?: number;
   state: AccountState;
   /* The detail pane's rows, in the order shown: label, value, note. */
   settings: { label: string; value: string; note?: string }[];
