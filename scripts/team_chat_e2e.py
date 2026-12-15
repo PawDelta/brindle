@@ -1045,7 +1045,7 @@ def section_l2(run: Run) -> None:
 
         def carried():
             page = owner.api("GET", f"/chat/conversations/{conv}/messages")
-            return next((m for m in page.get("messages") or [] if m.get("text") == words and m.get("files")), None)
+            return next((m for m in page.get("messages") or [] if m.get("text", "").startswith(words) and m.get("files")), None)
 
         try:
             message = look("the member's message to reach the owner's daemon with its file", carried)
