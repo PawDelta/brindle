@@ -326,24 +326,46 @@ def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) 
         plan_docs._changed(db, get(db, row["id"]), row["rev"])
 
 
-def reopen_with_session(db: DB, root_id: str) -> None:
-    """Continuing session ``root_id`` (its chat launched again) reopens the plan that closed
-    with it, if that is still the session's newest plan, in the state it had: being written
-    (no revision yet), sent back (the person's redirect is its decision), else open. The work
-    close_with_session held stays held for the supervisor's decision. Rows closed before
-    this existed reopen the same way: the state is read from the row, never stored apart."""
+def reopen_with_session(db: DB, root_id: str) -> tuple[str, str, int, float] | None:
+    """Reopen the newest plan closed with this session and return a rollback receipt.
+
+    Restore its previous effective state: writing (no revision yet), redirected
+    (the person's decision sent it back), or open. Work held by closing the
+    session stays held for the supervisor's decision. The receipt lets a failed
+    resume restore closed without overwriting a subsequent plan change.
+    """
     from brindle import plan_docs
 
     with db.tx() as c:
         row = c.execute("SELECT id, rev, decision, state FROM plans WHERE root_id=? ORDER BY created_at DESC LIMIT 1",
                         (root_id,)).fetchone()
         if row is None or row["state"] != CLOSED:
-            return
+            return None
         sent_back = row["decision"] is not None and json.loads(row["decision"]).get("approved") is False
         state = WRITING if not row["rev"] else "redirected" if sent_back else "open"
-        c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=? AND state=?",
-                  (state, time.time(), row["id"], CLOSED))
+        reopened_at = time.time()
+        changed = c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=? AND state=?",
+                            (state, reopened_at, row["id"], CLOSED)).rowcount
+    if not changed:
+        return None
     plan_docs._changed(db, get(db, row["id"]), row["rev"])
+    return row["id"], state, row["rev"], reopened_at
+
+
+def restore_closed_after_failed_resume(db: DB, receipt: tuple[str, str, int, float] | None) -> None:
+    """Restore closed only while the exact plan state created by reopening is still current."""
+    if receipt is None:
+        return
+    from brindle import plan_docs
+
+    plan_id, state, rev, reopened_at = receipt
+    with db.tx() as c:
+        changed = c.execute(
+            "UPDATE plans SET state=?, updated_at=? WHERE id=? AND state=? AND rev=? AND updated_at=?",
+            (CLOSED, time.time(), plan_id, state, rev, reopened_at),
+        ).rowcount
+    if changed:
+        plan_docs._changed(db, get(db, plan_id), rev)
 
 
 def open_plan(db: DB, root_id: str) -> dict | None:
