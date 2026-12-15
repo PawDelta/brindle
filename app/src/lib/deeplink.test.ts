@@ -177,7 +177,7 @@ it("rejects an invalid link without side effects: the calm page, and nothing rea
   const routes: Route[] = [];
   const { inbox, arrive } = shell([]);
   await act(async () => { render(createElement(Opener, { inbox, onRoute: (r: Route) => routes.push(r) })); });
-  await arrive("brindle://visual/../../v1/agents?kill=1");
+  await arrive("brindle://plan/../../v1/agents?kill=1");
   expect(routes).toEqual([{ screen: "plan-link", link: null, from: { screen: "inbox" } }]);
 
   const client: ShareLinkDesignClient = { shareLinkDesign: vi.fn(async () => plan) };
