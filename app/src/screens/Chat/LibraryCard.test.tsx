@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { AskTeammate, type AskClient } from "../Library/AskTeammate";
 import { MessageRow } from "./MessageRow";
 
@@ -30,6 +32,41 @@ describe("l2 Library in chat", () => {
     expect(screen.getAllByTestId("chat-library-card").map((card) => card.dataset.access))
       .toEqual(["closed", "closed"]);
     expect(chatLibraryLinks).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes only the changed document and ignores its older in-flight read", async () => {
+    type Links = Awaited<ReturnType<DaemonClient["chatLibraryLinks"]>>;
+    let resolveOld!: (links: Links) => void;
+    const old = new Promise<Links>((resolve) => { resolveOld = resolve; });
+    const chatLibraryLinks = vi.fn<DaemonClient["chatLibraryLinks"]>()
+      .mockImplementation(async (doc) => ({ links: [{ doc, stage: doc === "doc_plan" ? "approved" : "drafting" }] }))
+      .mockImplementationOnce(() => old);
+    const client = { chatLibraryLinks } as unknown as DaemonClient;
+    const store = createAppStore();
+    const navigate = vi.fn();
+    const rows = () => (
+      <StoreContext.Provider value={store}>
+        {["doc_plan", "doc_plan", "doc_other"].map((doc, index) => (
+          <MessageRow key={index} message={{ ...message, id: String(index), library: [{ doc }] }}
+            me={ME} client={client} navigate={navigate} />
+        ))}
+      </StoreContext.Provider>
+    );
+    const stages = () => screen.getAllByTestId("chat-library-card")
+      .map((card) => card.querySelector<HTMLElement>("[data-stage]")?.dataset.stage);
+    const { rerender } = render(rows());
+    await waitFor(() => expect(stages()).toEqual([undefined, undefined, "drafting"]));
+    await act(async () => rerender(rows()));
+    expect(chatLibraryLinks).toHaveBeenCalledTimes(2);
+
+    await act(async () => store.dispatch({ type: "stream", message: {
+      type: "event", id: 1, ts: 1, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
+      root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
+    } }));
+    expect(stages()).toEqual(["approved", "approved", "drafting"]);
+    expect(chatLibraryLinks).toHaveBeenCalledTimes(3);
+    await act(async () => resolveOld({ links: [{ doc: "doc_plan", stage: "in-review" }] }));
+    expect(stages()).toEqual(["approved", "approved", "drafting"]);
   });
 
   it("l2 a member without access sees the title and kind, no Open, and asks for access", async () => {

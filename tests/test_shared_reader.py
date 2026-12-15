@@ -213,6 +213,7 @@ def test_a_teammates_frozen_version_carries_the_librarys_sign_offs_and_their_own
     """A teammate keeps no plan here, so the live channel reads a frozen
     version's sign-offs from the Library itself; once they sign off, their
     window's refresh tells every window the version with their sign-off."""
+    from brindle import bus
     from brindle.pro import live_docs
     from test_live_docs import Clock, FakeRelay
 
@@ -235,6 +236,7 @@ def test_a_teammates_frozen_version_carries_the_librarys_sign_offs_and_their_own
             first = state(window)
             assert (first["lock"], first["version"]["id"], first["version"]["signOffs"]) == ("sign_off", 2, [])
             assert client.post(f"{ROUTE}/sign-offs", json={"rev": 2}).json()["signed_off"] is True
+            assert any(e["payload"].get("doc_id") == DOC for e in bus.tail(db, kinds=("visual.plan_changed",)))
             lib.sign_offs.append({"sub": "u_guest", "rev": 2, "at": 10.0, "optional": True})
             window.send_json({"refresh": True})
             version = state(window)["version"]

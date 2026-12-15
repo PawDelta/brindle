@@ -10,6 +10,7 @@ import { sharedChatLibraryLinks } from "../../api/libraryReads";
 import { FileIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
+import { useLibraryDocChanges } from "../../store/libraryReader";
 import { LibraryCard } from "./LibraryCard";
 
 export interface MessageAttachmentsProps {
@@ -59,6 +60,7 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
 
 function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; client: DaemonClient; navigate(route: Route): void }) {
   const { doc } = shown;
+  const generation = useLibraryDocChanges(doc);
   const [details, setDetails] = useState<ChatLibraryLinkDTO>();
   const link = { ...shown, ...details };
   const [asked, setAsked] = useState(false);
@@ -66,11 +68,11 @@ function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; clien
   useEffect(() => {
     let live = true;
     setDetails(undefined);
-    sharedChatLibraryLinks(client, doc).then((got) => {
+    sharedChatLibraryLinks(client, doc, generation).then((got) => {
       if (live) setDetails(got.links.find((l) => l.doc === doc));
     }, () => undefined);
     return () => { live = false; };
-  }, [client, doc]);
+  }, [client, doc, generation]);
   const ask = () => {
     setAsked(true);
     setError(null);

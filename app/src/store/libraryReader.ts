@@ -66,6 +66,12 @@ export const useLibraryChanges = (): number =>
 
 const noSubscribe = () => () => {};
 
+export function useLibraryDocChanges(doc: string): number {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store?.subscribe ?? noSubscribe, () =>
+    store?.getState().libraryDocChanges.get(doc) ?? 0);
+}
+
 /* How long a plan's events must stop before the Library reads again. One action (a plan shared, signed off,
    taken) sends several events within a second, and each read of the Library costs the person a call to the
    server per design and per scope (F-library-rules-6), so a burst of them is read once. */

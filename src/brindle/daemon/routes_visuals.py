@@ -29,7 +29,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from brindle import visuals, visual_offers
+from brindle import bus, visuals, visual_offers
 from brindle.daemon.routes_actions import _endpoint, _get
 from brindle.daemon.routes_read import _json
 from brindle.db import DB
@@ -1207,8 +1207,10 @@ def shared_design_sign_off(db: DB, params: dict, body: dict) -> Any:
     screen: that version is what they read (its own text), so it is the one
     signed, even if their read of the revision came before the freeze."""
     version = body.get("version")
-    return _plan_change(db, body, lambda r: r.sign_off(
+    result = _plan_change(db, body, lambda r: r.sign_off(
         params["doc_id"], body.get("rev") if version is None else version))
+    bus.publish(db, "visual.plan_changed", doc_id=params["doc_id"])
+    return result
 
 
 def shared_design_access(db: DB, params: dict, body: dict) -> Any:
