@@ -1217,6 +1217,48 @@ def test_syncing_only_an_author_pick_refreshes_the_library_count(db, parts):
     assert not bus.tail(db, event["id"], kinds=("visual.plan_changed",))
 
 
+@pytest.mark.parametrize("legacy", [
+    pytest.param(False, id="pin-supported", marks=pytest.mark.variant(
+        "a point pin's drawing digest must reach the Library, or the author reads the pin as changed")),
+    pytest.param(True, id="legacy-anchor", marks=pytest.mark.variant(
+        "an older Library rejects pin fields but must receive the comment")),
+])
+def test_a_point_pin_on_a_figure_reaches_the_library_with_its_drawing_digest(db, session, tmp_path, backend, legacy):
+    boss, _ = session
+    store = credentials.FileStore(tmp_path / "pro")
+    login_as(backend, store, features=TEAM_LOGIN)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    flow = "flowchart TD\nA-->B"
+    sections = [{"id": "summary", "title": "Summary", "markdown": SUMMARY},
+                {"id": "flow", "title": "Flow", "kind": "mermaid", "markdown": flow}]
+    decisions = [{**DECISIONS[0], "section": "summary"}]
+    pid = plans.propose(db, boss, "# Cloud workers", decisions, sections=sections)["id"]
+    net = {"client": auth.Client(None, backend), "store": store}
+    lib = Library(backend)
+    if legacy:
+        def old_comment(form, headers):
+            if set(form["anchor"]) - {"kind", "section"}:
+                return 422, {"error": "invalid_request", "fields": ["<unknown>"]}
+            return lib.comment(form, headers)
+
+        backend.routes[f"POST {DESIGN}/comments"] = old_comment
+    sd.share(db, pid, TEAM, **net)
+    sd.sync(db, pid, **net)
+    plan_docs.comment(db, pid, 1, {"kind": "diagram", "section": "flow", "point": {"x": 1.0, "y": 2.0}}, "Too tight.")
+    sections[1]["markdown"] = "flowchart TD\nA-->C"
+    plans.propose(db, boss, "# Cloud workers", decisions, plan_id=pid, base="r1", sections=sections)
+    sd.sync(db, pid, **net)
+
+    [delivered] = lib.threads
+    assert delivered["text"] == "Too tight."
+    expected = {"kind": "diagram", "section": "flow", "state": "current"}
+    if not legacy:
+        expected.update(point={"x": 1.0, "y": 2.0}, src=plan_docs._digest(flow))
+    assert delivered["anchor"] == expected
+    assert all(not {"removed", "changed"}.intersection(body["anchor"])
+               for body in sent(backend, f"POST {DESIGN}/comments"))
+
+
 def test_what_the_person_does_on_the_doc_reaches_the_library_once(db, parts, backend):
     pid, lib, net = parts
     plan_docs.comment(db, pid, 1, {"kind": "section", "section": "summary"}, "Just for me.")

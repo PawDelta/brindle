@@ -2,6 +2,7 @@
 
 import multiprocessing
 import os
+import socket
 import stat
 import tempfile
 from pathlib import Path
@@ -112,6 +113,253 @@ def test_second_daemon_cannot_replace_socket_during_startup(brindle_home):
             _finish((first, second), (release,))
         finally:
             socket_dir.cleanup()
+
+
+@pytest.mark.skipif(pidctl.WINDOWS, reason="Unix socket modes do not exist on Windows")
+def test_socket_cleanup_never_deletes_regular_file(tmp_path):
+    path = tmp_path / "regular"
+    path.write_text("keep")
+    identity = lifecycle._socket_identity(path)
+
+    assert identity is None
+    assert lifecycle._unlink_socket_if_identity(path, identity) is False
+    assert path.read_text() == "keep"
+
+
+@pytest.mark.skipif(pidctl.WINDOWS, reason="Unix sockets do not exist on Windows")
+@pytest.mark.parametrize("failure", ["bind", "chmod"])
+def test_bind_unix_closes_descriptor_on_failure(monkeypatch, tmp_path, failure):
+    path = tmp_path / "daemon.sock"
+
+    class FakeSocket:
+        def __init__(self):
+            self.closed = False
+
+        def bind(self, name):
+            if failure == "bind":
+                raise RuntimeError("bind failed")
+            Path(name).touch()
+
+        def close(self):
+            self.closed = True
+
+    fake = FakeSocket()
+    monkeypatch.setattr(lifecycle.socket, "socket", lambda *args, **kwargs: fake)
+    real_chmod = os.chmod
+
+    def chmod(name, mode):
+        if failure == "chmod" and Path(name) == path:
+            raise PermissionError("chmod failed")
+        return real_chmod(name, mode)
+
+    monkeypatch.setattr(lifecycle.os, "chmod", chmod)
+    monkeypatch.setattr(lifecycle, "_socket_identity", lambda sock_path: (1, 1))
+    with pytest.raises((RuntimeError, PermissionError)):
+        lifecycle.bind_unix(path)
+    assert fake.closed
+
+
+@pytest.mark.skipif(pidctl.WINDOWS, reason="Unix sockets do not exist on Windows")
+def test_bind_unix_identity_capture_failure_preserves_exception(monkeypatch, tmp_path):
+    path = tmp_path / "daemon.sock"
+
+    class CaptureError(Exception):
+        pass
+
+    class CloseError(Exception):
+        pass
+
+    class FakeSocket:
+        def bind(self, name):
+            pass
+
+        def close(self):
+            raise CloseError("close failed")
+
+    monkeypatch.setattr(lifecycle.socket, "socket", lambda *args, **kwargs: FakeSocket())
+
+    def capture_failed(sock_path):
+        raise CaptureError("identity capture failed")
+
+    monkeypatch.setattr(lifecycle, "_socket_identity", capture_failed)
+    with pytest.raises(CaptureError, match="identity capture failed") as caught:
+        lifecycle._bind_unix_with_identity(path)
+    assert any("close failed" in note for note in caught.value.__notes__)
+
+
+@pytest.mark.skipif(pidctl.WINDOWS, reason="Unix sockets do not exist on Windows")
+def test_bind_unix_missing_identity_closes_and_never_returns(monkeypatch, tmp_path):
+    path = tmp_path / "daemon.sock"
+
+    class FakeSocket:
+        def __init__(self):
+            self.closed = False
+
+        def bind(self, name):
+            Path(name).touch()
+
+        def close(self):
+            self.closed = True
+
+    fake = FakeSocket()
+    monkeypatch.setattr(lifecycle.socket, "socket", lambda *args, **kwargs: fake)
+    monkeypatch.setattr(lifecycle, "_socket_identity", lambda sock_path: None)
+
+    with pytest.raises(OSError, match="ownership identity is unknown"):
+        lifecycle._bind_unix_with_identity(path)
+    assert fake.closed
+
+
+def test_bind_tcp_closes_descriptor_on_failure(monkeypatch):
+    class FakeSocket:
+        def __init__(self):
+            self.closed = False
+
+        def setsockopt(self, *args):
+            raise RuntimeError("setsockopt failed")
+
+        def close(self):
+            self.closed = True
+
+    fake = FakeSocket()
+    monkeypatch.setattr(lifecycle.socket, "socket", lambda *args, **kwargs: fake)
+    with pytest.raises(RuntimeError, match="setsockopt failed"):
+        lifecycle.bind_tcp()
+    assert fake.closed
+
+
+def test_write_private_preserves_original_when_cleanup_fails(monkeypatch, tmp_path):
+    fd, name = tempfile.mkstemp(dir=tmp_path)
+    tmp = Path(name)
+    monkeypatch.setattr(
+        lifecycle.private_file,
+        "create_temp",
+        lambda folder, prefix: (fd, str(tmp)),
+    )
+
+    class OriginalError(Exception):
+        pass
+
+    class CleanupError(Exception):
+        pass
+
+    def replace_failed(src, dst):
+        raise OriginalError("replace failed")
+
+    real_unlink = Path.unlink
+
+    def unlink_failed(self, *args, **kwargs):
+        if self == tmp:
+            raise CleanupError("temporary unlink failed")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(lifecycle.private_file, "replace", replace_failed)
+    monkeypatch.setattr(Path, "unlink", unlink_failed)
+
+    with pytest.raises(OriginalError, match="replace failed") as caught:
+        lifecycle._write_private(tmp_path / "daemon.json", "secret")
+    assert any("temporary unlink failed" in note for note in caught.value.__notes__)
+
+
+def test_prepare_rolls_back_socket_and_closes_sockets(monkeypatch, brindle_home):
+    socket_dir = tempfile.TemporaryDirectory(prefix="br-", dir=SOCKET_FOLDER)
+    try:
+        path = Path(socket_dir.name) / "daemon.sock"
+        monkeypatch.setattr(lifecycle, "running", lambda: None)
+
+        class StartupError(Exception):
+            pass
+
+        def write_failed(*args, **kwargs):
+            raise StartupError("daemon.json failed")
+
+        monkeypatch.setattr(lifecycle, "_write_private", write_failed)
+        with pytest.raises(StartupError, match="daemon.json failed"):
+            lifecycle.prepare("token", unix=True, tcp=False, sock_path=path)
+        assert not path.exists()
+    finally:
+        socket_dir.cleanup()
+
+
+def test_prepare_closes_every_socket_and_preserves_startup_exception(monkeypatch, brindle_home):
+    monkeypatch.setattr(lifecycle, "running", lambda: None)
+
+    class StartupError(Exception):
+        pass
+
+    class CloseError(Exception):
+        pass
+
+    class FakeSocket:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+            raise CloseError("close failed")
+
+        def getsockname(self):
+            return ("127.0.0.1", 12345)
+
+    unix_sock = FakeSocket()
+    tcp_sock = FakeSocket()
+    monkeypatch.setattr(
+        lifecycle,
+        "_bind_unix_with_identity",
+        lambda path: (unix_sock, (1, 1)),
+    )
+    monkeypatch.setattr(lifecycle, "bind_tcp", lambda: tcp_sock)
+
+    def write_failed(*args, **kwargs):
+        raise StartupError("write failed")
+
+    monkeypatch.setattr(lifecycle, "_write_private", write_failed)
+    monkeypatch.setattr(lifecycle.peer, "TCP_ONLY", False)
+    with pytest.raises(StartupError, match="write failed") as caught:
+        lifecycle.prepare("token", unix=True, tcp=True)
+    assert unix_sock.closed
+    assert tcp_sock.closed
+    assert len([note for note in caught.value.__notes__ if "close failed" in note]) >= 2
+
+
+@pytest.mark.skipif(pidctl.WINDOWS, reason="Unix sockets do not exist on Windows")
+def test_prepare_roll_back_does_not_delete_replacement_after_bind(monkeypatch, brindle_home):
+    socket_dir = tempfile.TemporaryDirectory(prefix="br-", dir=SOCKET_FOLDER)
+    replacement = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        path = Path(socket_dir.name) / "daemon.sock"
+        monkeypatch.setattr(lifecycle, "running", lambda: None)
+        real_socket_identity = lifecycle._socket_identity
+        identity_calls = []
+
+        def capture_identity(sock_path):
+            identity = real_socket_identity(sock_path)
+            identity_calls.append(identity)
+            return identity
+
+        monkeypatch.setattr(lifecycle, "_socket_identity", capture_identity)
+
+        class StartupError(Exception):
+            pass
+
+        def replace_socket(*args, **kwargs):
+            path.unlink(missing_ok=True)
+            replacement.bind(str(path))
+            raise StartupError("write failed")
+
+        monkeypatch.setattr(lifecycle, "_write_private", replace_socket)
+        try:
+            with pytest.raises(StartupError, match="write failed"):
+                lifecycle.prepare("token", unix=True, tcp=False, sock_path=path)
+            assert stat.S_ISSOCK(path.stat().st_mode)
+            assert len(identity_calls) == 1
+            assert identity_calls[0] is not None
+            current = path.stat(follow_symlinks=False)
+            assert (current.st_dev, current.st_ino) != identity_calls[0]
+        finally:
+            replacement.close()
+    finally:
+        socket_dir.cleanup()
 
 
 @pytest.mark.slow("spawns cleanup and replacement processes around a held ownership check")
