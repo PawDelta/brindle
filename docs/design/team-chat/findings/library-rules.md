@@ -271,11 +271,11 @@ The server answers the owner's GET /analysis-docs, /analysis-docs/scopes, /analy
 - evidence: traces (with screenshots) app/e2e/out-real/chromium-library-rules-3/library-rules.real.ts-UC-3-e985c--s-Inbox-F-library-rules-7--chromium/trace.zip and app/e2e/out-real/webkit-library-rules-3/library-rules.real.ts-UC-3-e985c--s-Inbox-F-library-rules-7--webkit/trace.zip
 - suspected cause: pawdelta-web backend/pro_api/analysis_designs.py request_access opens the design with `_open` (editing._open), which needs the caller to read it, so a person who may not read the plan gets 404 `not_found`: exactly the person Ask for access is offered to. The app hides it: app/src/screens/Chat/MessageAttachments.tsx sets "Asked" before the request and puts "Ask for access" back when it fails, with no message
 - repo: both
-- state: open
+- state: fixed
 - fix: the server takes the request and shows it in the owner's Inbox (pawdelta-web session-4,
   team-chat/fix-server-last), and the daemon takes its short reply instead of failing on it (shared_reader;
-  tests/test_recipient_access.py test_asking_for_a_design_you_may_not_read_succeeds). Browser confirmation is
-  pending: the step keeps its mark until a journey run passes it
+  tests/test_recipient_access.py test_asking_for_a_design_you_may_not_read_succeeds). Confirmed by part 3
+  passing in chromium and webkit on 2026-12-14
 
 ### Steps to reproduce
 
