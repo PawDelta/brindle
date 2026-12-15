@@ -117,24 +117,45 @@ def test_slow_baseline_is_not_taken_from_a_skipped_repo_check(monkeypatch, capsy
     assert gates.did_no_work(capsys.readouterr().out)
 
 
-@pytest.mark.parametrize("branch, repo_wide, baseline, factor", [
-    pytest.param(5.0, 600.0, 600.0, gates.SLOW_FOREIGN_FACTOR,
+@pytest.mark.parametrize("branch, repo_wide, warning_after", [
+    pytest.param(5.0, 600.0, 1800.0,
                  marks=pytest.mark.variant("a quick run on the branch must not hide the repo-wide duration")),
-    pytest.param(600.0, 5.0, 600.0, gates.SLOW_FACTOR,
+    pytest.param(600.0, 5.0, 1200.0,
                  marks=pytest.mark.variant("a quick run elsewhere must not hide the branch's own duration")),
+    pytest.param(601.0, 600.0, 1800.0, id="slightly-longer-branch-run",
+                 marks=pytest.mark.variant("a slightly longer branch run must not cut the warning delay")),
+    pytest.param(600.0, None, 1200.0,
+                 marks=pytest.mark.variant("a branch run can set the threshold by itself")),
+    pytest.param(None, 600.0, 1800.0,
+                 marks=pytest.mark.variant("a repo-wide run can set the threshold by itself")),
 ])
-def test_slow_baseline_is_the_larger_of_the_branch_and_repo_values(db, repo, monkeypatch,
-                                                                   branch, repo_wide, baseline, factor):
+def test_slow_baseline_uses_the_later_warning_threshold(db, repo, monkeypatch, branch, repo_wide, warning_after):
     ws = workspaces.create(db, str(repo), "feat").workspace
-    db.set_check_duration(ws.repo_root, "suite", branch, ws.branch)
-    db.set_check_duration(ws.repo_root, "suite", repo_wide)   # the repo-wide value alone
+    if branch is not None:
+        db.set_check_duration(ws.repo_root, "suite", branch, ws.branch)
+    if repo_wide is not None:
+        db.set_check_duration(ws.repo_root, "suite", repo_wide)
+    else:
+        # Recording a branch run also updates the repo-wide value.
+        with db.tx() as conn:
+            conn.execute("DELETE FROM check_durations WHERE repo_root = ? AND command = ?", (ws.repo_root, "suite"))
     monkeypatch.setattr(autopilot, "run_check", lambda c, cwd, env, timeout: (True, "ok"))
-    watched = []
-    monkeypatch.setattr(gates, "_watch_slow", lambda db_, ws_, cmd, last, timeout, f: watched.append((last, f)))
+    warnings = []
 
-    assert gates.run_checked(db, ws, "suite", {}, 30)[0]
+    class FakeTimer:
+        def __init__(self, interval, callback, args):
+            self.interval = interval
 
-    assert watched == [(baseline, factor)]
+        def start(self):
+            warnings.append(self.interval)
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(gates.threading, "Timer", FakeTimer)
+    assert gates.run_checked(db, ws, "suite", {}, 3600)[0]
+
+    assert warnings == [warning_after]
 
 
 @pytest.mark.parametrize("load, mentioned", [

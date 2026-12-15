@@ -434,12 +434,14 @@ def did_no_work(out: str) -> bool:
 
 
 def _baseline(db: DB, ws: Workspace, cmd: str) -> tuple[float | None, float]:
-    """The duration a run of ``cmd`` is measured against, and the multiple of it
-    that counts as slow: the larger of the branch's and the repo-wide last
-    passing run, so one quick run doesn't make every ordinary one look stuck."""
+    """The passing duration and multiplier that give the later warning threshold.
+
+    Compare each baseline with its own multiplier so a small change in duration
+    cannot abruptly change when the warning fires.
+    """
     own = db.branch_check_duration(ws.repo_root, ws.branch, cmd)
     repo = db.check_duration(ws.repo_root, cmd)
-    if own is not None and (repo is None or own >= repo):
+    if own is not None and (repo is None or slow_after(own, SLOW_FACTOR) >= slow_after(repo, SLOW_FOREIGN_FACTOR)):
         return own, SLOW_FACTOR
     return repo, SLOW_FOREIGN_FACTOR
 
