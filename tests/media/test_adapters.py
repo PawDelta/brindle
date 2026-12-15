@@ -45,6 +45,7 @@ def test_default_dry_run_records_preview_without_http(adapter_type):
     assert receipt.dry_run and receipt.remote_id is None
     assert not receipt.problems
     assert [preview.text for preview in adapter.previews] == [draft.text]
+    assert adapter.read_stats(["123"]) == []
     assert client.requests == []
 
 

@@ -8,10 +8,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from brindle.media.clock import Clock
 from brindle.media.types import Account, Draft, DraftKind, DraftState, Handoff, Platform, Receipt
+
+if TYPE_CHECKING:
+    from brindle.media.metrics import PostStats
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,12 @@ class PublishingAdapter:
         self.client = client
         self.dry_run = dry_run
         self.previews: list[Preview] = []
+
+    def read_stats(self, post_ids: list[str]) -> list[PostStats]:
+        """Dry-run adapters have no platform observations."""
+        if self.dry_run or not post_ids:
+            return []
+        raise NotImplementedError("Live platform stats reads are not implemented")
 
     def send(self, account: Account, draft: Draft, clock: Clock) -> Receipt:
         if account.platform != self.platform or draft.platform != self.platform or draft.account_id != account.id:
