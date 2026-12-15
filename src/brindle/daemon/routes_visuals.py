@@ -609,9 +609,11 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     plan_id = params["id"]
     parent = _get(body, "parent", int)
     question = _comment_question(body)
-    tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), body.get("text"),
-                           _get(body, "attachments", list), parent=parent, question=question)
-    if question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent)):
+    text = body.get("text")
+    show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
+    tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), text,
+                           _get(body, "attachments", list), parent=parent, question=question, show_visual=show_visual)
+    if not show_visual and (question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent))):
         from brindle.pro import doc_questions
 
         return JSONResponse(_plan_now(db, plan_id), background=BackgroundTask(

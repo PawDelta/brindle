@@ -1475,6 +1475,30 @@ describe("visuals", () => {
     expect(openingB.at(-1)?.current).toBe(true);
   });
 
+  it("opens the visual from a Library plan's question reply and returns to the plan", async () => {
+    const uri = `brindle://visual/${visual.id}`;
+    const plan: Plan = {
+      id: "v_plan", session: visual.session, title: "Plan", rev: 1, state: "open", markdown: "Plan",
+      created_at: now, queued: 0, lede: "", split: [], decisions: [],
+      sections: [{ id: "summary", title: "Summary", markdown: "See the visual." }],
+      threads: [{ id: 1, rev: 1, author: "person", at: now, text: "@brindle show me the visual", kind: "comment",
+        question: true, status: "open", anchor: { kind: "section", section: "summary", state: "current" },
+        replies: [{ id: 2, author: "supervisor", from_supervisor: true, at: now, text: uri }] }],
+    };
+    const client = new FakeDaemon().client();
+    vi.spyOn(client, "libraryDesignPlan").mockResolvedValue({ ...visual, id: plan.id, kind: "plan", unread: false });
+    vi.spyOn(client, "plan").mockResolvedValue(plan);
+    vi.spyOn(client, "visuals").mockResolvedValue([{ ...visual, unread: false }]);
+    vi.spyOn(client, "designWorkItems").mockResolvedValue({ items: [], epic: null, connected: {}, done: 0, total: 0 });
+    render(<LibraryDesign client={client} docId="doc_a" onBack={() => {}} />);
+    const reply = await within(await screen.findByTestId("thread-1")).findByRole("link");
+    fireEvent.click(reply);
+    const reader = await screen.findByTestId("visual-reader");
+    expect((await within(reader).findByTestId("visual-frame")).getAttribute("data-src")).toContain(visual.id);
+    fireEvent.click(within(reader).getByTestId("visual-back"));
+    expect(await screen.findByTestId("thread-1")).toBeTruthy();
+  });
+
   it("the author's approved plan offers one Build: the ownership strip's, on a daemon with the routes", async () => {
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "open", markdown: "Owned", created_at: now, queued: 0,
       lede: "", split: [], decisions: [], sections: [] }, "approved");
