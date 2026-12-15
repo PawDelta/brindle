@@ -400,3 +400,14 @@ refused: bearer_ip POST /api/brindle/v1/analysis-docs                       (+46
 busiest 5 s: 80 calls — 12 GET analysis-docs, 12 GET analysis-docs/*/design, 11 GET analysis-docs/*,
 10 GET chat/library/*/links, 8 GET chat/people, 4 GET chat/conversations/*/members, ...
 ```
+
+### Link card fix
+
+Chat cards now read links by document ID and share an in-flight read for the same document and
+daemon client. Rebuilding channel messages no longer makes mounted cards reread their links.
+The regression in `LibraryCard.test.tsx` measured four reads for two cards followed by a message
+rebuild before the fix and one read afterward. A change to the linked plan refreshes its mounted
+cards together, using a new read even when the previous one is still in flight. The refresh
+regression verifies that an unrelated card keeps its result and that the older response cannot
+overwrite the new stage. All 37 Chat unit tests passed. The end-to-end call count and rate-limit
+outcome still need a browser journey.

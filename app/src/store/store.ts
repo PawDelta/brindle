@@ -43,6 +43,8 @@ export interface AppState {
   lastEventId: number;
   /* The last event that may change the Library's list of local plans. */
   libraryPlanEvent: number;
+  /* Per-document invalidation for mounted chat cards. */
+  libraryDocChanges: ReadonlyMap<string, number>;
   workspaces: WorkspaceDTO[];
   inbox: InboxItemDTO[];
   /* Inbox decisions in flight or acknowledged since the last relevant read. */
@@ -113,6 +115,7 @@ export const initialState: AppState = {
   accountBegan: 0,
   lastEventId: 0,
   libraryPlanEvent: 0,
+  libraryDocChanges: new Map(),
   workspaces: [],
   inbox: [],
   inboxActions: new Map(),
@@ -302,9 +305,14 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
     case "event": {
       const changesLibrary = m.kind === "visual.plan_changed" || m.kind === "visual.published" || m.kind === "library.plan_filed"
         || (m.kind === "visual.answered" && m.payload.option === "approved");
+      const doc = m.payload.doc_id;
+      const libraryDocChanges = changesLibrary && typeof doc === "string"
+        ? new Map(state.libraryDocChanges).set(doc, (state.libraryDocChanges.get(doc) ?? 0) + 1)
+        : state.libraryDocChanges;
       return applyEvent(
         { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS),
-          libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id) : state.libraryPlanEvent },
+          libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id) : state.libraryPlanEvent,
+          libraryDocChanges },
         m,
       );
     }

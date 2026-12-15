@@ -35,6 +35,12 @@ def publish(db: DB, kind: str, **fields) -> int | None:
     The known id columns are stored as columns, everything else as payload."""
     try:
         cols = {k: fields.pop(k, None) for k in _COLUMNS}
+        plan_changed = kind == "visual.plan_changed" or (kind == "visual.answered" and fields.get("option") == "approved")
+        if plan_changed and "doc_id" not in fields and fields.get("visual"):
+            # A chat card knows the Library document, whereas plan readers know the local visual.
+            row = db.conn.execute("SELECT doc_id FROM plan_shares WHERE plan_id=?", (fields["visual"],)).fetchone()
+            if row is not None and row["doc_id"]:
+                fields["doc_id"] = row["doc_id"]
         if cols["repo_root"]:
             cols["repo_root"] = paths.native(cols["repo_root"])   # the spelling workspaces are kept in
         cur = db.conn.execute(
