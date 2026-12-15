@@ -1,41 +1,42 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PageHeader } from "../components/PageHeader";
-import { ArchiveIcon, BranchIcon, FileIcon, InboxIcon, LinkIcon, PlusIcon, SitesIcon, TextLinesIcon } from "../components/icons";
-import { button, quiet, softField } from "../components/ui";
+import { PlusIcon } from "../components/icons";
+import { button, quiet } from "../components/ui";
 import { readingOf } from "./fixtures";
+import { GithubMark, GlobeIcon, MailIcon, NotionMark, RssIcon, UploadIcon } from "./icons";
 import type { MediaSource, SourceKind, SourcesData } from "./types";
-import { SectionHead } from "./parts";
+import { PAGE_HEAD, SectionHead } from "./parts";
 
 /* Sources: what brindle may read, public and private, each with its rule in plain words. Picking one
    opens a side panel to edit the rule: suggestion chips, and brindle's reading of what was typed. */
 
-function KindIcon({ kind }: { kind: SourceKind }) {
-  const props = { size: 18, className: "text-ink-2" };
+function KindIcon({ kind, size = 18 }: { kind: SourceKind; size?: number }) {
+  const props = { size, className: "text-ink-2" };
   switch (kind) {
-    case "site": return <SitesIcon {...props} />;
-    case "feed": return <TextLinesIcon {...props} />;
-    case "github": return <BranchIcon {...props} />;
-    case "notion": return <FileIcon {...props} />;
-    case "mail": return <InboxIcon {...props} />;
-    default: return <ArchiveIcon {...props} />;
+    case "site": return <GlobeIcon {...props} />;
+    case "feed": return <RssIcon {...props} />;
+    case "github": return <GithubMark {...props} />;
+    case "notion": return <NotionMark {...props} />;
+    case "mail": return <MailIcon {...props} />;
+    default: return <UploadIcon {...props} />;
   }
 }
 
 function SourceRow({ source, rule, selected, onSelect }: { source: MediaSource; rule: string; selected: boolean; onSelect: () => void }) {
   return (
-    <li>
+    <li className="border-t border-line first:border-t-0">
       <button
         type="button"
         onClick={onSelect}
         aria-current={selected || undefined}
-        className={`grid w-full grid-cols-[28px_1fr_minmax(0,1fr)] items-center gap-x-s1 px-s2 py-3 text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
+        className={`grid w-full grid-cols-[28px_minmax(0,1fr)] items-center min-[1440px]:grid-cols-[28px_minmax(0,1.15fr)_minmax(0,1fr)] gap-x-s1 px-3 py-[13px] text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
       >
         <span className="self-start pt-0.5"><KindIcon kind={source.kind} /></span>
         <span className="min-w-0">
-          <span className="block truncate text-[15px] font-medium">{source.name}</span>
-          <span className="block truncate text-sm text-ink-2">{source.detail}</span>
+          <span className="block truncate text-sm font-medium leading-5">{source.name}</span>
+          <span className="block truncate text-[13px] leading-[19px] text-ink-2">{source.detail}</span>
         </span>
-        <span data-rule className={`truncate text-sm ${selected ? "text-ink" : "text-ink-2"}`}>{rule}</span>
+        <span data-rule className={`col-start-2 truncate text-sm min-[1440px]:col-start-auto ${selected ? "text-ink" : "text-ink-2"}`}>{rule}</span>
       </button>
     </li>
   );
@@ -48,18 +49,18 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
   return (
     <aside aria-label={`${source.name} rule`} className="self-start rounded-card border border-line-strong">
       <header className="flex items-baseline gap-2 border-b border-line px-s3 py-s2">
-        <LinkIcon size={16} className="self-center text-ink-2" />
-        <h2 className="text-[15px] font-semibold">{source.name}</h2>
+        <span className="self-center"><KindIcon kind={source.kind} size={18} /></span>
+        <h2 className="text-sm font-semibold">{source.name}</h2>
         <span className="text-xs text-ink-3">{source.visibility === "private" ? "Private" : "Public"}</span>
       </header>
       <div className="space-y-s3 px-s3 py-s3">
         <div>
-          <label htmlFor="media-rule" className="text-sm font-medium text-ink-2">Rule</label>
+          <label htmlFor="media-rule" className="text-[13px] font-medium text-ink-2">Rule</label>
           <input
             id="media-rule"
             value={rule}
             onChange={(e) => onRule(e.target.value)}
-            className={`${softField} mt-s1 block`}
+            className="mt-s1 block min-h-[38px] w-full rounded-[8px] border border-ink-2 bg-transparent px-3 py-2 text-sm leading-5 text-ink focus:border-ink focus:outline-none focus:ring-2 focus:ring-ink-3/40"
           />
           <ul className="mt-s1 flex flex-wrap gap-2" aria-label="Suggestions">
             {suggestions.map((s) => (
@@ -67,14 +68,14 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
                 <button
                   type="button"
                   onClick={() => onRule(s)}
-                  className="rounded-full border border-line-strong px-3 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink"
+                  className="whitespace-nowrap rounded-full border border-line-strong px-3 py-[5px] text-[13px] text-ink-2 hover:bg-surface-2 hover:text-ink"
                 >
                   {s}
                 </button>
               </li>
             ))}
           </ul>
-          <p data-reading className="mt-s2 flex items-start gap-2 text-sm text-ink-2">
+          <p data-reading className="mt-s2 flex items-start gap-2 text-[13px] text-ink-2">
             <span aria-hidden className="text-ink-3">↳</span>
             {readingOf(rule)}
           </p>
@@ -84,19 +85,19 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
             <SectionHead count={waiting.length}>Waiting</SectionHead>
             <ul className="mt-s1 space-y-1">
               {waiting.map((w) => (
-                <li key={w.id} className="flex items-center justify-between gap-s2 rounded-md border-l-2 border-line-strong bg-surface-2 px-s2 py-2 text-sm text-ink-2">
-                  <span>{w.text}</span>
-                  <span className="font-mono text-xs text-ink-3">{w.ref}</span>
+                <li key={w.id} className="flex items-center justify-between gap-s2 rounded-md border-l-2 border-line-strong bg-surface-2 px-s2 py-2 text-[13px] text-ink-2">
+                  <span className="min-w-0 truncate">{w.text}</span>
+                  <span className="shrink-0 font-mono text-[11px] text-ink-3">{w.ref}</span>
                 </li>
               ))}
             </ul>
           </section>
         )}
         <section aria-label="Never used">
-          <h3 className="text-sm font-medium text-ink-2">Never used from any source</h3>
+          <h3 className="text-[13px] font-medium text-ink-2">Never used from any source</h3>
           <ul className="mt-s1 flex flex-wrap gap-2">
             {neverUsed.map((n) => (
-              <li key={n} className="rounded-md bg-surface-2 px-3 py-1 text-sm text-ink-2">{n}</li>
+              <li key={n} className="rounded-md bg-surface-2 px-2.5 py-1 text-[13px] text-ink-2">{n}</li>
             ))}
           </ul>
         </section>
@@ -109,8 +110,13 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
   );
 }
 
-export function SourcesView({ data, onAdd }: { data: SourcesData; onAdd?: () => void }) {
-  const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
+export function SourcesView({ data, onAdd, focus, visit }: { data: SourcesData; onAdd?: () => void; focus?: string; visit?: number }) {
+  const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.id === focus)?.id ?? data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
+  // a search that opens a source selects it again on each visit, even when it is the one searched for before
+  useEffect(() => {
+    const hit = data.sources.find((s) => s.id === focus);
+    if (hit) setSelectedId(hit.id);
+  }, [data.sources, focus, visit]);
   /* A rule being edited is kept per source, so switching to another and back keeps what was typed. */
   const [edits, setEdits] = useState<Record<string, string>>({});
   const ruleOf = (s: MediaSource) => edits[s.id] ?? s.rule;
@@ -121,18 +127,18 @@ export function SourcesView({ data, onAdd }: { data: SourcesData; onAdd?: () => 
   ];
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="border-b border-line px-s4 py-s2">
+      <div className={PAGE_HEAD}>
         <PageHeader title="Sources">
           <button type="button" className={button} onClick={onAdd}>
             <PlusIcon size={14} /> Add source
           </button>
         </PageHeader>
       </div>
-      <div className="grid min-h-0 flex-1 grid-cols-[1fr_380px] items-start gap-s4 overflow-y-auto px-s4 py-s3">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-s4 min-[1280px]:grid-cols-[minmax(0,1fr)_400px] overflow-y-auto px-7 pb-s3 pt-7">
         <div className="space-y-s4">
           {groups.map((g) => (
             <section key={g.name} aria-label={g.name}>
-              <div className="px-s2 pb-s1"><SectionHead>{g.name}</SectionHead></div>
+              <div className="px-3 pb-s1"><SectionHead>{g.name}</SectionHead></div>
               <ul>
                 {g.items.map((s) => (
                   <SourceRow key={s.id} source={s} rule={ruleOf(s)} selected={s.id === selectedId} onSelect={() => setSelectedId(s.id)} />

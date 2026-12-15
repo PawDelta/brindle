@@ -6,6 +6,7 @@ import type { SessionDTO } from "../api/schema";
 import { ONBOARDED_KEY } from "../api/providers";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
+import { MEDIA_KEY } from "./enabled";
 
 vi.mock("../components/PtyTerminal", () => import("../test/panes"));
 
@@ -17,10 +18,14 @@ afterEach(cleanup);
 
 const session: SessionDTO = { id: "sup1", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: Date.now() / 1000 - 600, goal: "Ship ls --json" };
 
-function open(route: Parameters<typeof App>[0]["initialRoute"]) {
+function show(route: Parameters<typeof App>[0]["initialRoute"]) {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root] });
   const { client, store, sync } = connectDaemon(daemon);
   renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={route} />);
+}
+
+function open(route: Parameters<typeof App>[0]["initialRoute"]) {
+  show(route);
   return screen.findByRole("complementary", { name: "Sidebar" });
 }
 
@@ -51,11 +56,56 @@ it("turns on from Settings › General: Media shows in the sidebar and its views
     expect(el).toBeTruthy();
     return el!;
   });
-  const tabs = within(within(shown).getByRole("navigation", { name: "Media" })).getAllByRole("button");
+  // Media's own sidebar carries the views, and each opens its own page
+  const tabs = within(await screen.findByRole("navigation", { name: "Media" })).getAllByRole("button");
   expect(tabs[0].getAttribute("aria-current")).toBe("page");
   const titles = tabs.map((tab) => {
     fireEvent.click(tab);
     return shown.querySelector("h1")!.textContent;
   });
-  expect(new Set(titles).size).toBe(3);
+  expect(new Set(titles).size).toBe(tabs.length);
+});
+
+it("searches what Media holds from its sidebar, and a hit opens the view it lives in", async () => {
+  localStorage.setItem(MEDIA_KEY, "1");
+  show({ screen: "media" });
+  const media = await screen.findByRole("complementary", { name: "Media sidebar" });
+  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Media" }), { target: { value: "uploads" } });
+  fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /Uploads/ }));
+  expect(within(media).getByRole("button", { name: /Sources/ }).getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByRole("listbox", { name: "Search results" })).toBeNull();
+  // the hit itself is the selected source, not the view's default one
+  expect(await screen.findByRole("complementary", { name: "Uploads rule" })).toBeTruthy();
+
+  // the view stays mounted: a rule edited on the way is still there, and searching for the same source again
+  // selects it again after another was picked by hand
+  const search = () => within(media).getByRole("searchbox", { name: "Search Media" });
+  fireEvent.change(screen.getByLabelText("Rule"), { target: { value: "Edited rule" } });
+  fireEvent.click(screen.getByRole("button", { name: /Support inbox/ }));
+  expect(screen.getByRole("complementary", { name: "Support inbox rule" })).toBeTruthy();
+  fireEvent.change(search(), { target: { value: "uploads" } });
+  fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /Uploads/ }));
+  expect(await screen.findByRole("complementary", { name: "Uploads rule" })).toBeTruthy();
+  expect((screen.getByLabelText("Rule") as HTMLInputElement).value).toBe("Edited rule");
+
+  // a reply is drawn on Today: the hit opens it there, selected
+  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Media" }), { target: { value: "replies drafted" } });
+  fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /replies drafted/ }));
+  const reply = await screen.findByText("3 replies drafted", { selector: "li *" });
+  expect(reply.closest("li")!.getAttribute("aria-current")).toBe("true");
+});
+
+it("shows Media's own sidebar in the Dev sidebar's place while Media is open, and the Dev sidebar again on going back", async () => {
+  localStorage.setItem(MEDIA_KEY, "1");
+  show({ screen: "media" });
+  const media = await screen.findByRole("complementary", { name: "Media sidebar" });
+  // one sidebar at a time: the Dev one is out of the way, and Media's nav is the only one on screen
+  expect(screen.queryByRole("complementary", { name: "Sidebar" })).toBeNull();
+  expect(screen.getAllByRole("navigation", { name: "Media" })).toHaveLength(1);
+  expect(within(media).getByRole("button", { name: /Settings/ })).toBeTruthy();
+
+  fireEvent.click(within(media).getByRole("button", { name: /Coldframe/ }));
+  fireEvent.click(within(media).getByRole("menuitemradio", { name: "Dev" }));
+  expect(await screen.findByRole("complementary", { name: "Sidebar" })).toBeTruthy();
+  expect(screen.queryByRole("complementary", { name: "Media sidebar" })).toBeNull();
 });
