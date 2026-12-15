@@ -163,6 +163,7 @@ class Request:
     path: str | None = None
     url: str | None = None
     agent: str = ""        # the asking agent's id (session_roots), when the hook knows it
+    supervisor: bool = False   # asked by a supervisor (an interactive session): see control_socket
 
     def target(self) -> str:
         return self.command or self.path or self.url or self.tool
@@ -173,7 +174,10 @@ class Request:
         return text if len(text) <= width else text[: width - 1] + "…"
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if not self.supervisor:
+            del data["supervisor"]   # recorded requests (and their digests) as before the field
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "Request":
@@ -3729,6 +3733,252 @@ def _credential_words(req: Request, part: ShellPart, words: list[str], depth: in
     return False
 
 
+# A supervisor's sandbox (providers._codex_sandbox) has network access, and with it
+# the local sockets of servers that act outside it: the person's tmux server (where
+# brindle's own sessions run), Docker and the SSH agent. Like a Claude supervisor's,
+# what it may ask of them is brindle's rules' to decide (control_socket).
+_SOCKET_PROGRAMS = ("tmux", "docker", "docker-compose", "ssh-add")
+# tmux commands that only read the server's state, by full name or alias. tmux also
+# runs a unique prefix of any name, so nothing else is taken as one of these.
+_TMUX_READONLY = frozenset({
+    "list-sessions", "ls", "list-windows", "lsw", "list-panes", "lsp", "list-clients", "lsc",
+    "list-buffers", "lsb", "list-keys", "lsk", "list-commands", "lscm", "show-options", "show",
+    "show-window-options", "showw", "show-messages", "showmsgs", "show-hooks", "has-session", "has",
+    "display-message", "display",
+})
+CONTROL_SOCKET = ("a supervisor can't run Docker, ssh-add or tmux commands other than listing and showing: "
+                  "they reach servers that act outside its sandbox. Ask the person to run it")
+
+
+def _tmux_controls(args: list[str]) -> bool:
+    """Whether tmux with ``args`` may do more than read its server's state: no
+    command (a new session), one outside _TMUX_READONLY in any of its
+    ``;``-separated commands, a format that runs a shell command (``#(...)``),
+    display-message -I (input into a pane), -c (a shell command) or -C
+    (control mode, which runs commands read from its input)."""
+    index = 0
+    while index < len(args) and args[index].startswith("-") and len(args[index]) > 1:
+        arg = args[index]
+        index += 1
+        if arg == "--":
+            break
+        for at, char in enumerate(arg[1:], 1):
+            if char in "cC":
+                return True
+            if char in "fLST":    # its value is the rest of the word, else the next one
+                index += at == len(arg) - 1
+                break
+    # A word ending in ; (not \;) ends a command, as tmux splits its arguments.
+    commands: list[list[str]] = [[]]
+    for word in args[index:]:
+        if word.endswith(";") and not word.endswith("\\;"):
+            commands[-1] += [word[:-1]] if word[:-1] else []
+            commands.append([])
+        else:
+            commands[-1].append(word[:-2] + ";" if word.endswith("\\;") else word)
+    commands = [c for c in commands if c]
+    if not commands:
+        return True
+    for name, *rest in commands:
+        if (name not in _TMUX_READONLY or any("#(" in word for word in rest)
+                or name in ("display-message", "display") and any(
+                    re.fullmatch(r"-[A-Za-z]*I[A-Za-z]*", word) for word in rest)):
+            return True
+    return False
+
+
+# xargs's short options (GNU's and BSD's), clustered as getopt reads them: those that take a
+# value (the rest of the word, else the next word), those that take none, and those whose
+# value can only be attached (-e, -i, -l). Then the long ones: a value, none, attached only.
+_XARGS_VALUED = frozenset("aEIJLRSnPsd")
+_XARGS_FLAGS = frozenset("0rtpxo")
+_XARGS_ATTACHED = frozenset("eil")
+_XARGS_LONG_VALUED = frozenset({"--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars",
+                                "--process-slot-var"})
+_XARGS_LONG_FLAGS = frozenset({"--null", "--no-run-if-empty", "--verbose", "--interactive", "--exit",
+                               "--open-tty", "--show-limits", "--eof", "--replace", "--max-lines"})
+_FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+# find's primaries (GNU and BSD) whose next word is their operand, never an action (-name -exec).
+_FIND_OPERAND = frozenset({
+    "-amin", "-anewer", "-atime", "-cmin", "-cnewer", "-ctime", "-fstype", "-gid", "-group", "-ilname", "-iname",
+    "-inum", "-ipath", "-iregex", "-iwholename", "-links", "-lname", "-maxdepth", "-mindepth", "-mmin", "-mtime",
+    "-name", "-newer", "-path", "-perm", "-regex", "-samefile", "-size", "-type", "-uid", "-used", "-user",
+    "-wholename", "-xtype", "-context", "-fprint", "-fprint0", "-fls", "-printf", "-regextype", "-files0-from",
+    "-Bmin", "-Bnewer", "-Btime", "-flags",
+})
+# find's options before its paths: alone (-H -L -P, BSD -E -X -d -s -x) or with a value (-D, BSD -f).
+_FIND_LEADING = frozenset({"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"})
+
+
+# env's options that take a value (GNU and macOS: -P altpath, -L/-U user), short and long.
+_ENV_VALUED = frozenset("uCPLUS")
+_ENV_LONG_VALUED = frozenset({"--unset", "--chdir", "--split-string"})
+
+
+def _env_runs(args: list[str]) -> list[str] | None:
+    """The command ``env args`` runs; with a split string (-S, also in a
+    cluster such as -iS), env again with the string's words, as env goes on
+    reading options in them. None when it runs none or the string can't be read."""
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            index += 1
+            break
+        if arg == "-" or _ASSIGNMENT.match(arg):    # - is the old spelling of -i
+            index += 1
+            continue
+        if not arg.startswith("-"):
+            break
+        text = None
+        if arg.startswith("--"):
+            name, equals, value = arg.partition("=")
+            index += 2 if name in _ENV_LONG_VALUED and not equals else 1
+            if name == "--split-string":
+                text = value if equals else args[index - 1] if index - 1 < len(args) else ""
+        else:
+            index += 1
+            for at, char in enumerate(arg[1:], 2):
+                if char in _ENV_VALUED:
+                    value = arg[at:]
+                    if not value:
+                        value = args[index] if index < len(args) else ""
+                        index += 1
+                    text = value if char == "S" else None
+                    break
+        if text is not None:
+            try:
+                return ["env", *shlex.split(text), *args[index:]]
+            except ValueError:
+                return None
+    return args[index:] or None
+
+
+def _runs_at(words: list[str]) -> list[list[str]]:
+    """``words`` and every command it runs from an executable position: what
+    env (_env_runs, its own reading), xargs (_xargs_runs), find's actions
+    (_find_actions) or another plain wrapper (_unwrapped) runs. An operand
+    that is only data (git commit -m docker) is never one. Each distinct argv
+    is read once, so nested wrappers cost about their length, not 2^n."""
+    runs: list[list[str]] = []
+    seen: set[tuple[str, ...]] = set()
+    todo: list[list[str]] = [words]
+    while todo:
+        words = todo.pop()
+        while words and _ASSIGNMENT.match(words[0]):
+            words = words[1:]
+        if not words or tuple(words) in seen:
+            continue
+        seen.add(tuple(words))
+        runs.append(words)
+        program, args = os.path.basename(words[0]), words[1:]
+        if program == "env":
+            launched = [_env_runs(args)]
+        elif program == "xargs":
+            launched = _xargs_runs(args)
+        elif program == "find":
+            launched = _find_actions(args)
+        else:
+            launched = [_unwrapped(words)]
+        todo += [command for command in launched if command]
+    return runs
+
+
+def _xargs_runs(args: list[str]) -> list[list[str]]:
+    """The command ``xargs args`` runs. An option brindle doesn't know may take
+    the next word as its value or not, so both readings go on (each position
+    read once): the command may start at either place they lead."""
+    starts: set[int] = set()
+    seen: set[int] = set()
+    todo = [0]
+    while todo:
+        index = todo.pop()
+        if index in seen or index >= len(args):
+            continue
+        seen.add(index)
+        arg = args[index]
+        if arg == "--":
+            starts.add(index + 1)
+        elif not arg.startswith("-") or arg == "-":
+            starts.add(index)
+        elif arg.startswith("--"):
+            name, equals, _ = arg.partition("=")
+            if name in _XARGS_LONG_VALUED:
+                todo.append(index + (1 if equals else 2))
+            elif name in _XARGS_LONG_FLAGS:
+                todo.append(index + 1)
+            else:
+                todo += [index + 1, index + 2]
+        else:
+            step = [index + 1]
+            for at, char in enumerate(arg[1:], 2):
+                if char in _XARGS_FLAGS:
+                    continue
+                if char in _XARGS_VALUED:
+                    step = [index + (1 if arg[at:] else 2)]
+                elif char not in _XARGS_ATTACHED:
+                    step = [index + 1, index + 2]    # unknown: it may take the next word
+                break
+            todo += step
+    return [args[start:] for start in sorted(starts) if start < len(args)]
+
+
+def _find_actions(args: list[str]) -> list[list[str]]:
+    """The commands find's -exec/-execdir/-ok/-okdir actions run: each to its
+    ; (or a {} +), past the options before the paths and each primary's
+    operand (-name -exec names a file; _FIND_OPERAND)."""
+    index = 0
+    while index < len(args) and (args[index] in _FIND_LEADING or args[index] in ("-D", "-f")
+                                 or re.fullmatch(r"-O\d*", args[index])):
+        index += 2 if args[index] in ("-D", "-f") else 1
+    while index < len(args) and not args[index].startswith("-") and args[index] not in ("(", "!", ","):
+        index += 1    # the paths
+    actions = []
+    while index < len(args):
+        word = args[index]
+        if word in _FIND_RUNS:
+            end = next((i for i in range(index + 1, len(args))
+                        if args[i] == ";" or args[i] == "+" and args[i - 1] == "{}"), len(args))
+            actions.append(args[index + 1:end])
+            index = end + 1
+        elif word in _FIND_OPERAND or re.fullmatch(r"-newer[aBcmt]{2}", word):
+            index += 2
+        elif word == "-fprintf":
+            index += 3
+        elif word == "-depth" and index + 1 < len(args) and re.fullmatch(r"[-+]?\d+", args[index + 1]):
+            index += 2    # BSD's -depth n
+        else:
+            index += 1
+    return actions
+
+
+def control_socket(req: Request) -> bool:
+    """Whether a supervisor's shell command runs Docker, ssh-add or a tmux
+    command that does more than read (_tmux_controls) from an executable
+    position (_runs_at) of any part: a later one, a substitution's, sh -c's
+    or eval's. A worker's or reviewer's request is never checked here."""
+    if not req.supervisor or req.kind != "bash" or not req.command:
+        return False
+    argv = simple_argv(req.command)
+    if argv is not None:
+        segments = [argv]
+    else:
+        reader = _PartReader(req)
+        try:
+            reader.read(req.command)
+        except ValueError:
+            # What can't be read whole is still read part by part (env -S, xargs fed
+            # input): the parts found so far, and the scan's, are each checked.
+            reader.scan(req.command)
+        segments = [part.words for part in reader.parts]
+    for segment in segments:
+        for words in _runs_at(segment):
+            program = os.path.basename(words[0])
+            if program in _SOCKET_PROGRAMS and (program != "tmux" or _tmux_controls(words[1:])):
+                return True
+    return False
+
+
 def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> bool:
     """A non-overridable output restriction, independent of grants and policy.
 
@@ -3891,6 +4141,8 @@ def _decide_written(req: Request, *, checks: list[str] | None, rules: list[Rule]
                                     "run it a simpler way")
         return Decision("deny", 'would print credentials; check a variable with [ -n "$VAR" ] '
                                 'or print a non-secret one')
+    if control_socket(req):
+        return Decision("deny", CONTROL_SOCKET)
     from brindle import permission_grants
 
     rules = all_rules(req.repo_root or None) if rules is None else rules

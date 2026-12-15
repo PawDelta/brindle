@@ -15,9 +15,25 @@ import { PlanLoading } from "./PlanLoading";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
 import { appReaderClient } from "./readerClient";
+import { VisualReader } from "./VisualReader";
+import { VisualLinkContext } from "./link";
 import { useWork } from "./WorkPanel";
 
 type Whose = { kind: "asking" } | { kind: "author"; visual: VisualDTO } | { kind: "teammate" } | { kind: "failed"; error: string };
+
+function LinkedVisual({ client, root, id, repo, back }: {
+  client: DaemonClient; root: string; id: string; repo?: string; back(): void;
+}) {
+  const [visual, setVisual] = useState<VisualDTO | null>();
+  useEffect(() => {
+    let live = true;
+    client.visuals(root).then((rows) => {
+      if (live) setVisual(rows.find((row) => row.id === id && row.kind !== "plan") ?? null);
+    }, () => { if (live) setVisual(null); });
+    return () => { live = false; };
+  }, [client, root, id]);
+  return <VisualReader client={client} repo={repo} visual={visual ?? null} loading={visual === undefined} onBack={back} onAnswered={setVisual} />;
+}
 
 export function LibraryDesign({ client, docId, title, repo, draft, initialShare, version, onBack, onOpenAccount, refresh, backLabel = "Library", hideSidebar = false }: {
   client: DaemonClient;
@@ -39,6 +55,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
   const draftSession = draft?.session;
   const work = useWork(client, draftSession ? undefined : docId, repo);
   const [loaded, setLoaded] = useState<{ id: string; whose: Whose } | null>(null);
+  const [linked, setLinked] = useState<{ doc: string; id: string } | null>(null);
   // A teammate's earlier version was asked for, and the person chose the latest instead.
   const [latestFor, setLatestFor] = useState<string | null>(null);
   const asked = version ? `${docId}:${version.version}` : null;
@@ -76,7 +93,10 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
     return () => { live = false; };
   }, [client, docId, draftSession]);
   if (whose.kind === "author") {
-    const reader = <PlanReader key={version?.version ?? "current"} client={appReaderClient(client)} buildElsewhere={ownedHere && !draft} onPlanState={onPlanState} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
+    if (linked?.doc === docId) return <LinkedVisual key={`${docId}:${linked.id}`} client={client} root={whose.visual.session} id={linked.id} repo={draft?.repo ?? repo} back={() => setLinked(null)} />;
+    const reader = <VisualLinkContext.Provider value={(id) => setLinked({ doc: docId, id })}>
+      <PlanReader key={version?.version ?? "current"} client={appReaderClient(client)} buildElsewhere={ownedHere && !draft} onPlanState={onPlanState} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />
+    </VisualLinkContext.Provider>;
     // A plan shared from here that the Library of the org signed in now doesn't list: the author still
     // has it, and the prompt (shown only while they're in another org) switches back to the org it was shared under.
     if (!draft?.shared) return owned(reader);

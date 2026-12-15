@@ -18,7 +18,7 @@ import { DeliveryStatus, NoteStatus, NoteText, PendingReplies, RefusalDetails, u
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { ago } from "../../../components/ProviderConnect";
 import { button, field, pill, quiet } from "../../../components/ui";
-import { SupervisorReplying, type ThreadActions } from "./DocReview";
+import { SupervisorReplying, ThreadReplyText, type ThreadActions } from "./DocReview";
 import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleSeesReplies, isBrindleAuthor } from "./Mentions";
 import { DocText, sameMarks, type DocLayout, type Mark } from "./DocText";
 import { Avatar, personName, picksLine } from "./PlanCards";
@@ -511,7 +511,7 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
       {t.replies?.map((r) => (
         <div key={r.id} className="contents" data-from-supervisor={r.from_supervisor || undefined}>
           <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
-          <p className="m-0 whitespace-pre-wrap break-words pl-[25px]"><NoteText id={r.id} parent={t.id}><MentionText text={r.text} /></NoteText></p>
+          <p className="m-0 whitespace-pre-wrap break-words pl-[25px]"><NoteText id={r.id} parent={t.id}><ThreadReplyText text={r.text} /></NoteText></p>
           <NoteStatus id={r.id} parent={t.id} />
         </div>
       ))}
@@ -556,7 +556,7 @@ function ResolvedNote({ thread: t, resolver, reopen, busy }: {
           {[t, ...(t.replies ?? [])].map((r) => (
             <div key={r.id} className="contents">
               <Who who={r.author_name ?? (r.author.startsWith("teammate:") ? "A teammate" : r.author)} supervisor={isBrindleAuthor(r)}><span>{ago(r.at)}</span></Who>
-              <p className="m-0 whitespace-pre-wrap pl-[25px]"><MentionText text={r.text} /></p>
+              <p className="m-0 whitespace-pre-wrap pl-[25px]"><ThreadReplyText text={r.text} /></p>
             </div>
           ))}
           {reopen && <button type="button" className={`${link} ml-[25px] justify-self-start`} disabled={busy} onClick={reopen}>Reopen</button>}
