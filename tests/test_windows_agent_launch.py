@@ -282,9 +282,10 @@ def no_posix(monkeypatch):
     monkeypatch.setattr(pidctl, "WINDOWS", True)
 
 
-def test_a_send_waits_without_fifos(brindle_home, no_posix):
+def test_a_send_waits_without_fifos(brindle_home, no_posix, monkeypatch):
+    monkeypatch.setattr(active_ping, "_now", lambda: 0.0)     # a slow runner can't use up the wait
     checks = iter([False, True])
-    active_ping._wait_for(lambda: next(checks), active_ping._now() + 0.05)
+    active_ping._wait_for(lambda: next(checks), 0.05)
     assert next(checks, None) is None     # it waited, then looked again
 
 

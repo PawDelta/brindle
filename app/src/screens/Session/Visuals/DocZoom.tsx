@@ -42,5 +42,5 @@ export function useDocZoom(kind: DocZoomKind): {
     event.preventDefault();
     step(dir);
   };
-  return { zoom, rootProps: { ref: root, tabIndex: -1, onKeyDown }, controls: <ZoomControls zoom={zoom} onZoom={step} />, bodyStyle: zoom === 1 ? undefined : { zoom } };
+  return { zoom, rootProps: { ref: root, tabIndex: -1, onKeyDown }, controls: <ZoomControls zoom={zoom} onZoom={step} />, bodyStyle: zoom === 1 ? undefined : { zoom, "--doc-zoom": zoom } as CSSProperties };
 }
