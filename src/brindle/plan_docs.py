@@ -44,7 +44,10 @@ becomes its suggestion."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import logging
+import math
 import re
 import secrets
 import sqlite3
@@ -77,6 +80,8 @@ LEDE = "lede"
 MAX_SECTIONS = 60
 MAX_SECTION = 64 * 1024      # one section's text or diagram source
 MAX_QUOTE = 4000             # the anchored text of a comment or suggestion
+MAX_COORD = 1e7              # a diagram pin's x or y, in viewBox units
+NODE_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}")   # a mermaid node or edge id
 MAX_THREADS = 500            # threads and replies on one plan
 MAX_SNIPPET = 200            # quoted text in the supervisor's message
 CONTEXT = 32                 # text kept either side of an insertion point, to find it again
@@ -453,7 +458,7 @@ def _body(cur: dict, sid: str) -> str | None:
     return next((s["markdown"] for s in cur["sections"] if s["id"] == sid), None)
 
 
-def _section(cur: dict, sid: str) -> dict | None:
+def _section(cur: dict, sid: str | None) -> dict | None:
     return next((s for s in cur["sections"] if s["id"] == sid), None)
 
 
@@ -558,7 +563,7 @@ def _anchor(p: dict, cur: dict, raw: Any) -> dict:
         section = _section(cur, raw.get("section"))
         if section is None or section["kind"] not in DIAGRAMS:
             raise ServiceError("invalid", "a diagram anchor names a diagram section of this revision", 400)
-        return {"kind": "diagram", "section": section["id"]}
+        return {"kind": "diagram", "section": section["id"], **_pin(p, section, raw)}
     if kind == "decision":
         d = next((d for d in cur["decisions"] if d["id"] == raw.get("decision")), None)
         option = raw.get("option")
@@ -572,6 +577,113 @@ def _anchor(p: dict, cur: dict, raw: Any) -> dict:
                                "decision:<id> of this revision", 400)
         return {"kind": "section", "section": raw["section"]}
     raise ServiceError("invalid", "an anchor's kind is text, diagram, decision or section", 400)
+
+
+def _digest(source: str) -> str:
+    return hashlib.sha1(source.encode()).hexdigest()[:16]
+
+
+def _has_node(source: str, node: str) -> bool:
+    """Whether mermaid ``source`` still has the node or edge ``node``. An id
+    mermaid makes up is there while what it names is: an edge between A and B
+    (``L_A_B_0`` in a flowchart, ``id_A_B_1`` in a class or ER diagram), an ER
+    entity (``entity-A-0``), a state diagram's edge (``edge0``, by count) and
+    its start or end (``root_start``, ``Composite_end``)."""
+    def word(w: str) -> bool:
+        return re.search(rf"(?<![A-Za-z0-9_]){re.escape(w)}(?![A-Za-z0-9_])", source) is not None
+
+    body = re.sub(r"\A\s*---[ \t]*\n.*?\n[ \t]*---|%%\{.*?\}%%|%%[^\n]*", "", source, flags=re.S)
+    kind = next(iter(body.split()), "").removesuffix("-v2")
+    # A label can contain the spelling of an ordinal, which Mermaid can reuse after deletion.
+    if kind.lower() == "mindmap" and re.fullmatch(r"[0-9]+", node):
+        return False
+    if kind == "classDiagram" and re.fullmatch(r"note[0-9]+", node):
+        # A real class can also be named note0. Only class syntax establishes that identity.
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', body)
+        generic = r"(?:[^\S\r\n]*~[^~]*~)?"
+        name = rf"(?:{node}|`{node}`)(?![\w-]){generic}"
+        relation = r"(?:<\||[<*o)])?(?:--|\.\.)(?:\|>|[>*o(])?"
+        peer = rf"(?:`[^`\n]+`|[\w.]+){generic}"
+        return re.search(rf"(?:^|;)\s*(?:class\s+{name}|{name}\s*:|"
+                         rf"{name}\s*(?:\"\"\s*)?{relation}\s*(?:\"\"\s*)?{peer}|"
+                         rf"{peer}\s*(?:\"\"\s*)?{relation}\s*(?:\"\"\s*)?{name})",
+                         code, re.M) is not None
+    if word(node):
+        return True
+
+    def end(w: str) -> bool:
+        entity = re.fullmatch(r"entity-(.+)-\d+", w) if kind == "erDiagram" else None
+        return word(entity.group(1) if entity else w)
+
+    if kind == "erDiagram" and node.startswith("entity-"):
+        return end(node)
+    if kind == "stateDiagram":
+        edge = re.fullmatch(r"edge(\d+)", node)
+        if edge:
+            arrows = body.count("-->")
+            # a note advances mermaid's edge counter too, up to once per state it is read with
+            notes = len(re.findall(r"(?m)^\s*note\s+(?:left|right)\s+of\b", body))
+            return int(edge.group(1)) < (3 * (arrows + notes) if notes else arrows)
+        terminal = re.fullmatch(r"(.+)_(start|end)", node)
+        if terminal:
+            scope, which = terminal.groups()
+            arrow = r"\[\*\](?::::\w+)?\s*-->" if which == "start" else r"-->\s*\[\*\]"
+            return (scope == "root" or word(scope)) and re.search(arrow, body) is not None
+    prefix = "id" if kind in ("classDiagram", "erDiagram") else "L[SE]?"
+    named = re.fullmatch(rf"{prefix}_(.+)_\d+", node)
+    if named is None:
+        return False
+    ends = named.group(1).split("_")
+    return any(end("_".join(ends[:i])) and end("_".join(ends[i:])) for i in range(1, len(ends)))
+
+
+def _pin(p: dict, section: dict, raw: dict) -> dict:
+    """The part of a diagram a comment points at, if it names one: a ``node``
+    (a mermaid node or edge id) or a ``point`` ({x, y} in the drawing's viewBox
+    units), never both. A point remembers the drawing it was put on."""
+    node, point = raw.get("node"), raw.get("point")
+    if node is not None and point is not None:
+        raise ServiceError("invalid", "a diagram anchor names a node or a point, not both", 400)
+    if node is not None:
+        if section["kind"] != "mermaid" or not isinstance(node, str) or not NODE_ID.fullmatch(node):
+            raise ServiceError("invalid", "a diagram anchor's node is a mermaid node or edge id: a short "
+                               "identifier of letters, digits and _ . : -", 400)
+        if not _has_node(section["markdown"], node):
+            raise ServiceError("stale", f"node {node!r} isn't in that diagram in this revision", 409, rev=p["rev"])
+        return {"node": node}
+    if point is not None:
+        coords = [point.get(k) for k in ("x", "y")] if isinstance(point, dict) and set(point) == {"x", "y"} else []
+        if len(coords) != 2 or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                       and abs(v) <= MAX_COORD and math.isfinite(v) for v in coords):
+            raise ServiceError("invalid", "a diagram anchor's point is {x, y}: finite numbers in the drawing's "
+                               "viewBox units", 400)
+        return {"point": {"x": float(coords[0]), "y": float(coords[1])}, "src": _digest(section["markdown"])}
+    return {}
+
+
+def _pin_where(anchor: dict, source: str, kind: str) -> dict:
+    """What became of a diagram pin in the diagram as it reads now: kept
+    either way, ``removed`` when its node isn't there any more, ``changed``
+    when the drawing a point was put on was edited since."""
+    if anchor.get("node") and (kind != "mermaid" or not _has_node(source, anchor["node"])):
+        return {"removed": True}
+    if anchor.get("point") and anchor.get("src") and anchor["src"] != _digest(source):    # no digest: unknown, not changed
+        return {"changed": True}
+    return {}
+
+
+def _pin_words(cur: dict, anchor: dict) -> str:
+    """Where in the diagram a pin is, as the supervisor reads it."""
+    s = _section(cur, anchor["section"])
+    figures = [x["id"] for x in cur["sections"] if x["kind"] in DIAGRAMS]
+    figure = f"Figure {figures.index(s['id']) + 1}" if s and s["id"] in figures else "the diagram"
+    if anchor.get("node"):
+        words = f" on node `{anchor['node']}` in {figure}" + (" (it is no longer in the diagram)" if anchor.get("removed") else "")
+    elif anchor.get("point"):
+        words = f" at a point in {figure}" + (" (the drawing has changed since)" if anchor.get("changed") else "")
+    else:
+        return ""
+    return words
 
 
 def _with_cursor(replica, anchor: dict) -> dict:
@@ -641,7 +753,7 @@ def _followed(replica, anchor: dict, span: bool = False) -> dict:
 def _where(cur: dict, anchor: dict) -> dict:
     """``anchor`` in revision ``cur``: where its text is now, and whether
     it is still ``current``, has ``moved`` or is ``detached`` (gone)."""
-    out = {k: v for k, v in anchor.items() if k not in ("cursor", "cursor_end", "gone", "span")}
+    out = {k: v for k, v in anchor.items() if k not in ("cursor", "cursor_end", "gone", "span", "src")}
     out["state"] = "current"
     if anchor.get("gone"):
         return dict(out, state="detached")
@@ -661,7 +773,10 @@ def _where(cur: dict, anchor: dict) -> dict:
                 return dict(out, section=sid, start=pos, end=pos + len(anchor["quote"]), state="moved")
         return dict(out, state="detached")
     if anchor["kind"] == "diagram":
-        ok = (_section(cur, anchor["section"]) or {}).get("kind") in DIAGRAMS
+        drawn = _section(cur, anchor["section"]) or {}
+        ok = drawn.get("kind") in DIAGRAMS
+        if ok:
+            out.update(_pin_where(anchor, drawn["markdown"], drawn["kind"]))
     elif anchor["kind"] == "decision":
         ok = any(d["id"] == anchor["decision"] for d in cur["decisions"])
     else:
@@ -724,10 +839,19 @@ def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
 
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
          attachments: list[dict], parent: int | None = None, after: str | None = None, question: bool = False,
-         origin: str | None = None, *, failed_question_id: int | None = None) -> int:
+         origin: str | None = None, *, failed_question_id: int | None = None,
+         visual_answer: tuple[str, str] | None = None) -> int:
     with db.tx() as c:
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
                           question=question, origin=origin, failed_question_id=failed_question_id)
+        # Save the lookup result with its question so the reader never sees an unanswered visual ask.
+        if visual_answer is not None:
+            answer_author, answer_text = visual_answer
+            found = answer_author == SUPERVISOR
+            rid = file_thread(c, p["id"], rev, "reply", None, answer_author, answer_text,
+                              parent=parent if parent is not None else tid, failed_question_id=None if found else tid)
+            if found:
+                c.execute("UPDATE plan_threads SET from_supervisor=1 WHERE id=?", (rid,))
         if not question and parent is None:
             from brindle import plans
 
@@ -751,9 +875,41 @@ def file_thread(c, plan_id: str, rev: int, kind: str, anchor: dict | None, autho
          json.dumps(attachments or []), now, now, question, origin, failed_question_id)).lastrowid)
 
 
+_SHOW_VISUAL = re.compile(
+    r"\b(?:show(?: me)?|open|link(?: me to)?|where (?:is|can I see))\s+(?:the|this|that)\s+visual"
+    r"(?=\s*(?:[.!?,:]|$|\b(?:please|you mentioned)\b|brindle://visual/|v_))",
+    re.IGNORECASE,
+)
+
+
+def asks_to_show_visual(text: str) -> bool:
+    return bool(_SHOW_VISUAL.search(text))
+
+
+VISUAL_UNAVAILABLE = "I couldn’t find the referenced visual in this session."
+
+
+def visual_answer(db: DB, root_id: str, cur: dict, anchor: dict, text: str) -> tuple[str, str]:
+    """Find the referenced visual in the caller's authorized session."""
+    try:
+        sid = anchor.get("section")
+        section = _section(cur, sid)
+        passage = cur["lede"] if sid == LEDE else ""
+        if section:
+            passage = f"{section['markdown']}\n{section.get('caption') or ''}"
+        link = visuals.referenced_link(db, root_id, text, anchor.get("quote") or "", passage, cur["markdown"])
+        if link:
+            return SUPERVISOR, f"Here’s the visual: {link}"
+    except (ServiceError, OSError):
+        pass
+    except Exception as e:
+        logging.getLogger(__name__).warning("Could not look up a plan visual (%s)", type(e).__name__)
+    return "system", VISUAL_UNAVAILABLE
+
+
 def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any = None,
             attachments: Any = None, *, parent: Any = None, author: str = PERSON, question: bool = False,
-            origin: str | None = None, failed_question_id: int | None = None) -> int:
+            origin: str | None = None, failed_question_id: int | None = None, show_visual: bool = False) -> int:
     """A comment anchored in revision ``rev`` (the one on screen), or, with
     ``parent``, a reply to that thread. Returns the new thread or reply's id.
     ``origin``: what made it, kept with it so it can be found again (unique)."""
@@ -767,13 +923,17 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
+        answer = visual_answer(db, p["root_id"], current(db, p), json.loads(thread["anchor"]), text) if show_visual else None
         return _add(db, p, p["rev"], "reply", None, author, text, _attachments(db, p, attachments),
-                    parent=thread["id"], question=question, origin=origin, failed_question_id=failed_question_id)
+                    parent=thread["id"], question=question, origin=origin, failed_question_id=failed_question_id,
+                    visual_answer=answer)
     _on_screen(p, rev)
     replica = draft(db, p)
-    where = _with_cursor(replica, _anchor(p, current(db, p, replica), anchor))
+    cur = current(db, p, replica)
+    where = _with_cursor(replica, _anchor(p, cur, anchor))
+    answer = visual_answer(db, p["root_id"], cur, where, text) if show_visual else None
     return _add(db, p, p["rev"], "comment", where, author, text, _attachments(db, p, attachments), question=question,
-                origin=origin)
+                origin=origin, visual_answer=answer)
 
 
 def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True, *, author: str) -> None:
@@ -1249,6 +1409,8 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
             head = f"On \"{_title(p, cur, where)}\""
             if where["kind"] == "text":
                 head += f" at \"{_snip(where['quote'])}\""
+            elif where["kind"] == "diagram":
+                head += _pin_words(cur, where)
             if teammate:
                 head += f" (from {teammate})"
             if t["kind"] == "suggestion":

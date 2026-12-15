@@ -313,7 +313,8 @@ def test_agent_state_transitions_and_stall_safety_net(db, tmp_path, monkeypatch)
     msg = db.pop_pending(boss.id)
     assert msg is not None and "still waiting on pytest for 61 min" in msg.body
     assert db.get_wait_metrics(worker.id).ceiling_hits == 1
-    assert agents.check_wait_ceilings(db, now=now[0]) == [f"worker {worker.id}: still waiting on pytest for 61 min"]
+    assert agents.check_wait_ceilings(db, now=now[0]) == [
+        f"worker {worker.id}: still waiting on pytest for 61 min (target unknown)"]
     assert db.pop_pending(boss.id) is None
 
     # With waiting_state=False, agent_state ignores the wait record and reports "stuck" when processing & quiet.
@@ -338,6 +339,128 @@ def test_agent_state_transitions_and_stall_safety_net(db, tmp_path, monkeypatch)
     # 5. "done": reported result (or status == "done").
     db.set_result(worker.id, "all tests pass")
     assert agents.agent_state(db, db.get_agent(worker.id), now=now[0]) == "done"
+
+
+@pytest.mark.parametrize("target, expected", [
+    pytest.param("command", "still waiting on suite for 61 min (target alive)",
+                 marks=pytest.mark.variant("A background wait with no pid is alive while its command runs")),
+    pytest.param("pid", "still waiting on suite for 61 min (target alive)",
+                 marks=pytest.mark.variant("A declared wait on a running pid is not unknown or exited")),
+    ("file", "wait on suite ended after 61 min (target exited)"),
+])
+def test_stale_wait_alert_names_target_state(db, tmp_path, monkeypatch, target, expected):
+    now = 1_000_000.0
+    monkeypatch.setattr(agents.time, "time", lambda: now)
+    _, _, worker = _setup_workspace(db, tmp_path, now)
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: True)
+    monkeypatch.setattr(agents, "command_running", lambda *a, **k: target == "command")
+    if target == "command":
+        db.set_background_wait(worker.id, "suite", now=now)
+    else:
+        artifact = tmp_path / "done"
+        autopilot.wait_on(db, worker.id, note="suite", pid=4242 if target == "pid" else None,
+                          path=str(artifact) if target == "file" else None)
+        if target == "file":
+            artifact.touch()
+    db.set_status(worker.id, "waiting")
+    assert agents.check_wait_ceilings(db, now=now + 61 * 60) == [f"worker {worker.id}: {expected}"]
+
+
+def test_stale_wait_exited_background_pid_is_cleared(db, tmp_path, monkeypatch):
+    now = 1_000_000.0
+    monkeypatch.setattr(agents.time, "time", lambda: now)
+    _, boss, worker = _setup_workspace(db, tmp_path, now)
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: False)
+    db.set_background_wait(worker.id, "suite", task_ids=["b1"], pid=4242, now=now)
+    db.set_status(worker.id, "waiting")
+    assert agents.check_wait_ceilings(db, now=now + 61 * 60) == []
+    assert db.get_agent_wait(worker.id) is None
+    assert db.get_agent(worker.id).status == "idle"
+    assert db.pending_count(boss.id) == 0
+
+
+@pytest.mark.parametrize("event, payload, ends", [
+    pytest.param("prompt-submit", {"prompt": "stop that run"}, True, marks=pytest.mark.variant(
+        "bug report: a worker told to stop its run kept alerting; its next prompt must end the wait")),
+    # A background subagent's tool call is the waited-on work itself.
+    ("pre-tool", {"tool_name": "Read", "tool_input": {"file_path": "x"}, "agent_id": "child"}, False),
+])
+def test_stale_wait_ends_at_the_workers_next_step(db, tmp_path, event, payload, ends):
+    now = time.time()
+    _, boss, worker = _setup_workspace(db, tmp_path, now)
+    db.set_background_wait(worker.id, "suite", now=now)
+    db.set_status(worker.id, "waiting")
+    agents.handle_hook(db, worker.id, event, payload)
+    assert (db.get_agent_wait(worker.id) is None) == ends
+    assert agents.agent_state(db, db.get_agent(worker.id)) == ("working" if ends else "waiting")
+
+
+def test_stale_wait_clock_and_alert_carry_over_for_a_task_still_running(db, tmp_path, monkeypatch):
+    now = [1_000_000.0]
+    monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    monkeypatch.setattr(agents, "command_running", lambda *a, **k: False)
+    _, boss, worker = _setup_workspace(db, tmp_path, now[0])
+
+    def woken_then_stops(task_id, minutes):
+        now[0] = 1_000_000.0 + minutes * 60
+        agents.handle_hook(db, worker.id, "pre-tool", {"tool_name": "Read", "tool_input": {"file_path": "x"}})
+        agents._stop_decision(db, db.get_agent(worker.id),
+                              {"background_tasks": [{"id": task_id, "type": "shell"}]})
+
+    woken_then_stops("b1", 0)
+    woken_then_stops("b1", 30)
+    now[0] = 1_000_000.0 + 61 * 60
+    agents.check_wait_ceilings(db, now=now[0])
+    assert "for 61 min" in db.pop_pending(boss.id).body
+    woken_then_stops("b1", 62)
+    agents.check_wait_ceilings(db, now=1_000_000.0 + 130 * 60)
+    assert db.pop_pending(boss.id) is None   # told once about this task
+    woken_then_stops("b2", 140)
+    assert db.get_agent_wait(worker.id).since == now[0]
+    # b1's whole wait is counted once, from its first Stop until b2 replaced it.
+    metrics = db.get_wait_metrics(worker.id)
+    assert (metrics.wait_spells, metrics.wait_seconds) == (1, 140 * 60)
+
+
+@pytest.mark.variant("A paused worker's wait row still reads as waiting, though nothing runs")
+def test_stale_wait_of_paused_worker_is_not_alerted(db, tmp_path):
+    now = 1_000_000.0
+    _, boss, worker = _setup_workspace(db, tmp_path, now)
+    db.set_background_wait(worker.id, "suite", now=now)
+    db.set_status(worker.id, "paused")
+    assert agents.check_wait_ceilings(db, now=now + 61 * 60) == []
+    assert db.pending_count(boss.id) == 0
+
+
+def test_stale_wait_from_before_daemon_restart_counts_from_restart(db, tmp_path, monkeypatch):
+    from brindle.daemon import lifecycle
+
+    now = [1_000_000.0]
+    monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    monkeypatch.setattr(agents, "command_running", lambda *a, **k: False)
+    _, _, worker = _setup_workspace(db, tmp_path, now[0])
+    autopilot.wait_on(db, worker.id, note="suite", path=str(tmp_path / "done"))
+    db.set_background_wait(worker.id, "run", now=now[0])
+    now[0] += 500 * 60
+    lifecycle._recover_jobs()
+    db.clear_agent_wait(worker.id, kind="background")   # the declared wait under it is back
+    assert agents.check_wait_ceilings(db, now=now[0] + 59 * 60) == []
+    assert agents.check_wait_ceilings(db, now=now[0] + 61 * 60) == [
+        f"worker {worker.id}: still waiting on suite for 61 min (target unknown)"]
+
+
+def test_stale_wait_is_dropped_for_a_new_worker_process(db, tmp_path, monkeypatch):
+    now = [1_000_000.0]
+    monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    ws, _, worker = _setup_workspace(db, tmp_path, now[0])
+    monkeypatch.setattr(agents, "_open_window", lambda *a, **k: "@9")
+    # A declared wait, with a background run of the old process over it.
+    autopilot.wait_on(db, worker.id, note="artifact", path=str(tmp_path / "done"))
+    db.set_background_wait(worker.id, "suite", now=now[0])
+    db.update_agent(worker.id, headless=1, status="paused", tmux_window="")
+    now[0] += 500 * 60
+    agents._launch(db, db.get_agent(worker.id), ws, prompt=None, resume="sid-1", watch_pane=False)
+    assert db.get_agent_wait(worker.id) is None
 
 
 def test_scheduler_load_distinguishes_background_pid_and_time_file_waits(db, tmp_path, monkeypatch):

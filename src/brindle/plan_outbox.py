@@ -50,6 +50,9 @@ def destination():
         db.conn.close()
 
 
+_PIN = {"node", "point", "src"}
+
+
 def _matching_ids(view, owner, tail, body):
     """Matching Library thread or reply IDs, scoped to this author and anchor."""
     matches = set()
@@ -72,9 +75,14 @@ def _matching_ids(view, owner, tail, body):
                     and all(anchor.get(k) == body[v] for k, v in
                             (("section", "section"), ("start", "start"), ("quote", "before")))):
                 matches.add(thread["id"])
-        elif (thread.get("kind") == "comment" and thread.get("text") == body["text"]
-              and bool(thread.get("request")) == bool(body.get("request_changes"))
-              and all(anchor.get(k) == v for k, v in body["anchor"].items())):
+            continue
+        want = body["anchor"]
+        if want.get("kind") == "diagram" and not _PIN.intersection(anchor):
+            # An older Library took the comment on the whole figure.
+            want = {k: v for k, v in want.items() if k not in _PIN}
+        if (thread.get("kind") == "comment" and thread.get("text") == body["text"]
+                and bool(thread.get("request")) == bool(body.get("request_changes"))
+                and all(anchor.get(k) == v for k, v in want.items())):
             matches.add(thread["id"])
     return matches
 

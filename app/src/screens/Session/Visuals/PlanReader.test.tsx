@@ -168,6 +168,9 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   const verdictButton = () => screen.getByTestId(reader === "author" ? "plan-approve" : "plan-sign-off") as HTMLButtonElement;
   expect(verdictButton().disabled).toBe(false);
   expect(screen.getAllByRole("button")).toContain(verdictButton());
+  // A comment begun on the latest stays open in the column while an earlier revision is shown.
+  const { box: draftBox } = await commentOn("Latest passage.");
+  fireEvent.change(draftBox, { target: { value: "Check this." } });
   fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
   await act(async () => {});
   const timeline = screen.getByTestId("doc-history");
@@ -191,6 +194,10 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   expect(body.contains(shown.querySelector("[data-section]"))).toBe(true);
   fireEvent.keyDown(pane, { key: "0", metaKey: true });
   expect(body.dataset.zoom).toBe("1");
+  // Sent from there, it isn't written over the earlier revision: it stays, and the reader says why.
+  await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
+  expect([verdicts, draftBox.value, screen.queryAllByRole("alert").length > 0]).toEqual([[], "Check this.", true]);
+  fireEvent.click(within(screen.getByTestId("thread-draft")).getByRole("button", { name: "Cancel" }));
   await act(async () => fireEvent.click(verdictButton()));
   expect(verdicts).toEqual([]);
   expect(verdictButton().disabled).toBe(true);
@@ -364,9 +371,9 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   expect(seesReplies()).toBeTruthy();
   await sendReply("Does that include workers on a teammate's machine?");
   expect.soft(thread.querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
-  await sendReply("And new orgs, @Supervisor?");
+  await sendReply("And new orgs, @Brindle?");
   expect(replies).toEqual([["@brindle what about shared machines?", true], ["I meant local workers.", false], ["@brindle where do local workers run?", true],
-    ["Does that include workers on a teammate's machine?", false], ["And new orgs, @Supervisor?", true]]);
+    ["Does that include workers on a teammate's machine?", false], ["And new orgs, @Brindle?", true]]);
   expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
   await receiveReply(failedDelivery);
   expect(seesReplies()).toBeTruthy();
@@ -404,14 +411,124 @@ it("narrows @ to a person on the plan, and a comment naming them stays between p
   fireEvent.change(box, { target: { value: "@" } });
   expect(mentionRows().map((row) => row.dataset.key)).toEqual(["brindle", "u-maya"]);
   fireEvent.change(box, { target: { value: "@sup" } });
-  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["brindle"]);
+  expect(screen.queryByTestId("mention-list")).toBeNull();
   fireEvent.change(box, { target: { value: "@ma" } });
   expect(mentionRows().map((row) => row.dataset.key)).toEqual(["u-maya"]);
   fireEvent.keyDown(box, { key: "Enter" });
-  fireEvent.change(box, { target: { value: `${box.value}can you check?` } });
+  fireEvent.change(box, { target: { value: `${box.value}can you check with @Supervisor?` } });
   await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
-  expect(plan.threads![0]).toMatchObject({ text: "@Maya Okafor can you check?", question: false });
+  expect(plan.threads![0]).toMatchObject({ text: "@Maya Okafor can you check with @Supervisor?", question: false });
   expect(screen.getByTestId("thread-1").querySelector('[data-mention="person"]')).toBeTruthy();
+  expect(screen.getByTestId("thread-1").querySelector('[data-mention="brindle"]')).toBeNull();
+});
+
+it("posts an ordinary comment when the picker names a teammate called Brindle", async () => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage, { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-reviewer"],
+    reviewers: [{ sub: "u-reviewer", name: "Brindle", required: true, status: "waiting" }] } });
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text, question) => (plan = { ...plan, threads: [
+      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, question, status: "open", at: 1 },
+    ] }),
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "@bri" } });
+  fireEvent.click(mentionRows().find((row) => row.dataset.key === "u-reviewer")!);
+  fireEvent.change(box, { target: { value: `${box.value}can you check this?` } });
+  fireEvent.change(box, { target: { value: `  ${box.value}`, selectionStart: 2, selectionEnd: 2 } });
+  await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
+  expect(plan.threads![0]).toMatchObject({ text: "@Brindle can you check this?", question: false });
+});
+
+const sharedNote = (id: number) => ({ id, rev: 1, author: "u-alex", author_name: "Alex Kim", at: id, text: `Note ${id}.`,
+  kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } });
+const replyWith = async (thread: HTMLElement, text: string) => {
+  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+  const box = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+  fireEvent.change(box, { target: { value: text } });
+  await act(async () => fireEvent.submit(box.closest("form")!));
+  return box;
+};
+
+it("sends replies queued behind another write once it is back, but not one whose thread that write closed", async () => {
+  let plan = { ...doc(1, "Read this", { threads: [sharedNote(1), sharedNote(2), sharedNote(3)] }), me: "u-maya", author: "u-alex", can_comment: true, can_suggest: true, can_sign_off: true };
+  const written: unknown[] = [];
+  const back: (() => void)[] = [];
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: (_id: string, _tail: string, body: Record<string, unknown>) => {
+      written.push(body.text);
+      return new Promise<typeof plan>((resolve) => back.push(() => resolve(plan)));
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  await replyWith(await screen.findByTestId("thread-1"), "First.");
+  await replyWith(screen.getByTestId("thread-2"), "Second.");
+  await replyWith(screen.getByTestId("thread-3"), "Third.");
+  expect(written).toEqual(["First."]);
+  // Someone resolved the second reply's thread meanwhile, and took away suggesting and signing off:
+  // the third still goes, as comments are still allowed, and the second's refusal stays on screen.
+  plan = { ...plan, can_suggest: false, can_sign_off: false, threads: plan.threads!.map((t) => t.id === 2 ? { ...t, status: "resolved" as const } : t) };
+  while (back.length) await act(async () => back.shift()!());
+  expect(written).toEqual(["First.", "Third."]);
+  expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
+  // The replies kept are saved for the plan: none may open in the next test's threads.
+  for (const id of [1, 2, 3]) savePlanDraft({ app: null, doc: JSON.stringify([plan.id, "u-maya"]) }, `reply:${id}`, null);
+});
+
+it("keeps a comment and says so when its receipt is for another account", async () => {
+  const passage = "Workers run on your machine.";
+  const plan = { ...doc(1, passage), me: "u-maya", author: "u-alex", can_comment: true };
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    // The sign-in changed while it was out: the daemon queued it for that account.
+    writeSharedDesign: async () => ({ id: plan.id, me: "u-other", outbox: [] }) as unknown as typeof plan };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "Please check." } });
+  await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
+  expect(screen.getByTestId("thread-draft")).toBeTruthy();
+  expect(box.value).toBe("Please check.");
+  expect(screen.getAllByRole("alert").length).toBeGreaterThan(0);
+  fireEvent.click(within(screen.getByTestId("thread-draft")).getByRole("button", { name: "Cancel" }));
+});
+
+it("tags a reviewer on a shared plan by name, never their email, and sends the comment", async () => {
+  const passage = "Workers run on your machine.";
+  const sam = "sam.lee@gmail.com";
+  const bri = "brindle@gmail.com";
+  // The Library knows Sam only by their email: its directory falls back to it as the name. Bri's
+  // and Kim's directory rows say only their email too, but the review knows Bri's name and the
+  // plan saved Kim's.
+  const plan = { ...doc(1, passage, { gate: { state: "waiting", required: 3, signed: 0, waiting_on: [sam, bri, "u-kim"],
+    reviewers: [{ sub: sam, name: null, required: true, status: "waiting" }, { sub: bri, name: "Brianna Lee", required: true, status: "waiting" },
+      { sub: "u-kim", name: null, required: true, status: "waiting" }] },
+  // Notes an earlier picker wrote with the email still name them, brindle@… included.
+  threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "@sam.lee@gmail.com and @brindle@gmail.com, thoughts?",
+    kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } }] }),
+  me: "u-maya", author: "u-alex", can_comment: true, teammate_names: { "u-alex": "Alex Kim", [sam]: sam, [bri]: bri, "u-kim": "Kim Park" } };
+  const written: Record<string, unknown>[] = [];
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [{ sub: bri, email: bri, display_name: bri },
+    { sub: "u-kim", email: "kim.p@gmail.com", display_name: "kim.p@gmail.com" }] }),
+    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => { written.push(body); return plan; } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const thread = await screen.findByTestId("thread-1");
+  await waitFor(() => expect(thread.textContent).toContain("@Brianna Lee"));
+  expect([...thread.querySelectorAll<HTMLElement>("[data-mention]")].map((m) => [m.textContent, m.dataset.mention, m.dataset.key]))
+    .toEqual([["@Sam Lee", "person", sam], ["@Brianna Lee", "person", bri]]);
+  expect(thread.textContent).toContain("@Brianna Lee, thoughts?");
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "@" } });
+  const offered = mentionRows().map((row) => row.textContent).join(" ");
+  expect([offered.includes("Sam Lee"), offered.includes("Brianna Lee"), offered.includes("Kim Park"), offered.includes("@")]).toEqual([true, true, true, false]);
+  fireEvent.change(box, { target: { value: "@sa" } });
+  expect(mentionRows().map((row) => row.dataset.key)).toEqual([sam]);
+  expect(mentionRows()[0].textContent).not.toContain("@");
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(box.value).toBe("@Sam Lee ");
+  fireEvent.change(box, { target: { value: `${box.value}can you check this?` } });
+  await act(async () => fireEvent.keyDown(box, { key: "Enter", metaKey: true }));
+  expect(written).toEqual([expect.objectContaining({ text: "@Sam Lee can you check this?" })]);
+  expect(written[0]).not.toHaveProperty("question");
 });
 
 it("design doc reader", async () => {

@@ -338,6 +338,7 @@ class InboxItemDTO(_DTO):
     choices: list[InboxChoiceDTO] | None = None   # a handover card's answers, each posted to ``action``
     visual_id: str | None = None   # a visual's open question: GET /v1/sessions/{root_id}/visuals
     visual_kind: Literal["plan", "visual"] | None = None
+    plan_writing: bool | None = None    # an empty plan draft awaiting its first proposal
     plan_version: int | None = None    # a plan_approved item's: the version ``from_person`` approved
     plan_offer: PlanOfferDTO | None = None
     url: str | None = None         # a pr_opened item's: the open PR on GitHub
@@ -485,12 +486,22 @@ class PlanVerdictDTO(_DTO):
     answers: dict[str, str] = {}
 
 
+class PlanPointDTO(_DTO):
+    """A spot in a diagram's drawing, in its viewBox units."""
+
+    x: float
+    y: float
+
+
 class PlanAnchorDTO(_DTO):
     """Where a thread is anchored (brindle.plan_docs): a text range of a
     section (``text``: ``quote`` between ``start`` and ``end``), a diagram
-    section, a decision (optionally one option) or a whole section, the
-    ask, the lede or the split. ``state``: where it is in the current
-    revision: ``current``, ``moved`` (found elsewhere) or ``detached`` (gone)."""
+    section (optionally one ``node`` of it, or a ``point`` in its drawing),
+    a decision (optionally one option) or a whole section, the ask, the
+    lede or the split. ``state``: where it is in the current revision:
+    ``current``, ``moved`` (found elsewhere) or ``detached`` (gone). A diagram
+    pin is kept when the diagram changes: ``removed`` says its node is no
+    longer in the diagram, ``changed`` that a point's drawing was edited."""
 
     kind: Literal["text", "diagram", "decision", "section"]
     section: str | None = None
@@ -499,6 +510,10 @@ class PlanAnchorDTO(_DTO):
     quote: str | None = None
     decision: str | None = None
     option: str | None = None
+    node: str | None = None
+    point: PlanPointDTO | None = None
+    removed: bool = False
+    changed: bool = False
     state: Literal["current", "moved", "detached"] = "current"
 
 

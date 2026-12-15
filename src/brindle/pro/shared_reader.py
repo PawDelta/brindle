@@ -21,7 +21,8 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from typing import Any
+from functools import partial
+from typing import Any, Callable
 from urllib.parse import quote, urlencode
 
 from brindle import plan_docs, plans
@@ -33,7 +34,8 @@ from brindle.service.dto import SharedDesignDTO, SharePeopleDTO
 from brindle.service.errors import ServiceError
 
 THREAD_ACTIONS = ("resolve", "reopen")
-ANCHOR_FIELDS = ("kind", "section", "start", "end", "quote", "decision", "option", "state")
+ANCHOR_FIELDS = ("kind", "section", "start", "end", "quote", "decision", "option", "state",
+                 "node", "point", "src", "removed", "changed")
 ANCHOR_KINDS = ("text", "diagram", "decision", "section")
 REVISION_SOURCES = ("proposal", "edit", "suggestion")
 UNTITLED = "Plan"
@@ -151,6 +153,13 @@ def _dto(doc_id: str, view: dict, me: str, *, review: bool = True, names: dict |
     author = history[0].get("author") if history else view.get("author")
     threads = [t for t in (_thread(x, me) for x in view.get("threads") or []) if t]
     for thread in threads:
+        anchor = thread["anchor"]
+        if anchor["kind"] == "diagram":
+            anchor.pop("removed", None)
+            anchor.pop("changed", None)
+            figure = plan_docs._section(content, anchor.get("section"))
+            if figure and figure["kind"] in plan_docs.DIAGRAMS:
+                anchor.update(plan_docs._pin_where(sd._anchor(anchor, None) or {}, figure["markdown"], figure["kind"]))
         for row in [thread, *thread["replies"]]:
             row["author_name"] = (names or {}).get(row["author"], "A teammate") if row["author"] != plan_docs.PERSON else None
     sign_off = view.get("sign_off") if review else None
@@ -202,7 +211,7 @@ def _deliver(db, me, doc_id, client, store, **options):
     from brindle import plan_outbox
 
     def call(path, payload):
-        return ad.api("POST", sd._path(doc_id, path), payload, client=client, store=store)
+        return _call_design(doc_id, "POST", path, payload, client, store)
 
     def load():
         return ad.api("GET", sd._path(doc_id), client=client, store=store)
@@ -267,8 +276,9 @@ def _deliver_after_read(path, owner, doc, client, store, observed) -> None:
         _release_drain(key)
 
 
-def drain_pending(db, owner, client, store):
+def drain_pending(db, owner, client, store, *, org_id=None):
     """Deliver a signed-in reviewer's changes on the daemon's shared-plan sync pass."""
+    _drain_visual_replies(db, owner, org_id, client, store)
     docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND state='waiting' "
                            "GROUP BY doc ORDER BY min(seq)", (owner,)).fetchall()
     for row in docs:
@@ -298,13 +308,30 @@ def _ask(doc_id: str, method: str, tail: str, body: dict | None, client, store) 
     return _asked(doc_id, lambda call: call(method, tail, body), client, store)
 
 
+def _call_design(doc_id: str, method: str, tail: str, body: dict | None, client, store) -> dict:
+    """One Library call under the design. A pin an older Library rejects is sent
+    again on the whole figure, so the comment itself still arrives."""
+    path = sd._path(doc_id, tail)
+    status, resp = ad._call(method, path, body, client=client, store=store)
+    pin = (body or {}).get("anchor") or {}
+    if tail == "/comments" and sd._refused_pin(status, resp, pin):
+        body = {**body, "anchor": {"kind": "diagram", "section": pin.get("section")}}
+        status, resp = ad._call(method, path, body, client=client, store=store)
+    if status != 200:
+        raise ad.Refused.from_response(status, resp, body)
+    return resp if isinstance(resp, dict) else {}
+
+
 def _asked(doc_id: str, work, client, store) -> dict:
     """The design as ``work`` leaves it: ``work(call)`` makes its Library calls
     with ``call(method, tail, body)``, under the design, and returns the view."""
     client, store = ad._session(client, store)
     me = ad.require_entitlement(store).sub
-    view = work(lambda method, tail, body=None: ad.api(method, sd._path(doc_id, tail), body,
-                                                       client=client, store=store))
+    view = work(lambda method, tail, body=None: _call_design(doc_id, method, tail, body, client, store))
+    return _write_view(doc_id, view, me, client, store)
+
+
+def _write_view(doc_id: str, view: dict, me: str, client, store) -> dict:
     names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
     return _dto(doc_id, _titled(doc_id, view, client, store), me, names=names)
 
@@ -466,15 +493,133 @@ def restore(doc_id: str, rev: Any, from_rev: Any, *, client=None, store=None) ->
     return _dto(doc_id, _titled(doc_id, restored, client, store), me)
 
 
+def _comment_body(rev: Any, anchor: Any, text: Any, *, question: bool) -> dict:
+    if not isinstance(anchor, dict):
+        raise ServiceError("invalid", "a comment is anchored on part of the plan", 400)
+    return {"rev": _rev(rev), "anchor": anchor, "text": _text(text), **({"question": True} if question else {})}
+
+
 def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = False, request_changes: bool = False,
             client=None, store=None) -> dict:
     """A comment on the revision on screen, optionally a change request or a question for the supervisor."""
-    if not isinstance(anchor, dict):
-        raise ServiceError("invalid", "a comment is anchored on part of the plan", 400)
-    body = {"rev": _rev(rev), "anchor": anchor, "text": _text(text), **({"question": True} if question else {})}
+    body = _comment_body(rev, anchor, text, question=question)
     if request_changes:
         body["request_changes"] = True
     return _ask(doc_id, "POST", "/comments", body, client, store)
+
+
+def ask_visual(db: DB, doc_id: str, rev: Any, anchor: Any, text: Any, *,
+               client=None, store=None) -> tuple[dict, Callable[[], None] | None]:
+    """Answer in the Library view, with a completion callback if the reply could not be confirmed."""
+    client, store = ad._session(client, store)
+    ent = ad.require_entitlement(store)
+    body = _comment_body(rev, anchor, text, question=True)
+    view = _call_design(doc_id, "POST", "/comments", body, client, store)
+    thread_id = asked_thread(view, text, author=ent.sub)
+    answer = plan_docs.VISUAL_UNAVAILABLE
+    if thread_id is not None:
+        supervisor, answer = _shared_visual_answer(db, doc_id, view, body, ent)
+        try:
+            _require_question_account(store, ent.sub, ent.org_id)
+            view = _call_design(doc_id, "POST", "/comments", {
+                "rev": view["rev"], "parent": thread_id, "text": answer, "from_supervisor": supervisor,
+            }, client, store)
+        except Exception:
+            pass  # Recheck the Library after the response before posting a terminal reply.
+        else:
+            return _write_view(doc_id, view, ent.sub, client, store), None
+
+    # The normal Library sync can finish delivery even if the request's callback cannot run.
+    owed = db.conn.execute(
+        "INSERT INTO doc_visual_replies (doc_id, owner, org_id, thread_id, question, attempted_answer) VALUES (?,?,?,?,?,?)",
+        (doc_id, ent.sub, ent.org_id, thread_id, mask(text), answer),
+    ).lastrowid
+    finish = partial(_finish_visual_after_response, db.path, owed)
+    try:
+        design = _write_view(doc_id, view, ent.sub, client, store)
+    except (RuntimeError, ValueError):
+        # The question was saved even if its returned document cannot be displayed.
+        design = {"id": doc_id, "me": ent.sub}
+    return design, finish
+
+
+def _shared_visual_answer(db: DB, doc_id: str, view: dict, body: dict, ent) -> tuple[bool, str]:
+    try:
+        # Only the author's own share binds the Library document to a local session.
+        if ent.sub and view.get("author") == ent.sub:
+            root = db.conn.execute("SELECT p.root_id FROM plans p JOIN plan_shares s ON s.plan_id=p.id"
+                                   " WHERE s.doc_id=? AND s.owner=? AND (s.org_id IS NULL OR s.org_id=?)",
+                                   (doc_id, ent.sub, ent.org_id)).fetchone()
+            if root:
+                author, answer = plan_docs.visual_answer(db, root["root_id"], sd._readable(view),
+                                                         _anchor(body["anchor"]) or {}, body["text"])
+                return author == plan_docs.SUPERVISOR, answer
+    except Exception as e:
+        logging.getLogger(__name__).warning("Could not look up a shared plan visual (%s)", type(e).__name__)
+    return False, plan_docs.VISUAL_UNAVAILABLE
+
+
+def _require_question_account(store, owner: str, org_id: str | None) -> None:
+    current = ad.require_entitlement(store)
+    if (current.sub, current.org_id) != (owner, org_id):
+        raise ServiceError("forbidden", "the signed-in account changed", 403)
+
+
+def _finish_visual_after_response(path: str, owed: int) -> None:
+    from brindle import spawn
+
+    try:
+        with spawn.after_response():
+            client, store = ad._session()
+            ent = ad.require_entitlement(store)
+            db = DB(path)
+            try:
+                _drain_visual_replies(db, ent.sub, ent.org_id, client, store, owed=owed)
+            finally:
+                db.conn.close()
+    except Exception as e:
+        logging.getLogger(__name__).debug("Shared visual reply deferred (%s)", type(e).__name__)
+
+
+def _drain_visual_replies(db: DB, owner: str, org_id: str | None, client, store, *, owed: int | None = None) -> None:
+    rows = db.conn.execute("SELECT id FROM doc_visual_replies WHERE owner=? AND org_id IS ? AND (? IS NULL OR id=?)",
+                           (owner, org_id, owed, owed)).fetchall()
+    for row in rows:
+        key = (db.path, owner, f"visual:{row['id']}")
+        if not _claim_drain(key):
+            continue
+        try:
+            pending = db.conn.execute("SELECT * FROM doc_visual_replies WHERE id=?", (row["id"],)).fetchone()
+            if pending is not None:
+                _deliver_visual_reply(db, pending, client, store)
+                db.conn.execute("DELETE FROM doc_visual_replies WHERE id=?", (row["id"],))
+        except Exception as e:
+            logging.getLogger(__name__).debug("Shared visual reply deferred (%s)", type(e).__name__)
+        finally:
+            _release_drain(key)
+
+
+def _deliver_visual_reply(db: DB, pending, client, store) -> None:
+    from brindle.pro import doc_questions
+
+    doc_id, owner, org_id = pending["doc_id"], pending["owner"], pending["org_id"]
+    _require_question_account(store, owner, org_id)
+    view = _call_design(doc_id, "GET", "", None, client, store)
+    thread_id = pending["thread_id"]
+    if thread_id is None:
+        thread_id = asked_thread(view, pending["question"], author=owner)
+        if thread_id is None:
+            raise RuntimeError("the Library did not return the saved visual question")
+        db.conn.execute("UPDATE doc_visual_replies SET thread_id=? WHERE id=?", (thread_id, pending["id"]))
+    thread = doc_questions._question(view, thread_id, owner)
+    unavailable = plan_docs.VISUAL_UNAVAILABLE
+    if any(r.get("author") == owner and r.get("text") in (pending["attempted_answer"], unavailable)
+           for r in thread.get("replies") or [] if isinstance(r, dict)):
+        return  # The Library may have saved the reply before its response was lost.
+    _require_question_account(store, owner, org_id)
+    _call_design(doc_id, "POST", "/comments", {
+        "rev": view["rev"], "parent": thread_id, "text": unavailable, "from_supervisor": False,
+    }, client, store)
 
 
 def reply(doc_id: str, rev: Any, parent: Any, text: Any, *, client=None, store=None) -> dict:
@@ -562,11 +707,15 @@ def _rev_now(doc_id: str, client, store) -> int | None:
     return now if type(now) is int else None
 
 
-def asked_thread(design: dict, text: str) -> int | None:
-    """The thread a question just saved made, for :mod:`brindle.pro.doc_questions`:
-    the newest question of this account's with those words."""
-    return max((t["id"] for t in design["threads"]
-                if t["question"] and t["author"] == plan_docs.PERSON and t["text"] == mask(text)), default=None)
+def asked_thread(design: dict, text: str, *, author: str = plan_docs.PERSON) -> int | None:
+    """Match this account's newest question with these words in a POST response.
+
+    Reader DTOs use PERSON. Raw Library views use the account subject.
+    """
+    text = mask(text)
+    return max((t["id"] for t in design.get("threads") or [] if isinstance(t, dict)
+                and isinstance(t.get("id"), int) and t.get("question") is True and t.get("author") == author
+                and mask(t.get("text") or "") == text), default=None)
 
 
 # -- a design opened from its share link (the app's brindle://plan/… deep link) -------------------------
