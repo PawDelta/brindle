@@ -79,16 +79,11 @@ def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch
     # interleaving behind a Linux CI flake) took the window back, and nothing took it again:
     # take() ends by making the view's client speak, so it is latest last. No websocket or
     # crop looks here: nothing else sizes the window.
-    def wait(done):     # a deadline, not a poll count: a window that never resizes fails here
-        end = time.monotonic() + 10.0
-        while not done():
-            assert time.monotonic() < end, _size(window)
-
     def switch_then_terminal_speaks(server, *args, **kw):
         out = real(server, *args, **kw)
         if args[:1] == ("switch-client",):
             os.kill(other.pid, signal.SIGWINCH)     # its client tells tmux its size
-            wait(lambda: _size(window) == "100x29")
+            _wait(window, lambda: _size(window) == "100x29")
         return out
 
     real = pv._tmux
@@ -103,13 +98,13 @@ def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch
     env = {k: v for k, v in os.environ.items() if k != "TMUX"} | {"TERM": "xterm-256color"}
     other = None
     try:
-        wait(lambda: _size(window) == "60x20")
+        _wait(window, lambda: _size(window) == "60x20")
         other = subprocess.Popen([*tmux._argv(tmux.current_server()), "attach", "-t", "=agent"],
                                  stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
         os.write(master, b"typed-in-the-terminal")
-        wait(lambda: _size(window) == "100x29" and "typed-in-the-terminal" in _pane(window))
+        _wait(window, lambda: _size(window) == "100x29" and "typed-in-the-terminal" in _pane(window))
         view.take()
-        wait(lambda: _size(window) == "60x20")
+        _wait(window, lambda: _size(window) == "60x20")
     finally:
         if other is not None:
             other.kill()
@@ -117,6 +112,12 @@ def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch
         view.close()
         os.close(master)
         os.close(slave)
+
+
+def _wait(window: str, done) -> None:
+    end = time.monotonic() + 10.0    # a deadline, not a poll count: a window that never resizes fails here
+    while not done():
+        assert time.monotonic() < end, _size(window)
 
 
 def _size(window: str) -> str:
@@ -241,8 +242,9 @@ def test_a_view_shows_the_pane_types_into_it_and_goes_when_closed(db, monkeypatc
                     os.write(master, b"typed-in-the-terminal")
                     # Attaching alone already sizes the window to it: wait for its keystrokes
                     # to reach the pane too, or one handled after the focus takes the window back.
-                    _until(ws, lambda _: _size(window) == "100x29"      # its status line takes a row
-                           and "typed-in-the-terminal" in _pane(window))
+                    # Polled, not _until: the view is cropped, so what lands off its edge sends no frame.
+                    _wait(window, lambda: _size(window) == "100x29"      # its status line takes a row
+                          and "typed-in-the-terminal" in _pane(window))
                     ws.send_json({"type": "focus"})
                     _until(ws, lambda _: _size(window) == "60x20")
                     ws.send_json({"type": "resize", "cols": 70, "rows": 22})
