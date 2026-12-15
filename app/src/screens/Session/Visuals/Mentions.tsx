@@ -81,8 +81,10 @@ const chip = "rounded-[3px] bg-surface-2 px-1 py-px font-medium text-ink shadow-
 export function MentionText({ text }: { text: string }) {
   const { people } = useContext(Mentions);
   const said = (p: MentionPerson) => [p.name, ...(p.aliases ?? [])].filter(Boolean);
-  const names = people.flatMap(said).sort((a, b) => b.length - a.length).map(escape);
-  const found = new RegExp(`(^|[^\\w@])@(brindle${names.map((n) => `|${n}`).join("")})(?![\\w-])`, "gi");
+  // Longest first, brindle among them: "@brindle@gmail.com" is a person's old email mention, and
+  // a name the text runs on from with "@" ("@brindle@…") isn't that name.
+  const names = ["brindle", ...people.flatMap(said)].sort((a, b) => b.length - a.length).map(escape);
+  const found = new RegExp(`(^|[^\\w@])@(${names.join("|")})(?![\\w@-])`, "gi");
   const parts: ReactNode[] = [];
   let at = 0;
   for (const m of text.matchAll(found)) {
