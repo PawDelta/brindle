@@ -9,7 +9,7 @@ from test_plans import AUTH, TOKEN, messages, session  # noqa: F401 - fixture
 
 
 @pytest.mark.parametrize("case", [
-    "available",
+    pytest.param("available", marks=pytest.mark.variant("the plain case: the visual is linked by its URL")),
     pytest.param("by_title", marks=pytest.mark.variant("a plan can name the visual without a URL")),
     pytest.param("missing", marks=pytest.mark.variant("a referenced visual's page may have been removed")),
     pytest.param("deadline", marks=pytest.mark.variant("a visual lookup can fail after the question is received")),
