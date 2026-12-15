@@ -717,6 +717,7 @@ def test_codex_supervisor_can_use_personal_cli_signins(ws, monkeypatch):
     assert not any(a.startswith("shell_environment_policy.set.PATH=") or "GH_TOKEN" in a for a in argv)
 
 
+@pytest.mark.variant("catches the supervisor network and credential access leaking to worker, review or doc-question launches")
 def test_codex_worker_launch_keeps_stricter_profile_than_supervisor(ws, monkeypatch):
     from brindle import providers
 
