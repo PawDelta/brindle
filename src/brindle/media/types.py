@@ -93,6 +93,7 @@ class Draft:
     target: str | None = None               # the post replied to, or the DM recipient
     created_at: datetime | None = None
     batch_id: str | None = None
+    warm: bool = False                     # established contact, verified by the caller
 
 
 @dataclass(frozen=True)
