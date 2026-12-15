@@ -6,6 +6,7 @@
 
 import { useEffect, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
+import { sharedChatLibraryLinks } from "../../api/libraryReads";
 import { FileIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
@@ -57,18 +58,19 @@ function FileChip({ file, client }: { file: ChatFileDTO; client: DaemonClient })
 }
 
 function Library({ shown, client, navigate }: { shown: ChatLibraryLinkDTO; client: DaemonClient; navigate(route: Route): void }) {
-  const [link, setLink] = useState<ChatLibraryLinkDTO>(shown);
+  const { doc } = shown;
+  const [details, setDetails] = useState<ChatLibraryLinkDTO>();
+  const link = { ...shown, ...details };
   const [asked, setAsked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    setLink(shown);
-    client.chatLibraryLinks(shown.doc).then((got) => {
-      const found = got.links.find((l) => l.doc === shown.doc);
-      if (live && found) setLink({ ...shown, ...found });
+    setDetails(undefined);
+    sharedChatLibraryLinks(client, doc).then((got) => {
+      if (live) setDetails(got.links.find((l) => l.doc === doc));
     }, () => undefined);
     return () => { live = false; };
-  }, [client, shown]);
+  }, [client, doc]);
   const ask = () => {
     setAsked(true);
     setError(null);

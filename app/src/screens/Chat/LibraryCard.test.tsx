@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
@@ -14,6 +14,24 @@ const message: ChatPostDTO = {
 };
 
 describe("l2 Library in chat", () => {
+  it("shares a document read across cards and keeps it when channel messages are rebuilt", async () => {
+    const chatLibraryLinks = vi.fn(async () => ({ links: [{ doc: "doc_plan", access: false }] }));
+    const client = { chatLibraryLinks } as unknown as DaemonClient;
+    const navigate = vi.fn();
+    const rows = (ids: string[]) => ids.map((id) => (
+      <MessageRow key={id} message={{ ...message, id, library: message.library!.map((link) => ({ ...link })) }}
+        me={ME} client={client} navigate={navigate} />
+    ));
+    const { rerender } = render(rows(["first", "second"]));
+    await waitFor(() => expect(screen.getAllByTestId("chat-library-card").map((card) => card.dataset.access))
+      .toEqual(["closed", "closed"]));
+    await act(async () => rerender(rows(["first", "second"])));
+
+    expect(screen.getAllByTestId("chat-library-card").map((card) => card.dataset.access))
+      .toEqual(["closed", "closed"]);
+    expect(chatLibraryLinks).toHaveBeenCalledTimes(1);
+  });
+
   it("l2 a member without access sees the title and kind, no Open, and asks for access", async () => {
     const client = {
       chatLibraryLinks: vi.fn(async () => ({ links: [{ doc: "doc_plan", title: "Billing plan", kind: "plan", access: false }] })),
