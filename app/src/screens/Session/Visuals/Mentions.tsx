@@ -5,7 +5,7 @@
    supervisor and goes at once; a note that doesn't stays between people. Sent, a mention reads as
    a quiet grey chip. */
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect,useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { PlanReplyDTO, PlanThreadDTO } from "../../../api/schema";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { Avatar } from "./PlanCards";
@@ -275,6 +275,14 @@ export function useChatMentions({ people, here, value, onText, box }: {
     if (!next || !token || token.start !== next.start) setActive(0);
     setToken(next);
   };
+
+  // The people are read after the conversation opens: what was typed before they arrived opens the
+  // picker then, not at the next keystroke.
+  const loaded = !!people;
+  useEffect(() => {
+    if (loaded && box.current && document.activeElement === box.current) onCaret(box.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
 
   const q = token?.query.toLowerCase() ?? "";
   const matches = (name: string) => !q || name.toLowerCase().startsWith(q) || name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q));

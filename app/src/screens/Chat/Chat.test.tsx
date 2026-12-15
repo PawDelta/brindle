@@ -96,6 +96,7 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
         <Sidebar route={route} navigate={setRoute} refresh={sync.refresh} />
         {route.screen === "chat" && <ChannelView client={client} conv={route.conv} navigate={setRoute} />}
         {route.screen === "chat-log" && <ReadOnlySurface client={client} owner={route.owner} device={route.device} session={route.session} via={route.via} title={route.tag ?? route.session} />}
+        {route.screen === "session" && <div data-testid="opened-session" data-root={route.root} />}
       </>
     );
   }
@@ -331,20 +332,25 @@ describe("Chat screens", () => {
   });
 
   // The server names the session by id only until it fills the tag: the name opens the transcript then too.
+  // One's own session on this machine opens as itself, not as a transcript (UC-66; mock.html's openSv).
   it.each([
-    ["name", { id: "s_cache" }, (row: HTMLElement) => within(row).findByRole("button", { name: "Maya's supervisor" })],
-    ["chip", { id: "s_cache", tag: "cache" }, (row: HTMLElement) => within(row).findByTestId("supervisor-chip")],
-  ])("c1 a supervisor's %s on a thread reply opens its read-only transcript (UC-32)", async (_what, session, control) => {
-    const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 1 })]);
+    ["name", "read-only-surface", "u_maya", { id: "s_cache" }, (row: HTMLElement) => within(row).findByRole("button", { name: "Maya's supervisor" })],
+    ["chip", "read-only-surface", "u_maya", { id: "s_cache", tag: "cache" }, (row: HTMLElement) => within(row).findByTestId("supervisor-chip")],
+    ["own chip", "opened-session", "u_me", { id: "s_cache", tag: "cache" }, (row: HTMLElement) => within(row).findByTestId("supervisor-chip")],
+  ])("c1 a supervisor's %s on a thread reply opens %s (UC-32)", async (_what, surface, sub, session, control) => {
+    const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 1 })],
+      { sessions: [{ id: "s_cache", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0 }] });
     daemon.data.chat!.messages.c_search.push(message(1, "the plan", { replies: 1 }));
     daemon.data.chat!.threads[threadKey("c_search", 1)] = [message(2, "cache warmed",{ root: 1, kind: "update", session,
-      by: { kind: "supervisor", sub: "u_maya", device: "d_maya", session: "s_cache" } })];
+      by: { kind: "supervisor", sub, device: "d_maya", session: "s_cache" } })];
     daemon.data.chat!.logs = { "u_maya/d_maya/s_cache": [{ seq: 1, ts: 1, type: "turn_start", content: "Warm the cache" }] };
     fireEvent.click(await sidebarRow("c_search"));
     fireEvent.click(within(await screen.findByTestId("message-row")).getByRole("button", { name: "1 reply" }));
     const reply = await within(await screen.findByTestId("thread-panel")).findByRole("log", { name: "Replies" });
     fireEvent.click(await control(await within(reply).findByTestId("message-row")));
-    await waitFor(() => expect(screen.getByTestId("read-only-surface").textContent).toContain("Warm the cache"));
+    await waitFor(() => surface === "read-only-surface"
+      ? expect(screen.getByTestId(surface).textContent).toContain("Warm the cache")
+      : expect(screen.getByTestId(surface).dataset.root).toBe("s_cache"));
   });
 
   it("l2 the composer's add control links a Library document into the message", async () => {

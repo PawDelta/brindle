@@ -5,7 +5,7 @@
    plan, which opens the Library's Building board. Finished sessions fold beneath. The list waits on the
    server (GET …/work, never cached), so it loads when opened and on Refresh. */
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { Sheet } from "../../components/Sheet";
@@ -14,6 +14,7 @@ import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import { planCardRoute } from "../Library/libraryStages";
 import type { ChatMention, ChatWorkDTO, ChatWorkRow } from "../../store/chat";
+import { SessionsContext } from "../../store/sessions";
 import { useStore } from "../../store/useStore";
 import type { NativeEvent } from "../Session/Native/events";
 import { build } from "../Session/Native/turns";
@@ -34,16 +35,30 @@ export function tellMention(row: ChatWorkRow, owner: string): ChatMention {
   return { handle: sessionHandle(owner, row.tag, row.session), sub: row.sub ?? "", session: row.session ?? "", ...(row.tag ? { tag: row.tag } : {}) };
 }
 
+/* One's own session on this machine opens as itself, its terminal or drawn view, not as the read-only
+   transcript a teammate's does (mock.html's openSv; UC-66). Null for any session this machine doesn't
+   list. */
+export function useOwnSession(): (session: string) => Route | null {
+  const feed = useContext(SessionsContext);
+  return (session) => {
+    const repo = feed?.repoOf(session);
+    return repo ? { screen: "session", root: session, repo } : null;
+  };
+}
+
 /* The channel's Active work beside its messages, with its two sheets: Tell posts a message to the channel
    that mentions the session (the server delivers it to the session as information from you, UC-19);
    Check status answers from records, the row and the session's log, and sends nothing (UC-18). A row's
-   tag opens its transcript (UC-32). */
+   tag opens its transcript (UC-32), or one's own session itself. */
 export function ActiveWorkPanel({ client, conv, navigate, onClose, focus }: { client: DaemonClient; conv: string; navigate(route: Route): void; onClose(): void; focus?: string }): ReactElement {
   const [telling, setTelling] = useState<{ row: ChatWorkRow; owner: string } | null>(null);
   const [checking, setChecking] = useState<{ row: ChatWorkRow; owner: string } | null>(null);
   const owners = useRef(new Map<string, string>());
   const ownerOf = (row: ChatWorkRow) => owners.current.get(row.session ?? "") ?? "";
+  const ownSession = useOwnSession();
   const openLog = (row: ChatWorkRow) => {
+    const own = row.root_id ? ownSession(row.root_id) : null;
+    if (own) return navigate(own);
     if (!row.sub || !row.device || !row.session) return;
     navigate({ screen: "chat-log", owner: row.sub, device: row.device, session: row.session, via: conv, ...(row.tag ? { tag: row.tag } : {}) });
   };

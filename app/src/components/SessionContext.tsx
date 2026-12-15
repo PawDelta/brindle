@@ -12,6 +12,7 @@ import { useContext, type CSSProperties } from "react";
 import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { DaemonError } from "../api/errors";
+import { chatChanged } from "../api/events";
 import type { OpenUrl } from "../api/open";
 import type { Route, SessionRef } from "../routes";
 import type { AppStore } from "../store/store";
@@ -201,13 +202,23 @@ const TAG = /^[a-z0-9][a-z0-9-]{0,15}$/;
    holds is refused with one that is free, offered in place. The daemon answers with the tag it keeps. */
 function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
   const [tag, setTag] = useState<string | null>(null);
-  // The tag the server keeps for this session; a rename that lands first is not overwritten.
+  // The tag the server keeps for this session, read again when the daemon says the session changed (a
+  // session not yet offered to the team has none). A rename makes any read still out stale.
+  const reads = useRef(0);
   useEffect(() => {
     let current = true;
-    client.chatSession(root).then((got) => {
-      if (current) setTag((was) => was ?? got.tag ?? null);
-    }, () => {});
-    return () => { current = false; };
+    const read = () => {
+      const mine = ++reads.current;
+      client.chatSession(root).then((got) => {
+        if (current && mine === reads.current && got.tag) setTag(got.tag);
+      }, () => {});
+    };
+    read();
+    const stop = client.onBus((e) => {
+      const changed = chatChanged(e);
+      if (e.kind === "resnapshot" || (changed?.what === "session" && changed.session === root)) read();
+    });
+    return () => { current = false; stop(); };
   }, [client, root]);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -226,6 +237,7 @@ function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
     }
     setBusy(true);
     client.chatSessionTag(root, next).then((got) => {
+      reads.current++;
       setTag(got.tag ?? next);
       setEditing(false);
       setError(null);

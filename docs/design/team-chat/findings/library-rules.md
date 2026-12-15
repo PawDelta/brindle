@@ -262,7 +262,7 @@ Received: 0
 The server answers the owner's GET /analysis-docs, /analysis-docs/scopes, /analysis-docs/{id}/design and
 /me/inbox with HTTP 429 `rate_limited`; the daemon's Library listing then falls back to this Mac's plans.
 
-## F-library-rules-7: Ask for access is refused for the member it is for: the server answers 404
+## F-library-rules-7: An access request never reaches an owner who is in two Team organizations
 
 - UC: UC-36
 - journey: library-rules
@@ -274,13 +274,14 @@ The server answers the owner's GET /analysis-docs, /analysis-docs/scopes, /analy
 - state: fixed
 - fix: the server takes the request and shows it in the owner's Inbox (pawdelta-web session-4,
   team-chat/fix-server-last), and the daemon takes its short reply instead of failing on it (shared_reader;
-  tests/test_recipient_access.py test_asking_for_a_design_you_may_not_read_succeeds). Confirmed by part 3
+  tests/test_recipient_access.py test_asking_for_a_design_you_may_not_read_succeeds). An owner in two Team
+  organizations gets the request too (session-4 94b0666, tests/test_brindle_access_requests.py). Confirmed by part 3
   passing in chromium and webkit on 2026-12-14
 
 ### Steps to reproduce
 
-1. The journey's part 3: the owner links a plan shared with the organization into a channel message, then
-   takes the organization's share off (the driver's `library-rules/unshare`).
+1. The journey's part 3: the owner, who owns two Team organizations, links a plan shared with one into a channel
+   message, then takes the organization's share off (the driver's `library-rules/unshare`).
 2. As the member, open the channel: the message's Library card shows the plan's title and kind, no Open,
    and **Ask for access**. Press it.
 3. As the owner, open the Inbox.

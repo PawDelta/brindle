@@ -676,7 +676,7 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
         link.wake_session(root_id)
         _server(link.api.log_delete, root_id)
     if done.get("org"):
-        _publish(db, done["org"], "session", root_id=root_id)
+        _publish(db, done["org"], "session", root_id=root_id, session=root_id)
     return _session_dto(db, root_id)
 
 
@@ -688,11 +688,13 @@ def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
     root_id = _session_root(db, params)
     tag = ChatTagDTO.model_validate(body).tag
     row = session_log.row(db, root_id) or {}
+    org = None
     if row.get("status_at") and session_log.offered(db, root_id):
         org, _sub, link = _account(db)
         tag = str(_server(link.api.rename_tag, root_id, tag).get("tag") or tag)
-        _publish(db, org, "session", root_id=root_id)
     session_log.set_tag(db, root_id, tag)
+    if org:
+        _publish(db, org, "session", root_id=root_id, session=root_id)
     return _session_dto(db, root_id)
 
 

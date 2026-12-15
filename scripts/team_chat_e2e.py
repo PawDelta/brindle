@@ -54,7 +54,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-SERVER_REPO = Path("/Users/davidlerner/Github/pawdelta-web/.brindle/worktrees/brindle/session-4")
+SERVER_REPO = Path.home() / "Github/pawdelta-web/.brindle/worktrees/brindle/session-4"
 LOCAL = "127.0.0.1"
 PATIENCE = 60.0         # seconds a step waits for what it expects
 STEP = 0.2              # between looks

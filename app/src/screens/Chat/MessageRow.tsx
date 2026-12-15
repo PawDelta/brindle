@@ -13,7 +13,7 @@ import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatNotice, ChatPostDTO } from "../../store/chat";
 import { ageOf } from "../Inbox/queue";
-import { sessionHandle } from "./ActiveWork";
+import { sessionHandle, useOwnSession } from "./ActiveWork";
 import { Prose } from "../Session/Native/Prose";
 import { ReportCard } from "../Session/Native/ReportCard";
 import { MessageAttachments } from "./MessageAttachments";   // l2
@@ -89,11 +89,14 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
   const name = byName(message, person);
   const handle = by?.handle || person?.handle;
   const [card, setCard] = useState<HTMLElement | null>(null);
-  // A supervisor's name and chip open its session's transcript, read-only (UC-32).
+  // A supervisor's name and chip open its session's transcript, read-only (UC-32); one's own session on
+  // this machine opens as itself.
   const session = by?.session ?? message.session?.id;
+  const ownSession = useOwnSession();
   const openLog = by?.kind === "supervisor" && people && by.sub && by.device && session
-    ? () => navigate({ screen: "chat-log", owner: by.sub!, device: by.device!, session, via: people.conv,
-                       ...(message.session?.tag ? { tag: message.session.tag } : {}) })
+    ? () => navigate((by.sub === me ? ownSession(session) : null)
+                     ?? { screen: "chat-log", owner: by.sub!, device: by.device!, session, via: people.conv,
+                          ...(message.session?.tag ? { tag: message.session.tag } : {}) })
     : undefined;
   const mine = message.mine || (!!me && message.by?.sub === me);
   const [editing, setEditing] = useState<string | null>(null);

@@ -1,11 +1,14 @@
-import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { connectDaemon, inTestContext } from "../test/harness";
 import { REPO, root } from "../test/fixtures";
 import { SessionContext } from "./SessionContext";
 
 describe("SessionContext chat tag", () => {
+  // Without globals nothing unmounts between tests, and they run in any order.
+  afterEach(cleanup);
+
   it("shows the session's tag as the server kept it before any rename (F-settings-off-7)", async () => {
     const session = (id: string) => ({ id, workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship ls --json" });
     const daemon = new FakeDaemon({
@@ -28,5 +31,32 @@ describe("SessionContext chat tag", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Rename chat tag" }).textContent).toContain("cache2"));
     rerender(inTestContext(shown("sup2"), { client, store }, { daemon: true, sessions: true }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Rename chat tag" }).textContent).toContain("review"));
+  });
+
+  it("UC-30 reads the tag again when the daemon says the session changed (F-settings-off-10)", async () => {
+    // A session not yet offered to the team has no tag; the server gives it one later.
+    const chat = {
+      state: { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] },
+      messages: {}, threads: {}, pending: [], members: {}, people: [],
+      sessions: { sup1: { root_id: "sup1" } as { root_id: string; tag?: string } },
+    };
+    const daemon = new FakeDaemon({
+      repos: [{ repo_root: REPO, name: "proj" }],
+      workspaces: [root],
+      sessions: [{ id: "sup1", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship ls --json" }],
+      chat,
+    });
+    const client = daemon.client();
+    const { store } = connectDaemon(daemon, client);
+    store.dispatch({ type: "chat_state", state: chat.state });
+    const { container } = render(inTestContext(
+      <SessionContext session={{ root: "sup1", repo: REPO }} route={{ screen: "session", root: "sup1", repo: REPO }} navigate={() => {}} refresh={async () => {}} />,
+      { client, store }, { daemon: true, sessions: true }));
+    const shown = () => within(container).getByRole("button", { name: "Rename chat tag" }).textContent;
+    await waitFor(() => expect(shown()).toContain("set"));
+    await act(async () => {});
+    chat.sessions.sup1.tag = "cache";
+    act(() => void daemon.publish("chat.changed", { payload: { org: "o_acme", what: "session", session: "sup1" } }));
+    await waitFor(() => expect(shown()).toContain("cache"));
   });
 });

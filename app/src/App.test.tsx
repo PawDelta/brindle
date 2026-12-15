@@ -1491,10 +1491,16 @@ describe("App", () => {
     expect(reads()).toMatchObject({ "/analysis-docs": 1, "/library/folders": 1, "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 });
     // A plan changed, in one burst of events: both read the list again, once between them and once for the
     // burst, and never keep the answer from before.
+    // The clock is held over the burst, so a busy machine can't space its events past the settle time.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     for (const id of [9, 10, 11, 12]) {
-      await act(async () => store.dispatch({ type: "stream", message: { type: "event", id, ts: id, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
-      await flush();
+      await act(async () => {
+        store.dispatch({ type: "stream", message: { type: "event", id, ts: id, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } });
+        await vi.advanceTimersByTimeAsync(10);
+      });
     }
+    await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
+    vi.useRealTimers();
     await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 }));
     await act(() => new Promise((settled) => window.setTimeout(settled, PLAN_EVENTS_SETTLE_MS)));
     await flush();
