@@ -3372,8 +3372,9 @@ export class DaemonClient {
     return this.get<SourcesData>("/media/sources");
   }
 
-  setMediaSourceRule(id: string, rule: string) {
-    return this.put<{ id: string; rule: string }>(`/media/sources/${encodeURIComponent(id)}/rule`, { rule });
+  /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */
+  setMediaSourceRule(id: string, rule: string, was?: string) {
+    return this.put<{ id: string; rule: string }>(`/media/sources/${encodeURIComponent(id)}/rule`, { rule, was });
   }
 
   mediaAccounts() {

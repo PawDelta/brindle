@@ -114,11 +114,11 @@ function ComingUp({ data }: { data: TodayData }) {
           <span aria-hidden className="h-px flex-1 bg-pass/60" />
           <span className="pl-1 font-mono text-xs text-pass">{data.now}</span>
         </div>
-        <div className="absolute inset-x-0 flex items-center rounded-md bg-surface-2 px-[26px] py-2 text-[12.5px] text-ink-2" style={{ top: at(`${TO}:00`) + 12 }}>
+        {data.quietUntil && <div className="absolute inset-x-0 flex items-center rounded-md bg-surface-2 px-[26px] py-2 text-[12.5px] text-ink-2" style={{ top: at(`${TO}:00`) + 12 }}>
           <span className="w-[30px] font-mono text-[11px] text-ink-3">{TO}</span>
           <MoonIcon size={15} />
           <span className="pl-2.5">Quiet until {data.quietUntil}</span>
-        </div>
+        </div>}
       </div>
     </aside>
   );

@@ -322,7 +322,14 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(painted); };
   }, []);
   // The Media switch is the engine's: ask it, so the sidebar follows `brindle media on|off` too.
-  useEffect(() => { if (client) void syncMediaEnabled(client); }, [client]);
+  // (`brindle media on|off` from a terminal), and again whenever the window comes back to the front.
+  useEffect(() => {
+    if (!client) return;
+    const sync = () => void syncMediaEnabled(client);
+    sync();
+    window.addEventListener("focus", sync);
+    return () => window.removeEventListener("focus", sync);
+  }, [client]);
   // Until the sessions are known the app shows the empty state, quietly; then it lands.
   const [route, setRoute] = useState<Route | null>(initialRoute ?? null);
   /* Counts the navigations: one to the route already open still counts (Settings opens its tab again). */

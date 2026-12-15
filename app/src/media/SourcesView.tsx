@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "../components/PageHeader";
 import { PlusIcon } from "../components/icons";
 import { button, quiet } from "../components/ui";
@@ -42,8 +42,8 @@ function SourceRow({ source, rule, selected, onSelect }: { source: MediaSource; 
   );
 }
 
-function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle }: {
-  source: MediaSource; rule: string; suggestions: string[]; neverUsed: string[]; onRule: (r: string) => void; onSettle: (r: string) => void;
+function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle, failed }: {
+  source: MediaSource; rule: string; suggestions: string[]; neverUsed: string[]; onRule: (r: string) => void; onSettle: (r: string) => void; failed: boolean;
 }) {
   const waiting = source.waiting ?? [];
   return (
@@ -76,6 +76,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle }: {
               </li>
             ))}
           </ul>
+          {failed && <p role="alert" data-failed className="mt-s1 text-[13px] text-fail">Couldn't save this rule.</p>}
           <p data-reading className="mt-s2 flex items-start gap-2 text-[13px] text-ink-2">
             <span aria-hidden className="text-ink-3">↳</span>
             {readingOf(rule)}
@@ -111,7 +112,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle }: {
   );
 }
 
-export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: SourcesData; onAdd?: () => void; /* A rule settled: picked from a suggestion, or typed and left. */ onRule?: (id: string, rule: string) => void; focus?: string; visit?: number }) {
+export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: SourcesData; onAdd?: () => void; /* A rule settled: picked from a suggestion, or typed and left. */ onRule?: (id: string, rule: string, was: string) => Promise<void>; focus?: string; visit?: number }) {
   const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.id === focus)?.id ?? data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
   // a search that opens a source selects it again on each visit, even when it is the one searched for before
   useEffect(() => {
@@ -121,6 +122,25 @@ export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: Sourc
   /* A rule being edited is kept per source, so switching to another and back keeps what was typed. */
   const [edits, setEdits] = useState<Record<string, string>>({});
   const ruleOf = (s: MediaSource) => edits[s.id] ?? s.rule;
+  /* What the engine holds for each source as far as this screen knows, and the saves in flight (one after another per
+     source, so an older value can't land last). Only a rule that differs from what the engine holds is sent. */
+  const held = useRef<Record<string, string>>({});
+  const queue = useRef<Record<string, Promise<void>>>({});
+  const [failed, setFailed] = useState<Record<string, boolean>>({});
+  const settle = (source: MediaSource, rule: string) => {
+    if (!onRule) return;
+    queue.current[source.id] = (queue.current[source.id] ?? Promise.resolve()).then(async () => {
+      const was = held.current[source.id] ?? source.rule;
+      if (rule === was) return;
+      try {
+        await onRule(source.id, rule, was);
+        held.current[source.id] = rule;
+        setFailed((f) => ({ ...f, [source.id]: false }));
+      } catch {
+        setFailed((f) => ({ ...f, [source.id]: true }));
+      }
+    });
+  };
   const selected = data.sources.find((s) => s.id === selectedId);
   const groups = [
     { name: "Public", items: data.sources.filter((s) => s.visibility === "public") },
@@ -155,7 +175,8 @@ export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: Sourc
             suggestions={data.suggestions}
             neverUsed={data.neverUsed}
             onRule={(r) => setEdits((e) => ({ ...e, [selected.id]: r }))}
-            onSettle={(r) => onRule?.(selected.id, r)}
+            onSettle={(r) => settle(selected, r)}
+            failed={failed[selected.id] === true}
           />
         )}
       </div>

@@ -72,3 +72,25 @@ def test_today_lists_the_days_deliveries(api):
     [post] = today["posts"]
     assert post["title"] == "Coldframe 2.14 is out" and post["slots"][0]["time"] == "10:30"
     assert today["sentToday"] == 1 and today["events"][0]["done"] is True
+
+
+def test_sent_today_counts_by_sent_at_and_a_stale_rule_write_is_refused(api):
+    from datetime import datetime, timedelta, timezone
+
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    now = datetime.now(timezone.utc)
+    with closing(MediaStore()) as store:
+        # due yesterday, sent today: counted; due today, not yet sent: not
+        add_delivery(store, Platform.X, "late", (now - timedelta(days=1)).isoformat(), state="sent")
+        store.conn.execute("UPDATE media_deliveries SET sent_at = ? WHERE id = 'late'", (now.isoformat(),))
+        add_delivery(store, Platform.BLUESKY, "pending", now.isoformat(), state="scheduled")
+        store.conn.execute(
+            "INSERT INTO media_sources (id, kind, name, visibility, created_at) "
+            "VALUES ('s1', 'github', 'r', 'public', '2026-12-01T00:00:00+00:00')")
+    assert api("GET", "/v1/media/today").json()["sentToday"] == 1
+
+    # another window already changed the rule: a write based on the old one is refused, and the new one stands
+    assert api("PUT", "/v1/media/sources/s1/rule", json={"rule": "Background only", "was": "Quote freely"}).status_code == 200
+    stale = api("PUT", "/v1/media/sources/s1/rule", json={"rule": "Ask me each time", "was": "Quote freely"})
+    assert stale.status_code == 409
+    assert api("GET", "/v1/media/sources").json()["sources"][0]["rule"] == "Background only"

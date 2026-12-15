@@ -118,15 +118,25 @@ it("shows Media's own sidebar in the Dev sidebar's place while Media is open, an
   expect(screen.queryByRole("complementary", { name: "Media sidebar" })).toBeNull();
 });
 
-it("reads and writes through the daemon: the switch follows the engine, Sources loads from it, and a settled rule is sent back", async () => {
+it("reads and writes through the daemon: the switch follows the engine, Sources loads from it, and only a changed rule is sent back", async () => {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root] });
   daemon.mediaOn = true;     // turned on in the engine (`brindle media on`), not in this app
+  daemon.mediaRules["s4"] = "Only what the engine holds";     // not in the fixtures
   const { client, store, sync } = connectDaemon(daemon);
   renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "media", view: "sources" }} />);
   expect(await screen.findByRole("complementary", { name: "coldframe/next rule" })).toBeTruthy();
+  const rule = screen.getByLabelText("Rule") as HTMLInputElement;
+  expect(rule.value).toBe("Only what the engine holds");
 
-  const rule = screen.getByLabelText("Rule");
+  // passing through the field without a change writes nothing
+  fireEvent.blur(rule);
   fireEvent.change(rule, { target: { value: "Background only" } });
   fireEvent.blur(rule);
   await waitFor(() => expect(daemon.mediaRules["s4"]).toBe("Background only"));
+
+  // the engine's switch turned off from a terminal: the app follows when the window comes back
+  expect(document.querySelector("[data-media]")).toBeTruthy();
+  daemon.mediaOn = false;
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(document.querySelector("[data-media]")).toBeNull());
 });

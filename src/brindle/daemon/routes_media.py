@@ -83,9 +83,11 @@ def get_today(db: DB, params: dict, body: dict) -> Any:
             out["posts"].append(post)
         for row in store.conn.execute(
                 "SELECT d.*, x.text AS draft_text FROM media_deliveries d JOIN media_drafts x ON x.id = d.draft_id "
-                "WHERE d.due_at LIKE ? ORDER BY d.due_at", (today + "%",)):
+                "WHERE d.due_at LIKE ? OR d.sent_at LIKE ? ORDER BY d.due_at", (today + "%", today + "%")):
             done = row["state"] == "sent"
-            out["sentToday"] += int(done)
+            out["sentToday"] += int(done and (row["sent_at"] or "").startswith(today))
+            if not (row["due_at"] or "").startswith(today):
+                continue          # sent today, due another day: counted, not on today's hour scale
             line = (row["text"] or row["draft_text"] or "").strip().splitlines()
             events.append({"id": row["id"], "time": _hhmm(row["due_at"]), "title": line[0][:80] if line else "Post",
                            "slots": [{"platform": Platform(_platform_of(store, row["account_id"])).value, "time": ""}],
@@ -142,6 +144,15 @@ def put_source_rule(db: DB, params: dict, body: dict) -> Any:
         row = store.conn.execute("SELECT id FROM media_sources WHERE id = ?", (params["id"],)).fetchone()
         if row is None:
             raise ServiceError("not_found", "no such source", 404)
+        was = body.get("was")
+        stored = store.conn.execute("SELECT rule_json, visibility FROM media_sources WHERE id = ?",
+                                    (params["id"],)).fetchone()
+        current = _stored_rule(stored["rule_json"]) or rules.default_rule(Visibility(stored["visibility"])).text
+        if was is not None and was != current:
+            # The screen's copy is older than the engine's: never overwrite a newer rule.
+            raise ServiceError("conflict", "the rule changed since it was read", 409)
+        if text.strip() == current:
+            return {"id": params["id"], "rule": current}      # untouched: keep the stored reading as it is
         rule = rules.parse_rule(text.strip())
         store.conn.execute("UPDATE media_sources SET rule_json = ? WHERE id = ?", (_rule_json(rule), params["id"]))
         return {"id": params["id"], "rule": rule.text}
