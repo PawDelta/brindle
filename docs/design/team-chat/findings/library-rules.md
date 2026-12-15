@@ -411,3 +411,7 @@ cards together, using a new read even when the previous one is still in flight. 
 regression verifies that an unrelated card keeps its result and that the older response cannot
 overwrite the new stage. All 37 Chat unit tests passed. The end-to-end call count and rate-limit
 outcome still need a browser journey.
+
+Measured after it (2026-12-14, part 3 with parts 7 to 9 folded back into it, the server's real limits):
+still refused. UC-48 failed in Chromium and WebKit and UC-50 in WebKit, the driver's plan sync answered
+429 `rate_limited`. Partly fixed: the calls a share causes besides the link cards' still need cutting.
