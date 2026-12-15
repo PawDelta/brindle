@@ -18,7 +18,7 @@ function KindIcon({ kind }: { kind: PostKind }) {
 }
 
 /* The row's columns: its time or state, the title and preview, the platform marks in their slots, a note. */
-const ROW = "grid w-full grid-cols-[80px_minmax(0,1fr)_72px_112px] items-center gap-x-3 px-3 py-[13px] text-left";
+const ROW = "grid w-full grid-cols-[80px_minmax(0,1fr)_72px] items-center min-[1100px]:grid-cols-[80px_minmax(0,1fr)_72px_112px] gap-x-3 px-3 py-[13px] text-left";
 
 function PostRow({ post, selected, onSelect }: { post: TodayPost; selected: boolean; onSelect: () => void }) {
   const first = post.slots[0]?.time;
@@ -51,7 +51,7 @@ function PostRow({ post, selected, onSelect }: { post: TodayPost; selected: bool
           <span className="block truncate text-[13px] leading-[19px] text-ink-2">{post.body}</span>
         </span>
         <MarkSlots slots={post.slots} />
-        <span className="whitespace-nowrap text-right text-[13px] text-ink-2">{post.note}</span>
+        <span className="hidden whitespace-nowrap text-right text-[13px] text-ink-2 min-[1100px]:block">{post.note}</span>
       </button>
     </li>
   );
@@ -72,7 +72,7 @@ const HOUR_LINES = Array.from({ length: (TO - FROM) / 2 }, (_, i) => FROM + i * 
 
 function ComingUp({ data }: { data: TodayData }) {
   return (
-    <aside aria-label="Coming up" className="overflow-y-auto border-l border-line px-8 pb-s3 pt-7">
+    <aside aria-label="Coming up" className="border-t border-line px-8 pb-s3 pt-7 min-[1100px]:overflow-y-auto min-[1100px]:border-l min-[1100px]:border-t-0">
       <SectionHead>Coming up</SectionHead>
       <div className="relative mt-s2" style={{ height: at(`${TO}:00`) + 64 }}>
         {HOUR_LINES.map((h) => (
@@ -138,8 +138,8 @@ export function TodayView({ data, onReview }: { data: TodayData; onReview?: () =
           </button>
         </PageHeader>
       </div>
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_336px] grid-rows-[minmax(0,1fr)] overflow-hidden">
-        <div className="overflow-y-auto px-7 pb-s3 pt-7">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1100px]:grid min-[1100px]:grid-cols-[minmax(0,1fr)_336px] min-[1100px]:grid-rows-[minmax(0,1fr)] min-[1100px]:overflow-hidden">
+        <div className="px-7 pb-s3 pt-7 min-[1100px]:overflow-y-auto">
           <section aria-label="Posts">
             <div className="px-3 pb-s1">
               <SectionHead count={data.posts.length}>Posts</SectionHead>
@@ -163,7 +163,7 @@ export function TodayView({ data, onReview }: { data: TodayData; onReview?: () =
                     <span className="block truncate text-[13px] leading-[19px] text-ink-2">{r.body}</span>
                   </span>
                   <MarkSlots slots={r.platforms.map((platform) => ({ platform }))} />
-                  <span />
+                  <span className="hidden min-[1100px]:block" />
                 </li>
               ))}
             </ul>

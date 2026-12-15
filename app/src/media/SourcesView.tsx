@@ -29,14 +29,14 @@ function SourceRow({ source, rule, selected, onSelect }: { source: MediaSource; 
         type="button"
         onClick={onSelect}
         aria-current={selected || undefined}
-        className={`grid w-full grid-cols-[28px_minmax(0,1.15fr)_minmax(0,1fr)] items-center gap-x-s1 px-3 py-[13px] text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
+        className={`grid w-full grid-cols-[28px_minmax(0,1fr)] items-center min-[1100px]:grid-cols-[28px_minmax(0,1.15fr)_minmax(0,1fr)] gap-x-s1 px-3 py-[13px] text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
       >
         <span className="self-start pt-0.5"><KindIcon kind={source.kind} /></span>
         <span className="min-w-0">
           <span className="block truncate text-sm font-medium leading-5">{source.name}</span>
           <span className="block truncate text-[13px] leading-[19px] text-ink-2">{source.detail}</span>
         </span>
-        <span data-rule className={`truncate text-sm ${selected ? "text-ink" : "text-ink-2"}`}>{rule}</span>
+        <span data-rule className={`col-start-2 truncate text-sm min-[1100px]:col-start-auto ${selected ? "text-ink" : "text-ink-2"}`}>{rule}</span>
       </button>
     </li>
   );
@@ -60,7 +60,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
             id="media-rule"
             value={rule}
             onChange={(e) => onRule(e.target.value)}
-            className="mt-s1 block min-h-[38px] w-full rounded-[8px] border border-ink-2 bg-transparent px-3 py-2 text-sm leading-5 text-ink focus:outline-none"
+            className="mt-s1 block min-h-[38px] w-full rounded-[8px] border border-ink-2 bg-transparent px-3 py-2 text-sm leading-5 text-ink focus:border-ink focus:outline-none focus:ring-2 focus:ring-ink-3/40"
           />
           <ul className="mt-s1 flex flex-wrap gap-2" aria-label="Suggestions">
             {suggestions.map((s) => (
@@ -129,7 +129,7 @@ export function SourcesView({ data, onAdd }: { data: SourcesData; onAdd?: () => 
           </button>
         </PageHeader>
       </div>
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_400px] items-start gap-s4 overflow-y-auto px-7 pb-s3 pt-7">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-s4 min-[1100px]:grid-cols-[minmax(0,1fr)_400px] overflow-y-auto px-7 pb-s3 pt-7">
         <div className="space-y-s4">
           {groups.map((g) => (
             <section key={g.name} aria-label={g.name}>

@@ -66,6 +66,16 @@ it("turns on from Settings › General: Media shows in the sidebar and its views
   expect(new Set(titles).size).toBe(tabs.length);
 });
 
+it("searches what Media holds from its sidebar, and a hit opens the view it lives in", async () => {
+  localStorage.setItem(MEDIA_KEY, "1");
+  show({ screen: "media" });
+  const media = await screen.findByRole("complementary", { name: "Media sidebar" });
+  fireEvent.change(within(media).getByRole("searchbox", { name: "Search Media" }), { target: { value: "uploads" } });
+  fireEvent.click(within(await screen.findByRole("listbox", { name: "Search results" })).getByRole("button", { name: /Uploads/ }));
+  expect(within(media).getByRole("button", { name: /Sources/ }).getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByRole("listbox", { name: "Search results" })).toBeNull();
+});
+
 it("shows Media's own sidebar in the Dev sidebar's place while Media is open, and the Dev sidebar again on going back", async () => {
   localStorage.setItem(MEDIA_KEY, "1");
   show({ screen: "media" });

@@ -1,6 +1,6 @@
-import { useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import type { MediaView } from "../routes";
-import { NAV_COUNTS } from "./fixtures";
+import { ACCOUNTS, NAV_COUNTS, SOURCES, TODAY } from "./fixtures";
 import { AtIcon, CalendarIcon, ChevronsUpDownIcon, LayersIcon, PenIcon, RepliesIcon, SearchGlyph, SettingsIcon, TodayNavIcon } from "./icons";
 import { PersonFace, WorkspaceLogo } from "./parts";
 
@@ -19,6 +19,80 @@ const NAV: { id: MediaView; label: string; icon: ComponentType<{ size?: number }
 
 const WORKSPACE = "Coldframe";
 const PERSON = "Sam Ortiz";
+
+/* Search across what Media holds (posts, replies, sources, accounts); choosing a hit opens the view it lives in. */
+function searchables(): { key: string; label: string; hint: string; view: MediaView }[] {
+  return [
+    ...TODAY.posts.map((p) => ({ key: `post-${p.id}`, label: p.title, hint: "Post", view: "today" as const })),
+    ...TODAY.replies.map((r) => ({ key: `reply-${r.id}`, label: r.title, hint: "Reply", view: "replies" as const })),
+    ...SOURCES.sources.map((s) => ({ key: `source-${s.id}`, label: s.name, hint: "Source", view: "sources" as const })),
+    ...ACCOUNTS.map((a) => ({ key: `account-${a.id}`, label: a.name, hint: `Account · ${a.handle}`, view: "accounts" as const })),
+  ];
+}
+
+function MediaSearch({ onView }: { onView(view: MediaView): void }) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        input.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const q = query.trim().toLowerCase();
+  const hits = q ? searchables().filter((s) => s.label.toLowerCase().includes(q)).slice(0, 8) : [];
+  const choose = (view: MediaView) => {
+    onView(view);
+    setQuery("");
+    setOpen(false);
+  };
+  return (
+    <div className="relative px-1 pt-s2">
+      <label className="flex items-center gap-2 rounded-md border border-line-strong px-2 py-[5px] text-ink-3 focus-within:border-ink-3">
+        <SearchGlyph size={15} />
+        <input
+          ref={input}
+          type="search"
+          role="searchbox"
+          aria-label="Search Media"
+          placeholder="Search"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setQuery("");
+              setOpen(false);
+            }
+          }}
+          className="min-w-0 flex-1 bg-transparent text-ink placeholder:text-ink-3 focus:outline-none"
+        />
+        <kbd className="rounded border border-line-strong px-1 font-mono text-[10px] leading-4">⌘K</kbd>
+      </label>
+      {open && q && (
+        <ul role="listbox" aria-label="Search results" className="absolute inset-x-1 top-full z-10 mt-1 rounded-md border border-line-strong bg-canvas-2 p-1 shadow-lg">
+          {hits.length === 0 && <li className="px-2 py-1.5 text-ink-3">Nothing found.</li>}
+          {hits.map((h) => (
+            <li key={h.key} role="option" aria-selected="false">
+              <button type="button" onClick={() => choose(h.view)} className="flex w-full flex-col rounded-md px-2 py-1.5 text-left hover:bg-surface-2">
+                <span className="truncate text-ink">{h.label}</span>
+                <span className="truncate text-xs text-ink-3">{h.hint}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 export function MediaSidebar({ view, onView, onDev, onSettings }: { view: MediaView; onView(view: MediaView): void; onDev(): void; onSettings(): void }) {
   const [switching, setSwitching] = useState(false);
@@ -49,13 +123,7 @@ export function MediaSidebar({ view, onView, onDev, onSettings }: { view: MediaV
           </div>
         )}
       </div>
-      <div className="px-1 pt-s2">
-        <button type="button" className="flex w-full items-center gap-2 rounded-md border border-line-strong px-2 py-[5px] text-left text-ink-3 hover:text-ink-2">
-          <SearchGlyph size={15} />
-          <span className="flex-1">Search</span>
-          <kbd className="rounded border border-line-strong px-1 font-mono text-[10px] leading-4">⌘K</kbd>
-        </button>
-      </div>
+      <MediaSearch onView={onView} />
       <nav aria-label="Media" className="mt-s2 flex flex-col gap-0.5 px-1">
         {NAV.map(({ id, label, icon: Icon, count }) => (
           <button
