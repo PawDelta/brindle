@@ -67,6 +67,7 @@ import bisect
 import difflib
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -1373,6 +1374,12 @@ def resolution(thread: dict) -> tuple[str | None, str | None, float | None]:
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None)
 
 
+def _coord(v: Any) -> bool:
+    """A pin's x or y the way plan_docs._pin takes one: a finite number within MAX_COORD.
+    The bound is checked before finiteness, so a huge integer can't overflow a float."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= plan_docs.MAX_COORD and math.isfinite(v)
+
+
 def _anchor(raw: Any, cur: dict | None) -> dict | None:
     """A pulled anchor in the local shape, or None when it isn't one (a bad
     row would otherwise break reading the whole plan). The Library doesn't
@@ -1384,7 +1391,18 @@ def _anchor(raw: Any, cur: dict | None) -> dict | None:
         return None
     kind = raw.get("kind")
     if kind in ("diagram", "section") and isinstance(raw.get("section"), str):
-        return {"kind": kind, "section": raw["section"]}
+        out = {"kind": kind, "section": raw["section"]}
+        if kind == "diagram":       # the part of the figure the comment points at, and whether it still shows
+            node = raw.get("node")      # checked as a local pin's node is: it can reach a supervisor's prompt
+            if isinstance(node, str) and plan_docs.NODE_ID.fullmatch(node):
+                out["node"] = node
+            point = raw.get("point")
+            if isinstance(point, dict) and set(point) == {"x", "y"} and all(_coord(point[k]) for k in ("x", "y")):
+                out["point"] = {"x": float(point["x"]), "y": float(point["y"])}
+                if isinstance(raw.get("src"), str):
+                    out["src"] = raw["src"]     # the drawing the point was put on, to tell later if it changed
+            out.update({flag: True for flag in ("removed", "changed") if raw.get(flag) is True})
+        return out
     if kind == "decision" and isinstance(raw.get("decision"), str):
         return {"kind": kind, "decision": raw["decision"], "option": raw.get("option")}
     section, start, quote = raw.get("section"), raw.get("start"), raw.get("quote")
@@ -1808,6 +1826,23 @@ def author_delivery(db: DB, plan_id: str) -> list[dict]:
             for i, (row, state, code) in items.items()]
 
 
+def _refused_pin(status: int, resp: dict, anchor: dict) -> bool:
+    """An older Library can reject the extra fields of a diagram pin."""
+    fields = {"node", "point", "src"}
+    if status != 422 or anchor.get("kind") != "diagram" or not fields.intersection(anchor):
+        return False
+    detail = resp.get("detail")
+    if isinstance(detail, list) and detail:
+        return any(isinstance(error, dict) and "anchor" in (error.get("loc") or ()) for error in detail)
+    invalid = resp.get("fields")
+    if resp.get("error") == "invalid_request" and invalid == ["<unknown>"]:
+        return True
+    if isinstance(invalid, list) and invalid:
+        return any(isinstance(field, str) and (field in fields or field.split(".", 1)[0] == "anchor")
+                   for field in invalid)
+    return False
+
+
 def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict, replica=None) -> None:
     """Make thread or reply ``t`` in the Library, placed by revision ``on``,
     or, on a live draft (``replica``), by the draft's text and the anchor's
@@ -1830,8 +1865,11 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
             return
         cursor = {"cursor": anchor["cursor"]} if replica is not None and anchor.get("cursor") else {}
         if t["kind"] == "comment":
-            anchor = {k: v for k, v in where.items() if k not in ("state", "prefix", "suffix", "cursor")}
-            tail, body = "/comments", {"anchor": {**anchor, **cursor}, "text": t["body"]}
+            # _where drops a point pin's drawing digest; the Library must get it back, or it reads as changed
+            digest = {"src": anchor["src"]} if anchor.get("point") and isinstance(anchor.get("src"), str) else {}
+            anchor = {k: v for k, v in where.items()
+                      if k not in ("state", "prefix", "suffix", "cursor", "removed", "changed")}
+            tail, body = "/comments", {"anchor": {**anchor, **digest, **cursor}, "text": t["body"]}
         else:
             tail, body = "/suggestions", {"section": where["section"], "start": where["start"],
                                           "before": where["quote"], "after": t["after"], "text": t["body"], **cursor}
@@ -1841,6 +1879,10 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
     if t["question"] and t["parent_id"] is None:     # a reply's question was asked of this machine's supervisor
         body["question"] = True
     status, resp = head.write(tail, body)
+    pin = body.get("anchor", {})
+    if _refused_pin(status, resp, pin):
+        whole = {"kind": "diagram", "section": pin["section"]}
+        status, resp = head.write(tail, {**body, "anchor": whole})
     with db.tx() as c:
         if status == 200:
             _link_own(c, plan_id, owner, _known(c, plan_id), head.view.get("threads"))
