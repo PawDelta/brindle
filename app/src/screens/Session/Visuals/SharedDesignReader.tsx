@@ -51,7 +51,9 @@ function named(doc: SharedDesign, directory: LibraryPerson[]): SharedDesign {
   const names = { ...doc.teammate_names };
   for (const person of directory) {
     const saved = names[person.sub];
-    names[person.sub] = displayName({ ...person, email: null }) || (saved !== "A teammate" && saved) || person.email || "A teammate";
+    // A directory row may carry only an email as its name: a real name saved with the plan wins.
+    const known = [displayName({ ...person, email: null }), saved !== "A teammate" ? saved : "", person.email].filter((n): n is string => !!n);
+    names[person.sub] = known.find((n) => !n.includes("@")) ?? known[0] ?? "A teammate";
   }
   const name = (who: string, label?: string | null) => who === "person" ? null
     : (names[who] !== "A teammate" && names[who]) || (label !== "A teammate" && label) || "A teammate";

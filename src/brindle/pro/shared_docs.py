@@ -2780,7 +2780,7 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
     except Exception as e:  # noqa: BLE001 - logged out or air-gapped
         unavailable = e
     else:
-        shared_reader.drain_pending(db, ent.sub, client, store)
+        shared_reader.drain_pending(db, ent.sub, client, store, org_id=ent.org_id)
         # Every plan is saved to the Library, private until shared: a Library without Team keeps them too.
         save_owed(db, client=client, store=store, now=now)
         if TEAM_FEATURE not in ent.features:

@@ -773,6 +773,7 @@ export interface InboxItemDTO {
   permission?: PermissionDTO | null;
   plan_offer?: PlanOfferDTO | null;
   plan_version?: number | null;
+  plan_writing?: boolean | null;
   pr_head_sha?: string | null;
   preflight?: PreflightItemDTO | null;
   read?: boolean | null;
