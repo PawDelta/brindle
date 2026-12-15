@@ -584,6 +584,36 @@ def test_pane_relaunch_delivers_wait_explanation_after_failed_open(db, tmp_path,
     assert db.get_agent_wait(worker.id, kind="declared") is None
 
 
+@pytest.mark.variant("An interrupted notice handoff must roll back the queued prompt")
+def test_headless_relaunch_queues_wait_notice_once_after_interrupted_handoff(db, tmp_path, monkeypatch):
+    import sqlite3
+
+    now = 1_000_000.0
+    monkeypatch.setattr(agents.time, "time", lambda: now)
+    ws, _, worker = _setup_workspace(db, tmp_path, now)
+    autopilot.wait_on(db, worker.id, note="build", pid=4242)
+    db.update_agent(worker.id, headless=1, status="paused", tmux_window="")
+    monkeypatch.setattr(agents, "_open_window", lambda *a, **k: "@9")
+
+    def launch():
+        agents._launch(db, db.get_agent(worker.id), ws, prompt="Continue the task.",
+                       resume="sid-1", watch_pane=False)
+
+    db.conn.execute("""
+        CREATE TEMP TRIGGER interrupt_notice_handoff BEFORE DELETE ON agent_marks
+        WHEN OLD.kind = 'relaunch-wait-notice'
+        BEGIN SELECT RAISE(ABORT, 'interrupted handoff'); END
+    """)
+    with pytest.raises(sqlite3.IntegrityError):
+        launch()
+    assert db.pending_count(worker.id) == 0
+    db.conn.execute("DROP TRIGGER interrupt_notice_handoff")
+
+    launch()
+    assert db.pending_count(worker.id) == 1
+    assert "4242" in db.pop_pending(worker.id).body
+
+
 def test_scheduler_load_distinguishes_background_pid_and_time_file_waits(db, tmp_path, monkeypatch):
     now = [time.time()]
     monkeypatch.setattr(agents.time, "time", lambda: now[0])

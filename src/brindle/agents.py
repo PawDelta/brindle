@@ -2358,12 +2358,11 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         # on both fresh starts and resumes:
         # agy connects its MCP servers only once a conversation has started,
         # so the task must arrive as a second turn (see brindle.antigravity).
-        for text in (provider.warmup(profile), prompt):
-            if text:
-                db.enqueue(agent.id, text, None)
-        if wait_notice is not None:
-            db.clear_mark_if(agent.id, RELAUNCH_WAIT_NOTICE, wait_notice)
-            wait_notice = None
+        if warmup := provider.warmup(profile):
+            db.enqueue(agent.id, warmup, None)
+        if prompt:
+            db.enqueue(agent.id, prompt, None, relaunch_notice=wait_notice)
+        wait_notice = None
         prompt = None
     # Recorded before launching: the agent's hooks may fire within milliseconds.
     status = "processing" if prompt else "starting"
@@ -2560,9 +2559,7 @@ def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     from brindle.providers import brindle_invocation
 
     if prompt:
-        db.enqueue(agent.id, prompt, prompt_sender)
-        if wait_notice is not None:
-            db.clear_mark_if(agent.id, RELAUNCH_WAIT_NOTICE, wait_notice)
+        db.enqueue(agent.id, prompt, prompt_sender, relaunch_notice=wait_notice)
     elif (resume and agent.mode in REPORTING_MODES and agent.result is None
           and (agent.provider != "native"
                or (not db.pending_count(agent.id) and db.mark(agent.id, NATIVE_RECOVERY) is None))):

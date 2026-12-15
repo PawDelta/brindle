@@ -4371,12 +4371,13 @@ class DB:
 
     def enqueue(self, agent_id: str, body: str, sender_id: str | None,
                 notice: bool = False, *, reported_at: float | None = None,
-                fold_visuals: bool = True) -> int:
+                fold_visuals: bool = True, relaunch_notice: str | None = None) -> int:
         """Queue ``body`` for delivery. ``notice``: it is a pull-mode "new
         messages" notice (noticed_at set), dropped once those are read (read_held).
         ``reported_at``: it is worker ``sender_id``'s report, or carries it, made
         then (see _record_worker). ``fold_visuals=False``: the person's message
-        that must not close their open visual prompts (inbox_unfolded)."""
+        that must not close their open visual prompts (inbox_unfolded).
+        ``relaunch_notice`` consumes the matching saved notice in the same write."""
         now = time.time()
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             cur = c.execute(
@@ -4388,6 +4389,9 @@ class DB:
                 self._record_worker(c, message_id, sender_id, reported_at)
             if not fold_visuals:
                 c.execute("INSERT INTO inbox_unfolded (message_id) VALUES (?)", (message_id,))
+            if relaunch_notice is not None:
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND value=?",
+                          (agent_id, RELAUNCH_WAIT_NOTICE, relaunch_notice))
         if not notice:
             bus.publish_agent(self, "message.queued", agent_id, message_id=message_id,
                               sender_id=sender_id)
