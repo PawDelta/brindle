@@ -3787,10 +3787,11 @@ def _tmux_controls(args: list[str]) -> bool:
     return False
 
 
-# xargs's options that take a value as the next word (attached: -n1, --max-args=1),
-# and those that take none; -e, -i and -l take only an attached one.
-_XARGS_VALUED = frozenset({"-a", "-E", "-I", "-L", "-n", "-P", "-s", "-d", "--arg-file", "--delimiter",
-                           "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"})
+# xargs's options that take a value as the next word (attached: -n1, --max-args=1), GNU's
+# and BSD's (-J, -R, -S), and those that take none; -e, -i and -l take only an attached one.
+_XARGS_VALUED = frozenset({"-a", "-E", "-I", "-J", "-L", "-R", "-S", "-n", "-P", "-s", "-d", "--arg-file",
+                           "--delimiter", "--max-lines", "--max-args", "--max-procs", "--max-chars",
+                           "--process-slot-var"})
 _XARGS_FLAGS = frozenset({"-0", "-r", "-t", "-p", "-x", "-o", "--null", "--no-run-if-empty", "--verbose",
                           "--interactive", "--exit", "--open-tty", "--show-limits"})
 _FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
@@ -3850,41 +3851,41 @@ def _env_runs(args: list[str]) -> list[str] | None:
     return args[index:] or None
 
 
-def _runs_at(words: list[str], depth: int = 0) -> list[list[str]]:
+def _runs_at(words: list[str]) -> list[list[str]]:
     """``words`` and every command it runs from an executable position: what
     env (_env_runs, its own reading), xargs (_xargs_runs), find's actions
     (_find_actions) or another plain wrapper (_unwrapped) runs. An operand
-    that is only data (git commit -m docker) is never one. Each argv is read
-    once, by one reading, so nested wrappers cost no more than their length."""
+    that is only data (git commit -m docker) is never one. Each distinct argv
+    is read once, so nested wrappers cost about their length, not 2^n."""
     runs: list[list[str]] = []
-    # Every step drops a word (env -S: a word's quoting), so this ends; the bound is only a guard.
-    while words is not None and depth <= 10_000:
+    seen: set[tuple[str, ...]] = set()
+    todo: list[list[str]] = [words]
+    while todo:
+        words = todo.pop()
         while words and _ASSIGNMENT.match(words[0]):
             words = words[1:]
-        if not words:
-            break
+        if not words or tuple(words) in seen:
+            continue
+        seen.add(tuple(words))
         runs.append(words)
         program, args = os.path.basename(words[0]), words[1:]
-        depth += 1
         if program == "env":
-            words = _env_runs(args)
+            launched = [_env_runs(args)]
         elif program == "xargs":
-            words, guesses = _xargs_runs(args)
-            runs += guesses
+            launched = _xargs_runs(args)
         elif program == "find":
-            for action in _find_actions(args):    # disjoint slices: their total is this argv's length
-                runs += _runs_at(action, depth)
-            break
+            launched = _find_actions(args)
         else:
-            words = _unwrapped(words)
+            launched = [_unwrapped(words)]
+        todo += [command for command in launched if command]
     return runs
 
 
-def _xargs_runs(args: list[str]) -> tuple[list[str] | None, list[list[str]]]:
-    """The command ``xargs args`` runs, and, after an option brindle doesn't
-    know (which might take the next word), each later word that names a
-    _SOCKET_PROGRAMS program, as the command it would head."""
-    index, guesses = 0, []
+def _xargs_runs(args: list[str]) -> list[list[str]]:
+    """The command ``xargs args`` runs; after an option brindle doesn't know
+    (which may take the next word, even one like an option), every later
+    suffix too, as the command it may be."""
+    index, ambiguous = 0, None
     while index < len(args) and args[index].startswith("-") and args[index] != "-":
         arg = args[index]
         if arg == "--":
@@ -3895,10 +3896,11 @@ def _xargs_runs(args: list[str]) -> tuple[list[str] | None, list[list[str]]]:
             continue
         if not (arg in _XARGS_FLAGS or arg.startswith(("-e", "-i", "-l", "--eof", "--replace"))
                 or any(arg.startswith(v + ("=" if v.startswith("--") else "")) and arg != v for v in _XARGS_VALUED)):
-            guesses += [args[at:] for at in range(index + 1, len(args))
-                        if os.path.basename(args[at]) in _SOCKET_PROGRAMS]
+            ambiguous = index if ambiguous is None else ambiguous
         index += 1
-    return args[index:] or None, guesses
+    if ambiguous is None:
+        return [args[index:]]
+    return [args[at:] for at in range(ambiguous + 1, len(args))]
 
 
 def _find_actions(args: list[str]) -> list[list[str]]:

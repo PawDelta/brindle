@@ -210,6 +210,8 @@ def _socket(command, why):
     _socket("env " * 30 + "docker ps", "nested wrappers are read once each, not once per suffix"),
     _socket("find . -maxdepth 0 ! -name -exec -exec docker ps ';'", "a primary's operand spelled -exec is no action"),
     _socket("echo x | xargs -n1 docker rm", "the command xargs runs, after its options"),
+    _socket('echo x | xargs -J -n env -S "docker ps"', "BSD xargs -J takes a word that looks like an option"),
+    _socket('echo x | xargs -Z -n env -S "docker ps"', "after an unknown xargs option, every later wrapper"),
     _socket("docker ps", "docker"),
     _socket("git status && docker compose up -d", "docker compose in a later part"),
     _socket("docker-compose up", "docker-compose"),
