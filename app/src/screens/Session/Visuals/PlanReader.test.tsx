@@ -364,9 +364,9 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   expect(seesReplies()).toBeTruthy();
   await sendReply("Does that include workers on a teammate's machine?");
   expect.soft(thread.querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
-  await sendReply("And new orgs, @Supervisor?");
+  await sendReply("And new orgs, @Brindle?");
   expect(replies).toEqual([["@brindle what about shared machines?", true], ["I meant local workers.", false], ["@brindle where do local workers run?", true],
-    ["Does that include workers on a teammate's machine?", false], ["And new orgs, @Supervisor?", true]]);
+    ["Does that include workers on a teammate's machine?", false], ["And new orgs, @Brindle?", true]]);
   expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
   await receiveReply(failedDelivery);
   expect(seesReplies()).toBeTruthy();
@@ -404,14 +404,15 @@ it("narrows @ to a person on the plan, and a comment naming them stays between p
   fireEvent.change(box, { target: { value: "@" } });
   expect(mentionRows().map((row) => row.dataset.key)).toEqual(["brindle", "u-maya"]);
   fireEvent.change(box, { target: { value: "@sup" } });
-  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["brindle"]);
+  expect(screen.queryByTestId("mention-list")).toBeNull();
   fireEvent.change(box, { target: { value: "@ma" } });
   expect(mentionRows().map((row) => row.dataset.key)).toEqual(["u-maya"]);
   fireEvent.keyDown(box, { key: "Enter" });
-  fireEvent.change(box, { target: { value: `${box.value}can you check?` } });
+  fireEvent.change(box, { target: { value: `${box.value}can you check with @Supervisor?` } });
   await act(async () => fireEvent.submit(screen.getByTestId("thread-draft")));
-  expect(plan.threads![0]).toMatchObject({ text: "@Maya Okafor can you check?", question: false });
+  expect(plan.threads![0]).toMatchObject({ text: "@Maya Okafor can you check with @Supervisor?", question: false });
   expect(screen.getByTestId("thread-1").querySelector('[data-mention="person"]')).toBeTruthy();
+  expect(screen.getByTestId("thread-1").querySelector('[data-mention="brindle"]')).toBeNull();
 });
 
 it("design doc reader", async () => {

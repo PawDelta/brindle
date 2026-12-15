@@ -1,7 +1,7 @@
 /* @mentions in a plan's comment and reply boxes (design: at-mention). Typing "@" at the start of a
    word opens a short list under the caret: brindle first and already picked, then the people on
    the plan. Typing narrows it, Enter or a click picks, Esc closes it and leaves a plain "@".
-   A note that names brindle ("@brindle", or "@supervisor", any case) is a question for the
+   A note that names brindle ("@brindle", any case) is a question for the
    supervisor and goes at once; a note that doesn't stays between people. Sent, a mention reads as
    a quiet grey chip. */
 
@@ -27,7 +27,7 @@ export interface MentionScope {
 
 export const Mentions = createContext<MentionScope>({ people: [], repliesReach: false });
 
-const BRINDLE = /(^|[^\w@])@(?:brindle|supervisor)(?![\w-])/i;
+const BRINDLE = /(^|[^\w@])@brindle(?![\w-])/i;
 
 /* Whether a note asks brindle: it names it, anywhere in the sentence. */
 export const mentionsBrindle = (text: string) => BRINDLE.test(text);
@@ -68,13 +68,13 @@ const chip = "rounded-[3px] bg-surface-2 px-1 py-px font-medium text-ink shadow-
 export function MentionText({ text }: { text: string }) {
   const { people } = useContext(Mentions);
   const names = people.map((p) => p.name).filter(Boolean).sort((a, b) => b.length - a.length).map(escape);
-  const found = new RegExp(`(^|[^\\w@])@(brindle|supervisor${names.map((n) => `|${n}`).join("")})(?![\\w-])`, "gi");
+  const found = new RegExp(`(^|[^\\w@])@(brindle${names.map((n) => `|${n}`).join("")})(?![\\w-])`, "gi");
   const parts: ReactNode[] = [];
   let at = 0;
   for (const m of text.matchAll(found)) {
     const start = m.index + m[1].length;
     const name = m[2];
-    const brindle = /^(brindle|supervisor)$/i.test(name);
+    const brindle = name.toLowerCase() === "brindle";
     parts.push(text.slice(at, start));
     parts.push(<span key={start} className={chip} data-mention={brindle ? "brindle" : "person"}>{`@${brindle ? "brindle" : people.find((p) => p.name.toLowerCase() === name.toLowerCase())?.name ?? name}`}</span>);
     at = start + 1 + name.length;
@@ -141,7 +141,7 @@ export function MentionBox({ multiline = false, reply = false, value, onText, cl
 
   const q = token?.query.toLowerCase() ?? "";
   const rows: Row[] = token ? [
-    ...(offersBrindle && ("brindle".startsWith(q) || "supervisor".startsWith(q)) ? [{ key: "brindle", name: "brindle", hint }] : []),
+    ...(offersBrindle && "brindle".startsWith(q) ? [{ key: "brindle", name: "brindle", hint }] : []),
     ...people.filter((p) => !q || p.name.toLowerCase().startsWith(q) || p.name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q))),
   ] : [];
   const open = rows.length > 0;
