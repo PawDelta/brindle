@@ -529,6 +529,7 @@ def _evaluate_command_decisions(
         repo_root=repo_root,
         command=raw_cmd,
         agent=agent.id,
+        supervisor=agent.mode == "interactive",
     )
     req_res = permissions.Request(
         agent.provider,
@@ -539,6 +540,7 @@ def _evaluate_command_decisions(
         repo_root=repo_root,
         command=res_cmd,
         agent=agent.id,
+        supervisor=agent.mode == "interactive",
     )
     dec_raw = permissions.decide(req_raw, checks=checks, rules=rules, unmatched="ask", session=session, spend=False)
     dec_res = permissions.decide(req_res, checks=checks, rules=rules, unmatched="ask", session=session, spend=False)
