@@ -122,7 +122,8 @@ CREATE TABLE IF NOT EXISTS media_metrics (
 CREATE TABLE IF NOT EXISTS media_digests (
     week TEXT PRIMARY KEY,              -- the Monday that starts it, ISO date
     body_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    delivered_at TEXT
 );
 """
 
@@ -179,6 +180,7 @@ class MediaStore:
                 for table, columns in (
                     ("media_accounts", {"timezone": "TEXT"}),
                     ("media_drafts", {"warm": "INTEGER NOT NULL DEFAULT 0"}),
+                    ("media_digests", {"delivered_at": "TEXT"}),
                     ("media_deliveries", {
                         "permalink": "TEXT", "text": "TEXT", "pacing_json": "TEXT",
                     }),

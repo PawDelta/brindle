@@ -65,6 +65,21 @@ const opened = async (kind: string) => {
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
+  it("opens the weekly digest under Media", async () => {
+    const digest: InboxItemDTO = {
+      kind: "media_digest", product: "media", inbox_group: "from_team", request_id: "2026-12-07",
+      reason: "Weekly digest", detail: "241 impressions",
+    };
+    mount([asked, digest]);
+
+    fireEvent.click(await screen.findByRole("tab", { name: /Media/ }));
+
+    expect(row("question")).toBeNull();
+    const report = within(await opened("media_digest"));
+    expect(report.getByTestId("row-body").textContent).toContain(digest.detail);
+    expect(report.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
   it("filters to a Media batch and approves the edited revision from its story", async () => {
     const draft = { id: "draft-1", platform: "x", revision: 1, text: "CSV export is available." };
     const story = { id: "story-1", title: "CSV export", drafts: [draft] };

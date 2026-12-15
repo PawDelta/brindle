@@ -113,6 +113,7 @@ function titleOf(row: Row): string {
     case "org_notice":
       return n > 1 ? `${n} notices from your ${item.detail || "admin"}` : item.reason;
     case "media_batch":
+    case "media_digest":
       return item.reason;
     case "signoff_progress":
     case "shared_with_you":
@@ -229,6 +230,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
       return row.items.length > 1 ? row.items.map((i) => <>{i.reason}{i.from_name && <span data-notice-sender> · {i.from_name}</span>}</>) : [<>From <b>your {item.detail || "admin"}</b></>, item.from_name && <span data-notice-sender>{item.from_name}</span>];
     case "provider_update":
       return [item.detail];
+    case "media_digest":
+      return [];
     case "pr_ready":
       return [item.checks_state === "running" ? <b>Preparing PR</b> : <><b>PR ready</b> to open</>, ctx.repoName(item), ...prFacts(item), branch && <span className="mono">{branch}</span>];
     case "pr_opened":
@@ -768,6 +771,10 @@ function RowBody(props: RowProps & { title: string }) {
   if (row.kind === "shared_doc_comment") return <div className="iq-body" data-testid="row-body"><Threads {...props} triage={triage} /></div>;
   if (row.kind === "media_batch") return <div className="iq-body" data-testid="row-body">
     <MediaBatch item={item} client={props.client} refresh={refresh} />
+    <div className="iq-acts">{triage}</div>
+  </div>;
+  if (row.kind === "media_digest") return <div className="iq-body" data-testid="row-body">
+    <p className="whitespace-pre-wrap break-words">{item.detail}</p>
     <div className="iq-acts">{triage}</div>
   </div>;
 

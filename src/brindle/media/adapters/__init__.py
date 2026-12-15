@@ -66,14 +66,33 @@ class PublishError(Exception):
 class PublishingAdapter:
     platform: ClassVar[Platform]
 
-    def __init__(self, client: HttpClient | None = None, *, dry_run: bool = True) -> None:
+    def __init__(self, client: HttpClient | None = None, *, dry_run: bool = True,
+                 account: Account | None = None) -> None:
+        """Bind the account used for authenticated reads through the injected client."""
+        if account is not None and account.platform is not self.platform:
+            raise ValueError("Stats account must belong to this adapter's platform")
         self.client = client
         self.dry_run = dry_run
+        self.account = account
         self.previews: list[Preview] = []
 
     def read_stats(self, post_ids: list[str]) -> list[PostStats]:
-        """Return no observations for publishing adapters without a stats transport."""
+        """Read observations when live; failed lookups leave existing snapshots alone."""
+        if self.dry_run or self.client is None or not post_ids:
+            return []
+        if self.account is not None and (self.account.dry_run or self.account.paused):
+            return []
+        return self._read_stats(list(dict.fromkeys(post_ids)))
+
+    def _read_stats(self, post_ids: list[str]) -> list[PostStats]:
         return []
+
+    def _stats_body(self, url: str, *, account: Account | None = None,
+                    headers: dict[str, str] | None = None) -> dict[str, Any]:
+        try:
+            return self._request(account, "GET", url, headers=headers).body
+        except PublishError:
+            return {}
 
     def send(self, account: Account, draft: Draft, clock: Clock) -> Receipt:
         if account.platform != self.platform or draft.platform != self.platform or draft.account_id != account.id:

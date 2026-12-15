@@ -58,20 +58,24 @@ def _takeaways(posts: list[metrics.PostStats]) -> tuple[str, str]:
     return "No posts were published this week.", "Keep the current draft mix until posts have measurable results."
 
 
+def _previous_week(now: datetime) -> date:
+    return now.date() - timedelta(days=now.weekday() + 7)
+
+
 def build(store: MediaStore, *, clock: Clock, week: date | None = None,
           readers: Mapping[str, metrics.StatsReader] | None = None) -> WeeklyDigest | None:
-    """Save the digest for the given week's Monday, defaulting to last week.
+    """Build the digest for the given week's Monday, defaulting to last week.
 
     If supplied, readers refresh stats for their account IDs before the digest
     uses the latest recorded stats. Totals sum reported values and stay missing
-    when none were reported.
+    when none were reported. Save the result until the week's digest is delivered.
     """
     if not settings.is_enabled(store):
         return None
 
     now = clock.now().astimezone(timezone.utc)
     if week is None:
-        week = now.date() - timedelta(days=now.weekday() + 7)
+        week = _previous_week(now)
     elif week.weekday() != 0:
         raise ValueError("week must be a Monday")
     start = datetime.combine(week, time.min, tzinfo=timezone.utc)
@@ -80,6 +84,12 @@ def build(store: MediaStore, *, clock: Clock, week: date | None = None,
         for account_id, reader in readers.items():
             metrics.collect(store, account_id, start=start, end=min(end, now), clock=clock, reader=reader)
         now = clock.now().astimezone(timezone.utc)
+    report = _report(store, week, start, end, now)
+    _save(store, report, now)
+    return report
+
+
+def _report(store: MediaStore, week: date, start: datetime, end: datetime, now: datetime) -> WeeklyDigest:
     posts = metrics.read(store, start=start, end=end, as_of=now)
     worked, change = _takeaways(posts)
     by_platform = {
@@ -87,15 +97,71 @@ def build(store: MediaStore, *, clock: Clock, week: date | None = None,
         for platform in Platform
         if (platform_posts := [post for post in posts if post.platform == platform])
     }
-    report = WeeklyDigest(week.isoformat(), _totals(posts), by_platform, worked, change)
+    return WeeklyDigest(week.isoformat(), _totals(posts), by_platform, worked, change)
+
+
+def _save(store: MediaStore, report: WeeklyDigest, now: datetime, *, delivered: bool = False) -> None:
+    stamp = now.isoformat()
     store.conn.execute(
-        """INSERT INTO media_digests (week, body_json, created_at) VALUES (?, ?, ?)
+        """INSERT INTO media_digests (week, body_json, created_at, delivered_at) VALUES (?, ?, ?, ?)
            ON CONFLICT(week) DO UPDATE SET body_json = excluded.body_json,
-                                          created_at = excluded.created_at""",
-        (report.week, json.dumps(asdict(report)), now.isoformat()),
+                                          created_at = excluded.created_at,
+                                          delivered_at = excluded.delivered_at
+           WHERE media_digests.delivered_at IS NULL""",
+        (report.week, json.dumps(asdict(report)), stamp, stamp if delivered else None),
     )
-    return report
 
 
-def deliver_weekly(store: MediaStore, now: datetime) -> None:
-    """Weekly delivery hook for the local runner."""
+def deliver_weekly(store: MediaStore, now: datetime) -> WeeklyDigest | None:
+    """Deliver the previous UTC week's digest from the local runner's latest stored observations."""
+    if not settings.is_enabled(store):
+        return None
+    now = now.astimezone(timezone.utc)
+    week = _previous_week(now)
+    start = datetime.combine(week, time.min, tzinfo=timezone.utc)
+    with store.queue_lock:
+        conn = store.conn
+        conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            delivered = conn.execute(
+                "SELECT 1 FROM media_digests WHERE week = ? AND delivered_at IS NOT NULL",
+                (week.isoformat(),),
+            ).fetchone()
+            if delivered:
+                return None
+            report = _report(store, week, start, start + timedelta(days=7), now)
+            _save(store, report, now, delivered=True)
+            return report
+
+
+def inbox_items(store: MediaStore) -> list[WeeklyDigest]:
+    if not settings.is_enabled(store) or not store.exists():
+        return []
+    reports = []
+    for row in store.conn.execute(
+        "SELECT body_json FROM media_digests WHERE delivered_at IS NOT NULL ORDER BY week DESC"
+    ):
+        body = json.loads(row["body_json"])
+        reports.append(WeeklyDigest(
+            body["week"], Totals(**body["totals"]),
+            {Platform(platform): Totals(**values) for platform, values in body["by_platform"].items()},
+            body["what_worked"], body["what_will_change"],
+        ))
+    return reports
+
+
+def inbox_text(report: WeeklyDigest) -> str:
+    def summary(totals: Totals) -> str:
+        values = [f"{totals.posts:,} {'post' if totals.posts == 1 else 'posts'}"]
+        for count, label in ((totals.impressions, "impressions"), (totals.profile_visits, "profile visits"),
+                             (totals.clicks, "clicks")):
+            if count is not None:
+                values.append(f"{count:,} {label}")
+        return " · ".join(values)
+
+    platforms = {Platform.X: "X", Platform.BLUESKY: "Bluesky", Platform.LINKEDIN: "LinkedIn"}
+    return "\n".join([
+        f"Total · {summary(report.totals)}",
+        *(f"{platforms[platform]} · {summary(totals)}" for platform, totals in report.by_platform.items()),
+        "", report.what_worked, report.what_will_change,
+    ])
