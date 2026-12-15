@@ -95,3 +95,7 @@ def build(store: MediaStore, *, clock: Clock, week: date | None = None,
         (report.week, json.dumps(asdict(report)), now.isoformat()),
     )
     return report
+
+
+def deliver_weekly(store: MediaStore, now: datetime) -> None:
+    """Weekly delivery hook for the local runner."""
