@@ -33,8 +33,8 @@ from brindle import model_names
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY, DB, Agent,
-                        GoalArchiveError, Review, Workspace, request_subagent)
+from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY,
+                        RELAUNCH_WAIT_NOTICE, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent)
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
@@ -2331,7 +2331,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     # conditions can outlive it, and their wait clock starts again here.
     db.clear_agent_wait(agent.id, kind="background", record_spell=False)
     db.rearm_agent_waits(agent_id=agent.id)
-    invalidated_since = None
+    wait_notice = None
     if agent.mode != "interactive":
         wait = db.get_agent_wait(agent.id, kind="declared")
         if wait is not None:
@@ -2343,12 +2343,15 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             elif wait.pid is not None:
                 reason = f"PID {wait.pid} cannot be carried across a process restart"
             if reason:
-                invalidated_since = wait.since
                 notice = f"Your declared wait on {wait.description} was cleared on relaunch because {reason}."
-                prompt = f"{prompt}\n\n{notice}" if prompt else f"{notice} Continue with the next step."
+                db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=wait.since,
+                                    relaunch_notice=notice)
+        wait_notice = db.mark(agent.id, RELAUNCH_WAIT_NOTICE)
+        if wait_notice:
+            prompt = f"{prompt}\n\n{wait_notice}" if prompt else f"{wait_notice} Continue with the next step."
     if agent.headless:
         _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,
-                         prompt_sender=prompt_sender, invalidated_since=invalidated_since)
+                         prompt_sender=prompt_sender, wait_notice=wait_notice)
         return
     if provider.prompt_after_ready:
         # Typed in once it's ready, after a warm-up carrying its instructions
@@ -2358,9 +2361,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         for text in (provider.warmup(profile), prompt):
             if text:
                 db.enqueue(agent.id, text, None)
-        if invalidated_since is not None:
-            db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=invalidated_since)
-            invalidated_since = None
+        if wait_notice is not None:
+            db.clear_mark_if(agent.id, RELAUNCH_WAIT_NOTICE, wait_notice)
+            wait_notice = None
         prompt = None
     # Recorded before launching: the agent's hooks may fire within milliseconds.
     status = "processing" if prompt else "starting"
@@ -2445,9 +2448,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         finally:
             agent.__dict__.pop("_opening_pane", None)
         agent.__dict__.pop("_review_launch", None)
-    # Keep the wait available to reconstruct the notice if opening the pane fails.
-    if invalidated_since is not None and provider.name != "shell":
-        db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=invalidated_since)
+    # The saved notice stays available if opening the pane fails.
+    if wait_notice is not None and provider.name != "shell":
+        db.clear_mark_if(agent.id, RELAUNCH_WAIT_NOTICE, wait_notice)
     if (spent := _window_seconds.get()) is not None:
         spent.append(time.monotonic() - opening)
     from brindle import launch_health
@@ -2465,8 +2468,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
 
     if provider.name == "shell" and prompt:
         tmux.paste(target, prompt)
-        if invalidated_since is not None:
-            db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=invalidated_since)
+        if wait_notice is not None:
+            db.clear_mark_if(agent.id, RELAUNCH_WAIT_NOTICE, wait_notice)
         from brindle import launch_health
         launch_health.delivered(db, agent)
     if background_setup:
@@ -2553,13 +2556,13 @@ KEPT_CONTINUE = (
 
 def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, m=_UNREAD,
-                     prompt_sender: str | None = None, invalidated_since: float | None = None) -> None:
+                     prompt_sender: str | None = None, wait_notice: str | None = None) -> None:
     from brindle.providers import brindle_invocation
 
     if prompt:
         db.enqueue(agent.id, prompt, prompt_sender)
-        if invalidated_since is not None:
-            db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=invalidated_since)
+        if wait_notice is not None:
+            db.clear_mark_if(agent.id, RELAUNCH_WAIT_NOTICE, wait_notice)
     elif (resume and agent.mode in REPORTING_MODES and agent.result is None
           and (agent.provider != "native"
                or (not db.pending_count(agent.id) and db.mark(agent.id, NATIVE_RECOVERY) is None))):

@@ -557,8 +557,10 @@ def test_pane_relaunch_delivers_wait_explanation_after_failed_open(db, tmp_path,
     db.update_agent(worker.id, status="paused", tmux_window="")
     monkeypatch.setattr("brindle.prompt_answer.finish_launch", lambda *a: True)
     monkeypatch.setattr(agents, "_detach", lambda *a: None)
+    monkeypatch.setattr(agents, "is_alive", lambda agent: False)
 
     def fail_open(*args, **kwargs):
+        autopilot.usage_sweep(db, now=now)
         raise agents.tmux.TmuxError("pane could not open")
 
     def launch():
@@ -568,6 +570,7 @@ def test_pane_relaunch_delivers_wait_explanation_after_failed_open(db, tmp_path,
     monkeypatch.setattr(agents, "_open_window", fail_open)
     with pytest.raises(agents.tmux.TmuxError):
         launch()
+    assert db.pending_count(worker.id) == 0
 
     opened = []
 

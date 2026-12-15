@@ -2018,6 +2018,7 @@ class Autopilot:
 
 WAIT_KINDS = ("background", "declared", "job")
 DECLARED_WAIT_MARK = "declared-wait"
+RELAUNCH_WAIT_NOTICE = "relaunch-wait-notice"
 ENDED_WAIT_MARK = "ended-background-wait"   # a background wait its agent's next step ended (end_background_wait)
 OWNED_JOB_KEY_VERSION = "v1"
 OWNED_JOB_KEY_PREFIX = f"job:{OWNED_JOB_KEY_VERSION}:"
@@ -5572,9 +5573,10 @@ class DB:
         pid: int | None = None,
         *,
         since: float | None = None,
+        relaunch_notice: str | None = None,
         background_session_ref: str | None = None,
     ) -> AgentWait | None:
-        """Clear only the matching process or wait start when supplied."""
+        """Clear a matching wait and atomically save its relaunch notice, if supplied."""
         now = time.time() if now is None else now
         with self.tx() as c:
             if background_session_ref is not None and c.execute(
@@ -5624,6 +5626,10 @@ class DB:
             if record_spell:
                 for w in cleared:
                     self._record_wait_spell_tx(c, agent_id, now - w.since, now)
+            if relaunch_notice is not None:
+                c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
+                          "ON CONFLICT(agent_id, kind) DO UPDATE SET value=agent_marks.value || ? || excluded.value",
+                          (agent_id, RELAUNCH_WAIT_NOTICE, mask(relaunch_notice), "\n\n"))
             return cleared[0]
 
     def finish_agent_wait(self, agent_id: str, since: float, now: float, message: str) -> bool:
