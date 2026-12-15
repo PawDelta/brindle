@@ -110,7 +110,7 @@ def test_rule_write_checks_and_writes_in_one_transaction(api, monkeypatch):
     def parse_then_rival_writes(text, **kw):
         import sqlite3
 
-        rival = sqlite3.connect(str(MediaStore().path), timeout=0.05, isolation_level=None)
+        rival = sqlite3.connect(str(MediaStore().path), 0.05, isolation_level=None)   # the second argument is the wait for a lock, in seconds
         with closing(rival), pytest.raises(sqlite3.OperationalError, match="locked"):
             rival.execute("UPDATE media_sources SET rule_json = '{}' WHERE id = 's1'")
         return real(text, **kw)
