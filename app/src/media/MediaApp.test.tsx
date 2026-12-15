@@ -177,7 +177,12 @@ it("shows the newest answer about the engine's switch whatever order the answers
   await a;
   expect(mediaEnabled()).toBe(true);
 
-  // a write held in the engine: a read begun meanwhile is never sent, and the write's answer stands
+  // A read begun before the write can return its old value after the write completes.
+  const oldRead = held<{ enabled: boolean }>();
+  client.mediaSwitch = () => oldRead.promise;
+  const stale = syncMediaEnabled(client);
+
+  // A read begun while the write is pending is never sent.
   const put = held<{ enabled: boolean }>();
   let reads = 0;
   client.mediaSwitch = async () => { reads++; return { enabled: true }; };
@@ -187,5 +192,8 @@ it("shows the newest answer about the engine's switch whatever order the answers
   expect(reads).toBe(0);
   put.release({ enabled: false });
   await write;
+  expect(mediaEnabled()).toBe(false);
+  oldRead.release({ enabled: true });
+  await stale;
   expect(mediaEnabled()).toBe(false);
 });
