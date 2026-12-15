@@ -1456,7 +1456,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         {tab === "general" && <ProviderUpdatesSetting key={account?.org_id ?? ""} client={client} />}
         <VisualsSetting client={client} field="visuals_enabled" />
         <VisualsSetting client={client} />
-        <MediaSetting />
+        <MediaSetting client={client} />
       <div className="border-t border-line">
         <Row label="Appearance">
           <ThemeToggle choices />

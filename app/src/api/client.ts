@@ -9,6 +9,7 @@ import { startupStep } from "./startup";
 import { libraryReadLabel, libraryTiming } from "./libraryTiming";
 import { activePing, reportFunnelStep, sendActivePingOnUse } from "./activePing";
 import { fromBase64, toBase64 } from "./base64";
+import type { MediaAccount, SourcesData, TodayData } from "../media/types";
 import { DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
 import type {
@@ -3352,6 +3353,31 @@ export class DaemonClient {
   /* Sets the aim; the reply is the goal as stored (org policy may clamp it) with its preview. */
   putRoutingGoal(body: RoutingGoalPut) {
     return this.put<RoutingGoalDTO>("/routing/goal", body);
+  }
+
+  /* brindle Media (routes_media.py): the engine's switch, and what the Media screens show. */
+  mediaSwitch() {
+    return this.get<{ enabled: boolean }>("/media/switch");
+  }
+
+  setMediaSwitch(enabled: boolean) {
+    return this.put<{ enabled: boolean }>("/media/switch", { enabled });
+  }
+
+  mediaToday() {
+    return this.get<TodayData>("/media/today");
+  }
+
+  mediaSources() {
+    return this.get<SourcesData>("/media/sources");
+  }
+
+  setMediaSourceRule(id: string, rule: string) {
+    return this.put<{ id: string; rule: string }>(`/media/sources/${encodeURIComponent(id)}/rule`, { rule });
+  }
+
+  mediaAccounts() {
+    return this.get<{ accounts: MediaAccount[] }>("/media/accounts");
   }
 
   /* The app's effective theme, so Claude Code panes launch in the matching ANSI theme. */

@@ -9,6 +9,7 @@
    has exited. */
 
 import { EphemeralStore, LoroDoc, decodeImportBlobMeta } from "loro-crdt";
+import { ACCOUNTS as MEDIA_ACCOUNTS, SOURCES as MEDIA_SOURCES, TODAY as MEDIA_TODAY } from "../media/fixtures";
 import { needsCountConsent, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient, fromBase64, toBase64, type GithubConnection, type LiveDocState, type Plan, type RoutingGoalDTO, type RoutingWeights } from "../api/client";
 import { liveReviewGate } from "../api/liveReview";
@@ -2802,6 +2803,28 @@ export class FakeDaemon {
   }
 
   /* The HTTP review and live version share one gate: reads cannot resurrect withdrawn sign-offs. */
+  /* The Media routes (src/brindle/daemon/routes_media.py), serving the media fixtures. */
+  mediaOn = false;
+  mediaRules: Record<string, string> = {};
+  private mediaRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
+    if (!path.startsWith("/media/")) return null;
+    if (path === "/media/switch") {
+      if (method === "PUT") this.mediaOn = body.enabled === true;
+      return json({ enabled: this.mediaOn });
+    }
+    if (path === "/media/today") return json(MEDIA_TODAY);
+    if (path === "/media/accounts") return json({ accounts: MEDIA_ACCOUNTS });
+    if (path === "/media/sources") {
+      return json({ ...MEDIA_SOURCES, sources: MEDIA_SOURCES.sources.map((s) => ({ ...s, rule: this.mediaRules[s.id] ?? s.rule })) });
+    }
+    const rule = /^\/media\/sources\/([^/]+)\/rule$/.exec(path);
+    if (rule && method === "PUT") {
+      this.mediaRules[rule[1]] = String(body.rule);
+      return json({ id: rule[1], rule: body.rule });
+    }
+    return null;
+  }
+
   private liveReviewRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
     if (method === "GET" && path === "/library/people") {
       const review = [...this.live.values()].find((live) => live.review)?.review;
@@ -3028,6 +3051,8 @@ export class FakeDaemon {
       }
       return json(activePing);
     }
+    const media = this.mediaRoute(method, path, (body ?? {}) as Record<string, unknown>);
+    if (media) return media;
     const liveReview = this.liveReviewRoute(method, path, (body ?? {}) as Record<string, unknown>);
     if (liveReview) return liveReview;
     const policy = this.permissionRoute(method, path, (body ?? {}) as Record<string, unknown>, query);

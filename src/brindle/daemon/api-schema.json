@@ -22033,6 +22033,30 @@
     },
     {
       "method": "GET",
+      "path": "/v1/media/accounts"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/sources"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/sources/{id}/rule"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/switch"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/media/switch"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/today"
+    },
+    {
+      "method": "GET",
       "path": "/v1/meta"
     },
     {

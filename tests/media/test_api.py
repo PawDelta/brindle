@@ -1,0 +1,74 @@
+"""The daemon's Media endpoints: the switch round-trip and the app's three screens' data."""
+
+import json
+from contextlib import closing
+
+import pytest
+from starlette.testclient import TestClient
+
+from brindle.daemon.app import build_app
+from brindle.media.store import MediaStore
+from brindle.media.types import Platform
+
+from .media_fixtures import add_account, add_delivery
+
+TOKEN = "t" * 43
+BEARER = {"Authorization": f"Bearer {TOKEN}"}
+
+
+@pytest.fixture
+def api():
+    client = TestClient(build_app(TOKEN, port=8123))
+    return lambda method, path, **kw: client.request(method, path, headers=BEARER, **kw)
+
+
+def test_switch_round_trips_through_the_engines_own_setting(api):
+    assert api("GET", "/v1/media/switch").json() == {"enabled": False}
+    # off: the screens read empty and nothing is written to disk
+    assert api("GET", "/v1/media/sources").json()["sources"] == []
+    assert not MediaStore().exists()
+    assert api("PUT", "/v1/media/switch", json={"enabled": True}).json() == {"enabled": True}
+    assert MediaStore().switched_on()          # the engine's marker, the one `brindle media on` writes
+    assert api("GET", "/v1/media/switch").json() == {"enabled": True}
+    assert api("PUT", "/v1/media/switch", json={"enabled": "yes"}).status_code == 400
+    assert api("PUT", "/v1/media/switch", json={"enabled": False}).json() == {"enabled": False}
+    assert not MediaStore().switched_on()
+
+
+def test_sources_accounts_and_rule_update(api):
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    with closing(MediaStore()) as store:
+        add_account(store, Platform.BLUESKY)
+        store.conn.execute(
+            "INSERT INTO media_sources (id, kind, name, visibility, created_at) "
+            "VALUES ('s1', 'github', 'team/next', 'private', '2026-12-01T00:00:00+00:00')")
+
+    [source] = api("GET", "/v1/media/sources").json()["sources"]
+    assert (source["id"], source["kind"], source["visibility"]) == ("s1", "github", "private")
+    assert source["rule"] == "Background only"      # a private source's default
+
+    put = api("PUT", "/v1/media/sources/s1/rule", json={"rule": "Numbers only, no names"})
+    assert put.json()["rule"] == "Numbers only, no names"
+    [source] = api("GET", "/v1/media/sources").json()["sources"]
+    assert source["rule"] == "Numbers only, no names"
+    with closing(MediaStore()) as store:
+        stored = json.loads(store.conn.execute("SELECT rule_json FROM media_sources").fetchone()[0])
+    assert stored["text"] == "Numbers only, no names"
+    assert api("PUT", "/v1/media/sources/nope/rule", json={"rule": "Quote freely"}).status_code == 404
+
+    [account] = api("GET", "/v1/media/accounts").json()["accounts"]
+    assert (account["platform"], account["group"]) == ("bluesky", "Bluesky")
+    assert api("GET", "/v1/media/today").json()["posts"] == []
+
+
+def test_today_lists_the_days_deliveries(api):
+    from datetime import datetime, timezone
+
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    stamp = datetime.now(timezone.utc).replace(hour=10, minute=30).isoformat()
+    with closing(MediaStore()) as store:
+        add_delivery(store, Platform.X, "Coldframe 2.14 is out", stamp, state="sent")
+    today = api("GET", "/v1/media/today").json()
+    [post] = today["posts"]
+    assert post["title"] == "Coldframe 2.14 is out" and post["slots"][0]["time"] == "10:30"
+    assert today["sentToday"] == 1 and today["events"][0]["done"] is True

@@ -20,6 +20,7 @@ const session: SessionDTO = { id: "sup1", workspace_id: "proj", profile: "superv
 
 function show(route: Parameters<typeof App>[0]["initialRoute"]) {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root] });
+  daemon.mediaOn = localStorage.getItem(MEDIA_KEY) === "1";   // the engine's switch, as the test set it
   const { client, store, sync } = connectDaemon(daemon);
   renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={route} />);
 }
@@ -43,12 +44,13 @@ it("turns on from Settings › General: Media shows in the sidebar and its views
 
   // on, then off, then on again: the sidebar's link follows the switch each time
   fireEvent.click(media);
-  expect(media.getAttribute("aria-checked")).toBe("true");
+  await waitFor(() => expect(media.getAttribute("aria-checked")).toBe("true"));
   expect(within(side).queryByTestId("media-link")).toBeTruthy();
   fireEvent.click(media);
-  expect(media.getAttribute("aria-checked")).toBe("false");
+  await waitFor(() => expect(media.getAttribute("aria-checked")).toBe("false"));
   expect(within(side).queryByTestId("media-link")).toBeNull();
   fireEvent.click(media);
+  await waitFor(() => expect(media.getAttribute("aria-checked")).toBe("true"));
   fireEvent.click(within(side).getByRole("button", { name: "← Sessions" }));
   fireEvent.click(await within(side).findByTestId("media-link"));
   const shown = await waitFor(() => {
@@ -59,10 +61,16 @@ it("turns on from Settings › General: Media shows in the sidebar and its views
   // Media's own sidebar carries the views, and each opens its own page
   const tabs = within(await screen.findByRole("navigation", { name: "Media" })).getAllByRole("button");
   expect(tabs[0].getAttribute("aria-current")).toBe("page");
-  const titles = tabs.map((tab) => {
+  const titles: (string | null)[] = [];
+  for (const tab of tabs) {
     fireEvent.click(tab);
-    return shown.querySelector("h1")!.textContent;
-  });
+    // a view draws once the engine has answered
+    titles.push(await waitFor(() => {
+      const h1 = shown.querySelector("h1");
+      expect(h1).toBeTruthy();
+      return h1!.textContent;
+    }));
+  }
   expect(new Set(titles).size).toBe(tabs.length);
 });
 
@@ -108,4 +116,17 @@ it("shows Media's own sidebar in the Dev sidebar's place while Media is open, an
   fireEvent.click(within(media).getByRole("menuitemradio", { name: "Dev" }));
   expect(await screen.findByRole("complementary", { name: "Sidebar" })).toBeTruthy();
   expect(screen.queryByRole("complementary", { name: "Media sidebar" })).toBeNull();
+});
+
+it("reads and writes through the daemon: the switch follows the engine, Sources loads from it, and a settled rule is sent back", async () => {
+  const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root] });
+  daemon.mediaOn = true;     // turned on in the engine (`brindle media on`), not in this app
+  const { client, store, sync } = connectDaemon(daemon);
+  renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "media", view: "sources" }} />);
+  expect(await screen.findByRole("complementary", { name: "coldframe/next rule" })).toBeTruthy();
+
+  const rule = screen.getByLabelText("Rule");
+  fireEvent.change(rule, { target: { value: "Background only" } });
+  fireEvent.blur(rule);
+  await waitFor(() => expect(daemon.mediaRules["s4"]).toBe("Background only"));
 });

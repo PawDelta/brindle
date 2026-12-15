@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
+import type { DaemonClient } from "../api/client";
 
-/* The Media switch, as the app reads it. Off unless the person turned Media on, in Settings › General
-   (MediaSetting.tsx). Until the engine reports its own switch (Media's marker file, `brindle media on|off`)
-   to the app, the app keeps the person's choice here, and the screens read fixtures. */
+/* The Media switch, as the app reads it. The engine owns it (Media's marker file, `brindle media on|off`,
+   GET and PUT /v1/media/switch); this file keeps the last value the engine reported, so the sidebar and
+   the screens draw at once and redraw when it flips. Off until the engine says otherwise. */
 export const MEDIA_KEY = "brindle.media.on";
 
 const listeners = new Set<() => void>();
@@ -15,7 +16,7 @@ export function mediaEnabled(): boolean {
   }
 }
 
-export function setMediaEnabled(on: boolean): void {
+function remember(on: boolean): void {
   try {
     if (on) localStorage.setItem(MEDIA_KEY, "1");
     else localStorage.removeItem(MEDIA_KEY);
@@ -23,6 +24,25 @@ export function setMediaEnabled(on: boolean): void {
     // No storage: Media stays off.
   }
   for (const l of listeners) l();
+}
+
+/* Ask the engine for its switch and show it. An engine that can't answer leaves what was last known. */
+export async function syncMediaEnabled(client: DaemonClient): Promise<void> {
+  try {
+    remember((await client.mediaSwitch()).enabled);
+  } catch {
+    // Keep the last value.
+  }
+}
+
+/* Flip the switch in the engine, and show what it answers. Without a client (the demo) only the app's copy changes. */
+export async function setMediaEnabled(on: boolean, client?: DaemonClient): Promise<void> {
+  if (!client) return remember(on);
+  try {
+    remember((await client.setMediaSwitch(on)).enabled);
+  } catch {
+    // The engine refused or is away: the switch stays where it was.
+  }
 }
 
 function subscribe(listener: () => void): () => void {

@@ -42,8 +42,8 @@ function SourceRow({ source, rule, selected, onSelect }: { source: MediaSource; 
   );
 }
 
-function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
-  source: MediaSource; rule: string; suggestions: string[]; neverUsed: string[]; onRule: (r: string) => void;
+function RulePanel({ source, rule, suggestions, neverUsed, onRule, onSettle }: {
+  source: MediaSource; rule: string; suggestions: string[]; neverUsed: string[]; onRule: (r: string) => void; onSettle: (r: string) => void;
 }) {
   const waiting = source.waiting ?? [];
   return (
@@ -60,6 +60,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
             id="media-rule"
             value={rule}
             onChange={(e) => onRule(e.target.value)}
+            onBlur={(e) => onSettle(e.target.value)}
             className="mt-s1 block min-h-[38px] w-full rounded-[8px] border border-ink-2 bg-transparent px-3 py-2 text-sm leading-5 text-ink focus:border-ink focus:outline-none focus:ring-2 focus:ring-ink-3/40"
           />
           <ul className="mt-s1 flex flex-wrap gap-2" aria-label="Suggestions">
@@ -67,7 +68,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
               <li key={s}>
                 <button
                   type="button"
-                  onClick={() => onRule(s)}
+                  onClick={() => { onRule(s); onSettle(s); }}
                   className="whitespace-nowrap rounded-full border border-line-strong px-3 py-[5px] text-[13px] text-ink-2 hover:bg-surface-2 hover:text-ink"
                 >
                   {s}
@@ -110,7 +111,7 @@ function RulePanel({ source, rule, suggestions, neverUsed, onRule }: {
   );
 }
 
-export function SourcesView({ data, onAdd, focus, visit }: { data: SourcesData; onAdd?: () => void; focus?: string; visit?: number }) {
+export function SourcesView({ data, onAdd, onRule, focus, visit }: { data: SourcesData; onAdd?: () => void; /* A rule settled: picked from a suggestion, or typed and left. */ onRule?: (id: string, rule: string) => void; focus?: string; visit?: number }) {
   const [selectedId, setSelectedId] = useState(data.sources.find((s) => s.id === focus)?.id ?? data.sources.find((s) => s.visibility === "private")?.id ?? data.sources[0]?.id);
   // a search that opens a source selects it again on each visit, even when it is the one searched for before
   useEffect(() => {
@@ -154,6 +155,7 @@ export function SourcesView({ data, onAdd, focus, visit }: { data: SourcesData; 
             suggestions={data.suggestions}
             neverUsed={data.neverUsed}
             onRule={(r) => setEdits((e) => ({ ...e, [selected.id]: r }))}
+            onSettle={(r) => onRule?.(selected.id, r)}
           />
         )}
       </div>
