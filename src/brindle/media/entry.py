@@ -10,7 +10,8 @@ from datetime import timedelta, timezone
 
 from brindle import airgap, filelock, model_access
 from brindle.media import digest, settings
-from brindle.media.agent import RunResult, run_once
+from brindle.media.adapters.local import build_adapters
+from brindle.media.agent import RunResult, active_accounts, run_once
 from brindle.media.clock import Clock
 from brindle.media.drafts import WriterInput, WriterOutput
 from brindle.media.sources import Connector, SourceError
@@ -108,7 +109,8 @@ def tick(store: MediaStore, clock: Clock) -> RunResult:
         if not settings.is_enabled(store):
             return RunResult(ran=False)
         connectors = [] if airgap.enabled() else _connectors(store)
-        result = run_once(store, clock=clock, connectors=connectors, writer=ModelDraftWriter(store))
+        adapters = build_adapters(active_accounts(store), local_store=store)
+        result = run_once(store, clock=clock, connectors=connectors, writer=ModelDraftWriter(store), adapters=adapters)
         if settings.is_enabled(store):
             now = clock.now().astimezone(timezone.utc)
             week = (now.date() - timedelta(days=now.weekday())).isoformat()
