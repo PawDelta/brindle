@@ -572,6 +572,7 @@ def chat_me(db: DB, params: Params, body: Body) -> dict:
     got = _server(link.api.set_me, change).get("me") or {}
     me = {**(chat_cache.person(db, org, "me") or {}), **got}
     chat_cache.set_person(db, org, "me", me)
+    link.forget_directory()
     _publish(db, org, "state")
     return ChatMeDTO.model_validate(me).to_json()
 
@@ -911,7 +912,7 @@ def _library_snapshot(db: DB, org: str, link: Any, back: dict) -> dict | None:
     return library if isinstance(library, dict) and library.get("doc") else None
 
 
-def _stage(design: dict | None) -> str:
+def _stage(design: dict | None, *, shared: bool = False) -> str:
     """The board's column for a Library item (``stageOf`` in app/src/screens/Library/libraryStages.ts),
     from the Library's design view; an item with no design is a draft, as the board shows it."""
     design = design or {}
@@ -922,7 +923,7 @@ def _stage(design: dict | None) -> str:
     signed = [s for s in design.get("sign_offs") or [] if isinstance(s, dict)]
     if design.get("ready") and rev is not None and any(s.get("rev") == rev for s in signed):
         return "approved"
-    if any(design.get(k) for k in ("reviewers", "pending_reviewers", "pending_policies", "shared_with")):
+    if shared or any(design.get(k) for k in ("reviewers", "pending_reviewers", "pending_policies", "shared_with")):
         return "in-review"
     return "drafting"
 
@@ -930,6 +931,7 @@ def _stage(design: dict | None) -> str:
 def _library_access(doc: str) -> dict | None:
     """The Library item as the person may read it (``{title, kind, stage}``), or None when the Library
     refuses them: the content may be opened only then (server.md, "Settle 5")."""
+    from brindle.daemon.routes_actions import _doc_has_shares
     from brindle.pro import analysis_docs, shared_docs
 
     def ask(path: str, refused: tuple[int, ...]) -> dict | None:
@@ -946,9 +948,7 @@ def _library_access(doc: str) -> dict | None:
     design = got.get("design")
     if not isinstance(design, dict) or design.get("rev") is None:
         design = ask(shared_docs._path(doc), (403, 404))  # older detail responses omit the design
-    if got.get("shared_with"):
-        design = {**(design or {}), "shared_with": got["shared_with"]}
-    return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design)}
+    return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design, shared=_doc_has_shares(got))}
 
 
 def chat_library_links(db: DB, params: Params, body: Body) -> dict:

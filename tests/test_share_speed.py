@@ -1,6 +1,8 @@
 """Call counts for the plan sharing paths."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier, BrokenBarrierError, Event
 
 import pytest
@@ -49,8 +51,10 @@ def test_share_with_channel_and_library_open(parts, backend, db, monkeypatch):
     routes_actions.docs_scopes()
     routes_chat.chat_people(db, params, {})
     routes_chat.chat_members(db, params, {})
+    visible_scopes = [scopes[0], TEAM]
     backend.routes[f"GET {BASE}"] = lambda f, h: (200, {"doc_id": DOC, "title": library.title,
-                                                        "design": library.view(), "shared_with": [TEAM]})
+                                                        "design": library.view(), "scope": scopes[0],
+                                                        "scopes": visible_scopes})
     backend.calls.clear()
     shared_docs.share(db, pid, TEAM, **net)
     api.send(CONV, {"library": message["library"]})
@@ -63,6 +67,8 @@ def test_share_with_channel_and_library_open(parts, backend, db, monkeypatch):
         routes_chat.chat_members(db, params, {})
     assert len(backend.calls) <= 10, backend.paths()
     assert card["access"] and card["stage"] == "in-review"
+    visible_scopes.remove(TEAM)
+    assert routes_chat.chat_library_links(db, {"doc": DOC}, {})["links"][0]["stage"] == "drafting"
     library.sign_offs.append({"sub": "reviewer", "rev": library.rev})
     assert routes_chat.chat_library_links(db, {"doc": DOC}, {})["links"][0]["stage"] == "approved"
     added = {"sub": "u_new", "name": "New member"}
@@ -70,6 +76,44 @@ def test_share_with_channel_and_library_open(parts, backend, db, monkeypatch):
     link._apply(db, CONV, link._epoch_of(CONV), {"head": 2, "events": [
         {"t": "member", "seq": 2, "change": "added", "sub": added["sub"]}]})
     assert routes_chat.chat_members(db, params, {})["members"][0]["sub"] == added["sub"]
+
+
+@pytest.mark.variant("the Share panel's complete daemon traffic includes the first sync and both Library views")
+def test_mounted_library_share_budget(parts, backend, monkeypatch, db):
+    pid, library, net = parts
+    monkeypatch.setattr(credentials, "request_store", lambda: net["store"])
+    monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
+    scopes = [{"kind": "user", "id": "user_1"}, TEAM, {"kind": "org", "id": "org_1"}]
+    backend.routes["GET /analysis-docs/scopes"] = lambda f, h: (200, {"scopes": scopes})
+    for scope in scopes:
+        query = f"scope_kind={scope['kind']}&scope_id={scope['id']}"
+        listed = [{"doc_id": "saved", "kind": "design"}] if scope == scopes[0] else []
+        if scope in scopes[:2]:
+            listed.append({"doc_id": DOC, "kind": "design"})
+        backend.routes[f"GET /analysis-docs?{query}"] = lambda f, h, listed=listed: (200, {"docs": listed})
+        backend.routes[f"GET /analysis-folders?{query}"] = lambda f, h: (200, {"folders": []})
+    backend.routes["GET /analysis-docs/saved"] = lambda f, h: (200, {"doc_id": "saved"})
+    backend.routes[f"GET {BASE}"] = lambda f, h: (200, {"doc_id": DOC, "title": library.title, "design": library.view(),
+                                                        "scope": scopes[0], "scopes": scopes[:2]})
+    for doc in ("saved", DOC):
+        backend.routes[f"GET /orgs/org_1/analysis-docs/{doc}/work-items"] = lambda f, h: (200, {"items": []})
+    traffic = Path(__file__).parents[1] / "app/src/screens/Knowledge/shareRequests.test.json"
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        # The Library was already open on the saved card before the person pressed Share.
+        for path in ("/v1/analysis-docs/scopes", "/v1/library/work-items?ids=saved"):
+            assert app.get(path).is_success
+        backend.calls.clear()
+        start = db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0]
+        for request in json.loads(traffic.read_text()):
+            method, path, *body = request.replace("v_checkout", pid).replace("filed", DOC).split(" ", 2)
+            response = app.request(method, path, json=json.loads(body[0]) if body else None)
+            assert response.is_success, (path, response.text)
+        changes = [(r["kind"], json.loads(r["payload"]).get("doc_id")) for r in db.conn.execute(
+            "SELECT kind,payload FROM events WHERE id>? AND kind IN ('library.plan_filed','visual.plan_changed') ORDER BY id",
+            (start,))]
+        assert changes == [("library.plan_filed", DOC), ("visual.plan_changed", DOC)]
+        assert library.rev and len(backend.calls) <= 10, "\n".join(backend.paths())
 
 
 @pytest.mark.variant("call-count budget: the speed audit's one-draft-lookup fix stays fixed")

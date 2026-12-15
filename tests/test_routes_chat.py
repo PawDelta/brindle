@@ -205,6 +205,10 @@ class MarksApi(FakeApi):
     def __init__(self, **kw) -> None:
         super().__init__(**kw)
         self.taken = {"jon"}
+        self.handle = "me"
+
+    def people(self, q, conv):
+        return {"people": [{"sub": "usr_me", "handle": self.handle}]}
 
     def set_read(self, conv: str, read_seq: int, root: int | None = None) -> dict:
         self.calls.append(("read", conv, read_seq, root))
@@ -218,6 +222,7 @@ class MarksApi(FakeApi):
         if body.get("handle") in self.taken:
             raise chat_link.ChatError(409, "handle_taken", "taken", {"suggest": "jon-2"})
         self.calls.append(("me", body))
+        self.handle = body.get("handle", self.handle)
         return {"me": {"sub": "usr_me", "handle": body.get("handle", "me"), "notify": body.get("notify", "all"),
                        "pause_until": body.get("pause_until")}}
 
@@ -245,7 +250,9 @@ def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_whi
 
     taken = client.put("/v1/chat/me", json={"handle": "jon"})
     assert (taken.status_code, taken.json()["error"]["code"], taken.json()["error"]["suggest"]) == (409, "handle_taken", "jon-2")
+    assert client.get("/v1/chat/people").json()["people"][0]["handle"] == "me"
     me = client.put("/v1/chat/me", json={"handle": "dave", "pause_until": 2000})
+    assert client.get("/v1/chat/people").json()["people"][0]["handle"] == "dave"
     assert (me.json()["handle"], me.json()["pause_until"]) == ("dave", 2000)
     assert client.get("/v1/chat").json()["me"]["handle"] == "dave"
 

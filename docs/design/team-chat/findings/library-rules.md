@@ -418,8 +418,21 @@ still refused. UC-48 failed in Chromium and WebKit and UC-50 in WebKit, the driv
 
 ### Daemon call count for one share
 
+Pressing **Share** for a team in the mounted plan reader, with the Library rail, list, and an
+existing channel message's Library card on screen, cost
+**18 server calls before the share notification change and 10 afterward**. The first share previously
+refreshed the whole Library from its HTTP response, then refreshed the list again when the access sync
+reported the plan change. The share handler now publishes the document ID so both notifications
+go through the Library's existing event coalescing. The ten calls are the two share writes, three
+reads for the panel's access sync, three scope listings, and the newly shared plan's detail and
+work items. The existing plan and the folder lists needed no refresh.
+
+`LibraryList.test.tsx` presses Share, applies the daemon events, waits for the refresh, and checks
+every daemon request against `shareRequests.test.json`. `test_mounted_library_share_budget` runs
+that sequence through the real daemon handlers and counts requests at the fake server transport.
+
 `test_share_with_channel_and_library_open` counted **15 server calls on base and 10 after the fix**.
-It replays a share with the channel's directory and the user's scopes already loaded. The ten calls
+This separate channel workload replays a share with the directory and scopes already loaded. Its ten calls
 are two writes to create and share the plan, two calls to post and fetch the channel message, three
 scope listings, one board detail, and two calls for the linked card (back-links and document detail).
 The card takes its current stage from the detail's design. The daemon shares the open channel's

@@ -4,7 +4,6 @@
 
 import type { Plan, PlanAnchor, PlanChange, SharedDesign } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
-import { libraryChanged } from "../../../store/libraryReader";
 import type { ShareLinkDesignClient, SharedDesignClient } from "./client";
 import type { PlanReaderClient } from "./readerClient";
 import type { SharePeopleTarget } from "./SharePanel";
@@ -54,11 +53,7 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
       signOff: (sub, must) => client.setPlanPersonSignOff!(id, sub, must),
       revoke: (sub) => client.removePlanPerson!(id, sub),
       revokeScope: (scope) => client.removePlanScope!(id, scope),
-      shareScope: client.sharePlan && (async (scope, access, onlyIfExists) => {
-        const plan = await client.sharePlan!(id, scope, undefined, access, onlyIfExists);
-        libraryChanged();
-        return plan;
-      }),
+      shareScope: client.sharePlan && ((scope, access, onlyIfExists) => client.sharePlan!(id, scope, undefined, access, onlyIfExists)),
       stopAll: client.unsharePlan && (() => client.unsharePlan!(id)),
       invites: client.planInvites && (() => client.planInvites!(id)),
       ack: client.ackPlanInvites && ((receipts) => client.ackPlanInvites!(id, receipts)),

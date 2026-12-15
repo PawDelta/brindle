@@ -714,11 +714,17 @@ def _library(db: DB, plan_id: str, work: Callable[[Any], Any]) -> Any:
 
 
 def plan_share(db: DB, params: dict, body: dict) -> Any:
-    return _library(db, params["id"], lambda sd: sd.share(db, params["id"], body.get("scope"),
-                                                          reviewers=body.get("reviewers"),
-                                                          permissions=_get(body, "permissions", dict),
-                                                          access=_get(body, "access"),
-                                                          only_if_exists=_get(body, "only_if_exists", bool, default=False)))
+    from brindle import bus, plans
+
+    plan_id = params["id"]
+    share = _library_call(lambda sd: sd.share(db, plan_id, body.get("scope"), reviewers=body.get("reviewers"),
+                                              permissions=_get(body, "permissions", dict), access=_get(body, "access"),
+                                              only_if_exists=_get(body, "only_if_exists", bool, default=False)))
+    plan = plans.get(db, plan_id)
+    if share and share.get("doc_id"):
+        bus.publish(db, "library.plan_filed", repo_root=plan["visual"]["repo_root"], root_id=plan["root_id"],
+                    visual=plan_id, doc_id=share["doc_id"])
+    return plans.to_dto(db, plan)
 
 
 def plan_reviewers(db: DB, params: dict, body: dict) -> Any:
