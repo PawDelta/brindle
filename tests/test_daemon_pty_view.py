@@ -209,6 +209,9 @@ def test_a_view_shows_the_pane_types_into_it_and_goes_when_closed(db, monkeypatc
                 watchdog = threading.Timer(WATCHDOG_SECONDS, tmux._tmux, ("kill-session", "-t", f"={view}"))
                 watchdog.start()
                 try:
+                    # Type only once tmux has drawn: before it has set the pty up, the kernel echoes
+                    # what is typed (which looks drawn) and tmux then discards it.
+                    _until(ws, lambda seen: bool(seen))
                     ws.send_json({"type": "input", "data": "typed-in-the-view\r"})
                     _until(ws, lambda seen: b"typed-in-the-view" in seen)
                     # A pane scrolled back (copy mode) swallows a bracketed paste whole unless it is left first.
