@@ -1191,8 +1191,9 @@ def test_a_disk_images_launcher_and_older_hook_scripts_never_shadow_or_drop_an_i
 
 @no_macos_app
 @pytest.mark.parametrize("bundled", [True, False])
+@pytest.mark.parametrize("through_app_launcher", [False, True])
 @pytest.mark.variant("nightly 42656843590: shell execution and its outside-engine bypass are invisible to Python coverage")
-def test_bundle_smoke_runs_codex_launcher(tmp_path, monkeypatch, bundled):
+def test_bundle_smoke_runs_codex_launcher(tmp_path, monkeypatch, bundled, through_app_launcher):
     import shlex
     from brindle import spawn
 
@@ -1203,7 +1204,13 @@ def test_bundle_smoke_runs_codex_launcher(tmp_path, monkeypatch, bundled):
     exe.write_text('#!/bin/sh\ncase "$1" in --version) echo "brindle 0.6.3";; _hook) exit 0;; *) exit 1;; esac\n')
     exe.chmod(0o755)
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "home" / "brindle"))
-    monkeypatch.setattr(codex_hook, "_stable_invocation", lambda: [str(exe)])
+    program = exe
+    if through_app_launcher:    # a signed app's hook execs app_install's launcher, outside the bundle
+        program = tmp_path / "home" / "brindle" / "bin" / "engine-0123456789ab"
+        program.parent.mkdir(parents=True)
+        program.write_text(f'#!/bin/sh\nstart() {{ exec {shlex.quote(str(exe))} "$@"; }}\nstart "$@"\n')
+        program.chmod(0o755)
+    monkeypatch.setattr(codex_hook, "_stable_invocation", lambda: [str(program)])
     command = codex_hook.hook_command()
     python = bin_dir / "python3"
     python.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(command) + "\n")

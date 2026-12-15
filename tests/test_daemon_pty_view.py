@@ -79,16 +79,11 @@ def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch
     # interleaving behind a Linux CI flake) took the window back, and nothing took it again:
     # take() ends by making the view's client speak, so it is latest last. No websocket or
     # crop looks here: nothing else sizes the window.
-    def wait(done):     # a deadline, not a poll count: a window that never resizes fails here
-        end = time.monotonic() + 10.0
-        while not done():
-            assert time.monotonic() < end, _size(window)
-
     def switch_then_terminal_speaks(server, *args, **kw):
         out = real(server, *args, **kw)
         if args[:1] == ("switch-client",):
             os.kill(other.pid, signal.SIGWINCH)     # its client tells tmux its size
-            wait(lambda: _size(window) == "100x29")
+            _wait(window, lambda: _size(window) == "100x29")
         return out
 
     real = pv._tmux
@@ -103,13 +98,13 @@ def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch
     env = {k: v for k, v in os.environ.items() if k != "TMUX"} | {"TERM": "xterm-256color"}
     other = None
     try:
-        wait(lambda: _size(window) == "60x20")
+        _wait(window, lambda: _size(window) == "60x20")
         other = subprocess.Popen([*tmux._argv(tmux.current_server()), "attach", "-t", "=agent"],
                                  stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
         os.write(master, b"typed-in-the-terminal")
-        wait(lambda: _size(window) == "100x29" and "typed-in-the-terminal" in _pane(window))
+        _wait(window, lambda: _size(window) == "100x29" and "typed-in-the-terminal" in _pane(window))
         view.take()
-        wait(lambda: _size(window) == "60x20")
+        _wait(window, lambda: _size(window) == "60x20")
     finally:
         if other is not None:
             other.kill()
@@ -119,12 +114,18 @@ def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch
         os.close(slave)
 
 
+def _wait(window: str, done) -> None:
+    end = time.monotonic() + 10.0    # a deadline, not a poll count: a window that never resizes fails here
+    while not done():
+        assert time.monotonic() < end, (_size(window), _pane(window))
+
+
 def _size(window: str) -> str:
     return tmux._tmux("display-message", "-p", "-t", window, "#{window_width}x#{window_height}").stdout.strip()
 
 
 def _pane(window: str) -> str:
-    return tmux._tmux("capture-pane", "-p", "-t", window).stdout
+    return tmux._tmux("capture-pane", "-p", "-J", "-t", window).stdout     # -J: a wrapped line reads whole
 
 
 def _views() -> list[str]:
@@ -208,12 +209,16 @@ def test_a_view_shows_the_pane_types_into_it_and_goes_when_closed(db, monkeypatc
                 watchdog = threading.Timer(WATCHDOG_SECONDS, tmux._tmux, ("kill-session", "-t", f"={view}"))
                 watchdog.start()
                 try:
+                    # Type only once tmux has drawn: before it has set the pty up, the kernel echoes
+                    # what is typed (which looks drawn) and tmux then discards it.
+                    _until(ws, lambda seen: bool(seen))
                     ws.send_json({"type": "input", "data": "typed-in-the-view\r"})
                     _until(ws, lambda seen: b"typed-in-the-view" in seen)
                     # A pane scrolled back (copy mode) swallows a bracketed paste whole unless it is left first.
                     tmux._tmux("copy-mode", "-t", window)
                     ws.send_json({"type": "input", "data": "\x1b[200~pasted-scrolled-back\x1b[201~"})
-                    _until(ws, lambda seen: b"pasted-scrolled-back" in seen)
+                    # From here the pane is asked directly: the view redraws what it likes, in pieces.
+                    _wait(window, lambda: "pasted-scrolled-back" in _pane(window))
                     # A write failing part way: the app hears what was lost (never what it was), and what's next goes.
                     real_write = os.write
 
@@ -232,21 +237,22 @@ def test_a_view_shows_the_pane_types_into_it_and_goes_when_closed(db, monkeypatc
                             said = ws.receive().get("text") or ""
                     assert json.loads(said) == {"input_lost": {"bytes": 10, "reason": "Input/output error"}}
                     ws.send_json({"type": "input", "data": "typed-after-the-loss"})
-                    _until(ws, lambda seen: b"typed-after-the-loss" in seen)
+                    _wait(window, lambda: "typed-after-the-loss" in _pane(window))
 
                     # The person's terminal typed in takes the window; the view focused takes it back.
                     other = subprocess.Popen([*tmux._argv(tmux.current_server()), "attach", "-t", "=agent"],
                                              stdin=slave, stdout=slave, stderr=slave, env=env,
                                              start_new_session=True)
+                    # tmux can discard what is typed before its client has set the terminal up, so type once
+                    # it has attached (the window takes its size, less a status line). The keystrokes
+                    # must reach the pane before the focus, or one handled after it takes the window back.
+                    _wait(window, lambda: _size(window) == "100x29")
                     os.write(master, b"typed-in-the-terminal")
-                    # Attaching alone already sizes the window to it: wait for its keystrokes
-                    # to reach the pane too, or one handled after the focus takes the window back.
-                    _until(ws, lambda _: _size(window) == "100x29"      # its status line takes a row
-                           and "typed-in-the-terminal" in _pane(window))
+                    _wait(window, lambda: "typed-in-the-terminal" in _pane(window))
                     ws.send_json({"type": "focus"})
-                    _until(ws, lambda _: _size(window) == "60x20")
+                    _wait(window, lambda: _size(window) == "60x20")
                     ws.send_json({"type": "resize", "cols": 70, "rows": 22})
-                    _until(ws, lambda _: _size(window) == "70x22")
+                    _wait(window, lambda: _size(window) == "70x22")
                 finally:
                     watchdog.cancel()
             tmux._tmux("wait-for", "view-closed")

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { DocHistoryEntry, DocRevisionComparison, LiveChannel, LiveHandlers, SharedDesign } from "../../../api/client";
 import { SharedDesignReader } from "./SharedDesignReader";
@@ -108,9 +108,10 @@ it("keeps View active and associates disabled Restore with the freeze reason", a
     },
   };
   render(<SharedDesignReader client={frozenClient} docId={plan.id} onBack={() => {}} />);
+  await screen.findByTestId("doc-lock-strip");
   const preview = await selectOlder(await openHistory());
   const restore = within(preview).getByRole("button", { name: "Restore" });
-  expect(restore).toHaveProperty("disabled", true);
+  await waitFor(() => expect(restore).toHaveProperty("disabled", true));
   expect(within(preview).getByRole("button", { name: "View" })).toHaveProperty("disabled", false);
   const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
   expect(preview.contains(reason)).toBe(true);

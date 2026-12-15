@@ -3056,8 +3056,8 @@ RESUME_LOCK_WAIT = 60.0     # seconds a resume waits for another resume of the s
 _launch_gate: ContextVar = ContextVar("brindle_launch_gate", default=None)   # resume's gate, for every launch it makes
 _window_seconds: ContextVar[list[float] | None] = ContextVar("brindle_window_seconds", default=None)   # this resume's _open_windows
 _resume_window_size: ContextVar[tuple[int, int] | None] = ContextVar("brindle_resume_window_size", default=None)     # resume's window_size
-# The credentials this resume chose, for its own launches: os.environ is the whole
-# daemon's, and another session resuming beside this one writes its choice there too.
+# Keep recovered credentials local to this resume. Changing os.environ also
+# changes the Claude organization seen by the daemon's identity checks.
 _resume_keys: ContextVar[dict[str, str] | None] = ContextVar("brindle_resume_keys", default=None)
 
 
@@ -3258,7 +3258,6 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
 
             if val:
                 timing.call("credential_writes_s", db.set_session_credential, root_id, k, val)
-                os.environ[k] = val
                 if (chosen := _resume_keys.get()) is not None:
                     chosen[k] = val
 
