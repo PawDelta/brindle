@@ -2,8 +2,9 @@
 (``<brindle home>/media.db``), with its own tables created on first use.
 
 Media never touches ``brindle/db.py``: Dev's schema and migrations stay Dev's.
-The file is only created when something is written, so while Media is off
-nothing appears on disk (``exists`` and ``read_setting`` don't create it).
+The file is only created when something is written. The on/off switch is a
+marker file beside it (``MediaStore.switched_on``), so while Media is off the
+database is never opened and nothing on disk changes.
 
 Each part reads and writes its own tables through ``conn``; add a table here
 with ``CREATE TABLE IF NOT EXISTS`` (and a column with a guarded ALTER) rather
@@ -124,35 +125,33 @@ def media_db_path() -> Path:
     return brindle_home() / "media.db"
 
 
-def _is_wal_format(path: Path) -> bool:
-    """Whether the file's header says WAL mode (bytes 18 and 19 are 2)."""
-    with open(path, "rb") as f:
-        header = f.read(20)
-    return len(header) == 20 and header[18] == 2 and header[19] == 2
-
-
-def _read_only(path: Path) -> sqlite3.Connection:
-    """A connection that reads ``path`` without creating or changing any file.
-
-    A rollback-journal store opens read-only and creates nothing. A WAL-format
-    store would get a -shm file from a read-only open, so when it has no -wal
-    file (every committed change is then in the main file) it is read as
-    immutable, which opens no sidecar. When a -wal file exists, a writer has
-    the store open or left changes in it: those are read through it with a
-    read-only open, which uses the sidecars already there.
-    """
-    uri = path.resolve().as_uri()
-    if _is_wal_format(path) and not Path(f"{path}-wal").exists():
-        return sqlite3.connect(uri + "?immutable=1", uri=True)
-    return sqlite3.connect(uri + "?mode=ro", uri=True, timeout=_BUSY_WAIT_S)
-
-
 class MediaStore:
-    """Media's SQLite file. Opened, and its tables created, on first use."""
+    """Media's SQLite file. Opened, and its tables created, on first use.
+
+    The on/off switch is not in the database but in a marker file beside it
+    (``media.db.on``): whether Media is on is a file's existence, so checking
+    it never opens SQLite and a switched-off Media never touches its database,
+    whatever journal mode or leftover -wal/-shm files that database has.
+    """
 
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path is not None else media_db_path()
+        self.switch_path = self.path.with_name(self.path.name + ".on")
         self._conn: sqlite3.Connection | None = None
+
+    def switched_on(self) -> bool:
+        """Whether the person turned Media on. Reads nothing but the marker's existence."""
+        return self.switch_path.exists()
+
+    def set_switch(self, on: bool) -> None:
+        """Turn Media on (write the marker, whole, through a temporary file) or off
+        (remove it). Never opens the database."""
+        from brindle import private_file
+        if on:
+            self.switch_path.parent.mkdir(parents=True, exist_ok=True)
+            private_file.write_text(self.switch_path, "on\n")
+        else:
+            self.switch_path.unlink(missing_ok=True)
 
     def exists(self) -> bool:
         """Whether anything was ever written. Doesn't create the file."""
@@ -166,10 +165,6 @@ class MediaStore:
                                    check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
-            # The rollback journal, not WAL: a read-only reader (read_setting) then leaves no
-            # -wal/-shm files beside a store Media no longer uses. A store first made in WAL mode
-            # (the earliest skeleton) is switched back here, at its next write.
-            conn.execute("PRAGMA journal_mode=DELETE")
             conn.executescript(SCHEMA)
             from brindle import private_file
             private_file.restrict_file(str(self.path))
@@ -177,23 +172,10 @@ class MediaStore:
         return self._conn
 
     def read_setting(self, key: str) -> str | None:
-        """A stored setting, or None. Never creates or changes anything on disk: an
-        unopened store is read through a read-only connection, without setting up
-        the schema, so a switched-off Media leaves its file as it was."""
-        if self._conn is not None:
-            conn = self._conn
-        elif self.path.exists():
-            conn = _read_only(self.path)
-        else:
-            return None
-        try:
-            row = conn.execute("SELECT value FROM media_settings WHERE key = ?", (key,)).fetchone()
-        except sqlite3.OperationalError:     # no settings table yet: nothing was ever set
-            return None
-        finally:
-            if conn is not self._conn:
-                conn.close()
-        return None if row is None else row[0]
+        """A stored setting, or None. Opens (and sets up) the store: call it only
+        while Media is on (``switched_on``)."""
+        row = self.conn.execute("SELECT value FROM media_settings WHERE key = ?", (key,)).fetchone()
+        return None if row is None else row["value"]
 
     def write_setting(self, key: str, value: str) -> None:
         self.conn.execute(

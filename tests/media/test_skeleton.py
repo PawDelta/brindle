@@ -1,6 +1,6 @@
+import shutil
+import sqlite3
 from datetime import datetime, timezone
-
-import pytest
 
 from brindle.media import agent, settings
 from brindle.media.store import MediaStore
@@ -33,21 +33,31 @@ def _files(folder):
     return {p.name: p.read_bytes() for p in folder.iterdir()}
 
 
-def _wal_format_store(path):
-    """A store as the earliest skeleton made it: in WAL mode."""
-    store = MediaStore(path)
-    store.conn.execute("PRAGMA journal_mode=WAL")
-    return store
+def _disabled_wal_store_copied_without_shm(target):
+    """A media.db as the earliest skeleton left it, in WAL mode with its last
+    (disabling) write still in the -wal file, copied without its -shm, as a
+    restore of the database and WAL pair would leave it."""
+    origin = target.parent / "origin"
+    origin.mkdir()
+    conn = sqlite3.connect(origin / "media.db", isolation_level=None)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA wal_autocheckpoint=0")
+    conn.execute("CREATE TABLE media_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("INSERT INTO media_settings VALUES ('enabled', '1')")
+    conn.execute("UPDATE media_settings SET value = '0' WHERE key = 'enabled'")
+    target.mkdir()
+    for name in ("media.db", "media.db-wal"):
+        shutil.copyfile(origin / name, target / name)
+    conn.close()
 
 
-@pytest.mark.parametrize("history", ["fresh", "turned_on_then_off_in_wal_format"])
-def test_media_off_means_a_run_does_nothing(tmp_path, history):
-    if history == "turned_on_then_off_in_wal_format":
-        earlier = _wal_format_store(tmp_path / "media.db")
-        settings.set_enabled(earlier, True)
-        settings.set_enabled(earlier, False)
-        earlier.close()
-    before = _files(tmp_path)
+def test_media_off_means_a_run_does_nothing(tmp_path):
+    # An old store is the hard case: opening it at all (to read a setting or set up the
+    # schema) would change its bytes or add -shm, which a fresh folder would not show.
+    folder = tmp_path / "home"
+    _disabled_wal_store_copied_without_shm(folder)
+    before = _files(folder)
+    store = MediaStore(folder / "media.db")     # a new process opening the store
     store = MediaStore(tmp_path / "media.db")     # a new process opening the store
     spy = _Spy()
 
@@ -56,13 +66,13 @@ def test_media_off_means_a_run_does_nothing(tmp_path, history):
 
     assert result.ran is False
     assert spy.calls == 0
-    assert _files(tmp_path) == before   # nothing created or changed on disk while off
+    assert _files(folder) == before   # nothing created or changed on disk while off
 
 
-def test_the_switch_sees_a_change_still_in_the_wal(tmp_path):
-    writer = _wal_format_store(tmp_path / "media.db")
-    writer.conn.execute("PRAGMA wal_autocheckpoint=0")    # keep the change in the -wal file
-    settings.set_enabled(writer, True)                    # writer stays open, as another process would
-
+def test_turning_media_on_and_off_is_seen_by_another_process(tmp_path):
+    person = MediaStore(tmp_path / "media.db")
+    settings.set_enabled(person, True)
     assert settings.is_enabled(MediaStore(tmp_path / "media.db")) is True
-    writer.close()
+
+    settings.set_enabled(person, False)
+    assert settings.is_enabled(MediaStore(tmp_path / "media.db")) is False

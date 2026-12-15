@@ -27,20 +27,25 @@ class MediaSettings:
 
 
 def load(store: MediaStore) -> MediaSettings:
-    """The settings as stored, the defaults where nothing is. Never creates the store."""
+    """The settings as stored, the defaults where nothing is. While Media is off
+    this opens no database: the defaults stand and only the switch is read."""
+    d = MediaSettings()
+    if not store.switched_on():
+        return d
+
     def flag(key: str, default: bool) -> bool:
         value = store.read_setting(key)
         return default if value is None else value == _ON
 
-    d = MediaSettings()
-    return MediaSettings(enabled=flag("enabled", d.enabled),
+    return MediaSettings(enabled=True,
                          dry_run=flag("dry_run", d.dry_run),
                          outreach=flag("outreach", d.outreach))
 
 
 def is_enabled(store: MediaStore) -> bool:
-    return load(store).enabled
+    """Whether Media is on. Never opens the database."""
+    return store.switched_on()
 
 
 def set_enabled(store: MediaStore, enabled: bool) -> None:
-    store.write_setting("enabled", _ON if enabled else _OFF)
+    store.set_switch(enabled)
