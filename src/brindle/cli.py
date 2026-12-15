@@ -2536,8 +2536,10 @@ def rules_suggest(
 
 @rules_app.command("accept")
 def rules_accept(key: str = typer.Argument(..., help="The suggestion's key (or its start).")) -> None:
-    """Add a suggested rule to this checkout's .brindle/rules/learned.md, which every profile in the repo uses."""
+    """Add a suggested rule to .brindle/rules/learned.md, which every profile in the repo uses: this
+    checkout's, or the main checkout's where git ignores the file here."""
     from brindle import learned_rules
+    from brindle.profiles import learned_pack_path
 
     repo = _rules_repo()
     try:
@@ -2545,7 +2547,8 @@ def rules_accept(key: str = typer.Argument(..., help="The suggestion's key (or i
     except learned_rules.LearnedRulesError as e:
         _fail(str(e))
     typer.echo(f"✓ added rule {r.key} to {path}")
-    if path.is_relative_to(repo):
+    # Rule packs are read from the main checkout; a worktree may sit inside it (.brindle/worktrees).
+    if path.resolve() == learned_pack_path(repo).resolve():
         typer.echo("It applies now.")
     else:
         typer.echo("It applies once this branch is committed and merged.")

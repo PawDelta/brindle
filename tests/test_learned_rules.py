@@ -349,7 +349,7 @@ def test_rules_accept_worktree_writes_the_checkout_it_runs_in(db, repo, tmp_path
     main_pack.write_bytes((PACK_HEAD + "Intro.\n- old rule\n").encode())
     git.out(["add", "-f", ".brindle/rules/learned.md"], repo)
     git.out(["commit", "-m", "rules"], repo)
-    tree = tmp_path / "session"
+    tree = repo / ".brindle" / "worktrees" / "session"   # where brindle puts worktrees by default
     git.add_worktree(repo, tree, "session", "main")
     tree_pack = learned_pack_path(tree)
     checked_out = tree_pack.read_bytes()   # CRLF where git converts line endings (Windows)
@@ -364,6 +364,7 @@ def test_rules_accept_worktree_writes_the_checkout_it_runs_in(db, repo, tmp_path
     res = CliRunner().invoke(app, ["rules", "accept", s.key])
 
     assert res.exit_code == 0, res.output
+    assert "applies now" not in res.output   # the main checkout's pack is unchanged, so not until merged
     assert main_pack.read_bytes() == main_before
     after = tree_pack.read_bytes()
     assert after.startswith(before)
