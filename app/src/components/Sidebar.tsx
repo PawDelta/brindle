@@ -34,6 +34,7 @@ import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
 import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, type Route, type SessionRef } from "../routes";
 import { GearIcon, InboxIcon, LibraryIcon } from "./icons";
+import { mediaEnabled } from "../media/enabled";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
 import { useLibraryDocs } from "./useLibraryDocs";
@@ -953,6 +954,17 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
+      {mediaEnabled() && (
+        <button
+          type="button"
+          className={`mx-1 flex items-center rounded-md border border-transparent py-[7px] pl-2 pr-[10px] text-left text-[12.5px] font-medium ${route.screen === "media" ? "bg-surface-2 text-ink" : "text-ink-3 hover:bg-surface-2"}`}
+          aria-current={route.screen === "media" ? "page" : undefined}
+          data-testid="media-link"
+          onClick={() => navigate({ screen: "media" })}
+        >
+          Media
+        </button>
+      )}
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />

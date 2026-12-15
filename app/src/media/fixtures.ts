@@ -70,18 +70,20 @@ export const SOURCES: SourcesData = {
 
 /* How brindle reads a rule back to the person. Only the rules the fixtures and chips use are known;
    anything else is read as "asks each time" until the daemon does the reading. */
-const READINGS: Record<string, string> = {
-  "Quote freely": "Quotes it in posts, with a link back",
-  "Once a release ships…": "Waits for a release to publish",
-  "Once 2.15 ships": "Waits for coldframe/coldframe to publish 2.15",
-  "Background only": "Learns from it, never quotes it",
-  "Ask me each time": "Asks you before any post uses it",
-  "Numbers only, no names": "Uses counts, never names",
-  "Quotes from the deck, not the memos": "Quotes the deck, learns from the memos",
-};
+const ASKS = "Asks you before any post uses it";
+const READINGS = new Map<string, string>([
+  ["Quote freely", "Quotes it in posts, with a link back"],
+  ["Once a release ships…", "Waits for a release to publish"],
+  ["Once 2.15 ships", "Waits for coldframe/coldframe to publish 2.15"],
+  ["Background only", "Learns from it, never quotes it"],
+  ["Ask me each time", ASKS],
+  ["Numbers only, no names", "Uses counts, never names"],
+  ["Quotes from the deck, not the memos", "Quotes the deck, learns from the memos"],
+]);
 
+/* A Map, so a rule typed as "constructor" or "__proto__" is just an unknown rule. */
 export function readingOf(rule: string): string {
-  return READINGS[rule.trim()] ?? "Asks you before any post uses it";
+  return READINGS.get(rule.trim()) ?? ASKS;
 }
 
 const settings = (posts: string, postsNote: string): MediaAccount["settings"] => [

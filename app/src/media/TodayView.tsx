@@ -53,16 +53,35 @@ function PostRow({ post, selected, onSelect }: { post: TodayPost; selected: bool
   );
 }
 
+/* The day's scale: 08 to 18, an hour to PX pixels. An event or the current-time marker sits at its time. */
+const FROM = 8;
+const TO = 18;
+const PX = 62;
+const TOP = 12; // room above the first hour line
+const RAIL = 56; // the hour labels' column, then the line, then the events
+const at = (time: string) => {
+  const [h, m] = time.split(":").map(Number);
+  return TOP + (h + m / 60 - FROM) * PX;
+};
+const HOUR_LINES = Array.from({ length: (TO - FROM) / 2 + 1 }, (_, i) => FROM + i * 2);
+
 function ComingUp({ data }: { data: TodayData }) {
   return (
-    <aside aria-label="Coming up" className="border-l border-line px-s3 py-s3">
+    <aside aria-label="Coming up" className="overflow-y-auto border-l border-line px-s3 py-s3">
       <SectionHead>Coming up</SectionHead>
-      <ol className="relative mt-s2 ml-2 border-l border-line pl-s3">
+      <div className="relative mt-s2" style={{ height: at(`${TO}:00`) + 64 }}>
+        {HOUR_LINES.map((h) => (
+          <div key={h} data-hour={h} className="absolute inset-x-0 border-t border-line" style={{ top: at(`${h}:00`) }}>
+            <span className="absolute -top-2 left-0 font-mono text-xs text-ink-3">{String(h).padStart(2, "0")}</span>
+          </div>
+        ))}
+        <div aria-hidden className="absolute bottom-16 top-0 border-l border-line-strong" style={{ left: RAIL }} />
         {data.events.map((e) => (
-          <li key={e.id} className="relative pb-s3" data-event={e.id}>
+          <div key={e.id} data-event={e.id} className="absolute right-0" style={{ top: at(e.time) - 10, left: RAIL + 24 }}>
             <span
               aria-hidden
-              className={`absolute -left-[31px] top-1 grid size-3 place-items-center rounded-full border ${e.done ? "border-pass bg-pass text-on-fawn" : "border-line-strong bg-canvas"}`}
+              className={`absolute top-[3px] grid size-3 place-items-center rounded-full border ${e.done ? "border-pass bg-pass text-on-fawn" : "border-line-strong bg-canvas"}`}
+              style={{ left: -30 }}
             >
               {e.done && <CheckIcon size={8} />}
             </span>
@@ -83,13 +102,18 @@ function ComingUp({ data }: { data: TodayData }) {
                 ))}
               {e.extra && <span>{e.extra}</span>}
             </p>
-          </li>
+          </div>
         ))}
-        <li className="relative -ml-s3 mt-s1 flex items-center gap-2 rounded-md bg-surface-2 px-s2 py-2 text-sm text-ink-2">
+        <div data-now={data.now} className="absolute inset-x-0 flex items-center" style={{ top: at(data.now), left: RAIL }}>
+          <span aria-hidden className="-ml-1 size-2 rounded-full bg-pass" />
+          <span aria-hidden className="h-px flex-1 bg-pass/60" />
+          <span className="pl-1 font-mono text-xs text-pass">{data.now}</span>
+        </div>
+        <div className="absolute inset-x-0 flex items-center gap-2 rounded-md bg-surface-2 px-s2 py-2 text-sm text-ink-2" style={{ top: at(`${TO}:00`) + 12 }}>
           <ClockIcon size={14} />
           Quiet until {data.quietUntil}
-        </li>
-      </ol>
+        </div>
+      </div>
     </aside>
   );
 }

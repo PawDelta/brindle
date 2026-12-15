@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { SOURCES } from "./fixtures";
+import { SOURCES, readingOf } from "./fixtures";
 import { SourcesView } from "./SourcesView";
 
 afterEach(cleanup);
@@ -23,4 +23,10 @@ it("lists public and private sources with their rule, and a suggestion chip rewr
   expect(row.querySelector("[data-rule]")!.textContent).toBe("Background only");
   fireEvent.click(screen.getAllByRole("button").find((b) => b.textContent?.includes("coldframe.dev"))!);
   expect(input.value).toBe("Quote freely");
+  fireEvent.click(screen.getAllByRole("button").find((b) => b.textContent?.includes("coldframe/next"))!);
+  expect(input.value).toBe("Background only");
+
+  // a rule named like a property of every object is an unknown rule, read as one
+  fireEvent.change(input, { target: { value: "constructor" } });
+  expect(container.querySelector("[data-reading]")!.textContent).toContain(readingOf("Ask me each time"));
 });
