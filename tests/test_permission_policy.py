@@ -193,7 +193,7 @@ def _socket(command, why):
 
 
 @pytest.mark.parametrize("command, supervisor, decision", [
-    ("tmux run-shell id", True, "deny"),
+    _socket("tmux run-shell id", "the plain run-shell case"),
     _socket("tmux send-keys -t brindle:0 'git push' Enter", "send-keys types into another agent's pane"),
     _socket("tmux -S /private/tmp/tmux-501/default run-shell id", "-S names brindle's socket"),
     _socket("tmux -L brindle ls \\; run-shell id", "a ;-chained second command"),
@@ -216,7 +216,7 @@ def _socket(command, why):
     _socket("git status && docker compose up -d", "docker compose in a later part"),
     _socket("docker-compose up", "docker-compose"),
     _socket("ssh-add -L", "ssh-add"),
-    ("tmux ls", True, "allow"),
+    pytest.param("tmux ls", True, "allow", marks=pytest.mark.variant("read-only tmux stays allowed")),
     pytest.param('tmux -L brindle list-panes -a -F "#{pane_id}"', True, "allow",
                  marks=pytest.mark.variant("a read-only command with options and a plain format")),
     pytest.param("git commit -m docker", True, "allow",

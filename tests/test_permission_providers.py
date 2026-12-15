@@ -795,6 +795,7 @@ def test_codex_pre_tool_hook_denies_what_codex_runs_without_asking(db, ws, monke
     assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == expected
 
 
+@pytest.mark.variant("end to end through the Codex hook: only an interactive agent's request is held to the supervisor rules")
 @pytest.mark.parametrize("mode,expected", [("interactive", "deny"), ("assign", None)])
 def test_control_socket_codex_supervisor_hook_denies_tmux_run_shell(db, ws, monkeypatch, mode, expected):
     """A Codex supervisor's sandbox has network, so brindle's tmux server is
