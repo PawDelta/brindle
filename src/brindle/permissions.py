@@ -3787,13 +3787,16 @@ def _tmux_controls(args: list[str]) -> bool:
     return False
 
 
-# xargs's options that take a value as the next word (attached: -n1, --max-args=1), GNU's
-# and BSD's (-J, -R, -S), and those that take none; -e, -i and -l take only an attached one.
-_XARGS_VALUED = frozenset({"-a", "-E", "-I", "-J", "-L", "-R", "-S", "-n", "-P", "-s", "-d", "--arg-file",
-                           "--delimiter", "--max-lines", "--max-args", "--max-procs", "--max-chars",
-                           "--process-slot-var"})
-_XARGS_FLAGS = frozenset({"-0", "-r", "-t", "-p", "-x", "-o", "--null", "--no-run-if-empty", "--verbose",
-                          "--interactive", "--exit", "--open-tty", "--show-limits"})
+# xargs's short options (GNU's and BSD's), clustered as getopt reads them: those that take a
+# value (the rest of the word, else the next word), those that take none, and those whose
+# value can only be attached (-e, -i, -l). Then the long ones: a value, none, attached only.
+_XARGS_VALUED = frozenset("aEIJLRSnPsd")
+_XARGS_FLAGS = frozenset("0rtpxo")
+_XARGS_ATTACHED = frozenset("eil")
+_XARGS_LONG_VALUED = frozenset({"--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars",
+                                "--process-slot-var"})
+_XARGS_LONG_FLAGS = frozenset({"--null", "--no-run-if-empty", "--verbose", "--interactive", "--exit",
+                               "--open-tty", "--show-limits", "--eof", "--replace", "--max-lines"})
 _FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # find's primaries (GNU and BSD) whose next word is their operand, never an action (-name -exec).
 _FIND_OPERAND = frozenset({
@@ -3882,25 +3885,42 @@ def _runs_at(words: list[str]) -> list[list[str]]:
 
 
 def _xargs_runs(args: list[str]) -> list[list[str]]:
-    """The command ``xargs args`` runs; after an option brindle doesn't know
-    (which may take the next word, even one like an option), every later
-    suffix too, as the command it may be."""
-    index, ambiguous = 0, None
-    while index < len(args) and args[index].startswith("-") and args[index] != "-":
+    """The command ``xargs args`` runs. An option brindle doesn't know may take
+    the next word as its value or not, so both readings go on (each position
+    read once): the command may start at either place they lead."""
+    starts: set[int] = set()
+    seen: set[int] = set()
+    todo = [0]
+    while todo:
+        index = todo.pop()
+        if index in seen or index >= len(args):
+            continue
+        seen.add(index)
         arg = args[index]
         if arg == "--":
-            index += 1
-            break
-        if arg in _XARGS_VALUED:
-            index += 2
-            continue
-        if not (arg in _XARGS_FLAGS or arg.startswith(("-e", "-i", "-l", "--eof", "--replace"))
-                or any(arg.startswith(v + ("=" if v.startswith("--") else "")) and arg != v for v in _XARGS_VALUED)):
-            ambiguous = index if ambiguous is None else ambiguous
-        index += 1
-    if ambiguous is None:
-        return [args[index:]]
-    return [args[at:] for at in range(ambiguous + 1, len(args))]
+            starts.add(index + 1)
+        elif not arg.startswith("-") or arg == "-":
+            starts.add(index)
+        elif arg.startswith("--"):
+            name, equals, _ = arg.partition("=")
+            if name in _XARGS_LONG_VALUED:
+                todo.append(index + (1 if equals else 2))
+            elif name in _XARGS_LONG_FLAGS:
+                todo.append(index + 1)
+            else:
+                todo += [index + 1, index + 2]
+        else:
+            step = [index + 1]
+            for at, char in enumerate(arg[1:], 2):
+                if char in _XARGS_FLAGS:
+                    continue
+                if char in _XARGS_VALUED:
+                    step = [index + (1 if arg[at:] else 2)]
+                elif char not in _XARGS_ATTACHED:
+                    step = [index + 1, index + 2]    # unknown: it may take the next word
+                break
+            todo += step
+    return [args[start:] for start in sorted(starts) if start < len(args)]
 
 
 def _find_actions(args: list[str]) -> list[list[str]]:
