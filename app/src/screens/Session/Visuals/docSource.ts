@@ -53,7 +53,8 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
       signOff: (sub, must) => client.setPlanPersonSignOff!(id, sub, must),
       revoke: (sub) => client.removePlanPerson!(id, sub),
       revokeScope: (scope) => client.removePlanScope!(id, scope),
-      shareScope: client.sharePlan && ((scope, access, onlyIfExists) => client.sharePlan!(id, scope, undefined, access, onlyIfExists)),
+      shareScope: client.sharePlan && ((scope, access, onlyIfExists, includeAccess) =>
+        client.sharePlan!(id, scope, undefined, access, onlyIfExists, includeAccess)),
       stopAll: client.unsharePlan && (() => client.unsharePlan!(id)),
       invites: client.planInvites && (() => client.planInvites!(id)),
       ack: client.ackPlanInvites && ((receipts) => client.ackPlanInvites!(id, receipts)),

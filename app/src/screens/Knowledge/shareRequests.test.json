@@ -1,8 +1,7 @@
 [
-  "POST /v1/plans/v_checkout/share {\"scope\":{\"kind\":\"group\",\"id\":\"t_1\"},\"access\":\"comment\"}",
-  "POST /v1/plans/v_checkout/sync {\"include_access\":true}",
-  "GET /v1/plans/v_checkout/invites",
+  "POST /v1/plans/v_checkout/share {\"scope\":{\"kind\":\"group\",\"id\":\"t_1\"},\"access\":\"comment\",\"include_access\":true}",
   "GET /v1/plans/v_checkout",
+  "GET /v1/plans/v_checkout/invites",
   "GET /v1/plans/v_checkout",
   "GET /v1/analysis-docs?drafts=true",
   "GET /v1/meta",

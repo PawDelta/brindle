@@ -40,7 +40,19 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
   let filed = false;
   let draftingPlan = true;
   const shareRequests: string[] = [];
+  let finishSync!: () => void;
+  const syncGate = new Promise<void>(resolve => { finishSync = resolve; });
+  let deliverShare!: () => void;
+  const shareReply = new Promise<void>(resolve => { deliverShare = resolve; });
   const filedDoc = { doc_id: "filed", title: plan.title, kind: "design", plan_repo: repo };
+  const syncedShare = async () => {
+    await syncGate;
+    store.dispatch({ type: "stream", message: { type: "event", id: 2, kind: "visual.plan_changed", ts: 2,
+      repo_root: repo, root_id: plan.session, agent_id: null, workspace_id: null, task_id: null,
+      payload: { visual: plan.id, rev: 1, doc_id: filedDoc.doc_id } } });
+    await shareReply;
+    return Response.json({ ...plan, shared: true, access: { shared: true, people: [], scopes: [team] } });
+  };
   const client = new DaemonClient({ baseUrl: "http://daemon.test", token: "t", fetch: async (input, init) => {
     const url = new URL(String(input));
     if (filed || url.pathname.endsWith("/share")) shareRequests.push([init?.method ?? "GET", url.pathname + url.search, init?.body].filter(Boolean).join(" "));
@@ -69,15 +81,12 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
       case `/v1/plans/${plan.id}/share`:
         draftingPlan = false;
         filed = true;
+        if (JSON.parse(String(init?.body)).include_access) return syncedShare();
         store.dispatch({ type: "stream", message: { type: "event", id: 1, kind: "library.plan_filed", ts: 1,
           repo_root: repo, root_id: plan.session, agent_id: null, workspace_id: null, task_id: null,
           payload: { visual: plan.id, doc_id: filedDoc.doc_id } } });
         return Response.json({ ...plan, shared: true });
-      case `/v1/plans/${plan.id}/sync`:
-        store.dispatch({ type: "stream", message: { type: "event", id: 2, kind: "visual.plan_changed", ts: 2,
-          repo_root: repo, root_id: plan.session, agent_id: null, workspace_id: null, task_id: null,
-          payload: { visual: plan.id, rev: 1, doc_id: filedDoc.doc_id } } });
-        return Response.json({ ...plan, shared: true, access: { shared: true, people: [], scopes: [team] } });
+      case `/v1/plans/${plan.id}/sync`: return syncedShare();
       case `/v1/plans/${plan.id}/invites`: return Response.json({ people: [] });
       case "/v1/library/work-items": return Response.json({ items: {}, remaining: [] });
       case "/v1/analysis-docs/scopes": return Response.json({ scopes: [team] });
@@ -136,6 +145,9 @@ it.each(["approval", "team share"])("shows a draft in its destination folder and
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
       await act(async () => { fireEvent.click(within(teamRow).getByRole("button", { name: "Share" })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
+      await act(async () => { finishSync(); });
+      await act(async () => { deliverShare(); });
       await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
     } finally {
       vi.useRealTimers();

@@ -109,11 +109,29 @@ def test_mounted_library_share_budget(parts, backend, monkeypatch, db):
             method, path, *body = request.replace("v_checkout", pid).replace("filed", DOC).split(" ", 2)
             response = app.request(method, path, json=json.loads(body[0]) if body else None)
             assert response.is_success, (path, response.text)
+            if path.endswith("/share"):
+                assert response.json()["access"]["shared"]
         changes = [(r["kind"], json.loads(r["payload"]).get("doc_id")) for r in db.conn.execute(
             "SELECT kind,payload FROM events WHERE id>? AND kind IN ('library.plan_filed','visual.plan_changed') ORDER BY id",
             (start,))]
-        assert changes == [("library.plan_filed", DOC), ("visual.plan_changed", DOC)]
+        assert changes == [("visual.plan_changed", DOC)]
         assert library.rev and len(backend.calls) <= 10, "\n".join(backend.paths())
+        _add_teammate_comment(library)
+        assert app.post(f"/v1/plans/{pid}/sync", json={}).is_success
+        assert db.conn.execute("SELECT COUNT(*) FROM events WHERE id>? AND kind='visual.plan_changed'"
+                               " AND json_extract(payload, '$.doc_id')=?", (start, DOC)).fetchone()[0] == 2
+
+
+def test_share_still_files_the_plan_when_its_access_sync_is_unavailable(parts, backend, monkeypatch, db):
+    pid, _, net = parts
+    monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
+    backend.routes[f"GET {DESIGN}"] = lambda f, h: (503, {"error": "unavailable"})
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        response = app.post(f"/v1/plans/{pid}/share", json={"scope": TEAM, "include_access": True})
+    assert response.is_success and response.json()["shared"] and response.json()["access"] is None
+    assert db.conn.execute("SELECT 1 FROM events WHERE kind='library.plan_filed' AND json_extract(payload,'$.doc_id')=?",
+                           (DOC,)).fetchone()
 
 
 @pytest.mark.variant("call-count budget: the speed audit's one-draft-lookup fix stays fixed")

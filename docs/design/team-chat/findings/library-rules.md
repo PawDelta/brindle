@@ -420,14 +420,17 @@ still refused. UC-48 failed in Chromium and WebKit and UC-50 in WebKit, the driv
 
 Pressing **Share** for a team in the mounted plan reader, with the Library rail, list, and an
 existing channel message's Library card on screen, cost
-**18 server calls before the share notification change and 10 afterward**. The first share previously
-refreshed the whole Library from its HTTP response, then refreshed the list again when the access sync
-reported the plan change. The share handler now publishes the document ID so both notifications
-go through the Library's existing event coalescing. The ten calls are the two share writes, three
+**18 server calls with a delayed access sync and 10 after the fix**. Holding the sync open past the
+Library's 400 ms refresh window exposed three three-scope listings across the rail and list. The
+Share panel now requests access in the first share response. The daemon completes the sync and
+uses its plan-change event to notify the Library. If the sync emits no change or fails after the
+share commits, the daemon publishes the filing itself. Later syncs still announce new changes.
+The ten calls are the two share writes, three
 reads for the panel's access sync, three scope listings, and the newly shared plan's detail and
 work items. The existing plan and the folder lists needed no refresh.
 
-`LibraryList.test.tsx` presses Share, applies the daemon events, waits for the refresh, and checks
+`LibraryList.test.tsx` presses Share, advances the fake clock through the refresh window while
+the access sync is pending, releases the sync, waits through the next window, and checks
 every daemon request against `shareRequests.test.json`. `test_mounted_library_share_budget` runs
 that sequence through the real daemon handlers and counts requests at the fake server transport.
 
