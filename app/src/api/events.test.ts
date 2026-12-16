@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EventStream, type StreamMessage, type StreamState } from "./events";
 import { FakeDaemon, flush } from "../test/fakeDaemon";
 
-function stream(daemon: FakeDaemon, token = daemon.token, since = 0) {
+function stream(daemon: FakeDaemon, token = daemon.token, since = 0, backoff: (attempt: number) => number = () => 0) {
   const client = daemon.client(token);
   const messages: StreamMessage[] = [];
   const states: StreamState[] = [];
@@ -11,7 +11,7 @@ function stream(daemon: FakeDaemon, token = daemon.token, since = 0) {
     token,
     since,
     connect: daemon.connect,
-    backoff: () => 0,
+    backoff,
     onMessage: (m) => messages.push(m),
     onState: (st) => states.push(st),
   });
@@ -55,6 +55,28 @@ describe("EventStream", () => {
     daemon.prune(2);
     await flush();
     expect(ids(messages)).toEqual([1, "resnapshot"]);
+  });
+
+  it("reconnects with backoff when the first-frame deadline expires", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const daemon = new FakeDaemon();
+      daemon.publish("agent.status");
+      vi.spyOn(daemon, "authenticate")
+        .mockImplementationOnce((socket) => socket.close(4408))
+        .mockImplementationOnce((socket) => socket.close(4408));
+      const { messages, states } = stream(daemon, daemon.token, 0, (attempt) => 250 * (attempt + 1));
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(daemon.sockets).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(daemon.sockets).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(ids(messages)).toEqual([1]);
+      expect(states).toEqual(["connecting", "open", "closed", "connecting", "open", "closed", "connecting", "open"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops for good when the daemon refuses its token", async () => {
