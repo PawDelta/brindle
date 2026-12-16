@@ -417,14 +417,17 @@ CONV_FIELDS = ("name", "topic", "state", "visibility", "links", "slack", "slack_
 
 def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
     """A ``Conv`` the server answered (after a ``conv`` event, or a Slack link changed, card b2), kept on
-    the cached row: a field it names replaces the cached one, and a null one is removed. Whether the
-    conversation is cached."""
+    the cached row. A field it names replaces the cached one, and a null one is removed. Returns
+    whether the answer was applied to a cached conversation."""
     fields = {k: got[k] for k in CONV_FIELDS if k in got}
     if not fields:
         return False
+    version = got.get("version")
     with db.tx() as c:
         return c.execute("UPDATE chat_convs SET row=json_patch(CASE WHEN json_valid(row) THEN row ELSE '{}' END, ?) "
-                         "WHERE org=? AND conv=?", (json.dumps(fields), org, conv)).rowcount > 0
+                         "WHERE org=? AND conv=? AND (? IS NULL OR json_extract(row, '$.version') IS NULL "
+                         "OR json_extract(row, '$.version') <= ?)",
+                         (json.dumps(fields), org, conv, version, version)).rowcount > 0
 
 
 def keep_created(db: DB, org: str, conv: dict) -> None:

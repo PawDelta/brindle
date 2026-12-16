@@ -359,7 +359,7 @@ def _keep_version(db: DB, org: str, conv: dict) -> None:
 
 def _current(db: DB, org: str, link: Any, conv: str) -> dict:
     got = _server(link.api.conversation, conv).get("conversation") or {}
-    _keep_version(db, org, got)
+    chat_cache.keep_conv(db, org, conv, got)
     return got
 
 
@@ -380,7 +380,7 @@ def _change(db: DB, org: str, link: Any, conv: str, given: int | None, call) -> 
         now = _current(db, org, link, conv)
         raise ServiceError("conflict", str(e), 409,
                            conversation=_conv_dto(chat_cache.conv_row(db, org, conv), now)) from None
-    _keep_version(db, org, got)
+    chat_cache.keep_conv(db, org, conv, got)
     return got
 
 

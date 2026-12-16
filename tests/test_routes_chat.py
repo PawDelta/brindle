@@ -147,6 +147,24 @@ class CreateApi(FakeApi):
         self.calls.append(("create", body))
         return {"conversation": {"conv": "c_new", "type": body["type"], "name": body.get("name"), "version": 1}}
 
+    def set_links(self, conv: str, addresses: list[str], version: int) -> dict:
+        return {"conversation": {"conv": conv, "links": addresses, "version": version + 1}}
+
+
+def test_c1_the_creator_sees_the_new_channels_repo_link_before_the_member_event(monkeypatch):
+    signed_in(monkeypatch, CreateApi(convs={"c_general": []}))
+    address = "github.com/acme/search"
+    monkeypatch.setattr(chat_cache, "repo_address", lambda root: address)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    made = client.post("/v1/chat/conversations", json={"type": "channel", "name": "search", "members": []})
+    conv = made.json()["conv"]
+    linked = client.put(f"/v1/chat/conversations/{conv}/links",
+                        json={"repos": ["/search"], "if_version": made.json()["version"]})
+    assert linked.status_code == 200
+    row = next(row for row in client.get("/v1/chat").json()["conversations"] if row["conv"] == conv)
+    assert [link["address"] for link in row["links"]] == [address]
+
 
 def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_the_member_event(monkeypatch):
     signed_in(monkeypatch, CreateApi(convs={"c_general": []}))
