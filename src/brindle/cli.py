@@ -1035,6 +1035,15 @@ def _show_privacy_notice(notice: str) -> bool:
     return True
 
 
+def _read_answer() -> str:
+    """The line the person typed at the terminal, "\\n" for a bare Enter;
+    "" at the input's end or on Ctrl-C."""
+    try:
+        return sys.stdin.readline()
+    except (KeyboardInterrupt, EOFError, OSError, ValueError):
+        return ""
+
+
 def _show_privacy_notice_and_wait(notice: str) -> bool:
     # A command about to take the screen over (tmux attaching, a dashboard)
     # would hide the notice the moment it's written: it is shown only where
@@ -1044,11 +1053,7 @@ def _show_privacy_notice_and_wait(notice: str) -> bool:
     if not _stdin_is_terminal() or not _show_privacy_notice(notice):
         return False
     typer.echo("Press Enter to continue.", err=True, nl=False)
-    try:
-        answer = sys.stdin.readline()
-    except (KeyboardInterrupt, EOFError, OSError, ValueError):
-        answer = ""
-    if answer.endswith("\n"):
+    if _read_answer().endswith("\n"):
         return True
     typer.echo("", err=True)    # Enter ended the line itself; Ctrl-C or the input's end didn't
     return False

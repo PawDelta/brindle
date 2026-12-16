@@ -2168,16 +2168,28 @@ def cli_trigger(show_notice, launch, *, count_activity: bool, waits: bool = Fals
             state = config._read_json(path)
         else:
             held = False
-        if send and not held and not _notice_current(state) and (not waits or show_notice(notice_text(state))):
-            with _locked(path):
-                state = config._read_json(path)
-                # Seen elsewhere while the person read it: recorded once, there.
-                if not _notice_current(state) and (waits or show_notice(notice_text(state))):
-                    _acknowledge(state)
-                    config._replace_json(path, state)
-                    # A send waiting elsewhere (the daemon's, another
-                    # command's helper) goes by the notice's while now.
-                    _wake_waiting_sends()
+        if send and not held and not _notice_current(state):
+            shown, signin = notice_text(state), (_signin_mark() if waits else None)
+            if waits and not show_notice(shown):
+                shown = None
+            if shown is not None:
+                with _locked(path):
+                    state = config._read_json(path)
+                    if waits:
+                        # The person took their time: what was shown is recorded
+                        # only while it still holds. Not seen elsewhere meanwhile,
+                        # not switched off, the same sign-in and the same notice.
+                        send = _switched_on()
+                        record = (send and not _notice_current(state) and _signin_mark() == signin
+                                  and notice_text(state) == shown)
+                    else:
+                        record = not _notice_current(state) and show_notice(notice_text(state))
+                    if record:
+                        _acknowledge(state)
+                        config._replace_json(path, state)
+                        # A send waiting elsewhere (the daemon's, another
+                        # command's helper) goes by the notice's while now.
+                        _wake_waiting_sends()
         send = send and activity_due(state)
         # The staff answer is learned by the helper (send_pending), never
         # here: a slow keychain holds up no command. So is the account's
