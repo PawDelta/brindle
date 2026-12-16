@@ -29,13 +29,13 @@ export function mentionName(name: string): string {
   return words.map((w) => w[0].toUpperCase() + w.slice(1)).join(" ") || "A teammate";
 }
 
-/* What the boxes on screen offer: the people on the plan, a tooltip for where @brindle goes,
-   and whether a reply that names brindle reaches it
-   (the author's own plan: replies on a reviewer's copy aren't routed). */
+/* The people on the plan, where an explicit @brindle question goes, and whether
+   the local supervisor follows replies after joining a thread. */
 export interface MentionScope {
   people: MentionPerson[];
   hint?: string;
   repliesReach: boolean;
+  replyQuestions?: boolean;
 }
 
 export const Mentions = createContext<MentionScope>({ people: [], repliesReach: false });
@@ -174,8 +174,8 @@ export function MentionBox({ multiline = false, reply = false, value, picked = [
   placeholder?: string;
   autoFocus?: boolean;
 }) {
-  const { people, hint, repliesReach } = useContext(Mentions);
-  const offersBrindle = !reply || repliesReach;
+  const { people, hint, replyQuestions } = useContext(Mentions);
+  const offersBrindle = !reply || replyQuestions;
   const box = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   // The "@" being typed: where it is, and the words after it so far.
   const [token, setToken] = useState<{ start: number; query: string } | null>(null);

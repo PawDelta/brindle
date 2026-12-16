@@ -622,10 +622,14 @@ def _deliver_visual_reply(db: DB, pending, client, store) -> None:
     }, client, store)
 
 
-def reply(doc_id: str, rev: Any, parent: Any, text: Any, *, client=None, store=None) -> dict:
+def reply(doc_id: str, rev: Any, parent: Any, text: Any, *, question: bool = False, client=None, store=None) -> dict:
     if not isinstance(parent, int):
         raise ServiceError("invalid", "a reply names its thread", 400)
-    return _ask(doc_id, "POST", "/comments", {"rev": _rev(rev), "parent": parent, "text": _text(text)}, client, store)
+    body = {"rev": _rev(rev), "parent": parent, "text": _text(text)}
+    if question:
+        # Questions need the saved Library id to dispatch. The Library itself stores this as a reply.
+        return _asked(doc_id, lambda call: call("POST", "/comments", body), client, store)
+    return _ask(doc_id, "POST", "/comments", body, client, store)
 
 
 def suggest(doc_id: str, rev: Any, section: Any, start: Any, before: Any, after: Any, text: Any = "", *,
@@ -707,14 +711,17 @@ def _rev_now(doc_id: str, client, store) -> int | None:
     return now if type(now) is int else None
 
 
-def asked_thread(design: dict, text: str, *, author: str = plan_docs.PERSON) -> int | None:
-    """Match this account's newest question with these words in a POST response.
+def asked_thread(design: dict, text: str, *, author: str = plan_docs.PERSON, parent: int | None = None) -> int | None:
+    """Find the saved id of this account's question in a POST response.
 
     Reader DTOs use PERSON. Raw Library views use the account subject.
     """
     text = mask(text)
-    return max((t["id"] for t in design.get("threads") or [] if isinstance(t, dict)
-                and isinstance(t.get("id"), int) and t.get("question") is True and t.get("author") == author
+    threads = [t for t in design.get("threads") or [] if isinstance(t, dict)]
+    items = (t for t in threads if t.get("question") is True) if parent is None else (
+        r for t in threads if t.get("id") == parent for r in t.get("replies") or []
+        if isinstance(r, dict) and not r.get("from_supervisor"))
+    return max((t["id"] for t in items if isinstance(t.get("id"), int) and t.get("author") == author
                 and mask(t.get("text") or "") == text), default=None)
 
 
