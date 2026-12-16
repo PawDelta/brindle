@@ -29,13 +29,15 @@ export function mentionName(name: string): string {
   return words.map((w) => w[0].toUpperCase() + w.slice(1)).join(" ") || "A teammate";
 }
 
-/* What the boxes on screen offer: the people on the plan, a tooltip for where @brindle goes,
-   and whether a reply that names brindle reaches it
-   (the author's own plan: replies on a reviewer's copy aren't routed). */
+/* The people on the plan, where an explicit @brindle question goes, and whether
+   the local supervisor follows replies after joining a thread. */
 export interface MentionScope {
   people: MentionPerson[];
+  canAskBrindle?: boolean;
+  askInApp?(): void;
   hint?: string;
   repliesReach: boolean;
+  replyQuestions?: boolean;
 }
 
 export const Mentions = createContext<MentionScope>({ people: [], repliesReach: false });
@@ -174,8 +176,8 @@ export function MentionBox({ multiline = false, reply = false, value, picked = [
   placeholder?: string;
   autoFocus?: boolean;
 }) {
-  const { people, hint, repliesReach } = useContext(Mentions);
-  const offersBrindle = !reply || repliesReach;
+  const { people, canAskBrindle = true, askInApp, hint, replyQuestions } = useContext(Mentions);
+  const offersBrindle = canAskBrindle && (!reply || replyQuestions);
   const box = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   // The "@" being typed: where it is, and the words after it so far.
   const [token, setToken] = useState<{ start: number; query: string } | null>(null);
@@ -253,6 +255,9 @@ export function MentionBox({ multiline = false, reply = false, value, picked = [
   return (
     <div className={`relative ${wrapClass}`}>
       {multiline ? <textarea {...props} /> : <input {...props} />}
+      {!reply && askInApp && (
+        <button type="button" className="text-[11px] text-ink-3 underline hover:text-ink" data-testid="open-in-app-to-ask" onClick={askInApp}>Open in brindle to ask</button>
+      )}
       {open && (
         <ul role="listbox" aria-label="Mention" data-testid="mention-list" style={{ top: at.top + 4, left: Math.max(0, at.left) }}
           className="absolute z-20 m-0 grid w-[236px] list-none rounded-[6px] border border-line-strong bg-canvas p-1 font-sans text-[12.5px] leading-[1.2] shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)]"
