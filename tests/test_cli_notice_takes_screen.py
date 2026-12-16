@@ -45,8 +45,8 @@ def _bare(stdin: str):
 
 
 @pytest.mark.parametrize("stdin, shown, recorded", [
-    ("\n", True, True),
-    ("", True, False),      # the input ended (Ctrl-D): goes on, shown again next time
+    pytest.param("\n", True, True, id="enter"),
+    pytest.param("", True, False, id="eof"),    # the input ended (Ctrl-D): goes on, shown again next time
 ])
 def test_bare_brindle_shows_the_notice_and_records_it_after_enter(person, stdin, shown, recorded):
     result = _bare(stdin)
@@ -58,8 +58,9 @@ def test_bare_brindle_shows_the_notice_and_records_it_after_enter(person, stdin,
 
 @pytest.mark.parametrize("setting", [
     pytest.param("no-tty", marks=pytest.mark.variant("stdin not a terminal must neither prompt nor read it")),
-    "agent",
-    "ci",
+    pytest.param("agent", marks=pytest.mark.variant(
+        "the screen path must keep the agent-terminal check, not only the plain command's")),
+    pytest.param("ci", marks=pytest.mark.variant("the screen path must not prompt or wait in a CI job")),
 ])
 def test_no_person_at_the_keyboard_is_never_shown_or_waited_for(person, monkeypatch, setting):
     if setting == "no-tty":
@@ -72,6 +73,7 @@ def test_no_person_at_the_keyboard_is_never_shown_or_waited_for(person, monkeypa
     assert active_ping.status()["notice_seen"] is False
 
 
+@pytest.mark.variant("the wait runs outside the lock: it must still check the notice is unseen first")
 def test_a_notice_already_seen_asks_nothing(person):
     _bare("\n")
     result = _bare("")
