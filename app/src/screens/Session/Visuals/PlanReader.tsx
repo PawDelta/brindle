@@ -1490,7 +1490,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       // Offered and written by name; an email (the account's id, or all the Library knows of
       // them) is kept only so a note an earlier picker wrote with it still reads as them.
       const known = personName(nameOf(sub));
-      const name = mentionName(known);
+      // Older reviews can use the email itself as the reviewer ID, with no directory row.
+      const name = mentionName(known === "A teammate" && sub.includes("@") ? sub : known);
       return { key: sub, name, aliases: [...new Set([sub, known])].filter((a) => a.includes("@") && a !== name) };
     })
     .filter((p) => p.name !== "A teammate");

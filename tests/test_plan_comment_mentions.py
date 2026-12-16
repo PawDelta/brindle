@@ -4,6 +4,7 @@ import pytest
 
 from brindle.pro import doc_questions
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
+from test_shared_plan_docs import DESIGN
 from test_shared_reader import ROUTE, SECTION, app, lib  # noqa: F401
 
 
@@ -27,3 +28,33 @@ def test_teammate_mentions_remain_in_the_shared_thread_without_asking_brindle(li
     assert [thread["text"] for thread in threads] == comments
     assert not any(thread["question"] for thread in threads)
     assert not dispatched
+
+
+@pytest.mark.variant("the author comments on a Library-only plan with an email-only reviewer and no local threads")
+def test_library_author_can_see_a_rejected_mention_and_post_a_corrected_comment(db, lib, app):
+    lib.author = "user_1"
+    lib.rev = 4
+    lib.reviewers = [{"sub": "davidflerner@example.test", "required": True}]
+    assert app.get(ROUTE).json()["author"] == "person"
+
+    post = f"POST {DESIGN}/comments"
+    save = lib.calls.routes[post]
+    lib.calls.routes[post] = lambda *_: (422, {"error": "invalid_request"})
+    text = "@Davidflerner can you review?"
+    anchor = {"kind": "text", "section": "summary", "start": 0, "quote": "Workers"}
+    body = {"rev": lib.rev, "anchor": anchor, "text": text, "client_id": "rejected-comment"}
+    refused = app.post(f"{ROUTE}/comments", json=body)
+    assert refused.is_success
+    [item] = refused.json()["outbox"]
+    assert (item["state"], item["body"]["text"]) == ("refused", text)
+    assert not lib.threads
+
+    lib.calls.routes[post] = save
+    corrected = {**body, "text": text + " Thanks!", "client_id": "corrected-comment"}
+    sent = app.post(f"{ROUTE}/comments", json=corrected)
+    assert sent.is_success
+    [stored] = lib.threads
+    [thread] = app.get(ROUTE).json()["threads"]
+    assert (thread["id"], thread["author"], thread["text"]) == (stored["id"], "person", corrected["text"])
+    assert sent.json()["outbox"][-1]["body"]["thread_item"] == stored["id"]
+    assert db.conn.execute("SELECT COUNT(*) FROM plan_threads").fetchone()[0] == 0
