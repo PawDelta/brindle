@@ -16,6 +16,7 @@
    served for their own daemon; the seed's third person (`outsider`), who has no screen here, joins the
    organization through the driver, which also reads the server as them. */
 
+import { randomInt } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
@@ -76,7 +77,7 @@ const people: Partial<Record<Who, { context: BrowserContext; page: Page }>> = {}
 const page = (who: Who) => people[who]!.page;
 
 /* Words of this run, so a step finds only what it sent. */
-const tag = () => Math.random().toString(36).slice(2, 8);
+const tag = () => randomInt(36 ** 6).toString(36).padStart(6, "0");
 
 const sidebarRow = (who: Who, conv: string): Locator => page(who).locator(`[data-testid="chat-groups"] button[data-conv="${conv}"]`);
 
@@ -313,10 +314,11 @@ test.describe("channels and their members", () => {
     await links.getByRole("button", { name: "Save links" }).click();
     await sheet.getByRole("button", { name: "Close sheet" }).click();
 
-    const line = new RegExp(`^${root.replace(/\./g, "\\.")} · (search, search-ui|search-ui, search)$`);
+    const lines = [`${root} · search, search-ui`, `${root} · search-ui, search`];
     for (const who of ["owner", "member"] as const) {
       await sidebarRow(who, conv).click();
-      await expect(page(who).getByTestId("channel-header").locator("p").filter({ hasText: root })).toHaveText(line);
+      const line = page(who).getByTestId("channel-header").locator("p").filter({ hasText: root });
+      await expect.poll(async () => lines.includes(await line.textContent() ?? "")).toBe(true);
     }
 
     // Every member reads every message in full: a long one arrives whole, with nothing folded away.
