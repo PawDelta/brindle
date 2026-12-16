@@ -607,6 +607,7 @@ def test_typed_words_reach_the_engine(db, session, monkeypatch):
     assert "typed words refused: this submission predates" in log and "show me again" not in log
 
 
+@pytest.mark.variant("regression: a typed ask that waits for the write lock past the app's deadline must still be kept")
 def test_typed_ask_waiting_for_write_lock_backs_queued_prompt(db, session, tmp_path, monkeypatch):
     boss, _ = session
     db.set_status(boss.id, "processing")
