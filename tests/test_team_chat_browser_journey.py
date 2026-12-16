@@ -158,6 +158,7 @@ def test_part_runs_only_that_part_of_a_split_journey_and_expects_only_its_steps(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in's git remote helper is a shell script")
+@pytest.mark.variant("Git's shell helper must fetch a newer local commit without allowing push or HTTPS fallback")
 def test_a_journey_checkouts_github_origin_is_fetched_from_a_local_bare_repository(tmp_path, monkeypatch):
     """A session starts from origin/main as just fetched (UC-41's Accept). The checkout still names
     github.com, and nothing git does there goes to the network: anything that tried over HTTPS would reach
