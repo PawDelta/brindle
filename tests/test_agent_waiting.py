@@ -486,21 +486,35 @@ def test_stale_wait_of_paused_worker_is_not_alerted(db, tmp_path):
     assert db.pending_count(boss.id) == 0
 
 
-def test_stale_wait_from_before_daemon_restart_counts_from_restart(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("restart_boot", [
+    pytest.param("first-boot-id", id="same-boot"),
+    pytest.param("second-boot-id", id="changed-boot",
+                 marks=pytest.mark.variant("a confirmed reboot still resets the wait clock")),
+])
+def test_stale_wait_clock_after_daemon_restart(db, tmp_path, monkeypatch, restart_boot):
     from brindle.daemon import lifecycle
 
     now = [1_000_000.0]
+    boot = ["first-boot-id"]
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    monkeypatch.setattr(lifecycle.spawn, "boot_id", lambda: boot[0])
     monkeypatch.setattr(agents, "command_running", lambda *a, **k: False)
     _, _, worker = _setup_workspace(db, tmp_path, now[0])
-    autopilot.wait_on(db, worker.id, note="suite", path=str(tmp_path / "done"))
-    db.set_background_wait(worker.id, "run", now=now[0])
-    now[0] += 500 * 60
     lifecycle._recover_jobs()
-    db.clear_agent_wait(worker.id, kind="background")   # the declared wait under it is back
-    assert agents.check_wait_ceilings(db, now=now[0] + 59 * 60) == []
-    assert agents.check_wait_ceilings(db, now=now[0] + 61 * 60) == [
-        f"worker {worker.id}: still waiting on suite for 61 min (target unknown)"]
+    started = now[0]
+    autopilot.wait_on(db, worker.id, note="suite", path=str(tmp_path / "done"))
+    db.set_background_wait(worker.id, "run", now=started)
+
+    now[0] += 500 * 60
+    boot[0] = restart_boot
+    lifecycle._recover_jobs()
+    expected_since = started if restart_boot == "first-boot-id" else now[0]
+    assert db.get_agent_wait(worker.id).since == expected_since
+    db.clear_agent_wait(worker.id, kind="background")
+    assert db.get_agent_wait(worker.id).since == expected_since
+    assert bool(agents.check_wait_ceilings(db, now=now[0] + 59 * 60)) == (
+        restart_boot == "first-boot-id"
+    )
 
 
 @pytest.mark.parametrize("target, preserved", [
