@@ -98,3 +98,65 @@ export function useReclaimable(client: Pick<DaemonClient, "storage">): number | 
   }, [client]);
   return value;
 }
+
+/* ---- What this machine remembers for the person (Team chat card c2; spec.md 5.7) ----
+   The Inbox's filter by who an item is from, the last conversation open, and whether the Inbox's first-use
+   hint was dismissed. Storage can be blocked: each read falls back, each write lasts this launch. */
+
+export type InboxFilter = "all" | "people" | "yours" | "agents";
+const FILTER_KEY = "brindle.inbox.filter";
+const LAST_CONV_KEY = "brindle.chat.lastConv";
+const HINT_KEY = "brindle.inbox.chatHintDismissed";
+const FILTERS: InboxFilter[] = ["all", "people", "yours", "agents"];
+
+function readKey(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeKey(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Kept for this launch only.
+  }
+}
+
+/* The filter is the person's (UC-83: per person on this device): kept under their account when it is known,
+   and under the device's own key while no one is signed in to Team chat. */
+const filterKey = (person?: string | null) => (person ? `${FILTER_KEY}:${person}` : FILTER_KEY);
+
+export function inboxFilter(person?: string | null): InboxFilter {
+  const saved = readKey(filterKey(person));
+  return FILTERS.includes(saved as InboxFilter) ? (saved as InboxFilter) : "all";
+}
+export const saveInboxFilter = (filter: InboxFilter, person?: string | null) => writeKey(filterKey(person), filter);
+
+export const lastConv = (): string | null => readKey(LAST_CONV_KEY) || null;
+export const saveLastConv = (conv: string) => writeKey(LAST_CONV_KEY, conv);
+
+export const chatHintDismissed = () => readKey(HINT_KEY) === "1";
+export const dismissChatHint = () => writeKey(HINT_KEY, "1");
+
+/* What became of a teammate's note on its Inbox card (UC-23), so the card offers the choice once: the
+   sessions it was passed to, those asked for and not yet reached, or that the person answers it themself. */
+export interface PassedOn {
+  done: { root: string; handle: string; how: "information" | "instruction" }[];
+  left?: string[];
+  mine?: boolean;
+}
+const passedKey = (item: string, person?: string | null) => `brindle.inbox.passOn:${person ?? ""}:${item}`;
+
+export function passedOn(item: string, person?: string | null): PassedOn {
+  try {
+    const saved = JSON.parse(readKey(passedKey(item, person)) ?? "") as PassedOn;
+    return Array.isArray(saved.done) ? saved : { done: [] };
+  } catch {
+    return { done: [] };
+  }
+}
+export const savePassedOn = (item: string, value: PassedOn, person?: string | null) =>
+  writeKey(passedKey(item, person), JSON.stringify(value));

@@ -1,8 +1,11 @@
 
+import time
+
 import pytest
 from typer.testing import CliRunner
 
 from brindle.cli import app
+from workspace_template import workspace_template  # noqa: F401 (a fixture)
 
 runner = CliRunner()
 
@@ -912,3 +915,68 @@ def test_wrapped_git_still_guarded(tmp_path, bare, wrapped):
             assert answer(bare) in ("deny", "ask"), preset
         decision = permissions.decide(permissions.Request("claude", "bash", "Bash", here, here, here, command=wrapped))
         assert decision.decision == answer(bare), (preset, decision)
+
+
+# (the call: a Bash command, or a tool and its input; the session's write_files; a rule of the
+# person's own kept beside the preset; whether a worker of the session asks; the hook's answer).
+@pytest.mark.parametrize("call, write_files, kept, by_worker, expected", [
+    pytest.param(("Read", {"file_path": "{repo}/README.md"}), False, None, False, "deny", id="read-outside"),
+    pytest.param(("Write", {"file_path": "{wt}/notes.md", "content": "x"}), False, None, False, "deny",
+                 id="write-without-write-files"),
+    pytest.param(("Write", {"file_path": "{wt}/notes.md", "content": "x"}), True, None, False, "allow",
+                 id="write-with-write-files"),
+    pytest.param("git push origin HEAD", False, None, False, "deny", id="push"),
+    pytest.param("git merge main", False, None, False, "deny", id="merge"),
+    pytest.param("npm install left-pad", False, "npm install", False, "deny", id="install-under-kept-ask",
+                 marks=pytest.mark.variant("a kept ask never turns the preset's deny into an Allow once")),
+    pytest.param("curl https://example.com", False, "curl", False, "deny", id="fetch-under-kept-ask",
+                 marks=pytest.mark.variant("a kept ask never turns the preset's deny into an Allow once")),
+    pytest.param("git status", False, "git status", False, "ask", id="kept-ask-over-preset-allow"),
+    pytest.param("kubectl apply -f k8s.yaml", False, None, False, "deny", id="listed-deploy"),
+    pytest.param("ansible-playbook site.yml", False, None, False, "ask", id="unknown-deploy",
+                 marks=pytest.mark.variant("Decision 82: a deploy command the list misses asks once, never saved")),
+    pytest.param(("mcp__github__create_issue", {"title": "x"}), False, None, False, "deny", id="other-mcp"),
+    # An MCP call PreToolUse doesn't stop is left to the CLI, which runs brindle's own tools unasked.
+    pytest.param(("mcp__brindle__kb_search", {"query": "x"}), False, None, False, None, id="own-mcp"),
+    pytest.param("some-tool --run", False, None, False, "ask", id="unknown-command",
+                 marks=pytest.mark.variant("what no rule covers asks, where the person's preset runs it")),
+    pytest.param("git commit -m wip", False, None, False, "allow", id="local-git"),
+    pytest.param("npm install left-pad", False, None, True, "deny", id="worker-inherits",
+                 marks=pytest.mark.variant("a worker of the session is decided under its preset")),
+])
+def test_a3_the_restricted_preset_decides_as_its_table_says(db, workspace_template, tmp_path, monkeypatch, call,
+                                                            write_files, kept, by_worker, expected):
+    """Through the real PreToolUse hook entry. The person's own preset (Autonomous) would run all of
+    these; under the restricted session preset each answers as spec.md 5.12 says. A saved allow of
+    the exact call is in the store for every row and settles none of them (asks are once only)."""
+    from brindle import agents, permission_grants, permissions
+    from brindle.config import set_local
+    from brindle.db import Agent
+    from workspace_template import copy_workspace
+
+    ws = copy_workspace(workspace_template, db, tmp_path)
+    set_local(ws.repo_root, "permission_policy", "on")
+    permissions.apply_preset("autonomous")
+    if kept:
+        permissions.add_rule("bash", kept, "ask", "prefix")
+    root = Agent("root1", ws.id, agents.SUPERVISOR, "claude", None, "interactive", "processing", "%r1", None,
+                 time.time())
+    db.add_agent(root)
+    asker = root
+    if by_worker:
+        asker = Agent("w1", ws.id, "developer", "claude", "root1", "assign", "processing", "%w1", None, time.time())
+        db.add_agent(asker)
+    permissions.set_session_preset("root1", permissions.RESTRICTED, write_files=write_files)
+    tool, tool_input = ("Bash", {"command": call}) if isinstance(call, str) else call
+    tool_input = {k: v.format(repo=ws.repo_root, wt=ws.path) if isinstance(v, str) else v
+                  for k, v in tool_input.items()}
+    payload = {"tool_name": tool, "tool_input": tool_input, "cwd": ws.path, "permission_mode": "default"}
+    req = permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root, agent=asker.id)
+    saved = permissions.SavedAction("s-a3", permission_grants.grant_kind(req), permission_grants.ask_key(req),
+                                    "allow", life="forever", repo=ws.repo_root)
+    with permissions.editing() as store:
+        store.saved.append(saved)
+
+    out = agents.handle_hook(db, asker.id, "pre-tool", payload)
+    answer = (out or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+    assert answer == expected, out

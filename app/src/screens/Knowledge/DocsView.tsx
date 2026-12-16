@@ -8,8 +8,9 @@
    the designs. The foot says in one line what the docs did. A row or card opens the design's
    saved text beside its record (Reader). */
 
-import { memo, Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, Profiler, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DaemonError, type AnalysisDoc, type AnalysisDocDetail, type DaemonClient, type DocResults, type DocScope, type FolderGroup, type LocalPlanDraft } from "../../api/client";
+import { sharedDocs, sharedFolders, sharedScopes } from "../../api/libraryReads";
 import { libraryTiming, libraryTimingEnabled } from "../../api/libraryTiming";
 import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
@@ -23,14 +24,19 @@ import { docMatch, useLibrarySearch, type LibraryHit, type SearchClient } from "
 import { ReaderChrome } from "../Session/Visuals/VisualReader";
 import { useDocZoom } from "../Session/Visuals/DocZoom";
 import { libraryChanged, setReaderDoc, useLibraryChanges, useLibraryPicks, useLibraryPlanChanges } from "../../store/libraryReader";
-import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
-import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import { LIBRARY_STAGES, type LibraryStage, type Route } from "../../routes";
+import { atStage, boardChannel, boardChannels, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
+import type { ChatConvDTO } from "../../store/chat";
+import { lastConv } from "../../store/storage";
+import { StoreContext } from "../../store/useStore";
 import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 import { useOwnership } from "../Library/PlanOwnership";
+import { useAskTeammate } from "../Library/AskTeammate";   // l2
 
 export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient
-  & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>;
+  & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>
+  & Partial<Pick<DaemonClient, "chatMembers" | "chatAskTeammate">>;   // l2: Ask a teammate
 
 const ReaderMarkdown = memo(Markdown);
 
@@ -63,6 +69,11 @@ export interface DocsViewProps {
   /* A doc to open in the reader on arrival. */
   doc?: string;
   pickFolder?: PickFolder;
+  /* Team chat r2: the channel whose board order the board shows and saves, a card to bring into view, and the
+     app's navigation for a Building card's builder. */
+  conv?: string;
+  card?: string;
+  navigate?(route: Route): void;
   /* What the sidebar picked: a stage, a folder (libraryStages.folderKey) or a repo (its root). */
   stage?: LibraryStage;
   folder?: string;
@@ -87,13 +98,27 @@ const VIEW_KEY = "brindle.library.view";
 type Layout = "list" | "board";
 /* An archived version, as the Library's list opens it (LibraryList's onOpen): by its number, read-only. */
 type ArchivedVersion = { version: number; readOnly: true };
-/* List or Board, as the person last left it on this device. */
+/* List or Board, as the person last left it on this device: the board until they pick the list (UC-45, the
+   Library opens on its board). */
 function readLayout(): Layout {
   try {
-    return localStorage.getItem(VIEW_KEY) === "board" ? "board" : "list";
+    return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "board";
   } catch {
-    return "list";
+    return "board";
   }
+}
+
+const NO_CONVS: Record<string, ChatConvDTO> = {};
+const NO_ORDER: string[] = [];
+
+/* The person's Team chat conversations and the channels a board can order by (libraryStages.boardChannels),
+   from the app's store; none where there is no store (Team chat off, or a screen shown on its own). */
+function useBoardChannels(repo?: string | null) {
+  const store = useContext(StoreContext);
+  const subscribe = useCallback((listener: () => void) => (store ? store.subscribe(listener) : () => undefined), [store]);
+  const convs = useSyncExternalStore(subscribe, () => store?.getState().chat.convs ?? NO_CONVS);
+  const order = useSyncExternalStore(subscribe, () => store?.getState().chat.order ?? NO_ORDER);
+  return useMemo(() => ({ convs, channels: boardChannels(convs, order, repo) }), [convs, order, repo]);
 }
 
 /* "Oct 12": a server time (seconds, milliseconds or an ISO string) as a short date. */
@@ -472,8 +497,22 @@ function Seg<T extends string>({ name, value, options, onChange }: { name: strin
 
 const signed = (n: number) => `${n < 0 ? "−" : "+"}${Math.abs(n)}%`;
 
-export function DocsView({ client, repo, session: initialSession, doc, pickFolder, stage, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design }: DocsViewProps) {
-  const [layout, setLayout] = useState<Layout>(readLayout);
+export function DocsView({ client, repo, session: initialSession, doc, pickFolder, stage, folder, inRepo, queue = EMPTY_QUEUE, repos, onBack, designReader, design, conv, card: focusCard, navigate }: DocsViewProps) {
+  // Opened from a channel or for a card (its header, Active work): its board, whatever was last picked.
+  const [layout, setLayout] = useState<Layout>(() => (conv || focusCard ? "board" : readLayout()));
+  // r2 (UC-46): the channel whose order the board shows, and the channels the person may switch it to.
+  // Only channels that link the repository this Library is for: the one picked in the sidebar, else the one it
+  // opened on (the session's, else the first); an order written here is that repository's channel's.
+  const { convs: chatConvs, channels } = useBoardChannels(inRepo ?? repo);
+  const [pickedChannel, setPickedChannel] = useState<string | null>(null);
+  const [lastChannel] = useState(lastConv);
+  const boardConv = boardChannel(pickedChannel, conv, lastChannel, channels);
+  const boardChannelOf = boardConv ? {
+    conv: boardConv,
+    name: chatConvs[boardConv]?.name || channels.find((c) => c.conv === boardConv)?.name || boardConv,
+    channels: channels.some((c) => c.conv === boardConv) ? channels : [{ conv: boardConv, name: chatConvs[boardConv]?.name || boardConv }, ...channels],
+    pick: setPickedChannel,
+  } : null;
   const pickLayout = (next: Layout) => {
     setLayout(next);
     try {
@@ -518,7 +557,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const learn = useCallback((more: DocScope[]) => setScopes((had) => withScopes(had, more)), []);
 
   useEffect(() => {
-    client.docScopes(repo).then(
+    sharedScopes(client, repo).then(
       (got) => learn(got.scopes),
       () => undefined, // without them the chips are just All and Mine
     );
@@ -528,11 +567,22 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const boardScope = layout === "board" ? scope : "";
   // The full listing keeps an author's local copy of a team share, with its own repo and folder.
   const listingScope = boardScope && boardScope !== "user" ? undefined : scope || undefined;
+  /* The changes the reads below were asked at: the Library's rail reads the same at the same one, and
+     they share each read (api/libraryReads). */
+  const changes = useLibraryChanges();
+  const planChanges = useLibraryPlanChanges(includeDrafts);
+  const generation = useRef("");
+  generation.current = `${changes}|${planChanges}`;
+  /* The records of a listing, read as soon as it is answered: with the rail's own, as the rail reads
+     them, rather than a render later when the rail's have already come back. */
+  const recordReads = useRef(new WeakMap<AnalysisDoc[], { asked: string; read: Promise<Map<string, DesignRecord>> }>());
   const load = useCallback(() => {
     let live = true;
-    client.docs({ repo, scope: listingScope, session, drafts: includeDrafts || undefined }).then(
+    const asked = generation.current;
+    sharedDocs(client, { repo, scope: listingScope, session, drafts: includeDrafts || undefined }, asked).then(
       (got) => {
         if (!live) return;
+        if (got.docs.length) recordReads.current.set(got.docs, { asked, read: loadRecords(client, got.docs, repo, asked) });
         setListing({ state: "loaded", docs: got.docs });
         learn(got.docs.flatMap((d) => (d.scope ? [d.scope] : [])));
       },
@@ -545,8 +595,6 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
 
   /* The folders, for the groups' names and the folder or repo the sidebar picked; read again with
      every design's record when the sidebar makes a folder or moves a design (libraryChanged). */
-  const changes = useLibraryChanges();
-  const planChanges = useLibraryPlanChanges(includeDrafts);
   useEffect(() => setListing({ state: "loading" }), [load]);
   useEffect(load, [load, changes, planChanges]);
   const reload = () => {
@@ -556,7 +604,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const [folderGroups, setFolderGroups] = useState<FolderGroup[]>(NO_FOLDERS);
   useEffect(() => {
     let live = true;
-    client.libraryFolders?.().then(
+    (client.libraryFolders ? sharedFolders(client as Pick<DaemonClient, "libraryFolders">, String(changes)) : undefined)?.then(
       (got) => live && setFolderGroups(Array.isArray(got?.scopes) ? got.scopes : NO_FOLDERS),
       () => live && setFolderGroups(NO_FOLDERS),
     );
@@ -591,7 +639,11 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   useEffect(() => {
     let live = true;
     if (docs.length === 0) { setRecords({ records: new Map(), recordedDocs: docs }); return; }
-    loadRecords(client, docs, repo).then((got) => live && setRecords({ records: got, recordedDocs: docs }));
+    // The listing's own read, once and only at the changes it was asked at; read again after a later
+    // change (the same listing, or one answered the same).
+    const early = recordReads.current.get(docs);
+    recordReads.current.delete(docs);
+    (early?.asked === generation.current ? early.read : loadRecords(client, docs, repo, generation.current)).then((got) => live && setRecords({ records: got, recordedDocs: docs }));
     return () => {
       live = false;
     };
@@ -599,6 +651,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   // Who owns each approved shared plan, and the board's actions on it, from a daemon that has the routes.
   // Its requests and replies are kept here, by document, so a card changing column or a re-listed board keeps them.
   const ownership = useOwnership(client, repo, (id) => records.get(id)?.design?.ownership);
+  const ask = useAskTeammate(client);
   const placed = useMemo(() => placedFolders(folderGroups), [folderGroups]);
   const placements = useMemo(() => {
     const place = folderPlacement(placed);
@@ -698,8 +751,11 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     );
   }
 
+  // The board: with designs to show, or a channel's before its first plan (UC-45: its columns and proposals).
+  const boardShown = layout === "board" && (shown.length > 0 || (!!boardChannelOf && listing.state === "loaded" && !loadingBoardScope));
+
   return (
-    <section className={`flex min-h-0 flex-1 flex-col ${layout === "board" && shown.length > 0 ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
+    <section className={`flex min-h-0 flex-1 flex-col ${boardShown ? "overflow-hidden" : "overflow-auto"}`} aria-label="Plans" data-testid="docs" data-layout={layout}>
       {(session || onBack) && (
         <div className="flex flex-wrap items-center gap-s1 px-8 pt-s2" data-testid="session-filter">
           {session && (
@@ -764,7 +820,8 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
         </div>
       )}
       {(listing.state === "loading" || loadingBoardScope) && <p className="px-8 text-sm text-ink-3">Loading…</p>}
-      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && (
+      {/* A channel's empty board stands in for the empty Library's text. */}
+      {listing.state === "loaded" && docs.length === 0 && sourceHits.length === 0 && !search.searching && !q && !boardShown && (
         <div data-testid="library-empty" className={`${card} mx-8 flex flex-col gap-s1 py-s3`}>
           <h2 className={h2}>No plans saved yet</h2>
           <p className="text-sm text-ink-2">Plans you approve or share are saved here, with the record of what was agreed and why.</p>
@@ -791,8 +848,12 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
           onOpen={openListed}
         />
       )}
-      {shown.length > 0 && layout === "board" && (
-        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} onOpen={openListed} folderOf={(id) => {
+      {boardShown && (
+        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed}
+          order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
+          channel={"chatOrder" in client ? boardChannelOf : null}
+          proposals={ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}
+          navigate={navigate} card={focusCard} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
           const draft = drafts.get(id);

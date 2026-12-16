@@ -23,7 +23,7 @@
    and Kept visuals; the search box and the empty state serve Imported and
    Decisions. */
 
-import { useCallback, useContext, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { DaemonError, type DaemonClient, type DecisionPut, type KbHit, type KbSource } from "../../api/client";
 import type { BusEvent } from "../../api/events";
 import type { PickFolder } from "../../api/open";
@@ -33,13 +33,14 @@ import type { LibraryCounts } from "../../components/LibraryRail";
 import { PageHeader } from "../../components/PageHeader";
 import { NO_REPO, RepoSelect, useRepo } from "../../components/RepoSelect";
 import { alert, button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
-import type { KnowledgeView, LibraryStage } from "../../routes";
+import type { KnowledgeView, LibraryStage, Route } from "../../routes";
 import { formatAge } from "../../store/overview";
 import { StoreContext, useAppState } from "../../store/useStore";
 import { DocsView } from "./DocsView";
 import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 import { docQueue } from "../Library/libraryStages";
 import { ImportedLibrary } from "./ImportedLibrary";
+import { TeamRules, useTeamRulesScope } from "./TeamRules";
 import { KeptVisuals } from "./KeptVisuals";
 import { MapView } from "./MapView";
 
@@ -74,6 +75,11 @@ export interface KnowledgeScreenProps {
   onBackToSession?(): void;
   /* The repo the session belongs to: Docs opens on it (else the first repo). */
   fromRepo?: string;
+  /* Team chat r2: the channel whose board order the board shows (opened from a channel), a card to bring into
+     view, and the app's navigation for a Building card's builder and a suggestion's Team rules link. */
+  conv?: string;
+  card?: string;
+  navigate?(route: Route): void;
 }
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
@@ -109,7 +115,9 @@ const ago = (ts: number) => {
   return age === "just now" ? age : `${age} ago`;
 };
 
-export function DecisionCard({ d }: { d: DecisionDTO }) {
+/* A decision, or (Team chat r2) a team rule drawn the same way: `actions` (Edit, Remove) beside its age, `author`
+   (who last changed it) and `appliesTo` (its scope, in words) in place of the decision's paths. */
+export function DecisionCard({ d, actions, author, appliesTo }: { d: DecisionDTO; actions?: ReactNode; author?: string | null; appliesTo?: string[] }) {
   return (
     <li className={`${card} flex flex-col gap-s1 px-s2 py-s2`} data-decision={d.id} data-topic={d.topic}>
       <div className="flex flex-wrap items-baseline gap-x-s1 gap-y-0.5">
@@ -117,8 +125,9 @@ export function DecisionCard({ d }: { d: DecisionDTO }) {
         <span className={`${pill} ${d.status === "accepted" ? "text-ink-2" : "text-ink-3"}`}>{d.status === "accepted" ? "In force" : d.status}</span>
         <span className="flex-1" />
         <span className="text-xs text-ink-3" title={d.id}>
-          {ago(d.created_at)}
+          {author ? `${author}, ` : ""}{d.created_at ? ago(d.created_at) : ""}
         </span>
+        {actions}
       </div>
       <p className="text-sm">{d.body}</p>
       {d.rationale && (
@@ -129,7 +138,13 @@ export function DecisionCard({ d }: { d: DecisionDTO }) {
       )}
       <div className="flex flex-wrap items-center gap-1 text-xs text-ink-3">
         <span>Applies to</span>
-        {d.scope.length === 0 ? (
+        {appliesTo ? (
+          appliesTo.map((p) => (
+            <span key={p} className={`${pill} text-ink-2`}>
+              {p}
+            </span>
+          ))
+        ) : d.scope.length === 0 ? (
           <span className={`${pill} text-ink-2`}>the whole repo</span>
         ) : (
           d.scope.map((p) => (
@@ -422,7 +437,13 @@ function Reading({ onReading }: { onReading?(reading: boolean): void }) {
   return null;
 }
 
-export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo }: KnowledgeScreenProps) {
+/* Team chat r2: the Team rules view, its scope choices and edit rights from Team chat. */
+function TeamRulesView({ client }: { client: DaemonClient }) {
+  const { repos, canEdit } = useTeamRulesScope();
+  return <section className="flex flex-col gap-s2 px-s3 py-s3" aria-label="Library"><TeamRules client={client} repos={repos} canEdit={canEdit} /></section>;
+}
+
+export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRepo, onView, onCounts, onReading, onOpenAccount, refresh, doc, design, session, onBackToSession, fromRepo, conv, card: focusCard, navigate }: KnowledgeScreenProps) {
   const pick = useRepo(fromRepo);
   const { repo, repos } = pick;
   const [tab, setTab] = useState<KnowledgeView>(view ?? (typeof doc === "number" ? "imported" : "docs"));
@@ -591,11 +612,13 @@ export function KnowledgeScreen({ client, pickFolder, view, stage, folder, inRep
     setAdding(true);
   };
   const local = tab === "imported" || tab === "decisions";
+  if (tab === "rules") return <TeamRulesView client={client} />;
   // The designs fill the page under their own title: every repo's at once, so no repo picker.
   if (tab === "docs") {
     return (
       <section className="flex min-h-0 flex-1 flex-col" aria-label="Library">
         <DocsView key={stage ?? ""} stage={stage} folder={folder} inRepo={inRepo} queue={docQueue(inbox)} repos={repos} client={client} repo={repo ?? undefined} session={session} onBack={onBackToSession} doc={typeof doc === "string" ? doc : undefined} pickFolder={pickFolder}
+          conv={conv} card={focusCard} navigate={navigate}
           design={design} designReader={(id, title, back, place, options) => (
             // The reader fills the Library's page, its bottom bar in view. Its project (where a
             // question to the supervisor goes): the one the person came with (a review card's, a

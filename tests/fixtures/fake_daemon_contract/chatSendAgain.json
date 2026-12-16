@@ -1,0 +1,33 @@
+{
+ "method": "POST",
+ "path": "/chat/outbox/{client_id}/send",
+ "route": "chatSendAgain",
+ "shape": {
+  "fields": {
+   "error": {
+    "fields": {
+     "code": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     },
+     "message": {
+      "optional": false,
+      "types": [
+       "string"
+      ]
+     }
+    },
+    "optional": false,
+    "types": [
+     "object"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 404
+}

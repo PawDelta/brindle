@@ -46,13 +46,9 @@ def read_private(path: Path, limit: int) -> bytes | None:
 
 
 def write_private(path: Path, data: bytes) -> None:
-    """Atomically replace ``path`` with ``data``, created 0600."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        os.unlink(tmp)
-    except FileNotFoundError:
-        pass
-    fd = private_file.create(tmp)
+    """Atomically replace ``path`` with ``data``, created 0600. Each write has a temp
+    file of its own beside ``path``: the daemon's threads write the same file at once."""
+    fd, tmp = private_file.create_temp(path.parent, f".{path.name}.")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)

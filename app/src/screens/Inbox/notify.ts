@@ -6,10 +6,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, onAction, registerActionTypes, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
-import { subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
+import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
 import type { AppStore } from "../../store/store";
 import { OWNERSHIP_KINDS, describeItem, itemKey, kindLabel, prDecision } from "./items";
-import { activeRows } from "./queue";
+import { activeRows, chatNotifies, chatPaused } from "./queue";
 
 export interface InboxSink {
   /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action.
@@ -66,15 +66,24 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   const seenDecisions = savedPrDecisions();
   let last: InboxItemDTO[] | null = null;
   let counted: number | null = null;
+  // Team chat's pause (card c2): the chat rows that arrived while paused, by key, raised when it ends.
+  const held = new Set<string>();
+  let wake: ReturnType<typeof setTimeout> | undefined;
+  let wakeFor = 0;
+
+  const raise = (item: InboxItemDTO) =>
+    sink.notify(kindLabel(item), describe(item), item.kind === "pr_opened" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
 
   const check = () => {
     const state = store.getState();
     const { inbox, synced } = state;
     if (!synced) return;
+    const prefs = chatPrefs(state);
+    const paused = chatPaused(prefs);
     if (inbox !== last) {
       last = inbox;
       const keys = new Set(inbox.map(itemKey));
-      const active = new Set([...activeRows(inbox, "wait"), ...activeRows(inbox, "team")].flatMap((row) => row.items));
+      const active = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
       let prsChanged = false;
       let decisionsChanged = false;
       for (const item of inbox) {
@@ -95,111 +104,6 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
         const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
-        if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing) {
-          sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);
-        }
-        // A failure card also establishes that the PR is already open.
-        // Seed both histories on initial sync without announcing old items.
-        if ((opened || failed) && item.url && !seenPrs.has(item.url)) {
-          seenPrs.add(item.url);
-          prsChanged = true;
-        }
-        if (decision && isNew) {
-          seenDecisions.add(decision);
-          decisionsChanged = true;
-        }
-      }
-      // An open PR can be absent from snapshots, so retain its URL even across a long gap.
-      if (prsChanged) savePrHistory(PR_OPENED_HISTORY_KEY, [...seenPrs]);
-      if (decisionsChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenDecisions]);
-      seen = keys;
-    }
-    // The badge counts the app's own update item too (store/appUpdates.ts).
-    const count = waitingCount(state);
-    if (count !== counted) {
-      counted = count;
-      sink.count(count);
-    }
-  };
-
-  check();
-  return subscribeInboxAttention(store, check);
-}
-
-function describe(item: InboxItemDTO): string {
-  const who = item.agent_id ? `${item.agent_id}: ` : "";
-  // An opened PR says which one, and where (the notification's "Open on GitHub" is its link).
-  if (item.kind === "pr_opened") return `${who}${item.reason}${item.detail ? `: ${item.detail}` : ""}${item.url ? ` · ${item.url}` : ""}`;
-  if (item.kind === "signoff_progress") return `${describeItem(item)}${item.detail ? ` · ${item.detail}` : ""}`;
-  if (item.kind === "review_requested" || item.kind === "signed_off") return `${who}${item.detail || describeItem(item)}`;
-  // A plan changing hands: who did it, and which plan.
-  if (OWNERSHIP_KINDS.includes(item.kind)) return `${item.from_person?.name ? `${item.from_person.name}: ` : ""}${item.reason}${item.detail ? ` · ${item.detail}` : ""}`;
-  return `${who}${item.reason}`;
-}
-
-/* The notification calls the sink uses: the plugin's, or a fake in a test. */
-export interface NotificationApi {
-  isPermissionGranted(): Promise<boolean>;
-  requestPermission(): Promise<string>;
-  sendNotification(options: { title: string; body: string; actionTypeId?: string; extra?: Record<string, unknown> }): void;
-  registerActionTypes(types: { id: string; actions: { id: string; title: string }[] }[]): Promise<void>;
-  onAction(cb: (event: { actionId: string; notification: { extra?: Record<string, unknown> } | null }) => void): Promise<unknown>;
-}
-
-const PR_ACTIONS = "pr-opened";
-export const OPEN_ON_GITHUB = "open-github";
-
-/* A notification the shell shows itself (src-tauri notifications.rs). */
-export type ShellToast = (n: { title: string; body: string; link?: string; session?: string }) => Promise<unknown>;
-
-/* Windows: the shell's own toasts, whose click brings the window forward to what they are about
-   (the plugin's hear no click once they leave the screen, and none before a PR's). */
-const windowsToast: ShellToast | null =
-  typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent) ? (n) => invoke("notification_show", n) : null;
-
-/* The real sink inside the Tauri shell. Notification permission is asked for
-   once, the first time there is something to say. On Windows the shell shows it
-   (`toast`); if it can't, or elsewhere, the plugin does. There a notification with
-   a `link` (an opened PR) carries an "Open on GitHub" action, and a click on it
-   opens the link in the system browser (the desktop plugin reports clicks and
-   actions only for notifications shown while a listener exists, so it is set up first). */
-export function tauriSink(api: NotificationApi = { isPermissionGranted, requestPermission, sendNotification, registerActionTypes, onAction } as NotificationApi, open: OpenUrl = openExternal, toast: ShellToast | null = windowsToast): InboxSink {
-  let allowed: Promise<boolean> | null = null;
-  let listening: Promise<unknown> | null = null;
-  const permitted = () =>
-    (allowed ??= api.isPermissionGranted().then(async (ok) => ok || (await api.requestPermission()) === "granted"));
-  const listen = () =>
-    (listening ??= Promise.all([
-      api.registerActionTypes([{ id: PR_ACTIONS, actions: [{ id: OPEN_ON_GITHUB, title: "Open on GitHub" }] }]),
-      api.onAction((event) => {
-        const url = event.notification?.extra?.url;
-        if ((event.actionId === OPEN_ON_GITHUB || event.actionId === "tap") && typeof url === "string") void open(url);
-      }),
-    ]).catch(() => {
-      // Without actions the notification still shows, as text.
-    }));
-  return {
-    notify(title, body, link, session) {
-      void permitted().then(async (ok) => {
-        if (!ok) return;
-        if (toast) {
-          try {
-            await toast({ title, body, link, session });
-            return;
-          } catch {
-            // The plugin's notification still says it.
-          }
-        }
-        if (link) {
-          await listen();
-          api.sendNotification({ title, body, actionTypeId: PR_ACTIONS, extra: { url: link } });
-        } else api.sendNotification({ title, body });
-      });
-    },
-    count(n) {
-      invoke("set_inbox_count", { count: n }).catch(() => {
-        // A badge that didn't update is not worth an error.
-      });
-    },
-  };
-}
+        if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing && chatNotifies(item, prefs)) {
+          if (item.chat && paused) held.add(itemKey(item));
+          else sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);

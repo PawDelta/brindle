@@ -7,6 +7,8 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { DaemonError, type DaemonClient, type DraftImpact, type LibraryPerson, type ReviewPoliciesState, type ReviewPolicyRule } from "../../api/client";
 import { LoadingButton } from "../../components/LoadingButton";
+import { initials } from "../../components/PersonAvatar";
+import { PrincipalOptions } from "../../components/PrincipalPicker";
 import { alert, button, field, main, notice, quiet } from "../../components/ui";
 
 type Draft = {
@@ -39,7 +41,6 @@ const slug = (name: string, taken: string[]) => {
   return id;
 };
 
-const initials = (name: string) => name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
 function WhenCell({ rule }: { rule: ReviewPolicyRule }) {
   const { kind, paths = [], label } = rule.when;
@@ -297,9 +298,11 @@ function Policies({ client }: { client: DaemonClient }) {
             <span>approval from</span>
             <select className={`${field} min-w-52 flex-1`} aria-label="Approvers" value={draft.needs} onChange={(e) => set("needs", e.target.value)}>
               <option value="">Choose who…</option>
-              <optgroup label="Teams">{state.directory.teams.map((t) => <option key={t.id} value={`team:${t.id}`}>{t.name}</option>)}</optgroup>
-              <optgroup label="Roles">{state.directory.roles.map((r) => <option key={r.id} value={`role:${r.id}`}>{r.name}</option>)}</optgroup>
-              <optgroup label="People">{people.map((p) => <option key={p.sub} value={`person:${p.sub}`}>{p.email || p.sub}</option>)}</optgroup>
+              <PrincipalOptions groups={[
+                { label: "Teams", rows: state.directory.teams.map((t) => ({ value: `team:${t.id}`, label: t.name })) },
+                { label: "Roles", rows: state.directory.roles.map((r) => ({ value: `role:${r.id}`, label: r.name })) },
+                { label: "People", rows: people.map((p) => ({ value: `person:${p.sub}`, label: p.email || p.sub })) },
+              ]} />
             </select>
           </div>
         </div>

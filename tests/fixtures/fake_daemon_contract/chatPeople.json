@@ -1,0 +1,148 @@
+{
+ "method": "GET",
+ "path": "/chat/people",
+ "route": "chatPeople",
+ "shape": {
+  "fields": {
+   "people": {
+    "items": {
+     "kinds": {
+      "person": {
+       "fields": {
+        "goal": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "member": {
+         "optional": false,
+         "types": [
+          "boolean"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "owner": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "size": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "tag": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        }
+       },
+       "types": [
+        "object"
+       ]
+      },
+      "team": {
+       "fields": {
+        "goal": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "member": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "owner": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "size": {
+         "optional": false,
+         "types": [
+          "number"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "tag": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        }
+       },
+       "types": [
+        "object"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

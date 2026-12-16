@@ -1010,7 +1010,11 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
     ``display-message`` per agent. Empty (not an error) when there is no
     server running, or tmux isn't installed at all. Any other failure raises
     PanesUnknown, as a hung server raises TmuxTimeout: a listing that failed
-    is no verdict on any pane."""
+    is no verdict on any pane.
+
+    psmux pane ids repeat across sessions, so use these bare ids only where
+    they are unique. Within one session, use ``tagged_panes``, and give
+    ``pane_session`` and the like a session-qualified target."""
     result = PaneSnapshot(current_server() if server is _THIS_SERVER else server)  # type: ignore[arg-type]
     fmt = "\t".join(["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
                      "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"])

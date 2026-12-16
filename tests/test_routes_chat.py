@@ -1,0 +1,428 @@
+"""The daemon's Team chat routes for the app (card c1; docs/design/team-chat/spec.md, section 5.6)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
+from test_chat_link import ORG, FakeApi, FakeTransport
+
+from brindle import chat_cache
+from brindle.daemon.routes_chat import CHAT_ROUTES
+from brindle.db import DB
+from brindle.pro import chat_link
+
+K1, K2 = "1" * 32, "2" * 32       # idempotency keys, as the app makes them
+ME = {"kind": "person", "sub": "usr_me", "device": "d1"}
+SERVER_PAGE_MAX = 100             # the server's largest page (pawdelta-web pro_api/chat.py PAGE_MAX): more is a 422
+
+
+class ThreadApi(FakeApi):
+    """The server's side, with threads: a reply lives in its thread's own log (server.md), and the
+    conversation's log holds only a ``thread`` pointer to it."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.threads: dict[tuple[str, int], list[dict]] = {}
+
+    def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
+        self.calls.append(("thread", conv, root, after))
+        if not 1 <= limit <= SERVER_PAGE_MAX:
+            raise chat_link.ChatError(422, "invalid_request", "invalid_request (HTTP 422)")
+        replies = [r for r in self.threads.get((conv, root), []) if r["seq"] > after]
+        head = next(e for e in self.log[conv] if e["seq"] == root)
+        return {"root": {**head, "replies": len(self.threads.get((conv, root), []))}, "replies": replies[:limit],
+                "more": len(replies) > limit, "head": len(self.threads.get((conv, root), []))}
+
+
+def signed_in(monkeypatch, api: FakeApi) -> chat_link.ChatLink:
+    """The daemon's link for ``api``'s account, having read the bootstrap (who is signed in, and the
+    conversations), as the local routes find it."""
+    link = chat_link.ChatLink(api, FakeTransport())
+    asyncio.run(link.refresh())
+    monkeypatch.setattr(chat_link, "_active", link)
+    return link
+
+
+def synced(db: DB, conv: str, events: list[dict]) -> None:
+    """What the chat link writes when the server's events arrive (card f3)."""
+    chat_cache.apply_events(db, ORG, conv, events)
+
+
+def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "the cache is warm",
+             "client_id": K1}      # the server echoes the key to the message's sender
+    api = ThreadApi(convs={"c_general": [first]})
+    api.threads[("c_general", 1)] = [{"t": "message", "seq": 1, "id": "c_general:1:1", "root": 1, "at": 2, "by": ME,
+                                      "text": "it is"}]
+    signed_in(monkeypatch, api)
+    db = DB()
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    sent = client.post("/v1/chat/conversations/c_general/messages", json={"text": "the cache is warm", "client_id": K1})
+    assert sent.status_code == 202
+    assert sent.json()["state"] == "waiting"
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert [p["client_id"] for p in page["pending"]] == [K1] and page["messages"] == []
+
+    pointer = {"t": "thread", "seq": 2, "at": 2, "by": ME, "root": 1, "thread_seq": 1}
+    synced(db, "c_general", [first, pointer])
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert [m["text"] for m in page["messages"]] == ["the cache is warm"]      # once, and the pending row gone
+    assert page["pending"] == []
+    assert page["messages"][0]["replies"] == 1                                 # from the pointer, before opening
+    assert not [c for c in api.calls if c[0] == "thread"]                      # opening a channel reads no replies
+    thread = client.get("/v1/chat/conversations/c_general/threads/1").json()
+    assert [m["text"] for m in thread["messages"]] == ["it is"]
+    assert not thread["stale"]
+
+    client.post("/v1/chat/conversations/c_general/messages", json={"text": "warm but unsent", "client_id": K2})
+    hits = client.get("/v1/chat/search", params={"q": "warm"}).json()
+    assert hits["source"] == "device"
+    assert [h["seq"] for h in hits["hits"]] == [1]                              # the unsent message is not found
+
+
+@pytest.mark.parametrize(("filters", "found"), [
+    ({"after": 200}, [(None, 3), (1, 1), (None, 2)]),  # the date: from that second on
+    ({"before": 200}, [(None, 1)]),                    # and up to it, not at it
+    ({"thread": "only"}, [(1, 1)]),                    # replies in threads alone
+    ({"thread": "none"}, [(None, 3), (None, 2), (None, 1)]),
+])
+def test_c1_search_takes_the_search_bars_date_and_thread_filters(monkeypatch, filters, found):
+    signed_in(monkeypatch, ThreadApi(convs={"c_general": []}))
+    db = DB()
+    synced(db, "c_general", [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": s * 100, "by": ME,
+                              "text": f"warm {s}"} for s in (1, 2, 3)])
+    chat_cache.apply_thread(db, ORG, "c_general", 1, {"replies": [
+        {"t": "message", "seq": 1, "id": "c_general:1:1", "at": 250, "by": ME, "text": "warm reply"}]})
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    got = client.get("/v1/chat/search", params={"q": "warm", **filters})
+    assert got.status_code == 200
+    assert [(h["root"], h["seq"]) for h in got.json()["hits"]] == found
+
+
+class VersionedApi(FakeApi):
+    """A conversation changed by versioned puts (server.md: ``if_version``, else 409 ``conflict``)."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.conv = {"conv": "c_general", "type": "channel", "name": "general", "topic": "", "version": 3}
+
+    def conversation(self, conv: str) -> dict:
+        self.calls.append(("conversation", conv))
+        return {"conversation": dict(self.conv), "members": 2}
+
+    def patch_conv(self, conv: str, body: dict) -> dict:
+        self.calls.append(("patch", conv, body["if_version"]))
+        if body["if_version"] != self.conv["version"]:
+            raise chat_link.ChatError(409, "conflict", "the conversation changed; read it again")
+        self.conv.update({k: v for k, v in body.items() if k != "if_version"}, version=self.conv["version"] + 1)
+        return {"conversation": dict(self.conv)}
+
+
+def test_c1_a_change_from_a_stale_version_is_refused_with_the_conversation_as_it_is_now(monkeypatch):
+    api = VersionedApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    stale = client.patch("/v1/chat/conversations/c_general", json={"topic": "mine", "if_version": 2})
+    assert stale.status_code == 409
+    assert stale.json()["error"]["conversation"]["version"] == 3                # what changed, to show
+    assert [c for c in api.calls if c[0] == "patch"] == [("patch", "c_general", 2)]   # and never retried
+    assert api.conv["topic"] == ""
+
+    shown = client.get("/v1/chat").json()["conversations"][0]["version"]       # the version the app now shows
+    done = client.patch("/v1/chat/conversations/c_general", json={"topic": "mine", "if_version": shown})
+    assert done.status_code == 200 and done.json()["topic"] == "mine"
+
+
+class CreateApi(FakeApi):
+    """The server's create: it answers the new ``Conv``; the member event and bootstrap come later."""
+
+    def create_conv(self, body: dict) -> dict:
+        self.calls.append(("create", body))
+        return {"conversation": {"conv": "c_new", "type": body["type"], "name": body.get("name"), "version": 1}}
+
+
+def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_the_member_event(monkeypatch):
+    signed_in(monkeypatch, CreateApi(convs={"c_general": []}))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    made = client.post("/v1/chat/conversations", json={"type": "dm", "members": [{"kind": "person", "id": "usr_maya"}]})
+    assert made.status_code == 200 and made.json()["conv"] == "c_new"
+    sent = client.post("/v1/chat/conversations/c_new/messages", json={"text": "hello", "client_id": K1})
+    assert sent.status_code == 202
+
+
+class PeopleApi(FakeApi):
+    """The server's picker answer: people, the organization's teams, and a channel's sessions."""
+
+    def people(self, q: str, conv: str | None = None) -> dict:
+        return {"people": [{"sub": "usr_maya", "handle": "maya", "name": "Maya", "member": False}],
+                "teams": [{"id": "t_search", "name": "Search", "members": 3}], "sessions": []}
+
+
+def test_c1_the_picker_offers_the_organizations_teams_beside_its_people(monkeypatch):
+    signed_in(monkeypatch, PeopleApi(convs={"c_general": []}))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    rows = client.get("/v1/chat/people", params={"q": "", "conv": "c_general"}).json()["people"]
+    assert [(r["kind"], r["sub"], r.get("size")) for r in rows] == [("person", "usr_maya", None), ("team", "t_search", 3)]
+
+
+def test_c1_each_checkout_is_listed_with_its_chat_address_and_one_without_a_remote_is_left_out(db, tmp_path, monkeypatch):
+    """UC-70's suggestion is per root Git address: two checkouts of one repository, cloned by https and by
+    ssh, answer the same address; a checkout with no remote has none and is not listed."""
+    import subprocess
+
+    from brindle.db import Workspace
+
+    remotes = {"https": "https://github.com/Acme/Search.git", "ssh": "git@github.com:acme/search.git", "local": None}
+    for name, remote in remotes.items():
+        root = tmp_path / name
+        root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        if remote:
+            subprocess.run(["git", "remote", "add", "origin", remote], cwd=root, check=True)
+        db.add_workspace(Workspace(name, str(root), name, "main", "main", None, str(root), None, "", 0))
+    signed_in(monkeypatch, FakeApi(convs={"c_general": []}))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    got = client.get("/v1/chat/repos").json()["repos"]
+    assert sorted((Path(r["repo_root"]).name, r["address"]) for r in got) == [
+        ("https", "github.com/acme/search"), ("ssh", "github.com/acme/search")]
+
+
+class MarksApi(FakeApi):
+    """The server's read marker, preferences and profile (card c2), sent through the real outbox dispatch."""
+
+    outbox_send = chat_link.ChatApi.outbox_send
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.taken = {"jon"}
+
+    def set_read(self, conv: str, read_seq: int, root: int | None = None) -> dict:
+        self.calls.append(("read", conv, read_seq, root))
+        return {"read_seq": read_seq, "mentions": 0}
+
+    def set_prefs(self, conv: str, body: dict) -> dict:
+        self.calls.append(("prefs", conv, body))
+        return {"prefs": {"muted": bool(body.get("muted"))}}
+
+    def set_me(self, body: dict) -> dict:
+        if body.get("handle") in self.taken:
+            raise chat_link.ChatError(409, "handle_taken", "taken", {"suggest": "jon-2"})
+        self.calls.append(("me", body))
+        return {"me": {"sub": "usr_me", "handle": body.get("handle", "me"), "notify": body.get("notify", "all"),
+                       "pause_until": body.get("pause_until")}}
+
+
+def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_taken_handle_waits(monkeypatch):
+    message = {"t": "message", "seq": 3, "id": "c_general:3", "at": 1, "by": {"kind": "person", "sub": "usr_jon"},
+               "text": "hi"}
+    api = MarksApi(convs={"c_general": [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": 1,
+                                         "by": message["by"], "text": "hi"} for s in (1, 2)] + [message]})
+    link = signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    assert client.get("/v1/chat").json()["conversations"][0]["unread"] is True
+
+    read = client.put("/v1/chat/conversations/c_general/read", json={"seq": 9})    # never past the head
+    assert (read.status_code, read.json()["read_seq"], read.json()["unread"]) == (200, 3, False)
+    assert client.put("/v1/chat/conversations/c_general/read", json={"seq": 2}).json()["read_seq"] == 3   # nor back
+    muted = client.put("/v1/chat/conversations/c_general/prefs", json={"muted": True})
+    assert muted.json()["muted"] is True
+    assert not [c for c in api.calls if c[0] in ("read", "prefs")]       # nothing has reached the server yet
+
+    asyncio.run(link.deliver("c_general"))
+    # One read row (the one that moved the marker back was never queued), then the mute, without the key.
+    assert [c for c in api.calls if c[0] in ("read", "prefs")] == [("read", "c_general", 3, None),
+                                                                  ("prefs", "c_general", {"muted": True})]
+
+    taken = client.put("/v1/chat/me", json={"handle": "jon"})
+    assert (taken.status_code, taken.json()["error"]["code"], taken.json()["error"]["suggest"]) == (409, "handle_taken", "jon-2")
+    me = client.put("/v1/chat/me", json={"handle": "dave", "pause_until": 2000})
+    assert (me.json()["handle"], me.json()["pause_until"]) == ("dave", 2000)
+    assert client.get("/v1/chat").json()["me"]["handle"] == "dave"
+
+
+class PassApi(FakeApi):
+    """The server's pass-on route, reached through the real outbox dispatch and path."""
+
+    outbox_send = chat_link.ChatApi.outbox_send
+    passed = chat_link.ChatApi.passed
+
+    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+        self.calls.append(("call", method, path, body))
+        return {}
+
+
+def test_uc23_a_message_passed_to_a_session_is_recorded_for_the_channel(db, tmp_path, monkeypatch):
+    """F-inbox-supervisors-2: passing a note on only queued it locally, so nobody else could see where it went."""
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    passed = [{"handle": "me", "tag": "cache2", "session": "boss", "as": "information", "at": 5}]
+    api = PassApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    session_log.set_tag(db, "boss", "cache2")
+    synced(db, "c_general", [{"t": "message", "seq": 1, "id": "c_general:1", "at": 1,
+                              "by": {"kind": "person", "sub": "usr_jon"}, "text": "keep the ids", "passed": passed}])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    told = client.post("/v1/chat/sessions/boss/tell", json={"conv": "c_general", "seq": 1, "as": "information"})
+    assert told.status_code == 200, told.text
+    asyncio.run(link.deliver("c_general"))
+
+    assert [c[1:] for c in api.calls if c[0] == "call"] == [
+        ("POST", "/conversations/c_general/messages/1/passed",
+         {"session": "boss", "tag": "cache2", "as": "information"})]
+    # What the server records comes back to the app with the message.
+    assert client.get("/v1/chat/conversations/c_general/messages").json()["messages"][0]["passed"] == passed
+
+
+class SlackApi(FakeApi):
+    """The server's Slack routes (server.md, "Settle 8"): a link answers the channel's ``Conv``."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.linked: dict[str, str] = {}
+
+    def _conv(self, conv: str) -> dict:
+        channel = self.linked.get(conv)
+        return {"conversation": {"conv": conv, "type": "channel", "name": conv, "version": 4, "slack": bool(channel),
+                                 "slack_channel": {"id": channel, "name": "eng"} if channel else None}}
+
+    def slack_link_channel(self, conv: str, slack_channel: str) -> dict:
+        self.calls.append(("slack_link", conv, slack_channel))
+        self.linked[conv] = slack_channel
+        return self._conv(conv)
+
+    def slack_disconnect(self) -> dict:
+        self.calls.append(("slack_disconnect",))
+        self.linked.clear()
+        return {"disconnected": True, "links_removed": 2}
+
+
+def test_b2_a_linked_channel_stays_marked_until_slack_is_disconnected(monkeypatch):
+    api = SlackApi(convs={"c_general": [], "c_search": []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    linked = client.put("/v1/chat/conversations/c_general/slack", json={"slack_channel": " C0123ABCD "})
+    assert linked.status_code == 200
+    assert (linked.json()["slack"], linked.json()["slack_channel"]["id"]) == (True, "C0123ABCD")
+    client.put("/v1/chat/conversations/c_search/slack", json={"slack_channel": "C0456EFGH"})
+    marks = lambda: {c["conv"]: c["slack"] for c in client.get("/v1/chat").json()["conversations"]}  # noqa: E731
+    assert marks() == {"c_general": True, "c_search": True}         # kept on the cached rows, not only answered
+
+    assert client.delete("/v1/chat/slack").json() == {"disconnected": True}
+    assert marks() == {"c_general": False, "c_search": False}       # disconnecting removed every link
+
+
+class ProposalApi(FakeApi):
+    """The server's request rows: every outside agent's proposal still waits on a person."""
+
+    def request(self, request: str) -> dict:
+        self.calls.append(("request", request))
+        return {"request": {"id": request, "state": "submitted"}}
+
+
+def test_uc84_a_channel_with_a_deleted_message_still_lists_its_library_proposals(monkeypatch):
+    """F-fake-daemon-1: a deleted message's cached row keeps an empty ``message``, which is not JSON, and
+    the proposals' read ran json_extract over it, so the whole read failed (500)."""
+    agent = {"kind": "agent", "sub": "agt_planner"}
+    card = {"t": "message", "seq": 1, "id": "c_search:1", "at": 1, "by": agent, "text": "Proposed: nightly fuzzing",
+            "rule": {"proposal": "req_fuzz", "area": "library", "title": "Nightly fuzzing", "text": "Fuzz it.",
+                     "proposed_by": "planner-bot"}}
+    said = {"t": "message", "seq": 2, "id": "c_search:2", "at": 2, "by": ME, "text": "oops"}
+    gone = {"t": "delete", "seq": 3, "at": 3, "by": ME, "target": 2}
+    api = ProposalApi(convs={"c_search": []})
+    signed_in(monkeypatch, api)
+    synced(DB(), "c_search", [card, said, gone])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    for params in ({"conv": "c_search"}, {}):       # one channel, and every channel
+        got = client.get("/v1/chat/proposals", params=params)
+        assert got.status_code == 200, got.text
+        assert [p["proposal"] for p in got.json()["proposals"]] == ["req_fuzz"]
+
+
+def test_uc17_a_plan_title_read_for_one_account_is_not_shown_to_the_next_one_signed_in(db, monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.pro import analysis_docs
+
+    monkeypatch.setattr(routes_chat, "_plan_titles", {})
+    readers = iter(["first", "second"])
+
+    def library(method: str, path: str, *a, **kw) -> dict:
+        # The Library answers the first account; the second may not read the plan.
+        if next(readers) == "first":
+            return {"title": "Acquire Initech"}
+        raise analysis_docs.Refused("not found", 404)
+
+    monkeypatch.setattr(analysis_docs, "api", library)
+    assert routes_chat._plan_title(db, "doc_secret", ("org_a", "usr_a")) == "Acquire Initech"
+    assert routes_chat._plan_title(db, "doc_secret", ("org_b", "usr_b")) is None
+
+
+def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, monkeypatch):
+    """Spec 5.15 and UC-92: once the server says Team chat is off, every chat route refuses with
+    chat_off (the state route says it is off), and an offered session's seven verbs are gone."""
+    import re
+
+    from brindle import chat_verbs
+    from brindle.db import Agent, Workspace
+    from brindle.native.tools import Toolbox, chat_tools
+    from brindle.pro import session_log
+
+    conv = "c_general"
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    link = signed_in(monkeypatch, FakeApi(convs={conv: []}))
+    session_log.note_offered(db, "boss", ORG, conv)
+    assert chat_verbs.allowed(db, "boss") == "boss"             # on: the lead's verbs are offered
+
+    asyncio.run(link.switched_off("chat_off"))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    assert client.get("/v1/chat").json()["on"] is False
+    reached = []
+    for route in CHAT_ROUTES:
+        names = {"conv": conv, "root": "boss"}          # the cached channel and the offered session
+        path = re.sub(r"\{(\w+)(:path)?\}", lambda m: names.get(m.group(1), "x1"), route.path)
+        for method in sorted(route.methods - {"HEAD"}):
+            if path == "/v1/chat" and method == "GET":
+                continue
+            got = client.request(method, path, json={})
+            code = got.json().get("error", {}).get("code") if got.headers.get("content-type", "").startswith(
+                "application/json") else None
+            if (got.status_code, code) != (403, "chat_off"):
+                reached.append((method, path, got.status_code, code))
+    assert reached == [], reached
+    assert Toolbox().add(*chat_tools("boss")).specs() == []
+    for verb in chat_verbs.VERBS:
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, "boss", verb, {"area": "library", "query": "x", "id": "x"})
+
+
+def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
+    """F-settings-off-7: the session's chat tag is read back, so the sidebar shows it before a rename."""
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    signed_in(monkeypatch, FakeApi(convs={}))
+    session_log.set_tag(db, "boss", "cache2")
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    assert client.get("/v1/chat/sessions/boss").json()["tag"] == "cache2"

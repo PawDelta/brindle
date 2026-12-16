@@ -312,3 +312,67 @@ def test_firewall_refusal_of_a_suggestion_is_kept_refused(app, lib, db):
     assert lib.calls.paths().count(route) == 1
     kept, = app.get(ROUTE).json()["outbox"]
     assert (kept["state"], kept["body"]["after"]) == ("refused", body["after"])
+
+
+def _offline(*_):
+    raise TransportError("offline", network="offline")
+
+
+@pytest.mark.variant("UC-03's journey case: a send survives a daemon restart and is resent once with its key, and a "
+                     "double click is one message; later cards' tests reach the same lines piecemeal")
+def test_f3_a_chat_send_goes_through_the_plan_outbox(db):
+    doc, item = "org_a/c_general", ("k1", "/messages", {"text": "hello"})
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, _offline, item=item)["rows"]
+    assert [(r["client_id"], r["state"]) for r in rows] == [("k1", "waiting")]
+
+    # The daemon restarted before the server answered: the row is sent once, with its key.
+    sent = []
+    again = type(db)(db.path)
+    result = plan_outbox.deliver_chat(again, "usr_me", doc, lambda tail, body: sent.append((tail, body)) or {"id": "m1"})
+    assert result == {"rows": [], "busy": None}
+    assert sent == [("/messages", {"text": "hello", "idempotency_key": "k1"})]
+    row = again.conn.execute("SELECT state, payload FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert (row["state"], row["payload"]) == ("sent", "{}")
+
+    # The same key written again (a double click) is not a second message.
+    plan_outbox.deliver_chat(again, "usr_me", doc, lambda tail, body: sent.append((tail, body)), item=item)
+    assert len(sent) == 1
+
+
+@pytest.mark.variant("a waiting chat row beside a plan row: drain_pending without its kind filter hands the chat doc over")
+def test_f3_the_plan_sync_pass_leaves_chat_rows_alone(db, monkeypatch):
+    db.conn.execute("INSERT INTO plan_outbox(owner, doc, client_id, tail, payload) "
+                    "VALUES('usr_me', 'doc_plan', 'p1', '/comments', '{}')")
+    plan_outbox.deliver_chat(db, "usr_me", "org_a/c_general", _offline, item=("k1", "/messages", {"text": "hi"}))
+    before = db.conn.execute("SELECT * FROM plan_outbox WHERE kind='chat'").fetchone()
+    handed = []
+    monkeypatch.setattr(shared_reader, "_deliver", lambda _db, owner, doc, *_a, **_k: handed.append(doc))
+
+    shared_reader.drain_pending(db, "usr_me", None, None)
+
+    assert handed == ["doc_plan"]
+    assert dict(db.conn.execute("SELECT * FROM plan_outbox WHERE kind='chat'").fetchone()) == dict(before)
+
+
+def test_hold659_a_row_refused_without_a_code_does_not_block_the_rows_after_it(db):
+    doc = "org_a/c_general"
+    for key in ("k1", "k2", "k3"):
+        plan_outbox.queue_chat(db, "usr_me", doc, (key, "/messages", {"text": key}))
+    refusals = {"k1": analysis_docs.Refused("unprocessable", 422),
+                "k2": analysis_docs.Refused("slow down", 429, "rate_limited")}
+    sent = []
+
+    def send(tail, body):
+        if body["idempotency_key"] in refusals:
+            raise refusals.pop(body["idempotency_key"])
+        sent.append(body["idempotency_key"])
+        return {}
+
+    # A 4xx the server named no code for is refused for good; a 429 stops the pass and leaves it waiting.
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
+        ("k1", "refused", "http_422"), ("k2", "waiting", None), ("k3", "waiting", None)]
+
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert sent == ["k2", "k3"]
+    assert [(r["client_id"], r["state"]) for r in rows] == [("k1", "refused")]

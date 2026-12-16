@@ -33,7 +33,9 @@ export interface SessionRef {
 export type SheetRef = { kind: "review" } | { kind: "changes" } | { kind: "visual"; id: string };
 
 /* The Library's views: its designs ("docs"), and its Sources. */
-export type KnowledgeView = "map" | "docs" | "imported" | "decisions" | "kept";
+export type KnowledgeView = "map" | "docs" | "imported" | "decisions" | "kept"
+  // Team chat r2: the org's team rules, beside Decisions in the rail.
+  | "rules";
 
 /* The stages a design moves through, as the Library's sidebar lists them: "Needs you" (what
    waits on the person) first, then the five a design reaches in turn, the board's columns. */
@@ -62,7 +64,10 @@ export type Route =
      repo picked there (its root), its folders' designs; `design`: `doc` is a design, opened in
      the design reader (PlanReader's) before the list loads; `designRepo`: the project it opens
      on (a review card's: a question to the supervisor stays there). */
-  | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string }
+  | { screen: "knowledge"; view?: KnowledgeView; stage?: LibraryStage; folder?: string; repo?: string; doc?: number | string; section?: string; session?: string; from?: SessionRef; design?: boolean; designRepo?: string
+      /* Team chat r2: `conv`, the channel whose board order the board shows and saves (opened from its
+         header or Active work); `card`, a board card to bring into view (a plan an Active work row builds). */
+      conv?: string; card?: string }
   /* A design someone else shared, by its Library doc id (from the Inbox's "Review requested" card):
      `title`, the card's; `repo`, the local project a question to the supervisor should stay in. */
   | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string }
@@ -85,6 +90,17 @@ export type Route =
      "usage" (the sidebar's usage reading) the Usage tab. `org`: an org a brindle://org link
      named (lib/deeplink.ts), to switch to when that's safe or else offer. */
   | { screen: "account"; section?: "usage"; ask?: number; org?: string }
+  /* Team chat (c1): a channel or a direct conversation; `thread`, a thread open beside it (its root's
+     seq); `at`, a message to bring into view (a search hit). */
+  | { screen: "chat"; conv: string; thread?: number; at?: number
+      /* Team chat r2 (UC-51): a session whose row Active work opens on (a Building card's builder). */
+      work?: string }
+  /* Team chat (a3): a work request's page, with Accept, Reject and its exchange. */
+  | { screen: "chat-request"; request: string }
+  /* Team chat (s3, UC-32): a teammate's supervisor session read through a channel (`via`, one the reader
+     is in): the drawn view, read-only. `owner` is the owner's sub, `device` their machine; `tag`, for
+     the title until the log answers. */
+  | { screen: "chat-log"; owner: string; device: string; session: string; via: string; tag?: string }
   | ({
       screen: "session";
       agent?: string;
@@ -95,6 +111,8 @@ export type Route =
 
 /* Settings' tabs, in order: everything the person sets, behind the sidebar's account entry. */
 export const SETTINGS_TABS = [
+  // Team chat's notifications (card c2): first, shown while chat is on (SettingsRail).
+  { id: "notifications", label: "Notifications" },
   { id: "account", label: "Account" },
   { id: "usage", label: "Usage" },
   { id: "general", label: "General" },

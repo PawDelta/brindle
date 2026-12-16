@@ -64,7 +64,10 @@ CONFIRM_SECONDS = 5.0    # for the hook to take the answer
 # before it did) isn't taken for one.
 FAILED = {"auth": "credentials need attention",
           "model": "failed: its model isn't available on this route",
-          "delivery": "failed: its brief wasn't delivered; check its pane and restart it"}
+          "delivery": "failed: its brief wasn't delivered; check its pane and restart it",
+          # A3: a session for a work request whose restricted preset left the permission store
+          # (pro.session_log.stop_without_preset); the request is failed on the server.
+          "preset": "stopped: its restricted preset is missing"}
 FAILED_UNKNOWN = "failed: check its pane and restart it"
 
 
@@ -383,6 +386,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
     if data.get("choices") is None:
         data.pop("choices", None)   # added later: an item without choices keeps the key it always had
+    if data.get("chat") is None:
+        data.pop("chat", None)      # Team chat's rows (c2): every other row keeps the key it always had
     # Added with the team Inbox, so every kind that existed before keeps the key
     # it always had (a dismissal stored then still hides its card). The group and
     # the read state never tell two rows apart, and a team row's read mark must
@@ -543,7 +548,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Fold only the question occurrence that an open choice visual represents.
     choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
                 if i.kind == "visual" and i.visual_id in visual_questions}
-    return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
+    return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
             for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
 
 

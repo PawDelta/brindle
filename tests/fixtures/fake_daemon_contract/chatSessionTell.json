@@ -1,0 +1,19 @@
+{
+ "method": "POST",
+ "path": "/chat/sessions/{root}/tell",
+ "route": "chatSessionTell",
+ "shape": {
+  "fields": {
+   "queued": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

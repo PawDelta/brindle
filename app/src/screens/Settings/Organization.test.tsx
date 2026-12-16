@@ -69,6 +69,39 @@ it("keeps Team organization rows read-only while allowing group settings", async
   expect(state.policy.groups.engineering.switches.assist).toBe("off");
 });
 
+it("r2 the chat switches save", async () => {
+  // The daemon forwards a chat setting to the server's chat settings, from the version shown.
+  let state: OrgSettings = { org_id: "org_test", actor_sub: "u_admin", can_edit_org: false, can_edit_groups: true,
+    policy: { switches: {}, groups: {} },
+    chat: { settings: { team_chat: true, agent_work_requests: false, create_channels: "everyone" }, version: 4 } };
+  const puts: Record<string, unknown>[] = [];
+  const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: vi.fn(async (_url, init) => {
+    if (init?.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      puts.push(body);
+      const value = body.name === "create_channels" ? body.value : body.value === "on";
+      state = { ...state, chat: { settings: { ...state.chat!.settings, [body.name]: value }, version: state.chat!.version + 1 } };
+    }
+    return Response.json(state);
+  }) as typeof fetch });
+  render(<Organization client={client} />);
+
+  const requests = within(await screen.findByTestId("org-setting-agent_work_requests"));
+  fireEvent.click(requests.getByRole("button", { name: "Change Agent work requests" }));
+  expect(requests.queryByRole("checkbox")).toBeNull();       // the org's own setting: members never choose it
+  fireEvent.click(requests.getByRole("radio", { name: /^On/ }));
+  fireEvent.click(requests.getByRole("button", { name: "Save for everyone" }));
+  await waitFor(() => expect(screen.getByTestId("org-setting-agent_work_requests").getAttribute("data-state")).toBe("reading"));
+  expect(puts.at(-1)).toMatchObject({ name: "agent_work_requests", value: "on", previous: 4 });
+
+  const create = within(screen.getByTestId("org-setting-create_channels"));
+  fireEvent.click(create.getByRole("button", { name: "Change Who creates channels" }));
+  fireEvent.click(create.getByRole("radio", { name: /^Admins only/ }));
+  fireEvent.click(create.getByRole("button", { name: "Save for everyone" }));
+  await waitFor(() => expect(state.chat?.settings.create_channels).toBe("admins"));
+  expect(puts.at(-1)).toMatchObject({ previous: 5 });      // each save from the version the last one left
+});
+
 it("shows enforced organization values over opposing group choices", async () => {
   const state: OrgSettings = { org_id: "org_enterprise", actor_sub: "u_admin", can_edit_org: true, can_edit_groups: true,
     policy: { switches: { assist: "enforced_off", store: "enforced_on" },

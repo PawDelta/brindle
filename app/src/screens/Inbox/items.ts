@@ -66,6 +66,14 @@ export const KIND_LABEL: Record<string, string> = {
   provider_switch: "Provider switch",
   provider_switch_back: "Provider switch",
   handover: "Provider ran out",
+  // Team chat (card c2)
+  chat_mention: "Mention",
+  chat_direct: "Direct message",
+  chat_thread_reply: "Thread reply",
+  chat_question: "Question",
+  chat_answer: "Answer",
+  chat_told: "Told your session",
+  chat_work_request: "Work request",
 };
 
 /* What the app can repair itself for a `setup` item, by its `fix` (engine
@@ -131,6 +139,8 @@ export const opensVisual = (item: InboxItemDTO): boolean => item.kind === "visua
 
 /* What is being asked, in a line the person can decide on. */
 export function describeItem(item: InboxItemDTO): string {
+  // A Team chat row (card c2): the message's words, else what happened.
+  if (item.chat) return item.excerpt?.trim() || item.reason;
   switch (item.kind) {
     case "waiting":
       return "Waiting on your input in its terminal";
@@ -264,7 +274,7 @@ export const itemKey = (item: InboxItemDTO) => {
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
-  } else if (TEAM_ROW_KINDS.includes(item.kind) && item.item_key) {
+  } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }
@@ -325,6 +335,19 @@ export const askKey = (a: { agent_id: string; request_id: string }) => `ask:${a.
 /* What "new" is told by: a permission request by its own identity (the one a group holds
    has the same), anything else by itemKey. */
 export const seenKey = (item: InboxItemDTO) => (item.kind === "permission" && item.agent_id && item.permission?.request_id ? askKey({ agent_id: item.agent_id, request_id: item.permission.request_id }) : itemKey(item));
+
+/* Requests set aside with Later (UC-24), by seenKey (askKey for a held one). Kept only while the app runs
+   and the request is in the inbox: a key can come back for another prompt (a window prompt's is its agent's,
+   a pane's and some holds' its words'), which must offer its answers. */
+const aside = new Set<string>();
+export const isSetAside = (keys: string[]): boolean => keys.length > 0 && keys.every((k) => aside.has(k));
+export function setAsideRequests(keys: string[], on: boolean): void {
+  for (const k of keys) if (on) aside.add(k); else aside.delete(k);
+}
+export function pruneAside(live: Iterable<string>): void {
+  const keep = new Set(live);
+  for (const key of aside) if (!keep.has(key)) aside.delete(key);
+}
 
 /* Forget shown keys no longer live, so a returning one counts as new. `asks`
    picks which kind: askKey's, or the inbox items'. */

@@ -95,6 +95,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
     },
     onMessage(message) {
       store.dispatch({ type: "stream", message });
+      if (message.type === "event") client.emitBus({ kind: message.kind, payload: message.payload });
+      else if (message.type === "resnapshot") client.emitBus({ kind: "resnapshot", payload: { reason: message.reason } });
       // A lane freeing reads again only what it refused. And while a read waits on a busy lane, asking
       // again before it frees would only be refused again.
       if (message.type === "resnapshot" && message.reason === "reads_free") {

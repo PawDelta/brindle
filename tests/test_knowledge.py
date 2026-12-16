@@ -138,3 +138,24 @@ def _resume_replays_receipt(db, repo, monkeypatch):
 ], ids=lambda f: f.__name__.strip("_"))
 def test_knowledge_scenarios(scenario, db, repo, monkeypatch):
     scenario(db, repo, monkeypatch)
+
+
+def test_l2_a_recorded_decision_is_queued_for_the_library(db, monkeypatch):
+    """With Team chat on, a recorded decision goes to the organization's Library through the outbox
+    (kind ``decision``), so a teammate's search finds it; a private session's decision does not leave."""
+    from test_chat_link import ORG, FakeApi
+    from test_routes_chat import signed_in
+
+    from brindle import plan_outbox
+    from brindle.pro import session_log
+
+    signed_in(monkeypatch, FakeApi(convs={"c" * 32: []}))
+    made, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis for the cache",
+                                        "it is already deployed", session="lead")
+    (row,) = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/library")
+    assert (row["kind"], row["client_id"], row["tail"]) == ("decision", made["id"], "/library")
+    assert "Use Redis for the cache" in row["body"]["text"] and "github.com/acme/search" in row["body"]["text"]
+
+    session_log.set_private(db, "quiet", True)
+    knowledge.record_decision(db, "github.com/acme/search", "queue", "Use SQS", session="quiet")
+    assert len(plan_outbox.chat_rows(db, "usr_me", f"{ORG}/library")) == 1

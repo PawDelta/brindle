@@ -214,12 +214,21 @@ def test_a_teammates_frozen_version_carries_the_librarys_sign_offs_and_their_own
     """A teammate keeps no plan here, so the live channel reads a frozen
     version's sign-offs from the Library itself; once they sign off, their
     window's refresh tells every window the version with their sign-off."""
-    from brindle.pro import live_docs
+    from brindle import bus
+    from brindle.pro import live_docs, shared_reader
     from test_live_docs import Clock, FakeRelay
 
     relay = FakeRelay(Clock(), author="u_author")
     relay.frozen = lib.rev = 2                          # version 2 is out for sign-off
     lib.sign_offs = [{"sub": "u_old", "rev": 1, "at": 1.0, "optional": True}]
+    sign_off_route = f"POST {DESIGN}/sign-offs"
+    sign_off = lib.calls.routes[sign_off_route]
+
+    def lose_sign_off_response(form, headers):
+        sign_off(form, headers)
+        raise auth.TransportError("response lost", network="offline")
+
+    lib.calls.routes[sign_off_route] = lose_sign_off_response
     here = live_docs.Manager(relay.transport("user_1"), available=lambda: True, drive=False)
     built = build_app(TOKEN)
     built.state.live_docs = here
@@ -235,7 +244,13 @@ def test_a_teammates_frozen_version_carries_the_librarys_sign_offs_and_their_own
             window.send_text(TOKEN)
             first = state(window)
             assert (first["lock"], first["version"]["id"], first["version"]["signOffs"]) == ("sign_off", 2, [])
-            assert client.post(f"{ROUTE}/sign-offs", json={"rev": 2}).json()["signed_off"] is True
+            queued = client.post(f"{ROUTE}/sign-offs", json={"rev": 2}).json()
+            assert [item["state"] for item in queued["outbox"]] == ["waiting"]
+            assert not bus.tail(db, kinds=("visual.plan_changed",))
+            client_, store = ad._session(None, None)
+            shared_reader.drain_pending(db, "user_1", client_, store)
+            assert db.conn.execute("SELECT state FROM plan_outbox").fetchone()["state"] == "sent"
+            assert [e["payload"]["doc_id"] for e in bus.tail(db, kinds=("visual.plan_changed",))] == [DOC]
             lib.sign_offs.append({"sub": "u_guest", "rev": 2, "at": 10.0, "optional": True})
             window.send_json({"refresh": True})
             version = state(window)["version"]

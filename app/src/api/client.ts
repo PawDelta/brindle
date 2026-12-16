@@ -12,6 +12,33 @@ import { fromBase64, toBase64 } from "./base64";
 import { DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
 import type {
+  ChatActedDTO,
+  ChatAgentDTO,
+  ChatConvDTO,
+  ChatGrantsDTO,
+  ChatHitDTO,
+  ChatMeDTO,
+  ChatSearchFilters,
+  ChatMemberDTO,
+  ChatPageDTO,
+  ChatPendingDTO,
+  ChatPrincipalDTO,
+  ChatRepoDTO,
+  ChatRequestDTO,
+  ChatSendDTO,
+  ChatStateDTO,
+  Who,
+} from "../store/chat";
+import type { ChatLogDTO, ChatSessionDTO, ChatWorkDTO } from "../store/chat";   // s3
+import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
+import type { ChatAttachmentDTO } from "./schema";                                // l2
+import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";                // r2
+/* r2: a team rule in the org library, and where it applies. */
+export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
+export type TeamRuleScopeKind = "repo" | "channel" | "org";
+export interface TeamRuleDTO { name: string; text: string; scope: TeamRuleScope }
+export interface TeamRulesDTO { rules: TeamRuleDTO[]; version: number; updated_by?: string | null; updated_at?: number | null }
+import type {
   AccountDTO,
   AgentDTO,
   AllowAllPlanDTO,
@@ -1178,13 +1205,26 @@ export type DocSwitchName = "store" | "share" | "assist" | "prompt_analysis" | "
 
 export type ProviderUpdateMode = "automatic" | "ask" | "off";
 export type ProviderUpdatePolicy = { mode: ProviderUpdateMode; locked: boolean };
-export type OrgSettingName = DocSwitchName | "share_links" | "provider_cli_updates";
+export type OrgSettingName = DocSwitchName | "share_links" | "provider_cli_updates" | ChatSettingName;
+/* Team chat r2: the chat switches and admin limits (the server's chat settings, saved for everyone). */
+export type ChatSwitchName = "team_chat" | "transcripts" | "slack" | "outside_agents" | "agent_work_requests" | "private_channels";
+export type ChatSettingName = ChatSwitchName | "create_channels";
+export const CHAT_SETTING_NAMES: readonly ChatSettingName[] = ["team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "create_channels", "private_channels"];
+export const isChatSetting = (name: string): name is ChatSettingName => (CHAT_SETTING_NAMES as readonly string[]).includes(name);
+export interface ChatOrgSettings {
+  settings: Partial<Record<ChatSwitchName, boolean>> & { create_channels?: "everyone" | "admins" };
+  version: number;
+  available?: boolean;
+  why_off?: string | null;
+}
 export type OrgSwitchState = "off" | "default_on" | "enforced_on" | "enforced_off";
 export interface OrgSettings {
   org_id: string;
   actor_sub: string;
   can_edit_org: boolean;
   can_edit_groups: boolean;
+  /* r2: present when an account is signed in here and its chat settings could be read. */
+  chat?: ChatOrgSettings;
   policy: {
     switches: Partial<Record<DocSwitchName, OrgSwitchState>>;
     groups: Record<string, { switches: Partial<Record<DocSwitchName, OrgSwitchState>> }>;
@@ -1927,6 +1967,26 @@ export { DaemonError };
 
 type Query = Record<string, string | number | null | undefined>;
 
+/* A bus event as DaemonClient.onBus hands it over: its kind and payload (a "resnapshot" kind for a gap
+   in the stream, with its reason). */
+export interface BusNote {
+  kind: string;
+  payload: Record<string, unknown>;
+}
+
+/* GET /v1/chat/slack (b2): the organization's Slack connection, and whether the person's own Slack user is linked. */
+export interface ChatSlackState {
+  connected: boolean;
+  team?: { id: string; name?: string | null } | null;
+  connected_by?: string | null;
+  connected_at?: number | null;
+  user_linked?: boolean;
+}
+
+function chatConvPath(conv: string): string {
+  return `/chat/conversations/${encodeURIComponent(conv)}`;
+}
+
 export class DaemonClient {
   // Before any reads on this connection, including sync's first snapshot.
   readonly createdAt = Date.now() / 1000;
@@ -1937,6 +1997,7 @@ export class DaemonClient {
   private inboxAcknowledgements = 0;
   /* Sessions this client started whose terminal hasn't attached yet (sessionAttached): when each was asked for. */
   private readonly starting = new Map<string, number>();
+  private readonly busListeners = new Set<(event: BusNote) => void>();
   /* Sync reads begun before an action settled cannot restore its old card.
      Ordinary stream traffic leaves this generation alone. */
   get inboxGeneration(): number {
@@ -2229,6 +2290,272 @@ export class DaemonClient {
 
   chatSendNow(id: string, messageId: string) {
     return this.post<ChatResultDTO>(`/agents/${encodeURIComponent(id)}/chat/queue/${encodeURIComponent(messageId)}/send-now`, {});
+  }
+
+  /* Team chat (routes_chat.py; docs/design/team-chat/spec.md 5.6). Reads answer from the daemon's
+     cache; a send, edit or delete is queued in its outbox and answered 202 with the pending row; the
+     rest wait on the server. A refusal carries the server's code (DaemonError). */
+  chatState() {
+    return this.get<ChatStateDTO>("/chat");
+  }
+
+  /* A window of a conversation: the newest `limit`, or those before or after a seq. */
+  chatMessages(conv: string, query: { before?: number; after?: number; limit?: number } = {}) {
+    return this.get<ChatPageDTO>(`${chatConvPath(conv)}/messages`, query);
+  }
+
+  /* A thread, filled from the server on open; `stale` when the server could not be asked. */
+  chatThread(conv: string, root: number, query: { before?: number; after?: number; limit?: number } = {}) {
+    return this.get<ChatPageDTO>(`${chatConvPath(conv)}/threads/${root}`, query);
+  }
+
+  chatPost(conv: string, send: ChatSendDTO) {
+    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/messages`, send);
+  }
+
+  /* Team chat l2: a file's bytes ({name, data_base64}, never a path) into the outbox; a message names it by the
+     returned `file` key in `files`, and it is uploaded (masked, if text) before that message. */
+  chatUpload(conv: string, attachment: ChatAttachmentDTO) {
+    return this.post<ChatFileDTO>(`${chatConvPath(conv)}/files`, attachment);
+  }
+
+  /* A file a message carries, by its server id, as bytes (kept on this machine once fetched). */
+  async chatFileBytes(file: string): Promise<Blob> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.url(`/chat/files/${encodeURIComponent(file)}`), {
+        headers: { Authorization: `Bearer ${this.token}` } });
+    } catch (e) {
+      throw new DaemonError("unreachable", e instanceof Error ? e.message : String(e), 0);
+    }
+    if (!response.ok) {
+      const got = (await response.json().catch(() => undefined)) as { error?: { code?: string; message?: string } } | undefined;
+      throw new DaemonError(got?.error?.code ?? "http", got?.error?.message ?? response.statusText, response.status);
+    }
+    return response.blob();
+  }
+
+  /* Ask a teammate (UC-48): a request to take Library plan `doc`, sent to `to` (a sub) in conversation `conv`. */
+  chatAskTeammate(conv: string, ask: { to: string; doc: string; title: string; text?: string; client_id: string }) {
+    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/ask-teammate`, ask);
+  }
+
+  /* A Library document as a chat message shows it: title and kind, its stage, and whether this person may open it. */
+  chatLibraryLinks(doc: string) {
+    return this.get<{ links: ChatLibraryLinkDTO[] }>(`/chat/library/${encodeURIComponent(doc)}/links`);
+  }
+
+  /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the
+     current one as `order`), a rule suggestion's decision, and the org's team rules. */
+  chatOrder(conv: string) {
+    return this.get<ChatOrderDTO>(`${chatConvPath(conv)}/order`);
+  }
+
+  chatPutOrder(conv: string, order: ChatOrderDTO) {
+    return this.put<ChatOrderDTO>(`${chatConvPath(conv)}/order`, order);
+  }
+
+  /* `suggestion` may also be an outside agent's proposal id (UC-84, UC-85): Add accepts it, Not now rejects it
+     (`text`: the reason); `library` is the title of the Library item an accepted proposal queued. */
+  chatDecide(suggestion: string, body: { action: "add" | "not_now"; scope?: TeamRuleScopeKind; text?: string; conv: string }) {
+    return this.post<{ decided?: string; rule?: { name?: string; version?: number } | null; committed?: string | null; library?: string | null }>(
+      `/chat/suggestions/${encodeURIComponent(suggestion)}/decide`, body);
+  }
+
+  /* The outside agents' Library proposals waiting on a person, in one conversation or all of the person's. */
+  chatProposals(conv?: string) {
+    return this.get<{ proposals: ChatProposalDTO[] }>("/chat/proposals", { conv });
+  }
+
+  chatRules() {
+    return this.get<TeamRulesDTO>("/chat/rules");
+  }
+
+  chatPutRule(name: string, rule: { text: string; scope: TeamRuleScope }) {
+    return this.put<TeamRulesDTO>(`/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`, rule);
+  }
+
+  chatDeleteRule(name: string) {
+    return this.request<TeamRulesDTO>(this.url(`/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`), { method: "DELETE" });
+  }
+
+  chatEdit(conv: string, seq: number, text: string, root?: number) {
+    return this.patch<ChatPendingDTO>(`${chatConvPath(conv)}/messages/${seq}`, { text, ...(root ? { root } : {}) });
+  }
+
+  chatDelete(conv: string, seq: number, root?: number) {
+    return this.request<ChatPendingDTO>(this.url(`${chatConvPath(conv)}/messages/${seq}`, { root }), { method: "DELETE" });
+  }
+
+  chatCreate(body: { type: "channel" | "dm"; name?: string; visibility?: "open" | "private"; members?: Who[] }) {
+    return this.post<ChatConvDTO>("/chat/conversations", body);
+  }
+
+  /* `if_version`: the version the app was showing (ChatConvDTO.version); a 409 conflict carries the
+     conversation as it is now (`conversation`). */
+  chatPatch(conv: string, change: { name?: string; topic?: string; state?: "active" | "archived"; if_version?: number }) {
+    return this.patch<ChatConvDTO>(chatConvPath(conv), change);
+  }
+
+  chatMembers(conv: string) {
+    return this.get<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`);
+  }
+
+  chatAddMembers(conv: string, add: Who[], notifySeq?: number) {
+    return this.post<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`,
+      { add, ...(notifySeq ? { notify_seq: notifySeq } : {}) });
+  }
+
+  chatRemoveMember(conv: string, sub: string) {
+    return this.delete<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members/${encodeURIComponent(sub)}`, {});
+  }
+
+  chatLinks(conv: string, repos: string[], ifVersion?: number) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/links`, { repos, ...(ifVersion ? { if_version: ifVersion } : {}) });
+  }
+
+  chatPeople(q: string, conv?: string) {
+    return this.get<{ people: ChatPrincipalDTO[] }>("/chat/people", { q, conv });
+  }
+
+  /* This machine's checkouts with a chat address (UC-70: one suggested channel per address). */
+  chatRepos() {
+    return this.get<{ repos: ChatRepoDTO[] }>("/chat/repos");
+  }
+
+  /* Search on this device's cache alone (`source: "device"`). */
+  chatSearch(q: string, query: ChatSearchFilters & { limit?: number } = {}) {
+    return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query });
+  }
+
+  chatDiscard(clientId: string) {
+    return this.delete<{ removed: boolean }>(`/chat/outbox/${encodeURIComponent(clientId)}`, {});
+  }
+
+  chatSendAgain(clientId: string) {
+    return this.post<ChatPendingDTO>(`/chat/outbox/${encodeURIComponent(clientId)}/send`, {});
+  }
+
+  /* c2: the read marker (never moves back; `root`: a followed thread's) and the conversation's preferences
+     show at once and leave through the outbox; the profile waits on the server (a taken handle is refused
+     with `handle_taken` and a `suggest`). */
+  chatRead(conv: string, seq: number, root?: number) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/read`, { seq, ...(root ? { root } : {}) });
+  }
+
+  chatPrefs(conv: string, prefs: { muted?: boolean; follow?: { root: number; on: boolean } }) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/prefs`, prefs);
+  }
+
+  chatMe(change: { handle?: string; notify?: "all" | "mentions" | "nothing"; pause_until?: number | null; told_notify?: "always" | "asked" }) {
+    return this.put<ChatMeDTO>("/chat/me", change);
+  }
+
+  /* a3: work requests and outside agents. Each waits on the server. Accepting starts a session under
+     the restricted preset (`session`); `pending` (202) means the server could not be reached and
+     nothing has started yet. An agent's token comes back once, from create and rotate. */
+  chatRequests(query: { role?: "assignee" | "sender"; open?: boolean; cursor?: string } = {}) {
+    return this.get<{ requests: ChatRequestDTO[]; more: boolean; cursor?: string | null }>("/chat/requests",
+      { role: query.role, open: query.open ? "true" : undefined, cursor: query.cursor });
+  }
+
+  chatRequest(request: string) {
+    return this.get<ChatRequestDTO>(`/chat/requests/${encodeURIComponent(request)}`);
+  }
+
+  chatAct(request: string, act: { action: "accept" | "reject" | "delete"; expect?: "submitted"; reason?: string; repo?: string }) {
+    return this.post<ChatActedDTO>(`/chat/requests/${encodeURIComponent(request)}/act`, { expect: "submitted", ...act });
+  }
+
+  chatAgents() {
+    return this.get<{ agents: ChatAgentDTO[] }>("/chat/agents");
+  }
+
+  chatCreateAgent(body: { name: string; grants: ChatGrantsDTO; callback_url?: string }) {
+    return this.post<ChatAgentDTO>("/chat/agents", body);
+  }
+
+  chatPatchAgent(agent: string, change: { grants?: ChatGrantsDTO; callback_url?: string | null; if_version: number }) {
+    return this.patch<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}`, change);
+  }
+
+  chatRevokeAgent(agent: string) {
+    return this.delete<{ revoked: boolean; requests_removed: number }>(`/chat/agents/${encodeURIComponent(agent)}`, {});
+  }
+
+  chatRotateAgent(agent: string) {
+    return this.post<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}/rotate`, {});
+  }
+
+  /* s3: supervisors in chat. Active work and a teammate's session log wait on the server and are not cached;
+     a session's tag and private switch are the person's own sessions on this machine (`root`: its root
+     agent's id); `tell` passes a message of a conversation to one of them, as information or as the
+     person's instruction. Telling a teammate's supervisor is a message that mentions its session (chatPost). */
+  chatWork(conv: string) {
+    return this.get<ChatWorkDTO>(`${chatConvPath(conv)}/work`);
+  }
+
+  chatSessionLog(owner: string, device: string, session: string, query: { via: string; after?: number }) {
+    const path = [owner, device, session].map(encodeURIComponent).join("/");
+    return this.get<ChatLogDTO>(`/chat/sessions/${path}/log`, query);
+  }
+
+  chatSession(root: string) {
+    return this.get<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}`);
+  }
+
+  chatSessionTag(root: string, tag: string) {
+    return this.patch<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/tag`, { tag });
+  }
+
+  chatSessionPrivate(root: string, isPrivate: boolean) {
+    return this.put<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/private`, { private: isPrivate });
+  }
+
+  chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction" }) {
+    return this.post<{ queued: boolean }>(`/chat/sessions/${encodeURIComponent(root)}/tell`, tell);
+  }
+
+  /* b2: Slack. Connecting the workspace and linking the person's own Slack user are Slack's sign-ins, in
+     the browser, at the address the server gives (`url`); every call waits on the server. */
+  chatSlack() {
+    return this.get<ChatSlackState>("/chat/slack");
+  }
+
+  chatSlackConnect() {
+    return this.post<{ url: string }>("/chat/slack/connect", {});
+  }
+
+  chatSlackDisconnect() {
+    return this.delete<{ disconnected: boolean }>("/chat/slack", {});
+  }
+
+  /* `slackChannel`: the Slack channel's id (C0123ABCD). Answers the channel as it is now. */
+  chatSlackLink(conv: string, slackChannel: string) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/slack`, { slack_channel: slackChannel });
+  }
+
+  chatSlackUnlink(conv: string) {
+    return this.delete<ChatConvDTO>(`${chatConvPath(conv)}/slack`, {});
+  }
+
+  chatSlackLinkUser() {
+    return this.post<{ url: string }>("/chat/slack/users/link", {});
+  }
+
+  chatSlackUnlinkUser() {
+    return this.delete<{ unlinked: boolean }>("/chat/slack/users/me", {});
+  }
+
+  /* The bus events this client's sync hears (store/sync.ts hands each one over), for a chat screen shown
+     without the app's store: it keeps a store of its own and listens here (Chat/useChat.ts). */
+  onBus(listener: (event: BusNote) => void): () => void {
+    this.busListeners.add(listener);
+    return () => void this.busListeners.delete(listener);
+  }
+
+  emitBus(event: BusNote): void {
+    for (const listener of [...this.busListeners]) listener(event);
   }
 
   async attach(id: string, file: Attachment) {
@@ -3102,6 +3429,7 @@ export class DaemonClient {
   }
 
   setOrgSetting(state: OrgSettings, name: OrgSettingName, value: string | ProviderUpdatePolicy, group?: string) {
+    if (isChatSetting(name)) return this.put<OrgSettings>("/org-settings", { org_id: state.org_id, actor_sub: state.actor_sub, name, value, previous: state.chat?.version ?? 0 });
     const switches = group ? state.policy.groups[group].switches : state.policy.switches;
     const previous = name === "provider_cli_updates" ? state.policy.provider_cli_updates ?? { mode: "automatic", locked: false }
       : name === "share_links" ? state.policy.share_links ?? "org" : switches[name] ?? ((name === "store" || name === "share") && "plan" in state && (state.plan === "team" || state.plan === "enterprise") ? "default_on" : "off");
@@ -3632,6 +3960,10 @@ export class DaemonClient {
       if (Array.isArray(err?.workers)) failure.workers = err.workers.filter((w): w is string => typeof w === "string");
       if (typeof err?.take_over === "string") failure.takeOver = err.take_over;
       if (err?.ownership && typeof err.ownership === "object") failure.ownership = err.ownership as PlanOwnershipDTO;
+      const conversation = (err as { conversation?: unknown } | undefined)?.conversation;
+      if (conversation && typeof conversation === "object") failure.conversation = conversation as Record<string, unknown>;
+      const suggest = (err as { suggest?: unknown } | undefined)?.suggest;   // s3: a taken tag's free one
+      if (typeof suggest === "string") failure.suggest = suggest;
       throw failure;
     }
     const route = new URL(url).pathname;

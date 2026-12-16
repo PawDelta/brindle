@@ -1,0 +1,595 @@
+/* The chat slice of the app's store (docs/design/team-chat/spec.md, section 5.7): card c1,
+   with c2's read markers and counts. `AppState` gains `chat: ChatState` and `reduce` passes every
+   action to `reduceChat` (c1's change to store.ts).
+
+   The DTO interfaces below are the daemon's chat DTOs of section 5.6, as src/brindle/service/dto.py
+   defines them (and app/src/api/schema.ts generates them); these copies keep the narrower kinds the
+   screens switch on. A kind the server adds later arrives as a string the screens show generically. */
+
+import type { StreamMessage } from "../api/events";
+import { chatChanged } from "../api/events";
+
+// -- the daemon's chat DTOs (section 5.6) ----------------------------------------------------------
+
+/** A member to add: a person or a team (r1). The server's other kinds (`role`, `author`) are never
+    asked for from here; where the server sends one, it is shown generically. */
+export interface Who {
+  kind: "person" | "team";
+  id: string;
+}
+
+/** Who wrote a message: server.md's `By`. */
+export interface ChatBy {
+  kind: "person" | "supervisor" | "agent" | "slack" | "brindle" | (string & {});   // any other: shown generically
+  sub?: string;
+  device?: string;
+  session?: string;
+  handle?: string;
+  name?: string;
+}
+
+export interface ChatMeDTO {
+  sub?: string;
+  handle?: string;
+  name?: string;
+  notify?: "all" | "mentions" | "nothing";
+  pause_until?: number | null;
+  told_notify?: "always" | "asked";
+}
+
+export interface ChatConvLinkDTO {
+  address: string;
+  repo_root?: string;
+}
+
+export interface ChatConvDTO {
+  conv: string;
+  type?: string;
+  visibility?: "open" | "private";
+  name?: string;
+  topic?: string;
+  state?: "active" | "archived";
+  head?: number;
+  floor?: number;
+  read_seq?: number;
+  mentions?: number;
+  muted?: boolean;
+  joined_at?: number;
+  ended_at?: number | null;
+  links?: ChatConvLinkDTO[];
+  slack?: boolean;
+  slack_channel?: { id: string; name?: string | null } | null;   // b2: the linked Slack channel
+  version?: number | null;                   // the version a change names (if_version), once known
+  unread?: boolean;
+  behind?: boolean;
+}
+
+export interface ChatStateDTO {
+  on: boolean;
+  why_off?: string | null;
+  link?: "live" | "connecting" | "offline";
+  org?: string;
+  me?: ChatMeDTO;
+  settings?: Record<string, unknown>;
+  conversations?: ChatConvDTO[];
+}
+
+export interface ChatFileDTO {
+  file: string;
+  name?: string;
+  type?: string;
+  size?: number;
+  state?: "queued" | "sent" | "refused";
+  masked?: boolean;
+}
+
+export interface ChatLibraryLinkDTO {
+  doc: string;
+  title?: string;
+  kind?: string;
+  stage?: string;
+  access?: boolean;
+}
+
+export interface ChatMention {
+  handle: string;
+  sub: string;
+  session?: string;
+  tag?: string;
+}
+
+export interface ChatNotice {
+  type: "not_member" | "owner_not_member";
+  sub?: string;
+  handle?: string;
+  session?: string;
+  owner?: { sub: string; handle: string };
+  offer?: "add" | "add_owner";
+  sees_history?: boolean;
+}
+
+/* Where the person a message is addressed to passed it (UC-23): one of their sessions, and how. */
+export interface ChatPassed {
+  handle: string;
+  tag?: string | null;
+  session: string;
+  as: "information" | "instruction";
+  at?: number;
+}
+
+export interface ChatPostDTO {
+  passed?: ChatPassed[];
+  id?: string;
+  seq: number;
+  root?: number | null;
+  at?: number;
+  by?: ChatBy;
+  to?: { sub?: string; session?: string; here?: boolean }[];
+  text?: string;
+  kind?: string;
+  mentions?: ChatMention[];
+  session?: { id?: string; tag?: string; goal?: string } | null;
+  files?: ChatFileDTO[];
+  library?: ChatLibraryLinkDTO[];
+  replies?: number;
+  last_reply_at?: number | null;
+  edited_at?: number | null;
+  deleted?: boolean;
+  via?: string | null;
+  request?: string | null;
+  client_id?: string | null;                 // the idempotency key, echoed to the message's sender
+  mine?: boolean;
+  notices?: ChatNotice[];
+  /* r2: a `suggestion` message's rule: the suggestion's id, the rule's text, the repository address, and on how
+     many branches (`branches`) and by how many people (`people`) the finding was seen. */
+  rule?: ChatRuleSuggestion | null;
+}
+
+export interface ChatRuleSuggestion {
+  suggestion?: string;
+  text?: string;
+  repo?: string;
+  branches?: number;
+  people?: number;
+  /* An outside agent's proposal (server.md, "The propose body per area"): the request id that decides it, its
+     area, the agent's name, and for a rule its scope, for a Library item what it is and its title. The text is
+     the agent's own words. */
+  proposal?: string;
+  area?: "library" | "rules" | "learnings";
+  proposed_by?: string;
+  scope?: "repo" | "channel" | "org";
+  what?: "document" | "decision" | "backlog_item";
+  title?: string;
+  why?: string;
+  untrusted?: boolean;
+}
+
+/* An outside agent's Library proposal still waiting on a person (UC-84): a Drafting card on the board. */
+export interface ChatProposalDTO {
+  proposal: string;
+  conv: string;
+  seq?: number;
+  at?: number | null;
+  area?: string;
+  what?: string | null;
+  title?: string;
+  text?: string;
+  proposed_by?: string | null;
+}
+
+export interface ChatPendingDTO {
+  client_id: string;
+  conv?: string;
+  root?: number | null;
+  text?: string;
+  state?: "waiting" | "refused";
+  code?: string | null;
+  at?: number;
+}
+
+export interface ChatPageDTO {
+  messages?: ChatPostDTO[];
+  pending?: ChatPendingDTO[];
+  more?: boolean;
+  have?: number;
+  head?: number;
+  floor?: number;
+  stale?: boolean;                           // a thread the server could not be asked about just now
+}
+
+export interface ChatSendDTO {
+  text: string;
+  client_id: string;
+  root?: number | null;
+  mentions?: ChatMention[];
+  here?: boolean;
+  files?: string[];
+  library?: string | null;
+  as_session?: string | null;
+  kind?: "update" | "question" | "answer";
+  expects_answer?: boolean;
+}
+
+export interface ChatPrincipalDTO {
+  kind?: "person" | "team" | "session";
+  sub?: string;
+  handle?: string;
+  name?: string;
+  tag?: string;
+  goal?: string;
+  member?: boolean;
+  owner?: string;
+  size?: number;          // a team's people
+}
+
+export type ChatMemberDTO = ChatPrincipalDTO;
+
+/* A checkout on this machine and its chat address (host/owner/name), from GET /chat/repos (UC-70). */
+export interface ChatRepoDTO {
+  repo_root: string;
+  address: string;
+}
+
+/* The search bar's filters (UC-15), as `GET /v1/chat/search` takes them: the channel, the sender's
+   sub, a date range in epoch seconds (`after` inclusive) and replies in threads only or none. */
+export interface ChatSearchFilters {
+  conv?: string;
+  sender?: string;
+  after?: number;
+  before?: number;
+  thread?: "only" | "none";
+}
+
+export interface ChatHitDTO {
+  conv?: string;
+  seq?: number;
+  root?: number | null;
+  snippet?: string;
+  at?: number;
+  by?: ChatBy;
+}
+
+export interface ChatSessionDTO {
+  root_id?: string;
+  tag?: string;
+  private?: boolean;
+  conv?: string;
+  state?: string;
+  request?: string | null;
+  preset?: string | null;
+}
+
+export interface ChatWorkRow {
+  session?: string;
+  tag?: string;
+  goal?: string;
+  state?: string;
+  branch?: string;
+  repo?: string;
+  milestone?: string | null;
+  blocked_on?: string | null;
+  plan?: string | null;                      // the Library document id of the plan it builds
+  plan_title?: string | null;                // its title, when the person may read it (the daemon's)
+  mine?: boolean;
+  root_id?: string;
+  /* s3: whose session, on which machine, and since when (a log read names owner and device). */
+  sub?: string | null;
+  device?: string | null;
+  since?: number | null;
+}
+
+export interface ChatWorkDTO {
+  people?: { sub: string; handle?: string; name?: string; sessions: ChatWorkRow[] }[];
+  finished?: ChatWorkRow[];
+}
+
+export interface ChatLogDTO {
+  events?: Record<string, unknown>[];
+  head?: number;
+  more?: boolean;
+  read_only?: boolean;
+}
+
+export interface ChatOrderDTO {
+  columns?: { drafting?: string[]; in_review?: string[]; approved?: string[] };
+  version?: number;
+  changed_by?: string;
+  changed_at?: number;
+}
+
+export interface ChatRequestDTO {
+  request: string;
+  kind?: "work" | "proposal";
+  state?: string;
+  from?: ChatBy;
+  to?: { sub: string };
+  conv?: string;
+  seq?: number;
+  title?: string;
+  text?: string;
+  about?: { plan?: string; branch?: string; session?: string; repo?: string };
+  allow?: { write_files?: boolean };
+  preset?: string | null;
+  created_at?: number;
+  waited?: number;
+  open_question?: boolean;
+  exchange?: { at: number; by: ChatBy; type: string; text?: string }[];
+  version?: number;
+  mine?: "assignee" | "sender" | null;
+  actions?: string[];
+  session?: string | null;
+}
+
+export type ChatGrantLevel = "none" | "read" | "propose";
+
+/* server.md's Grants: a scope left out is none. */
+export interface ChatGrantsDTO {
+  channels?: string[];
+  chat?: boolean;
+  work_requests?: boolean;
+  library?: ChatGrantLevel;
+  rules?: ChatGrantLevel;
+  learnings?: ChatGrantLevel;
+}
+
+export interface ChatAgentDTO {
+  agent: string;
+  name?: string;
+  grants?: ChatGrantsDTO;
+  callback_url?: string | null;
+  created_by?: string | null;
+  created_at?: number | null;
+  last_used_at?: number | null;
+  version?: number | null;
+  token?: string | null;      // only in the answer that made it, once
+}
+
+/* What accept or reject answers (a3): `pending` when the server could not be reached. */
+export interface ChatActedDTO {
+  request: ChatRequestDTO;
+  session?: string | null;
+  provider?: string | null;
+  pending?: boolean;
+}
+
+// -- the slice (section 5.7) -----------------------------------------------------------------------
+
+export interface ChatWindow {
+  messages: ChatPostDTO[];                // ascending by seq, no duplicates
+  pending: ChatPendingDTO[];
+  oldest: number;
+  newest: number;
+  more: boolean;
+  stale: boolean;                            // a chat.changed named this window since its last read
+  asked: number;                             // the newest seq a read in flight will cover
+  named: number;                             // the newest seq a chat.changed named for it
+  opened: number;                            // which opening this is (ChatState.opened when chat_open made it)
+  unconfirmed: boolean;                      // a thread the server could not be asked about (ChatPageDTO.stale)
+}
+
+export interface ChatState {
+  on: boolean;
+  whyOff: string | null;
+  link: "live" | "connecting" | "offline";
+  org: string | null;
+  me: ChatMeDTO | null;
+  settings: Record<string, unknown> | null;
+  convs: Record<string, ChatConvDTO>;        // by conv id
+  order: string[];                           // sidebar order: channels by name, then DMs by newest
+  open: Record<string, ChatWindow>;          // conversations with a loaded window, by conv id
+  threads: Record<string, ChatWindow>;       // by `${conv}:${root}`
+  gen: number;                               // bumped on sign-out, org switch and chat off
+  opened: number;                            // windows opened so far: each new window's `opened`
+  reread: number;                            // bumped when GET /v1/chat should be read again (Chat/useChat.ts)
+}
+
+/* `chat_open` makes an empty window (or keeps the one already open, and the reads in flight for it);
+   the screen then reads it and sends `chat_page` with that window's `opened`. A page whose window has
+   since been closed (left, or another thread opened), or closed and opened again, is dropped. */
+export type ChatAction =
+  | { type: "chat_state"; state: ChatStateDTO }
+  | { type: "chat_conv"; conv: string; row: ChatConvDTO | null }
+  | { type: "chat_open"; conv: string; root?: number }
+  | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number }
+  | { type: "chat_close"; conv: string; root?: number }
+  | { type: "chat_pending"; pending: ChatPendingDTO; gone?: boolean }
+  | { type: "chat_read"; conv: string; read_seq: number; mentions: number }
+  | { type: "chat_me"; me: ChatMeDTO };
+
+export const initialChat: ChatState = {
+  on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
+  convs: {}, order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0,
+};
+
+const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_close", "chat_pending",
+  "chat_read", "chat_me"]);
+
+export function isChatAction(action: { type: string }): action is ChatAction {
+  return CHAT_ACTIONS.has(action.type);
+}
+
+// -- selectors -------------------------------------------------------------------------------------
+
+export function threadKey(conv: string, root: number): string {
+  return `${conv}:${root}`;
+}
+
+/** The window a conversation (or, with `root`, one of its threads) has open, if any. */
+export function chatWindow(state: ChatState, conv: string, root?: number): ChatWindow | undefined {
+  return root ? state.threads[threadKey(conv, root)] : state.open[conv];
+}
+
+/** The conversation rows in sidebar order. */
+export function chatConvs(state: ChatState): ChatConvDTO[] {
+  return state.order.map((c) => state.convs[c]).filter((r): r is ChatConvDTO => r !== undefined);
+}
+
+/* A conversation's unread mark in the sidebar (c2, UC-60 and UC-61): `mention` with a count for a mention
+   of the person or an unread direct message, `unread` (a bold name) for any other unread message, `none`
+   when it is read. A muted conversation shows only a mention. */
+export interface ConvMark {
+  state: "mention" | "unread" | "none";
+  count: number;
+}
+
+export function convMark(row: ChatConvDTO): ConvMark {
+  const unread = row.unread ?? (row.head ?? 0) > (row.read_seq ?? 0);
+  const mentions = row.mentions ?? 0;
+  if (mentions > 0) return { state: "mention", count: mentions };
+  if (!unread || row.muted) return { state: "none", count: 0 };
+  // An unread direct message counts as a mention: it is to the person.
+  if (row.type === "dm") return { state: "mention", count: 1 };
+  return { state: "unread", count: 0 };
+}
+
+/* Channels by name, then the rest (direct messages) in the daemon's order, newest first. */
+function sidebarOrder(rows: ChatConvDTO[]): string[] {
+  const channels = rows.filter((r) => r.type === "channel")
+    .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.conv.localeCompare(b.conv));
+  return [...channels, ...rows.filter((r) => r.type !== "channel")].map((r) => r.conv);
+}
+
+// -- the reducer -----------------------------------------------------------------------------------
+
+const EMPTY: Omit<ChatWindow, "opened"> = {
+  messages: [], pending: [], oldest: 0, newest: 0, more: false, stale: true, asked: 0, named: 0, unconfirmed: false,
+};
+
+/* Every window marked stale, or only those of `conv`. `seq` (a conversation's sequence) is noted on
+   the conversation's own window; a thread counts its replies by thread_seq, so a thread window is only
+   marked stale, and its next read clears it. */
+function markStale(state: ChatState, conv: string | null, seq: number): ChatState {
+  const mark = (table: Record<string, ChatWindow>, keys: string[], named: number) => {
+    if (!keys.some((k) => table[k])) return table;
+    const out = { ...table };
+    for (const k of keys) if (out[k]) out[k] = { ...out[k], stale: true, named: Math.max(out[k].named, named) };
+    return out;
+  };
+  const threads = Object.keys(state.threads).filter((k) => conv === null || k.startsWith(`${conv}:`));
+  return { ...state, open: mark(state.open, conv === null ? Object.keys(state.open) : [conv], seq),
+    threads: mark(state.threads, threads, 0) };
+}
+
+/* `conv`'s window and its threads dropped. */
+function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "threads"> {
+  const open = { ...state.open };
+  delete open[conv];
+  const threads = Object.fromEntries(Object.entries(state.threads).filter(([k]) => !k.startsWith(`${conv}:`)));
+  return { open, threads };
+}
+
+/* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
+   the daemon's pending rows less any whose key a message now carries, and `more` from the read that
+   reached the window's oldest row. */
+function merge(w: ChatWindow, page: ChatPageDTO, asked: number): ChatWindow {
+  const bySeq = new Map(w.messages.map((m) => [m.seq, m]));
+  for (const m of page.messages ?? []) bySeq.set(m.seq, m);
+  const messages = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  const carried = new Set(messages.map((m) => m.client_id).filter((k): k is string => !!k));
+  const pending = (page.pending ?? []).filter((p) => !carried.has(p.client_id));
+  const oldest = messages[0]?.seq ?? 0;
+  const newest = messages[messages.length - 1]?.seq ?? 0;
+  const reachedOldest = w.messages.length === 0 || (page.messages ?? []).some((m) => m.seq === oldest);
+  const askedNow = Math.max(w.asked, asked);
+  return { ...w, messages, pending, oldest, newest, more: reachedOldest ? !!page.more : w.more,
+    asked: askedNow, stale: w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
+}
+
+function withPending(w: ChatWindow, pending: ChatPendingDTO, gone: boolean): ChatWindow {
+  const rest = w.pending.filter((p) => p.client_id !== pending.client_id);
+  if (gone || w.messages.some((m) => m.client_id === pending.client_id)) {
+    return rest.length === w.pending.length ? w : { ...w, pending: rest };
+  }
+  return { ...w, pending: [...rest, pending] };
+}
+
+export function reduceChat(state: ChatState, action: ChatAction | { type: string }): ChatState {
+  if (action.type === "stream") return applyStream(state, (action as { type: "stream"; message: StreamMessage }).message);
+  if (!isChatAction(action)) return state;
+  switch (action.type) {
+    case "chat_state": {
+      const s = action.state;
+      const org = s.org ?? null;
+      const rows = s.on ? (s.conversations ?? []).filter((r) => !r.ended_at) : [];
+      const convs = Object.fromEntries(rows.map((r) => [r.conv, r]));
+      // Signed out, chat turned off, or another organization: nothing read before is this one's.
+      const reset = (state.on && !s.on) || (state.org !== null && org !== state.org);
+      const keep = (table: Record<string, ChatWindow>) => reset ? {}
+        : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
+      return { ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
+        me: s.me ?? null, settings: s.settings ?? null, convs, order: sidebarOrder(rows),
+        open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) };
+    }
+    case "chat_conv": {
+      if (action.row === null || action.row.ended_at) {
+        if (!state.convs[action.conv]) return state;
+        const convs = { ...state.convs };
+        delete convs[action.conv];
+        return { ...state, convs, order: state.order.filter((c) => c !== action.conv), ...withoutConv(state, action.conv) };
+      }
+      const convs = { ...state.convs, [action.conv]: action.row };
+      return { ...state, convs, order: sidebarOrder(Object.values(convs)) };
+    }
+    case "chat_open": {
+      if (!state.convs[action.conv] || chatWindow(state, action.conv, action.root)) return state;
+      const w: ChatWindow = { ...EMPTY, opened: state.opened + 1 };
+      return action.root
+        ? { ...state, opened: w.opened, threads: { ...state.threads, [threadKey(action.conv, action.root)]: w } }
+        : { ...state, opened: w.opened, open: { ...state.open, [action.conv]: w } };
+    }
+    case "chat_page": {
+      // Asked before a sign-out or switch, for a conversation since left, or for a window since closed
+      // (another thread opened) or closed and opened again: not this window's answer.
+      if (action.gen !== state.gen || !state.convs[action.conv]) return state;
+      const w = chatWindow(state, action.conv, action.root);
+      if (!w || w.opened !== action.opened) return state;
+      const next = merge(w, action.page, action.asked);
+      return action.root
+        ? { ...state, threads: { ...state.threads, [threadKey(action.conv, action.root)]: next } }
+        : { ...state, open: { ...state.open, [action.conv]: next } };
+    }
+    case "chat_close": {
+      if (action.root) {
+        const key = threadKey(action.conv, action.root);
+        if (!state.threads[key]) return state;
+        const threads = { ...state.threads };
+        delete threads[key];
+        return { ...state, threads };
+      }
+      return state.open[action.conv] ? { ...state, ...withoutConv(state, action.conv) } : state;
+    }
+    case "chat_pending": {
+      const p = action.pending;
+      if (!p.conv) return state;
+      const w = chatWindow(state, p.conv, p.root ?? undefined);
+      if (!w) return state;
+      const next = withPending(w, p, !!action.gone);
+      if (next === w) return state;
+      return p.root
+        ? { ...state, threads: { ...state.threads, [threadKey(p.conv, p.root)]: next } }
+        : { ...state, open: { ...state.open, [p.conv]: next } };
+    }
+    case "chat_read": {
+      const row = state.convs[action.conv];
+      if (!row) return state;
+      const convs = { ...state.convs, [action.conv]: { ...row, read_seq: action.read_seq, mentions: action.mentions,
+        unread: (row.head ?? 0) > action.read_seq } };
+      return { ...state, convs };
+    }
+    case "chat_me":
+      return { ...state, me: action.me };
+  }
+}
+
+/* The bus: a chat.changed for a conversation with a window marks it stale (the screen then reads
+   what is past its newest row); a gap in the stream (resnapshot) marks every window stale. Either asks
+   for the conversation rows again (`reread`), except an outbox row's change, which no row shows. */
+function applyStream(state: ChatState, m: StreamMessage): ChatState {
+  if (m.type === "resnapshot") return m.reason === "reads_free" ? state : { ...markStale(state, null, 0), reread: state.reread + 1 };
+  if (m.type !== "event") return state;
+  const e = chatChanged(m);
+  if (!e || (state.org !== null && e.org !== state.org)) return state;
+  const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
+  if (!e.conv || (e.what !== "message" && e.what !== "pending")) return reread;
+  return markStale(reread, e.conv, e.what === "message" && !e.root ? e.seq ?? 0 : 0);
+}

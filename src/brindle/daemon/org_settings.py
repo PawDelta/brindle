@@ -5,15 +5,69 @@ from brindle.pro import analysis_policy
 from brindle.service.errors import ServiceError
 
 
+# Team chat (card r2): the chat switches and admin limits, saved for everyone through the server's chat
+# settings route (server.md, "Routes: settings, rules, findings, order (r1)"). Each is one row here.
+CHAT_SWITCHES = ("team_chat", "transcripts", "slack", "outside_agents", "agent_work_requests", "private_channels")
+CHAT_CHOICES = {"create_channels": ("everyone", "admins")}
+CHAT_SETTINGS = (*CHAT_SWITCHES, *CHAT_CHOICES)
+
+
+def _chat_api():
+    """The running chat link's ``ChatApi`` (reachable with chat off, for a ``control`` holder), or None
+    when no account is signed in here."""
+    from brindle.pro import chat_link
+
+    link = chat_link.active()
+    return link.api if link is not None else None
+
+
+def _chat_settings():
+    """``{"settings", "version", "available", "why_off"?}``, or None when it can't be read."""
+    api = _chat_api()
+    if api is None:
+        return None
+    try:
+        return api.settings()
+    except Exception:  # noqa: BLE001 -- the rest of the screen still loads
+        return None
+
+
 def read(repo=None):
     ent = _docs_entitlement(repo)
     request = provider_updates.start_policy_request()
     policy = docs_org_api("GET", "policy", repo=repo, admin=True, org_id=ent.org_id)
     analysis_policy.save_cached(ent.org_id, policy)
     provider_updates.record_org_policy(ent, request, policy)
+    chat = _chat_settings()
     return {"org_id": ent.org_id, "actor_sub": ent.sub, "plan": ent.plan, "policy": policy,
             "can_edit_org": ent.plan == "enterprise" and "analysis_docs_enterprise" in ent.features,
-            "can_edit_groups": "analysis_docs_team" in ent.features}
+            "can_edit_groups": "analysis_docs_team" in ent.features, **({"chat": chat} if chat else {})}
+
+
+def _save_chat(repo, ent, name, value, previous):
+    """One chat setting, from the version the person was shown (``previous``); a lost race is 409."""
+    from brindle.pro.chat_link import ChatError
+
+    api = _chat_api()
+    if api is None:
+        raise ServiceError("chat_off", "Team chat needs a brindle Pro account signed in", 403)
+    if name in CHAT_SWITCHES:
+        if value not in ("on", "off"):
+            raise ServiceError("invalid", "A chat switch is on or off.")
+        want = value == "on"
+    elif value not in CHAT_CHOICES[name]:
+        raise ServiceError("invalid", "Unknown organization setting or value.")
+    else:
+        want = value
+    body = {name: want, "if_version": int(previous) if str(previous).isdigit() else 0}
+    if name == "team_chat" and not want:
+        body["confirm"] = "off"
+    try:
+        api.put_settings(body)
+    except ChatError as e:
+        raise ServiceError("policy_changed" if e.code == "conflict" else e.code, str(e),
+                           409 if e.code == "conflict" else e.status) from None
+    return read(repo)
 
 
 def save(body):
@@ -28,6 +82,8 @@ def save(body):
     if ent.org_id != org or ent.sub != actor:
         raise ServiceError("identity_changed", "Your active account changed; reload these settings.", 409)
     name = _get(body, "name", required=True)
+    if name in CHAT_SETTINGS:
+        return _save_chat(repo, ent, name, _get(body, "value", str, required=True), _get(body, "previous", (str, int), required=True))
     value = _get(body, "value", dict if name == provider_updates.SETTING else str, required=True)
     group = _get(body, "group")
     if (group is None and "analysis_docs_enterprise" not in ent.features) or (

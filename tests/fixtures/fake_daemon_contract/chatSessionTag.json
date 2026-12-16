@@ -1,0 +1,55 @@
+{
+ "method": "PATCH",
+ "path": "/chat/sessions/{root}/tag",
+ "route": "chatSessionTag",
+ "shape": {
+  "fields": {
+   "conv": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "preset": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "private": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "request": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "root_id": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "state": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   },
+   "tag": {
+    "optional": false,
+    "types": [
+     "string"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

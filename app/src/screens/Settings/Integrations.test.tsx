@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AccountInfo, TrackerIntegrations, TrackerName, TrackerSettings } from "../../api/client";
-import { Integrations } from "./Integrations";
+import type { AccountInfo, ChatSlackState, TrackerIntegrations, TrackerName, TrackerSettings } from "../../api/client";
+import type { ChatConvDTO } from "../../store/chat";
+import { Integrations, type IntegrationsClient } from "./Integrations";
 
 afterEach(cleanup);
 
@@ -84,6 +85,42 @@ describe("Settings › Integrations", () => {
     expect((screen.getByLabelText("pawdelta project") as HTMLInputElement).value).toBe("PawDelta");
     expect((screen.getByRole("checkbox", { name: /Close a story when its task's branch merges/ }) as HTMLInputElement).checked).toBe(true);
     await waitFor(() => expect(screen.getByRole("status")).toBeTruthy());
+  });
+
+  it("b2 the Slack card connects and disconnects", async () => {
+    const s = server("admin");
+    const slack: ChatSlackState = { connected: false, user_linked: false };
+    const linked: ChatConvDTO = { conv: "c_general", type: "channel", visibility: "open", name: "general", slack: true };
+    const client = {
+      ...s.client,
+      chatState: vi.fn(async () => ({ on: true, settings: { slack: true }, conversations: slack.connected ? [linked] : [] })),
+      chatSlack: vi.fn(async () => ({ ...slack })),
+      chatSlackConnect: vi.fn(async () => ({ url: "https://slack.com/oauth/v2/authorize?state=s1" })),
+      chatSlackDisconnect: vi.fn(async () => {
+        slack.connected = false;
+        return { disconnected: true };
+      }),
+    };
+    const open = vi.fn(async () => {
+      slack.connected = true;                                // the admin finished Slack's sign-in in the browser
+      slack.team = { id: "T1", name: "acme" };
+    });
+    render(<Integrations client={client as unknown as IntegrationsClient} open={open} />);
+    const card = () => screen.getByTestId("slack-card");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Slack…" }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith("https://slack.com/oauth/v2/authorize?state=s1"));
+    expect(card().getAttribute("data-connected")).toBe("false");
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(card().getAttribute("data-connected")).toBe("true"));
+    expect(card().querySelector('[data-slack-link="c_general"]')).toBeTruthy();
+
+    fireEvent.click(within(card()).getByRole("button", { name: "Disconnect" }));
+    expect(client.chatSlackDisconnect).not.toHaveBeenCalled();               // asked first
+    fireEvent.click(within(card()).getByRole("button", { name: "Disconnect Slack" }));
+    await waitFor(() => expect(card().getAttribute("data-connected")).toBe("false"));
+    expect(client.chatSlackDisconnect).toHaveBeenCalledTimes(1);
+    expect(card().querySelector("[data-slack-link]")).toBeNull();
   });
 
   it("disconnecting turns the tracker off in the page, and a stale page can't act on another org", async () => {

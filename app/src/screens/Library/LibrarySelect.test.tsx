@@ -1,10 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DaemonClient, type AnalysisDoc, type BulkDocResult, type BulkDocsRequest, type DocScope } from "../../api/client";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
 
+// Selection is the list's: the person picked List (the Library opens on its board otherwise, UC-45).
+beforeEach(() => localStorage.setItem("brindle.library.view", "list"));
 afterEach(() => {
   cleanup();
+  localStorage.removeItem("brindle.library.view");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
