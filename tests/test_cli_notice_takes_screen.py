@@ -34,14 +34,25 @@ def person(monkeypatch, tmp_path):
     monkeypatch.setattr(telemetry_region, "consent_required", lambda: False)
     for check in ("_stdin_is_terminal", "_stdout_is_terminal", "_stderr_is_terminal"):
         monkeypatch.setattr(cli, check, lambda: True)
+    if os.name == "posix":
+        import termios
+
+        monkeypatch.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp())
+        monkeypatch.setattr(termios, "tcflush", lambda fd, queue: None)
     monkeypatch.setattr(cli, "_launch_active_ping", lambda owned, **kwargs: None)
     it = SimpleNamespace(answer="\n", reads=[], started=[])
+    read_answer = cli._read_answer
 
     def read():
         it.reads.append(active_ping.NOTICE.encode() in sys.stderr.buffer.getvalue())
         return it.answer() if callable(it.answer) else it.answer
 
-    monkeypatch.setattr(cli, "_read_answer", read)
+    def read_from_terminal():
+        with monkeypatch.context() as terminal:
+            terminal.setattr(sys, "stdin", SimpleNamespace(readline=read))
+            return read_answer()
+
+    monkeypatch.setattr(cli, "_read_answer", read_from_terminal)
     monkeypatch.setattr(cli, "start", lambda **kwargs: it.started.append(active_ping.status()["notice_seen"]))
     return it
 
@@ -55,7 +66,7 @@ def _bare():
 @pytest.mark.parametrize("answer, recorded", [
     pytest.param("\n", True, id="enter", marks=pytest.mark.variant(
         "the main path: Enter records the notice before bare brindle takes the screen")),
-    # The input ended (Ctrl-D, or Ctrl-C: _read_answer): goes on, shown again next time.
+    # The input ended (Ctrl-D): goes on, shown again next time.
     pytest.param("", False, id="eof", marks=pytest.mark.variant(
         "readline returns '' at EOF instead of raising: it must not count as Enter")),
 ])
@@ -87,6 +98,37 @@ def test_no_person_to_ask_is_never_shown_or_waited_for(person, monkeypatch, sett
     assert person.reads == []
     assert active_ping.NOTICE not in result.stderr
     assert person.started == [setting == "seen"]
+
+
+def test_background_process_group_does_not_prompt(person, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("POSIX terminal job control")
+    monkeypatch.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp() + 1)
+
+    result = _bare()
+
+    assert person.reads == []
+    assert active_ping.NOTICE not in result.stderr
+    assert person.started == [False]
+
+
+def test_typeahead_is_discarded_before_prompting(person, monkeypatch):
+    termios = pytest.importorskip("termios")
+    pending = {0: "\n"}
+
+    def flush(fd, queue):
+        if queue == termios.TCIFLUSH:
+            assert b"Press Enter to continue." not in sys.stderr.buffer.getvalue()
+            pending.pop(fd, None)
+
+    monkeypatch.setattr(termios, "tcflush", flush)
+    person.answer = lambda: pending.pop(0, "")
+
+    _bare()
+
+    assert person.reads == [True]
+    assert person.started == [False]
+    assert active_ping.status()["notice_seen"] is False
 
 
 @pytest.mark.parametrize("change, recorded", [
@@ -125,10 +167,15 @@ def test_a_change_while_the_person_reads_is_checked_before_recording(person, mon
     assert active_ping._notice_current(active_ping.config._read_json(active_ping._state_path())) is recorded
 
 
-def test_ctrl_c_at_the_prompt_reads_as_no_answer(monkeypatch):
-    class Interrupted:
-        def readline(self):
-            raise KeyboardInterrupt
+def test_ctrl_c_at_the_prompt_aborts_without_acknowledging(person):
+    def interrupt():
+        raise KeyboardInterrupt
 
-    monkeypatch.setattr(sys, "stdin", Interrupted())
-    assert cli._read_answer() == ""
+    person.answer = interrupt
+    result = CliRunner().invoke(cli.app, [])
+
+    assert result.exit_code == 130, result.exception
+    assert result.stderr.endswith("\n")
+    assert person.reads == [True]
+    assert person.started == []
+    assert active_ping.status()["notice_seen"] is False

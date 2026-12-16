@@ -1036,11 +1036,10 @@ def _show_privacy_notice(notice: str) -> bool:
 
 
 def _read_answer() -> str:
-    """The line the person typed at the terminal, "\\n" for a bare Enter;
-    "" at the input's end or on Ctrl-C."""
+    """Read a terminal line, returning "\\n" for Enter or "" at EOF."""
     try:
         return sys.stdin.readline()
-    except (KeyboardInterrupt, EOFError, OSError, ValueError):
+    except (EOFError, OSError, ValueError):
         return ""
 
 
@@ -1048,14 +1047,33 @@ def _show_privacy_notice_and_wait(notice: str) -> bool:
     # A command about to take the screen over (tmux attaching, a dashboard)
     # would hide the notice the moment it's written: it is shown only where
     # the person can answer at the keyboard, and seen only once they press
-    # Enter. Ctrl-C or the input's end goes on without it: a later command
-    # shows it again. Without a terminal on stdin nothing is shown or waited for.
-    if not _stdin_is_terminal() or not _show_privacy_notice(notice):
+    # Enter. Only the foreground job can read from a POSIX terminal.
+    if not _stdin_is_terminal():
         return False
+    if os.name == "posix":
+        try:
+            if os.tcgetpgrp(0) != os.getpgrp():
+                return False
+        except OSError:
+            return False
+    if not _show_privacy_notice(notice):
+        return False
+    if os.name == "posix":
+        import termios
+
+        try:
+            termios.tcflush(0, termios.TCIFLUSH)
+        except termios.error:
+            return False
     typer.echo("Press Enter to continue.", err=True, nl=False)
-    if _read_answer().endswith("\n"):
+    try:
+        answer = _read_answer()
+    except KeyboardInterrupt:
+        typer.echo("", err=True)
+        raise
+    if answer.endswith("\n"):
         return True
-    typer.echo("", err=True)    # Enter ended the line itself; Ctrl-C or the input's end didn't
+    typer.echo("", err=True)    # Finish the prompt line at EOF.
     return False
 
 
