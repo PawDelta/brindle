@@ -491,10 +491,11 @@ def take_turn(c, root: str) -> int:
 def keep_typed(db: DB, agent: Agent, text: str | None, expires_at: float, submitted_at: float,
                typed: bool = True) -> None:
     """The app watched the person key in ``text``, for a CLI whose prompt hook
-    can't say what was typed. Sent before the app lets Enter through: a report
-    that fails, comes late or predates newer person input leaves nothing. What
-    it leaves is staged: only the CLI confirming it took in that prompt makes the words quotable,
-    in the transaction that raises any grant, so a message can't be spent twice.
+    can't say what was typed. The report must reach this handler before the app's
+    deadline. An exact draft can then wait for the write lock, provided newer
+    person input hasn't invalidated it. Only the CLI confirming it took in that
+    prompt makes the staged words quotable, in the transaction that raises any
+    grant, so a message can't be spent twice.
 
     ``text`` None: the person sent it with their own keys, nothing pasted, but
     the app can't say what it says: a suggestion of the CLI's they accepted
@@ -508,11 +509,17 @@ def keep_typed(db: DB, agent: Agent, text: str | None, expires_at: float, submit
     root, _ = visuals._session(db, agent)
     if root.id != agent.id:
         return _typed_refused(agent, "not a session's root")
-    now = time.time()
+    received_at = now = time.time()
+    exact = typed and text is not None
     try:
+        if received_at >= expires_at:
+            raise ServiceError("stale", "this input observation expired", 409)
         with db.tx() as c:
             now = time.time()
-            if now >= expires_at:
+            # An exact draft can still be matched against its prompt when the
+            # write lock outlasts the app's hold on Enter. Bare marks depend on
+            # being written in Enter order, so keep their in-transaction deadline.
+            if not exact and now >= expires_at:
                 raise ServiceError("stale", "this input observation expired", 409)
             state = c.execute("SELECT invalidated_at FROM visual_input_state WHERE root_id=?", (root.id,)).fetchone()
             if state and submitted_at <= state["invalidated_at"]:
@@ -526,7 +533,7 @@ def keep_typed(db: DB, agent: Agent, text: str | None, expires_at: float, submit
             elif _cancels(text):
                 kept = "it cancels a request"
             else:
-                kept = _keep_words(c, root.id, text, staged=True)
+                kept = _keep_words(c, root.id, text, staged=True, created_at=received_at)
     except ServiceError as e:
         _typed_refused(agent, e.message, late_by=round(now - submitted_at, 3))
         raise
@@ -587,7 +594,7 @@ def _word_count(words: str) -> int:
     return sum(len(_IDEOGRAPH.findall(w)) or any(ch.isalnum() for ch in w) for w in words.split())
 
 
-def _keep_words(c, root: str, text: str, staged: bool = False) -> str | None:
+def _keep_words(c, root: str, text: str, staged: bool = False, *, created_at: float | None = None) -> str | None:
     """Keep a typed message for ``asked`` to be checked against, briefly. Why it wasn't kept, if it wasn't."""
     now = time.time()
     words = _words(text)
@@ -595,7 +602,7 @@ def _keep_words(c, root: str, text: str, staged: bool = False) -> str | None:
               else "it looks like a secret" if visuals.secret_finding(text, "the message") else None)
     if unkept is None:
         c.execute("INSERT INTO visual_person_words (root_id, words, staged, created_at) VALUES (?,?,?,?)",
-                  (root, words, int(staged), now))
+                  (root, words, int(staged), now if created_at is None else created_at))
     c.execute("DELETE FROM visual_person_words WHERE created_at<=?", (now - FOLD,))
     c.execute("DELETE FROM visual_person_words WHERE root_id=? AND id NOT IN "
               "(SELECT id FROM visual_person_words WHERE root_id=? ORDER BY id DESC LIMIT ?)",
