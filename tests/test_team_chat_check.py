@@ -195,5 +195,5 @@ def test_z1_no_stub_and_no_marker_remain():
     assert check.leftovers(ROOT) == []
     assert check.uncovered(ROOT) == []
     assert [f for f in check.CARDS["z1"]["deleted"] if (ROOT / f).exists()] == []
-    assert "team_chat(" not in (ROOT / "pyproject.toml").read_text()          # the marker's registration
-    assert 'marker("team_chat")' not in (ROOT / "tests/conftest.py").read_text()  # and its deselection
+    assert "team_chat(" not in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'marker("team_chat")' not in (ROOT / "tests/conftest.py").read_text(encoding="utf-8")
