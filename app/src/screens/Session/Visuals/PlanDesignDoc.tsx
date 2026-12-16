@@ -11,7 +11,7 @@
 
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { usePlanDraft } from "./planDrafts";
+import { usePlanDraft, useReplyDraft } from "./planDrafts";
 import type { Plan } from "../../../api/client";
 import type { PlanAnswerDTO, PlanDecisionDTO, PlanSectionDTO, PlanThreadDTO } from "../../../api/schema";
 import { DeliveryStatus, NoteStatus, NoteText, PendingReplies, RefusalDetails, useQueuedPick } from "./PlanDelivery";
@@ -480,15 +480,14 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
   thread: PlanThreadDTO; busy: boolean; canJudge: boolean; canAccept?: boolean; canReply: boolean; canResolve: boolean; actions: ThreadActions; lit: boolean;
   request?: boolean; supervisorReplying?: boolean;
 }) {
-  const [draft, setDraft, clearDraft] = usePlanDraft<string>(`reply:${t.id}`);
-  const [replying, setReplying] = useState(!!draft);
-  const text = draft ?? "";
+  const { text, picked, setText, clearDraft } = useReplyDraft(t.id);
+  const [replying, setReplying] = useState(!!text);
   const setHovered = useContext(SetHoveredThread);
   const suggestion = t.kind === "suggestion";
   const seesReplies = useContext(Mentions).repliesReach && brindleSeesReplies(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || !(await actions.reply(t.id, text.trim()))) return;
+    if (!text.trim() || !(await actions.reply(t.id, text, picked))) return;
     clearDraft();
     setReplying(false);
   };
@@ -519,7 +518,7 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
       <PendingReplies thread={t.id} />
       {canReply && replying && (
         <form className="flex items-center gap-2 pl-[25px]" onSubmit={(e) => void send(e)}>
-          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} onText={(next) => setDraft(next || null)} />
+          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} picked={picked} onText={setText} />
           <button type="submit" className={`${button} text-xs`} disabled={busy || !text.trim()}>Send</button>
         </form>
       )}

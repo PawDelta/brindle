@@ -676,9 +676,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     ? !!receivedTeammate?.me && !!liveState?.version?.signOffs.includes(receivedTeammate.me)
     : receivedTeammate?.signedOff;
   const teammate = receivedTeammate && { ...receivedTeammate, signedOff: !!pendingSignOff || (!!signedOff && !requestedChanges) };
-  const repliesReach = canAskBrindle && !teammate;
   const reviewBlocked = useLiveReview && reviewVersion === undefined;
   const canComment = !readOnly && (!teammate || teammate.rights.comment);
+  const repliesReach = canAskBrindle && source.repliesReach === true;
+  const replyQuestions = canAskBrindle && canComment && (repliesReach || teammate?.author === "person");
   const canResolve = (thread: PlanThreadDTO) => canComment && (!teammate ||
     teammate.author === "person" || (!!teammate.me && teammate.author === teammate.me) || thread.author === "person");
   const canSuggest = !readOnly && (!teammate || teammate.rights.suggest);
@@ -1066,9 +1067,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     };
   };
   const actions: ThreadActions = {
-    // A reply that says @brindle brings brindle into the thread: a question, sent at once (the
-    // author's own plan; a reviewer's reply has no route to a supervisor).
-    reply: (thread, text) => write(() => source.reply(plan.rev, thread, text, repliesReach && mentionsBrindle(text)), threadOpen(thread)),
+    // A reply that explicitly asks @brindle goes to the person's supervisor when this reader can route it.
+    reply: (thread, text, picked) => write(() => source.reply(plan.rev, thread, text.trim(), replyQuestions && mentionsBrindle(text, picked)), threadOpen(thread)),
     resolve: (thread, resolved) => write(() => source.resolve(plan.rev, thread, resolved)),
     accept: (thread) => (client ? write(() => client.acceptPlanSuggestion(plan.id, thread, plan.rev)) : Promise.resolve(false)),
     reject: (thread) => (client ? write(() => client.rejectPlanSuggestion(plan.id, thread)) : Promise.resolve(false)),
@@ -1482,9 +1482,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const accessLine = plan.can_edit ? "You can edit" : canComment ? "You can comment" : "You can view";
   const fullAuthorName = teammate?.author ? personName(nameOf(teammate.author)) : "The author";
   // What a comment box offers after "@": brindle, then the people on the plan other than this
-  // person. A reviewer's question goes to their own supervisor (pro/doc_questions.py answers only
-  // the asker's), so that is what the tooltip says. Replies reach brindle only on the author's own
-  // plan: the Library's reply has no route to a supervisor, so a reviewer's reply box offers people.
+  // person. Library questions go to the asker's supervisor. On the owner's Library copy, a reply
+  // must ask explicitly because prior replies there do not imply the supervisor is following it.
   const mentionPeople = [...new Set([...(teammate?.author ? [teammate.author] : []), ...(gate?.reviewers ?? []).flatMap((r) => (r.sub ? [r.sub] : []))])]
     .filter((sub) => sub !== (teammate?.me ?? me))
     .map((sub) => {
@@ -1501,6 +1500,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     askInApp: !canAskBrindle && host?.openInApp ? () => host.openInApp!() : undefined,
     hint: teammate ? "Questions go to your session" : undefined,
     repliesReach,
+    replyQuestions,
   };
   const buildIntent = teammate ? `${fullAuthorName} wants to build this` : "You and brindle want to build this";
   const statusLine = inReview && (!teammate || reviewing) ? buildIntent

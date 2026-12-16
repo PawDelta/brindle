@@ -14,14 +14,15 @@ import type { PlanDeliveryItem as Delivery } from "../../../api/client";
 export interface DocSource<P extends Plan = Plan> {
   /* The doc's own id there: a plan's, or a Library doc's. Anything kept about a doc is keyed by it. */
   readonly id: string;
+  /* The local plan delivers replies in a thread where its supervisor has spoken. */
+  readonly repliesReach?: boolean;
   history?: HistoryClient;
   restore?(rev: number, from: number): Promise<P>;
   people?: SharePeopleTarget;
   read(): Promise<P>;
   comment(rev: number, anchor: PlanAnchor, text: string, question: boolean): Promise<P>;
   requestChanges?(rev: number, anchor: PlanAnchor, text: string): Promise<P>;
-  /* `question`: the reply asks the supervisor (it says @brindle). Only the author's own plan routes
-     one; the Library's reply has no route for it, so a shared design's reply stays a reply. */
+  /* `question`: explicitly ask the person's supervisor with this reply. */
   reply(rev: number, thread: number, text: string, question?: boolean): Promise<P>;
   resolve(rev: number, thread: number, resolved: boolean): Promise<P>;
   suggest(rev: number, change: PlanChange, text?: string): Promise<P>;
@@ -41,6 +42,7 @@ export interface DocSource<P extends Plan = Plan> {
 export function planSource(client: PlanReaderClient, id: string): DocSource {
   return {
     id,
+    repliesReach: true,
     people: client.libraryPeople && client.planAccess && client.invitePlanPerson && client.setPlanPersonAccess && client.setPlanPersonSignOff
       && client.removePlanPerson && client.removePlanScope ? {
       members: () => client.libraryPeople!(),
@@ -138,7 +140,7 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
     read: () => client.sharedDesign(id, repo),
     comment: (rev, anchor, text, question) => send("comments", { rev, anchor, text, ...(question ? { question } : {}) }),
     requestChanges: (rev, anchor, text) => send("comments", { rev, anchor, text, request_changes: true }),
-    reply: (rev, thread, text) => send("comments", { rev, parent: thread, text }),
+    reply: (rev, thread, text, question) => send("comments", { rev, parent: thread, text, ...(question ? { question } : {}) }),
     resolve: (rev, thread, resolved) => send(`threads/${thread}`, { rev, action: resolved ? "resolve" : "reopen" }),
     suggest: (rev, change, text = "") => send("suggestions", { rev, ...change, text }),
     vote: (rev, decision, option) => send("votes", { rev, decision, option }),

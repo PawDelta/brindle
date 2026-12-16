@@ -292,6 +292,36 @@ it("doesn't offer brindle in a reviewer's reply, which has no route to a supervi
   expect(written[0]).not.toHaveProperty("question");
 });
 
+it("sends the Library plan owner's explicit follow-up without inferring a pending answer from an earlier reply", async () => {
+  let plan = { ...doc(1, "Read this", { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-bri"],
+    reviewers: [{ sub: "u-bri", required: true, status: "waiting" }] },
+    threads: [{ id: 1, rev: 1, author: "person", at: 1, text: "A note.",
+    kind: "comment", status: "open", anchor: { kind: "section", section: "summary", state: "current" },
+    replies: [{ id: 2, author: "person", text: "See the diagram.", at: 2, from_supervisor: true },
+      { id: 3, author: "person", text: "I checked the plan.", at: 3 }] }] }),
+  me: "u-maya", author: "person", can_comment: true, teammate_names: { "u-bri": "Brindle" } };
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => {
+      const [thread] = plan.threads!;
+      const id = thread.replies!.at(-1)!.id + 1;
+      plan = { ...plan, threads: [{ ...thread, replies: [...thread.replies!,
+        { id, author: "person", text: String(body.text), at: id, question: body.question === true }] }] };
+      return plan;
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const thread = await screen.findByTestId("thread-1");
+  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+  const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+  fireEvent.change(reply, { target: { value: "@" } });
+  fireEvent.click(mentionRows().find((row) => row.dataset.key === "u-bri")!);
+  await act(async () => fireEvent.submit(reply.closest("form")!));
+  expect(plan.threads![0].replies!.at(-1)).toMatchObject({ text: "@Brindle", question: false });
+  expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeNull();
+  await replyWith(thread, "@brindle I can't see this");
+  expect(plan.threads![0].replies!.at(-1)?.question).toBe(true);
+  expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeNull();
+});
+
 it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, without turning the question into a change request", async (section) => {
   const passage = "Workers run on your machine.";
   let plan = doc(1, passage, { sections: [{ id: section, title: "Where workers run", markdown: passage }] });
