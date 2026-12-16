@@ -5379,7 +5379,12 @@ class DB:
             valid_job_id = self._resolve_valid_job_link_tx(c, agent_id, job_id)
             if existing is not None and existing["kind"] == "background":
                 out_path = output_path if output_path is not None else existing["output_path"]
-                use_pid = pid if pid is not None else existing["pid"]
+                # The saved PID is only attributable when both snapshots
+                # identify the same single task.
+                same_task = len(task_ids) == len(task_types) == 1 and (
+                    existing["task_ids"] == ids_json and existing["task_types"] == types_json
+                )
+                use_pid = existing["pid"] if pid is None and same_task else pid
                 use_job = (
                     valid_job_id
                     if job_id is not None

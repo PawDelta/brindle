@@ -413,6 +413,26 @@ def test_stale_wait_exited_background_pid_is_cleared(db, tmp_path, monkeypatch):
     assert db.pending_count(boss.id) == 0
 
 
+@pytest.mark.variant("A PID from an earlier Stop must not clear a different live task")
+def test_replaced_background_pid_does_not_clear_new_wait(db, tmp_path, monkeypatch):
+    now = 1_000_000.0
+    monkeypatch.setattr(agents.time, "time", lambda: now)
+    _, _, worker = _setup_workspace(db, tmp_path, now)
+    monkeypatch.setattr(agents, "snapshot_turn", lambda *a, **k: None)
+    monkeypatch.setattr(tasks, "warn_predicted_conflicts", lambda *a, **k: None)
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: False)
+
+    agents.handle_hook(db, worker.id, "stop", {
+        "background_tasks": [{"id": "old", "type": "shell", "pid": 4242}],
+    })
+    agents.handle_hook(db, worker.id, "stop", {
+        "background_tasks": [{"id": "new", "type": "shell", "status": "running"}],
+    })
+    agents.check_wait_ceilings(db, now=now + 61 * 60)
+    wait = db.get_agent_wait(worker.id)
+    assert wait is not None and wait.task_ids == ["new"] and wait.pid is None
+
+
 @pytest.mark.parametrize("event, payload, ends", [
     pytest.param("prompt-submit", {"prompt": "stop that run"}, True, marks=pytest.mark.variant(
         "bug report: a worker told to stop its run kept alerting; its next prompt must end the wait")),
