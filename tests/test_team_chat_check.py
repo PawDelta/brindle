@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SPEC = ROOT / "docs/design/team-chat/spec.md"
+DESIGN = Path(os.environ.get("BRINDLE_TEAM_CHAT_DESIGN_DIR", ROOT.parent / "brindle-design" / "team-chat"))
+SPEC = DESIGN / "spec.md"
 spec = importlib.util.spec_from_file_location("team_chat_check", ROOT / "scripts/team_chat_check.py")
 check = importlib.util.module_from_spec(spec)
 sys.modules["team_chat_check"] = check      # its dataclass looks its module up
@@ -23,7 +24,7 @@ MARK = "mark." + "team_chat"            # kept apart: the checker reads this fil
 
 def spec_cards() -> dict[str, dict]:
     """Section 3's file lists and section 7's one test and checks-also, card by card."""
-    text = SPEC.read_text()
+    text = SPEC.read_text(encoding="utf-8")
     cards: dict[str, dict] = {}
     current = None
     for line in text[text.index("**f3**"):text.index("### 3.1")].splitlines():
@@ -45,10 +46,12 @@ def spec_cards() -> dict[str, dict]:
 
 @pytest.mark.variant("the card table drifting from the spec: it reads the table, so it runs no checker code")
 def test_d2c_the_card_table_matches_sections_3_and_7_of_the_spec():
+    if not SPEC.is_file():
+        pytest.skip("requires the local Team Chat design repository")
     want = spec_cards()
     assert set(check.CARDS) == set(want)
     for card, entry in check.CARDS.items():
-        assert entry["files"] == want[card]["files"], card
+        assert entry["files"] == [path for path in want[card]["files"] if not path.startswith("docs/design/")], card
         assert entry.get("deleted", []) == want[card]["deleted"], card
         if card != "d2c":                   # the scaffold's own test is section 8's, not section 7's
             assert (entry["test"], entry["also"]) == (want[card]["test"], want[card]["also"]), card
@@ -163,11 +166,9 @@ def test_final_fails_naming_each_use_case_no_journey_step_or_test_covers(tmp_pat
     """The report's own mapping (the real team_chat_e2e.py): UC-01 has a journey step, UC-99 nothing."""
     (tmp_path / "scripts").mkdir()
     (tmp_path / "tests").mkdir()
-    (tmp_path / "docs/design/team-chat").mkdir(parents=True)
-    (tmp_path / "scripts/team_chat_e2e.py").write_text((ROOT / "scripts/team_chat_e2e.py").read_text())
-    (tmp_path / "docs/design/team-chat/spec.md").write_text(
-        "| UC | Use case | Notes |\n|---|---|---|\n| UC-01 | A message reaches the other device | x |\n"
-        "| UC-99 | Something nothing covers | x |\n")
+    script = (ROOT / "scripts/team_chat_e2e.py").read_text(encoding="utf-8")
+    (tmp_path / "scripts/team_chat_e2e.py").write_text(
+        script + '\nUSE_CASE_IDS = ("UC-01", "UC-99")\n', encoding="utf-8")
     (tmp_path / "tests/test_z1.py").write_text("def test_z1():\n    pass\n")
     monkeypatch.setattr(check, "CARDS", {"z1": {"phase": "final", "files": [], "test": "tests/test_z1.py::test_z1",
                                                 "also": []}})

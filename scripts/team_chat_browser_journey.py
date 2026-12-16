@@ -62,8 +62,8 @@ REAL = APP / "e2e" / "real"                 # the specs, *.real.ts
 CONFIG = "playwright.real.config.ts"
 JOURNEY = "app/e2e/real/team-chat.real.ts"  # what runs without --all or --journey
 JOURNEYS = REAL / "journeys.json"           # each mock-screen use case's journey, and specs run in parts
-SPEC = ROOT / "docs" / "design" / "team-chat" / "spec.md"
-FINDINGS = ROOT / "docs" / "design" / "team-chat" / "findings"
+SPEC = tc.SPEC
+FINDINGS = tc.DESIGN / "findings"
 ENGINES = ("chromium", "webkit")
 # --draft-findings: write a draft finding for each unmarked failure. Off by default, so a check run (a merge
 # gate, a milestone check) never leaves the checkout dirty with drafts from failures under load.
@@ -248,7 +248,7 @@ def part_size(spec: Path, part: str) -> int:
 def screen_ucs(spec: Path | None = None) -> list[str]:
     """spec.md section 1's use cases whose entry names a mock-up screen (a name in backticks in its Screen
     column, drawn or "not drawn"), except NOT_IN_BROWSER."""
-    text = (spec or SPEC).read_text()
+    text = (spec or SPEC).read_text(encoding="utf-8")
     section = text[text.index("## 1."):text.index("\n## 2.")]
     found = []
     for line in section.splitlines():
@@ -560,10 +560,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="run nothing: each mock-screen use case with its journey, spec and steps")
     parser.add_argument("--keep", action="store_true", help="keep each run's folder and logs")
     parser.add_argument("--write-report", action="store_true",
-                        help=f"write the '{SECTION[3:]}' section of docs/design/team-chat/e2e-report.md")
+                        help=f"write the '{SECTION[3:]}' section of the local Team Chat report")
     parser.add_argument("--draft-findings", action="store_true",
                         help="write a draft finding for each unmarked failure (a worker's run, never a check)")
     args = parser.parse_args(argv)
+    if not SPEC.is_file():
+        parser.error(f"spec.md is missing at {SPEC}; set BRINDLE_TEAM_CHAT_DESIGN_DIR")
     global DRAFTS
     DRAFTS = args.draft_findings
     if args.all:

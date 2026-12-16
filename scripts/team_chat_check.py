@@ -211,7 +211,7 @@ CARDS: dict[str, dict] = {
     },
     "z1": {
         "phase": "final",
-        "files": ["docs/design/team-chat/e2e-report.md", E2E, "app/e2e/chat.e2e.ts", "tests/conftest.py",
+        "files": [E2E, "app/e2e/chat.e2e.ts", "tests/conftest.py",
                   "pyproject.toml", "tests/test_team_chat_check.py", "tests/test_routes_chat.py"],
         "deleted": ["src/brindle/chat_stub.py", "app/src/chatStub.ts", "app/src/test/teamChat.ts"],
         "test": Z1_TEST,

@@ -1899,8 +1899,14 @@ def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, s
 
 # -- z1: the use cases no journey step reaches, and the report ------------------------------------------
 
-SPEC = ROOT / "docs" / "design" / "team-chat" / "spec.md"
-REPORT = ROOT / "docs" / "design" / "team-chat" / "e2e-report.md"
+DESIGN = Path(os.environ.get("BRINDLE_TEAM_CHAT_DESIGN_DIR", ROOT.parent / "brindle-design" / "team-chat"))
+SPEC = DESIGN / "spec.md"
+REPORT = DESIGN / "e2e-report.md"
+USE_CASE_IDS = tuple(
+    f"UC-{number:02d}"
+    for first, last in ((1, 6), (10, 55), (60, 71), (80, 92))
+    for number in range(first, last + 1)
+)
 BROWSER = "app/e2e/chat.e2e.ts"
 B_C2 = f"{BROWSER}::c2 a mention in a channel reaches the Inbox, opens the channel at the message and clears its mark"
 B_S3 = (f"{BROWSER}::s3 Active work: Tell a teammate's session, check its status, and read its transcript with no "
@@ -2100,7 +2106,7 @@ def use_cases() -> list[tuple[str, str]]:
     import re
 
     found = []
-    for line in SPEC.read_text().splitlines():
+    for line in SPEC.read_text(encoding="utf-8").splitlines():
         m = re.match(r"^\| (UC-\d+) \| (.+?) \| ", line)
         if not m:
             continue
@@ -2225,7 +2231,7 @@ def uncovered() -> list[str]:
     """The use cases of section 1 with no journey step and no test: the report's "Not covered by any step",
     known without a run. ``scripts/team_chat_check.py --final`` fails on each."""
     steps = covering([("", name) for name in journey_steps()], {})
-    return [uc for uc, _ in use_cases() if uc not in steps]
+    return [uc for uc in USE_CASE_IDS if uc not in steps]
 
 
 def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
@@ -2341,7 +2347,7 @@ def main(argv: list[str] | None = None) -> int:
     which.add_argument("--sign-in", nargs=2, metavar=("SEED", "USER"), help=argparse.SUPPRESS)
     parser.add_argument("--keep", action="store_true", help="keep the run's folder and logs")
     parser.add_argument("--write-report", action="store_true",
-                        help="with --all: write docs/design/team-chat/e2e-report.md from the run")
+                        help="with --all: write e2e-report.md in the Team Chat design directory")
     parser.add_argument("--server", metavar="URL", help="run against this deployed server (team_chat_remote.py); "
                         "every section unless --card names some")
     parser.add_argument("--dry-run", action="store_true", help="with --server: print the plan and call nothing")
@@ -2354,6 +2360,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("one of the arguments --card --all --server is required")
     if args.write_report and not args.all:
         parser.error("--write-report goes with --all")
+    if args.write_report and not SPEC.is_file():
+        parser.error(f"spec.md is missing at {SPEC}; set BRINDLE_TEAM_CHAT_DESIGN_DIR")
     if args.server:
         return remote_main(args)
     if args.sign_in:

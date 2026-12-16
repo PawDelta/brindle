@@ -14,7 +14,7 @@ itself an id (an object keyed by conversation, say) is written ``<id>``.
 
 tests/test_fake_daemon_contract.py compares these with the fake's answers to the same routes
 (tests/fixtures/fake_daemon_contract/fake.json, written by app/src/test/fakeDaemonContract.test.ts) using
-``differences`` below; every difference must be an open finding in docs/design/team-chat/findings/fake-daemon.md.
+``differences`` below; the recorded answers must match.
 
 A route whose real answer needs something a run can't make is called so that it answers what it can: the
 session routes name a root agent this script adds to the owner's database (no model runs), and the outbox
