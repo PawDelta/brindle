@@ -216,7 +216,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
 }
 
 const draftWords = {
-  comment: { name: "Comment", placeholder: "What should change here? @brindle to ask.", send: "Comment" },
+  comment: { name: "Comment", placeholder: "What should change here?", send: "Comment" },
   suggest: { name: "Why (optional)", placeholder: "Why (optional)", send: "Send suggestion" },
 };
 
@@ -234,6 +234,7 @@ export function DraftCard({ draft, number, stale, busy, text, pickedMentions, on
     // A draft saved before Ask left the toolbar may still say "ask": it is a comment now.
     : draftWords[draft.kind] ?? draftWords.comment;
   const mentions = draft.kind !== "suggest" && !draft.rail;
+  const { canAskBrindle = true } = useContext(Mentions);
   const hasChange = !!change && (!!change.before || !!change.after);
   const asComment = draft.kind === "suggest" && !hasChange && !!text.trim();
   const ready = !stale && (draft.kind === "suggest" ? hasChange || asComment : !!text.trim());
@@ -254,7 +255,7 @@ export function DraftCard({ draft, number, stale, busy, text, pickedMentions, on
         ? <Change before={change.before} after={change.after} />
         : <p className="font-medium text-ink">Type your change in the plan: what you delete is struck through, what you type is green.</p>)}
       {mentions
-        ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={words.placeholder} autoFocus value={text} picked={pickedMentions} onText={onText} />
+        ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={canAskBrindle ? `${words.placeholder} @brindle to ask.` : words.placeholder} autoFocus value={text} picked={pickedMentions} onText={onText} />
         : <textarea className={`${field} ${draft.kind === "suggest" ? "min-h-8" : "min-h-16"} w-full text-[12.5px]`} aria-label={words.name} placeholder={words.placeholder} autoFocus={draft.kind !== "suggest"} value={text} onChange={(e) => onText(e.target.value)} />}
       {stale && <p role="alert" className="text-xs text-sap">This part of the plan changed in a newer revision. Cancel, and start again on the new text.</p>}
       <div className="flex items-center gap-1.5">
