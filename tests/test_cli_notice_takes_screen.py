@@ -46,7 +46,9 @@ def _bare(stdin: str):
 
 @pytest.mark.parametrize("stdin, shown, recorded", [
     pytest.param("\n", True, True, id="enter"),
-    pytest.param("", True, False, id="eof"),    # the input ended (Ctrl-D): goes on, shown again next time
+    # The input ended (Ctrl-D): goes on, shown again next time.
+    pytest.param("", True, False, id="eof", marks=pytest.mark.variant(
+        "readline returns '' at EOF instead of raising: it must not count as Enter")),
 ])
 def test_bare_brindle_shows_the_notice_and_records_it_after_enter(person, stdin, shown, recorded):
     result = _bare(stdin)
@@ -75,10 +77,11 @@ def test_no_person_at_the_keyboard_is_never_shown_or_waited_for(person, monkeypa
 
 @pytest.mark.variant("the wait runs outside the lock: it must still check the notice is unseen first")
 def test_a_notice_already_seen_asks_nothing(person):
-    _bare("\n")
+    cli._active_ping_command()      # seen at a plain command
+    assert active_ping.status()["notice_seen"] is True
     result = _bare("")
-    assert PROMPT not in result.stderr
-    assert person == [True, True]
+    assert active_ping.NOTICE not in result.stderr and PROMPT not in result.stderr
+    assert person == [True]
 
 
 def test_ctrl_c_at_the_prompt_goes_on_without_recording(person, monkeypatch):
