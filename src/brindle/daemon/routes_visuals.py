@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from brindle import visuals, visual_offers
@@ -463,7 +463,7 @@ class _PersonPlanAction:
             await asyncio.shield(finish())
 
 
-async def _send_plan_reply(response: Response, scope: Scope, receive: Receive, send: Send) -> None:
+async def _send_plan_reply(response: ASGIApp, scope: Scope, receive: Receive, send: Send) -> bool:
     async def wait_for_disconnect() -> None:
         while (await receive())["type"] != "http.disconnect":
             pass
@@ -475,10 +475,21 @@ async def _send_plan_reply(response: Response, scope: Scope, receive: Receive, s
     try:
         done, _ = await asyncio.wait((write, disconnect), return_when=asyncio.FIRST_COMPLETED)
         await (write if write in done else disconnect)
+        return write in done
     finally:
         write.cancel()
         disconnect.cancel()
         await asyncio.gather(write, disconnect, return_exceptions=True)
+
+
+class _SharedFollowUpResponse(JSONResponse):
+    def __init__(self, design: dict, dispatch: BackgroundTask) -> None:
+        super().__init__(design)
+        self.dispatch = dispatch
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if await _send_plan_reply(super().__call__, scope, receive, send):
+            await self.dispatch()
 
 
 def withdraw_plan_approval(db: DB, params: dict, body: dict) -> Any:
@@ -1169,19 +1180,21 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
     doc, repo, parent = params["doc_id"], _get(body, "repo"), _get(body, "parent", int)
     request_changes = _get(body, "request_changes", bool, default=False)
     question = _comment_question(body)
+    text = body.get("text")
     if request_changes and (parent is not None or question):
         raise ServiceError("invalid", "a change request needs its own comment", 400)
-    if parent is not None:
-        return _plan_change(db, body, lambda r: r.reply(doc, body.get("rev"), parent, body.get("text")))
+    if parent is not None and not question:
+        return _plan_change(db, body, lambda r: r.reply(doc, body.get("rev"), parent, text))
 
-    text = body.get("text")
-    show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
+    show_visual = parent is None and question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
     if show_visual:
         design, finish = _shared_design(repo, lambda r: r.ask_visual(
             db, doc, body.get("rev"), _get(body, "anchor", dict), text))
         return JSONResponse(design, background=BackgroundTask(finish)) if finish else design
 
     def work(r):
+        if parent is not None:
+            return r.reply(doc, body.get("rev"), parent, text, question=True)
         return r.comment(doc, body.get("rev"), _get(body, "anchor", dict), text, question=question,
                          request_changes=request_changes)
 
@@ -1190,12 +1203,15 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
         return design
     from brindle.pro import doc_questions, shared_reader
 
-    thread = shared_reader.asked_thread(design, text)
+    thread = shared_reader.asked_thread(design, text, parent=parent)
     if thread is None:
         log.warning("brindle: a question saved on design %s wasn't found in the Library's answer", doc)
         return design
-    return JSONResponse(design, background=BackgroundTask(
-        doc_questions.after_reply, doc_id=doc, thread_id=thread, owner=design["me"], repo_root=repo))
+    dispatch = BackgroundTask(doc_questions.after_reply, doc_id=doc, thread_id=thread, owner=design["me"], repo_root=repo)
+    if parent is not None:
+        shared_reader.mark_reply_questions(design, {thread})
+        return _SharedFollowUpResponse(design, dispatch)
+    return JSONResponse(design, background=dispatch)
 
 
 def shared_design_suggest(db: DB, params: dict, body: dict) -> Any:
