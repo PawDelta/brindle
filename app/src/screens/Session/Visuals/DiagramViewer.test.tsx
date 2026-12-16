@@ -153,6 +153,10 @@ it.each([
     return node!;
   });
   vi.spyOn(item.closest("svg")!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 200));
-  fireEvent.click(item, { clientX: 100, clientY: 150 });
+  // The click is ignored until the drawing's size has been measured, which follows its mounting.
+  await waitFor(() => {
+    fireEvent.click(item, { clientX: 100, clientY: 150 });
+    expect(anchors).toHaveLength(1);
+  });
   expect(anchors).toEqual([{ kind: "diagram", section: "arch", point: { x: 100, y: 150 } }]);
 });
