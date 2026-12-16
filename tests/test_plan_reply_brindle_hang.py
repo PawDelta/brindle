@@ -13,7 +13,7 @@ from test_shared_reader import AUTH, DOC, ROUTE, SECTION, TOKEN, backend, lib, p
 
 @pytest.mark.parametrize("outcome", [
     "unavailable",
-    "answered",
+    pytest.param("answered", marks=pytest.mark.variant("the author's own follow-up reaches their running supervisor and is answered")),
     "teammate",
     pytest.param("disconnect", marks=pytest.mark.variant("a blocked response cancelled by the client launches no supervisor")),
 ])
