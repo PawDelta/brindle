@@ -116,3 +116,8 @@ it("keeps View active and associates disabled Restore with the freeze reason", a
     expect(button).toHaveProperty("disabled", true);
     return button;
   });
+  expect(within(preview).getByRole("button", { name: "View" })).toHaveProperty("disabled", false);
+  const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
+  expect(preview.contains(reason)).toBe(true);
+  expect(reason?.textContent?.trim()).toBeTruthy();
+});

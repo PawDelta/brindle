@@ -22,7 +22,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Awaitable, Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +31,7 @@ from brindle.db import DB
 from brindle.pro import live_docs
 
 PAGE = 100          # events per catch-up page (section 5.3)
+DIRECTORY_KEPT_SECONDS = 30
 
 log = logging.getLogger(__name__)
 
@@ -500,6 +501,8 @@ class ChatLink:
         self.org = api.org
         self._db_factory, self._clock, self._wait = db_factory, clock, wait
         self._cache: DB | None = None
+        self._directory: dict[tuple, tuple[float, Future]] = {}
+        self._directory_lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="brindle-chat-cache")
         self._conn: live_docs.Connection | None = None
         self._subs: dict[str, str] = {}             # subscription id -> conversation ("" for the person)
@@ -548,10 +551,40 @@ class ChatLink:
         finally:
             self.calls -= 1
 
+    def forget_directory(self) -> None:
+        with self._directory_lock:
+            self._directory.clear()
+
+    def directory(self, sub: str, conv: str | None, kind: str) -> dict:
+        """Share short-lived unfiltered directory reads across the open channel's screens."""
+        key = (sub, conv, kind)
+        with self._directory_lock:
+            now = time.monotonic()
+            self._directory = {k: entry for k, entry in self._directory.items()
+                               if not entry[1].done() or now - entry[0] < DIRECTORY_KEPT_SECONDS}
+            pending = self._directory.get(key)
+            if pending is None:
+                answer: Future = Future()
+                self._directory[key] = (now, answer)
+        if pending is not None:
+            return pending[1].result()
+        try:
+            got = self.api.members(conv) if kind == "members" else self.api.people("", conv)
+        except BaseException as e:
+            with self._directory_lock:
+                if self._directory.get(key) == (now, answer):
+                    del self._directory[key]
+                answer.set_exception(e)
+            raise
+        answer.set_result(got)
+        return got
+
     def _publish(self, db: DB, what: str, **fields: Any) -> None:
         """One thin ``chat.changed`` bus event (section 5.7): what changed, never its text."""
         from brindle import bus
 
+        if what in ("state", "conv", "work"):
+            self.forget_directory()
         bus.publish(db, "chat.changed", org=self.org, what=what, **{k: v for k, v in fields.items() if v is not None})
 
     def _spawn(self, coro: Awaitable[Any]) -> None:
@@ -1003,8 +1036,10 @@ class ChatLink:
                                       floor=int(page.get("floor") or 0))
         if got:
             row = chat_cache.conv_row(db, self.org, conv) or {}
-            self._publish(db, "message", conv=conv, seq=row.get("have"))
             new = [e for e in events if have < e["seq"] <= int(row.get("have") or 0)]
+            if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
+                self.forget_directory()
+            self._publish(db, "message", conv=conv, seq=row.get("have"))
             # A request's card shows in its channel to everyone there, not only its two parties, whose
             # person log names it too: the conversation's own event is what tells everyone else's open card.
             for request in dict.fromkeys(e.get("request") for e in new if e.get("t") == "request"):

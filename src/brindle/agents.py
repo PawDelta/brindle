@@ -7568,3 +7568,1781 @@ def under_session_preset(db: DB, agent_id: str) -> bool:
     except Exception:  # noqa: BLE001 - the store unreadable: decide reads it again, fail-closed
         log.exception("brindle: couldn't read the session preset")
         return True
+
+
+def _session_of(db: DB, agent: Agent) -> str | None:
+    """The session (root agent) ``agent`` belongs to, for saved actions that last one."""
+    try:
+        from brindle import autopilot
+
+        return autopilot.root_of(db, agent.id)
+    except Exception:  # noqa: BLE001 - without it, only session-long saved actions are missed
+        return None
+
+
+# Seconds a hold waits on the daemon at a time between looks at whether the
+# agent was closed or its request answered at the CLI's own prompt.
+HOLD_LOOK_SECONDS = 1.0
+HOLD_MIN_LOOK = 0.1     # the shortest such wait (the daemon reads 0 as its longest)
+# Looks in a row a pane that has shown its CLI's own permission prompt must then
+# read past it, busy or idle, before the hold ends: longer than one look, so a
+# read while the prompt is redrawn doesn't take it for answered. Any other read
+# starts the count over. A pane that hasn't shown it says nothing: no prompt may
+# be drawn yet, or at all while the hook holds the request (_subagent_of).
+ANSWERED_LOOKS = 3
+# Seconds a CLI's hook timeout is set above the hold (permission_hold_seconds),
+# so the hook gives the request to the prompt itself before the CLI cancels it.
+HOOK_SLACK = 30
+ANSWERS = ("allow_once", "allow_always", "deny")
+
+
+def _hold_for_app(db: DB, agent: Agent, req, reason: str, suggestions: list | None, keep: bool,
+                  hold: float, supervisor: Agent | None = None, supervise: float = 0,
+                  tool_input: object = None, subagent: str | None = None,
+                  extra: dict | None = None, from_daemon: bool = False) -> str | None:
+    """Record a request the policy left to the person and, while the app's
+    daemon runs, hold it there for the person's answer for ``hold`` seconds
+    (_await_app_answer; the row's ``hold_until`` says till when, for the
+    app's inbox). The answer comes only from the daemon, to this hook alone
+    (brindle.daemon.holds): the row is for showing the request, never read
+    as an answer. With no daemon, nothing is held. Neither CLI's
+    PermissionRequest carries a tool_use_id: the request gets an id of its
+    own (Claude Code's PostToolUse is paired with it by tool and input, see
+    note_permission_outcome). ``keep``: record it even when nothing is held,
+    and keep it once the hold ends (for that pairing). ``supervisor``: the
+    worker's supervisor answers it first, for ``supervise`` seconds of the
+    hold (brindle.permission_routing), and the person after; it is shown the
+    CLI's complete ``tool_input``, which also tells identical requests apart.
+    ``subagent``: _subagent_of. ``extra``: kept with the request too, to find
+    it by later (the CLI's own id for it, as opencode.permission_ask keeps).
+    ``from_daemon``: the daemon asks itself, on a thread of its own, so it
+    holds in process (holds.LocalHolder). No CLI waits on such a request, so
+    it is kept as a subagent's is: no pane shows it, and it outlives the
+    agent's turn."""
+    from brindle import permission_asks, permission_routing, permissions
+    from brindle.daemon.holds import Holder, LocalHolder
+
+    if from_daemon:
+        subagent = subagent or "daemon"
+    request_id = uuid.uuid4().hex[:16]
+    # The subagent goes in the recorded JSON (Request.from_dict ignores it): no released table gains a column.
+    recorded = (json.dumps({**req.to_dict(), **(extra or {}), **({"subagent": subagent} if subagent else {})}),
+                json.dumps(suggestions) if suggestions else None)
+    # Only an answer to exactly this request and these suggestions counts.
+    digest = permissions.request_digest(*recorded)
+    holder = (LocalHolder if from_daemon else Holder)(agent.id, request_id, digest)
+    # Held before it is recorded anywhere, so nothing watching the rows can take its id first.
+    now = time.time()
+    hold_until = now + hold
+    supervise_until = min(hold_until, now + supervise) if supervisor is not None and supervise > 0 else None
+    holder.about = {"tool": req.tool, "question": req.summary()}   # what an offered session's chat log shows
+    held = (holder.register(hold_until, supervise_until, permission_routing.join_key(digest, tool_input))
+            if supervise_until else holder.register(hold_until))
+    if not held:
+        supervise_until = None      # no daemon to answer through: the CLI's own prompt asks
+    # The daemon joined it to the same request already waiting on the supervisor, unanswered:
+    # that one's answer settles this one too (Holds.settle), so the supervisor isn't asked twice,
+    # nor the first replaced.
+    asked_already = supervise_until is not None and holder.joined
+    # The history row first: once the pairing row is visible a PostToolUse may pop it
+    # and resolve the ask, which needs the row to exist (permission_asks.resolve_at_prompt).
+    ws = db.get_workspace(agent.workspace_id)
+    ask_id = permission_asks.start_ask(db, agent.id, ws.repo_root if ws else "", request_id, req.kind,
+                                       req.summary(), reason)
+    channel = ("supervisor" if supervise_until else "hook") if held else None
+    db.add_permission_request(agent.id, request_id, recorded[0], reason, recorded[1],
+                              channel, hold_until=hold_until if held else None)
+    if supervise_until and not asked_already and not permission_routing.ask_supervisor(
+            db, agent, supervisor, request_id, req, reason, supervise_until - now, tool_input):
+        db.update_permission_request(agent.id, request_id, channel="hook")   # the person's from now on
+    answer = ended = ended_at = None
+    if held:
+        try:
+            ended = _await_app_answer(db, agent, holder, req, hold_until,
+                                      *([supervise_until] if supervise_until else []),
+                                      **({"pane_shows": False} if subagent else {}))
+            ended_at = time.time()     # the wait's end, before the cleanup below
+            answer = ended if ended in ANSWERS or ended in permission_routing.AS_ANSWER else None
+        finally:
+            holder.end()
+            pane_digest = None
+            if answer and not subagent and agent.tmux_window and not agent.headless:
+                if waiting_state_enabled(db, agent) and db.get_agent_wait(agent.id) is not None:
+                    from brindle import worker_prompts
+
+                    try:
+                        screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
+                    except tmux.TmuxError:
+                        pass
+                    else:
+                        prompt = worker_prompts.current(db, agent, screen)
+                        if prompt is not None and prompt.kind == "permission" and prompt.target == req.target():
+                            pane_digest = permission_pane_digest(screen)
+            db.finish_hook_permission(agent.id, request_id, answer, pane_digest)
+    else:
+        # Nothing to hold it in: the CLI's own prompt asks the person, in a pane nobody may be watching.
+        db.set_status(agent.id, "waiting")
+        permission_routing.tell_waiting_on_person(db, agent.id, req.summary())
+    permission_asks.finish_ask(db, ask_id, ended, ended_at)
+    # A denied request runs no tool, so no PostToolUse will pair with it: kept, it would
+    # take the pairing meant for the same command asked again (note_permission_outcome).
+    if not keep or answer in ("deny", "supervisor_deny"):
+        db.pop_permission_request(agent.id, lambda r: r["tool_use_id"] == request_id)
+    if held:
+        # A terminal denial has no PostToolUse. Announce the completed hold
+        # after its cleanup so clients see its new prompt/answered state.
+        bus.publish_agent(db, "permission.changed", agent.id, request_id=request_id)
+    return answer
+
+
+def _closed(agent: Agent | None) -> bool:
+    return agent is None or agent.status in ("done", "paused") or agent.dismissed_at is not None
+
+
+def _await_app_answer(db: DB, agent: Agent, holder, req, hold_until: float,
+                      supervise_until: float | None = None, pane_shows: bool = True) -> str:
+    """The person's answer from the app's inbox (one of ANSWERS), or the
+    supervisor's (permission_routing.AS_ANSWER) while the request is its,
+    until ``supervise_until``, as the daemon hands it to ``holder``
+    (brindle.daemon.holds), or else how the
+    hold ended: "timeout" at ``hold_until``, "terminal" when the person
+    asks to answer in the terminal, "agent_exit" once the agent is closed or
+    killed, "prompt" once its CLI's own prompt took the request (its
+    PostToolUse removed the row, or its pane showed the prompt, then stayed
+    past it for ANSWERED_LOOKS), "daemon_lost" if the daemon goes away (or, the
+    request the person's, no app is left to show it in). Without an answer the
+    request goes to the CLI's own prompt (or, where there is none, is refused).
+    The agent shows waiting meanwhile, as at that prompt. ``pane_shows``: False
+    when the CLI draws no prompt while the hook holds the request (_subagent_of),
+    so the pane is never looked at."""
+    from brindle.permission_routing import AS_ANSWER, tell_waiting_on_person
+
+    db.set_status(agent.id, "waiting")
+    if supervise_until is None:
+        bus.publish_agent(db, "permission.pending", agent.id, tool=req.tool, target=req.target())
+        tell_waiting_on_person(db, agent.id, req.summary())
+    deadline, past, seen = time.monotonic() + hold_until - time.time(), 0, False
+    while True:
+        now = db.get_agent(agent.id)
+        recorded = db.conn.execute("SELECT channel FROM permission_requests WHERE agent_id=? AND tool_use_id=?",
+                                   (agent.id, holder.request_id)).fetchone()
+        left = deadline - time.monotonic()
+        if _closed(now):
+            ended = "agent_exit"
+            break
+        if recorded is None:
+            ended = "prompt"
+            break
+        if left <= 0:
+            ended = "timeout"
+            break
+        if supervise_until is not None and (time.time() >= supervise_until or recorded["channel"] != "supervisor"):
+            # The supervisor didn't answer in time, escalated it, or couldn't be told: the person's now.
+            supervise_until = None
+            db.update_permission_request(agent.id, holder.request_id, channel="hook")
+            bus.publish_agent(db, "permission.pending", agent.id, tool=req.tool, target=req.target())
+            tell_waiting_on_person(db, agent.id, req.summary())
+        # On the main thread its CLI shows its own prompt for as long as this hook holds the
+        # request: a pane that showed it and is now past it was answered there. An allow runs
+        # the tool (its PostToolUse comes once it is done), a deny or a dismissal none.
+        if pane_shows:
+            state = _pane_state(now)
+            seen = seen or state == "prompt"
+            past = past + 1 if seen and state in ("idle", "busy") else 0     # the prompt, or a read it can't tell
+            if past >= ANSWERED_LOOKS:
+                ended = "prompt"
+                break
+        look = min(left, HOLD_LOOK_SECONDS)
+        if supervise_until is not None:     # back in time to hand it to the person
+            look = max(min(look, supervise_until - time.time()), HOLD_MIN_LOOK)
+        held, answer = holder.wait(look)
+        if answer is not None:
+            # Else the person sent it to the prompt.
+            ended = answer if answer in ANSWERS or answer in AS_ANSWER else "terminal"
+            break
+        if not held:
+            # The daemon lets go of a closed agent's hold, and of every hold at its
+            # hold_until (on the same clock); otherwise the daemon is gone.
+            ended = ("agent_exit" if _closed(db.get_agent(agent.id))
+                     else "timeout" if time.time() >= hold_until else "daemon_lost")
+            break
+    return ended
+
+
+def _pane_state(agent: Agent) -> str | None:
+    """What the pane of an agent whose CLI shows its own prompt while its
+    hook holds a request reads as: 'prompt' (any permission prompt), else
+    'idle', 'busy' or 'waiting', or None."""
+    from brindle.service.inbox import TERMINAL_PROMPT_VISIBLE
+
+    provider = get_provider(agent.provider)
+    if agent.headless or not agent.tmux_window or not TERMINAL_PROMPT_VISIBLE.get(agent.provider):
+        return None
+    try:
+        screen = tmux.capture(agent.tmux_window, lines=60, server=server_of(agent))
+    except tmux.TmuxError:
+        return None
+    return "prompt" if provider.tool_permission(screen) else provider.screen_state(screen)
+
+
+def note_permission_outcome(db: DB, agent: Agent, payload: dict) -> None:
+    """PostToolUse: if the tool's request had been left to the person, they
+    approved it. Count that toward a suggestion (never a rule by itself).
+    The request is the oldest recorded one for the same tool and input on the
+    same thread (PermissionRequest has no tool_use_id to pair them by), and never
+    a subagent's its hook still holds: that tool can't have run yet."""
+    try:
+        if not db.permission_requests_of(agent.id):
+            return   # nothing was left to the person: skip the permissions import
+        from brindle import permissions
+
+        ws = db.get_workspace(agent.workspace_id)
+        ran = permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root) if ws else None
+        if ran is None:
+            return
+        same = (ran.tool, ran.kind, ran.command, ran.path, ran.url)
+        thread = _subagent_of(payload)
+
+        def matches(row) -> bool:
+            if request_subagent(row) != thread or (thread and row["channel"] in ("hook", "supervisor")):
+                return False
+            r = json.loads(row["request"])
+            return (r.get("tool"), r.get("kind"), r.get("command"), r.get("path"), r.get("url")) == same
+
+        row = db.pop_permission_request(agent.id, matches)
+        if row is not None:
+            from brindle import permission_asks
+
+            permission_asks.resolve_at_prompt(db, agent.id, row["tool_use_id"])
+            # Also when policy was off (no learning reason): other clients
+            # still need to forget the request answered in this terminal.
+            bus.publish_agent(db, "permission.answered", agent.id,
+                              request_id=row["tool_use_id"], via="prompt", cleared=True)
+        if row is None or not row["reason"]:
+            return   # none, or recorded for the inbox with the policy off: nothing to learn
+        req = permissions.Request.from_dict(json.loads(row["request"]))
+        permissions.record_approval(req)
+        _record_permission(db, agent, db.get_workspace(agent.workspace_id), req.summary(),
+                           "approved by the user")
+    except Exception:  # noqa: BLE001 - learning is a side record
+        log.exception("brindle: couldn't record a permission approval")
+
+
+def pending_permission(db: DB, agent_id: str) -> str | None:
+    """The request a worker is waiting on the person for, in a sentence, if
+    brindle's policy left one to them (the supervisor can't answer it)."""
+    try:
+        row = db.latest_permission_request(agent_id)
+        if row is None:
+            return None
+        from brindle import permissions
+
+        req = permissions.Request.from_dict(json.loads(row["request"]))
+        policy = f" (brindle's permission policy: {row['reason']})" if row["reason"] else ""
+        return f"It is asking to use {req.summary()}{policy}."
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
+                   waiter: bool = False) -> dict | None:
+    """What the Stop hook decides: a "block" with the reason to carry on, or
+    None to let the agent stop. ``via_inbox``: the reason will be sent as an
+    inbox message (or handed to its waiter) rather than block the stop, so
+    ``stop_hook_active`` never caps a repeat; the unread-mail reminder is
+    then limited to one per NOTICE_TTL (DB.claim_stop_reminder). ``waiter``:
+    the agent runs brindle's waiter (brindle.wake), which this Stop has just
+    started: queued messages stay queued for it."""
+    has_bg_key = isinstance(payload, dict) and "background_tasks" in payload
+    raw_bg = payload.get("background_tasks") if has_bg_key else None
+    running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
+                  if isinstance(t, dict) and t.get("status", "running") in ("running", "pending")]
+    if waiting_state_enabled(db, agent) and has_bg_key:
+        if running_bg:
+            _record_background_wait_from_stop(db, agent, running_bg)
+        else:
+            cleared = db.clear_agent_wait(agent.id, kind="background")
+            if cleared is not None:
+                db.update_agent(agent.id, status_since=time.time())
+    job_wait = db.get_agent_wait(agent.id, kind="job")
+    if job_wait is None and agent.mode != "interactive" and not running_bg and agent_state(db, agent) == "waiting":
+        from brindle import autopilot as pilot
+
+        pilot.wait_ended(db, agent)
+    if agent.mode == "interactive":
+        # Every supervisor turn ends here: start any queued task a cut-off or
+        # manual merge left waiting (its "Started" note is delivered below).
+        try:
+            from brindle import tasks
+
+            tasks.sweep(db)
+        except Exception:  # noqa: BLE001 -- must never break the Stop hook
+            log.exception("brindle: queued-task sweep failed")
+    if waiter and db.pending_count(agent.id) and not db.pane_delivery_holds(agent.id):
+        db.set_status(agent.id, "processing")   # the waiter wakes it at once
+        return None
+    # A stop another Stop hook already sent back (a /goal it can't meet) is
+    # never blocked again by brindle: queued mail stays queued for the sweep's
+    # flush (cull.FLUSH_RETRY_AFTER), so hooks can't keep a turn going together.
+    capped = bool(payload.get("stop_hook_active")) and not (via_inbox or waiter)
+    msg = None if waiter or capped else db.pop_pending(agent.id)
+    if msg:
+        db.set_status(agent.id, "processing")
+        return {"decision": "block", "reason": msg.body}
+    # If this Stop was already blocked once, leave its mail for pane delivery.
+    if agent_state(db, agent) == "waiting" and db.stop_for_agent_wait(
+        agent.id, allow_legacy=agent.mode != "interactive" or bool(running_bg),
+    ):
+        return None
+    if (agent.mode == "interactive" and db.unread_count(agent.id)
+            and not payload.get("stop_hook_active")):
+        # Stopping with mail unread, even moments after its notice went out:
+        # that notice may have been lost, and nothing else will wake it.
+        ap = db.get_autopilot(agent.id)
+        pilot = ap is not None and ap.enabled
+        # An autopilot supervisor that would really be blocked doesn't stop
+        # with mail it hasn't read; stop_hook_active caps that.
+        claimed = db.unread(agent.id) if pilot and not via_inbox else db.claim_stop_reminder(agent.id)
+        if claimed:
+            db.set_status(agent.id, "processing")
+            return {"decision": "block", "reason": (
+                "[brindle autopilot] You have unread messages. Call read_messages "
+                "before you stop." if pilot else unread_notice(db, claimed))}
+    needs_report = agent.mode in REPORTING_MODES and agent.result is None
+    if needs_report and not payload.get("stop_hook_active"):
+        db.set_status(agent.id, "processing")
+        if agent.mode == "review":
+            return {
+                "decision": "block",
+                "reason": "You haven't called the brindle `submit_review` tool yet. "
+                "Call it now with your verdict and findings.",
+            }
+        db.record_wait_reminder(agent.id, bg_nonempty=isinstance(raw_bg, list) and bool(raw_bg))
+        return {
+            "decision": "block",
+            "reason": "You haven't called the brindle `report_result` tool yet. "
+            "If your task is finished, commit your work and call it now. "
+            "If you are blocked, call it with a description of what's blocking you.",
+        }
+    if needs_report:
+        db.set_status(agent.id, "idle")
+        # The stop claim must use this idle spell's timestamp.
+        agent = db.get_agent(agent.id) or agent
+        from brindle import prompt_answer
+
+        if not prompt_answer.at_turn_end(db, agent):   # a question it ended on says more
+            tell_parent_unreported(db, agent)
+        return None
+    if agent.mode == "interactive":
+        from brindle import autopilot as pilot
+
+        decision = pilot.on_stop(db, agent, payload)
+        if decision and capped:
+            # Its nudge is kept, as the waiter's path keeps it, rather than blocking again.
+            db.enqueue(agent.id, decision["reason"], None)
+        elif decision:
+            db.set_status(agent.id, "processing")
+            # Claude Code shows the reason in the chat: one line, like any brindle message.
+            kept = db.enqueue_held(agent.id, decision["reason"], None)
+            db.mark_delivered(kept)
+            return {**decision, "reason": one_line(db, kept, decision["reason"], None)}
+    db.set_status(agent.id, "idle")
+    return None
+
+
+def _retest_keys(provider: str) -> None:
+    """An auth failure may mean a stored key was revoked: check the provider's stored keys again."""
+    from brindle import keys_cmds
+
+    keys_cmds.retest_provider(provider)
+
+
+def _codex_pre_tool_hook(db: DB, agent_id: str, payload: dict) -> dict:
+    """Codex's PreToolUse: the policy's answer first, the session bookkeeping
+    every hook does after it, and never at its expense. An agent brindle
+    can't find gets a deny: Codex would run the call on no answer."""
+    from brindle import permissions
+
+    try:
+        agent = db.get_agent(agent_id)
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: couldn't load the agent for Codex's PreToolUse; denying the call")
+        agent = None
+    if agent is None:
+        return permissions.codex_pre_tool_output(None)
+    answer = codex_pre_tool_decision(db, agent, payload)
+    try:
+        if agent.hooks_off:
+            db.update_agent(agent_id, hooks_off=None)
+        from brindle import launch_health, prompt_answer
+
+        prompt_answer.settled(db, agent)   # see handle_hook
+        launch_health.accepted(db, agent)
+        _note_staged_prompt(db, agent, payload)
+    except Exception:  # noqa: BLE001 - bookkeeping never changes the answer
+        log.exception("brindle: Codex PreToolUse bookkeeping failed")
+    return answer
+
+
+def _brindle_input(db: DB, agent_id: str, text: str) -> bool:
+    """Whether input the CLI took in is brindle's own, never the person speaking:
+    anything carrying brindle's tag (reminders, possibly wrapped or never
+    recorded as delivered), a message brindle just delivered, or a waiter's
+    hand-over as Claude Code submits it (wake.handed_over)."""
+    from brindle import wake
+
+    return ("[brindle" in text or db.recently_delivered(agent_id, text)
+            or wake.handed_over(db, agent_id, text))
+
+
+ABSORBED_MARK = "absorbed-prompts"   # {"path": transcript, "offset": bytes of it already read}
+# When a session's chat CLI last came up (its start hook ran), epoch seconds: a new
+# session's "ready detail" line (service.sessions.note_ready) reads it from another process.
+CLI_STARTED_MARK = "cli-started-at"
+LAUNCHED_MARK = "launched-at"       # when a session's chat was last launched (_open_window)
+_ABSORBED_READ_MAX = 32 << 20        # more unread transcript than this at once is skipped, not read
+
+
+def _note_staged_prompt(db: DB, agent: Agent, payload: dict) -> None:
+    """Confirm app-vouched input from the CLI's transcript before tools run.
+    Codex has no prompt-submit hook, and Claude's can be missed; queued input
+    has no such hook either. Input absent from the transcript stays staged.
+    Only staged words are confirmed: later tools cannot renew a spent ask."""
+    from brindle import visual_offers
+
+    if agent.mode != "interactive" or agent.parent_id is not None:
+        return
+    if not db.conn.execute("SELECT 1 FROM visual_person_words WHERE root_id=? AND staged=1",
+                           (agent.id,)).fetchone():
+        return
+    path = payload.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        return
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - _ABSORBED_READ_MAX))
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        text, mid_turn = None, False
+        stamp = entry.get("timestamp")
+        if agent.provider == "codex" and entry.get("type") == "event_msg":
+            message = entry.get("payload")
+            if isinstance(message, dict) and message.get("type") == "user_message":
+                text = message.get("message")
+        elif agent.provider == "claude" and not entry.get("isSidechain"):
+            message = entry.get("message")
+            attachment = entry.get("attachment")
+            if entry.get("type") == "user" and not entry.get("isMeta") and isinstance(message, dict):
+                if message.get("role") == "user":
+                    content = message.get("content")
+                    if isinstance(content, str):
+                        text = content
+                    elif isinstance(content, list) and all(
+                            isinstance(block, dict) and block.get("type") == "text" for block in content):
+                        text = "\n".join(block.get("text", "") for block in content)
+            elif (entry.get("type") == "attachment" and isinstance(attachment, dict)
+                  and attachment.get("type") == "queued_command" and attachment.get("commandMode") == "prompt"
+                  and isinstance(attachment.get("origin"), dict) and attachment["origin"].get("kind") == "human"):
+                text, mid_turn = attachment.get("prompt"), True
+                stamp = attachment.get("timestamp") or stamp
+        if not isinstance(text, str):
+            continue
+        said_at = _transcript_time(stamp)
+        if said_at is None:
+            return
+        if not _brindle_input(db, agent.id, text):
+            visual_offers.person_spoke(db, agent, text, cli_prompt=True, said_at=said_at,
+                                       staged_only=True, mid_turn=mid_turn)
+        return
+
+
+def _absorbed_prompts(db: DB, agent: Agent, path: str) -> list[tuple[str, float | None]]:
+    """What the person sent while a turn ran that Claude Code took into that turn
+    ("absorbed mid-turn"): no prompt hook runs for those, and its transcript records
+    each as a ``queued_command`` attachment from a human. Each is returned once,
+    to whichever hook claims the new lines first; lines written before brindle
+    first saw this transcript aren't read at all."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
+    saved = db.mark(agent.id, ABSORBED_MARK)
+    try:
+        state = json.loads(saved) if saved else None
+        offset = int(state["offset"]) if isinstance(state, dict) and state.get("path") == path else None
+    except (ValueError, TypeError, KeyError):
+        offset = None
+    if offset is None or offset > size or size - offset > _ABSORBED_READ_MAX:
+        fresh = json.dumps({"path": path, "offset": size})
+        db.add_mark(agent.id, ABSORBED_MARK, fresh) if saved is None else db.replace_mark(agent.id, ABSORBED_MARK, saved, fresh)
+        return []
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            chunk = f.read(size - offset)
+    except OSError:
+        return []
+    end = chunk.rfind(b"\n") + 1   # a line still being written waits for the next hook
+    if not end or not db.replace_mark(agent.id, ABSORBED_MARK, saved,
+                                      json.dumps({"path": path, "offset": offset + end})):
+        return []   # nothing whole yet, or another hook took these lines
+    prompts = []
+    for line in chunk[:end].splitlines():
+        if b'"queued_command"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        attachment = entry.get("attachment") if isinstance(entry, dict) else None
+        if (entry.get("type") == "attachment" and not entry.get("isSidechain") and isinstance(attachment, dict)
+                and attachment.get("type") == "queued_command" and attachment.get("commandMode") == "prompt"
+                and isinstance(attachment.get("origin"), dict) and attachment["origin"].get("kind") == "human"
+                and isinstance(attachment.get("prompt"), str)):
+            prompts.append((attachment["prompt"], _transcript_time(attachment.get("timestamp") or entry.get("timestamp"))))
+    return prompts
+
+
+def _transcript_time(stamp) -> float | None:
+    """A transcript's ISO timestamp ("2026-11-10T18:21:36.251Z") as epoch seconds, or None."""
+    try:
+        return datetime.fromisoformat(stamp).timestamp() if isinstance(stamp, str) else None
+    except ValueError:
+        return None
+
+
+def _note_absorbed_prompts(db: DB, agent: Agent, path: str) -> None:
+    """The person spoke mid-turn: treat each absorbed message as its prompt hook
+    would have been treated (see "prompt-submit" in handle_hook), so words the app
+    staged for it become quotable in the same transaction that raises its grant."""
+    try:
+        prompts = _absorbed_prompts(db, agent, path)
+        if not prompts:
+            return
+        from brindle import visual_offers
+
+        # In the order they were sent, each with its own time: a cancel read back
+        # here ends only what the person typed before it, not a newer staged ask.
+        for prompt, said_at in prompts:
+            if not _brindle_input(db, agent.id, prompt):
+                visual_offers.person_spoke(db, agent, prompt, cli_prompt=True, said_at=said_at, mid_turn=True)
+    except Exception:  # noqa: BLE001 - a hook must never fail over this
+        log.exception("brindle: couldn't read the messages absorbed into %s's turn", agent.id)
+
+
+def _note_health(record, provider: str | None, *args, **kwargs) -> None:
+    """Record a provider-health event from a hook; never fails the hook."""
+    if not provider:
+        return
+    try:
+        record(provider, *args, **kwargs)
+    except OSError:
+        log.exception("brindle: couldn't record provider health")
+
+
+# In a "stop" payload brindle builds itself (antigravity.end_turn): the person
+# cancelled the turn, so its end is no evidence of a provider call.
+TURN_ABORTED = "brindle_turn_aborted"
+
+
+def turn_succeeded(db: DB, agent: Agent) -> None:
+    """``agent``'s turn ended without a provider error: a run of provider
+    errors (provider_health's erroring) is broken, and a limit recorded on
+    its route before the turn began is lifted (``quota.note_success``).
+    ``agent`` is its row as the turn ended, before the turn end changes it.
+    Every provider's turn-end path calls this, including ones that skip the
+    Stop hook."""
+    from brindle import provider_health, quota
+
+    _note_health(provider_health.record_success, agent.provider)
+    if not agent.provider or agent.status != "processing" or not agent.status_since:
+        # When the turn began isn't known: it proves nothing about a limit.
+        return
+    try:
+        if not quota.recorded_limit(agent.provider):
+            return
+        from brindle import connections, limit_report
+        from brindle.profiles import load_profile
+
+        ws = db.get_workspace(agent.workspace_id)
+        repo_root = ws.repo_root if ws else None
+        try:
+            # model_of and the route env read the profile and swallow a
+            # failure, which would read as the subscription route on the CLI's
+            # default model: an unreadable profile proves nothing.
+            connections.apply(load_profile(agent.profile, repo_root), repo_root)
+        except Exception:  # noqa: BLE001
+            log.debug("brindle: %s's profile is unreadable; its turn lifts no limit", agent.id, exc_info=True)
+            return
+        # status_since: when it last went into "processing", no earlier than
+        # the turn began (a permission prompt in between moves it later, past
+        # the model calls that resumed the turn).
+        quota.note_success(agent.provider, began_at=agent.status_since,
+                           model=limit_report.model_of(agent, ws) or None,
+                           repo_root=repo_root, env=limit_report._agent_route_env(agent, ws))
+    except Exception:  # noqa: BLE001 - a hook never fails over lifting a limit
+        log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
+
+
+def handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
+    """Called from ``brindle _hook <event>`` inside the agent's own process tree.
+    Returns JSON for Claude Code to read on stdout, or None."""
+    turn_end = event == "stop" or (event == "codex-notify" and payload.get("type") == "agent-turn-complete")
+    before = db.get_agent(agent_id) if turn_end else None
+    out = _handle_hook(db, agent_id, event, payload)
+    if before is not None and out is None:
+        _chat_turn_ended(db, before, payload)
+    return out
+
+
+def _chat_turn_ended(db: DB, before: Agent, payload: dict) -> None:
+    """A Stop that let the turn end (or Codex's turn-complete notify): the person's next queued chat message
+    (brindle.chat) is typed in, once per turn, by a detached helper, so this
+    hook returns at once and the CLI takes it at its prompt. A stop sent back,
+    or one that left the agent busy (brindle's own mail woke it), releases none."""
+    from brindle import chat
+
+    # 'unknown': a turn running in a pane a daemon's recovery kept (settle_panes) before its screen was read.
+    if before.status not in ("processing", "waiting", "unknown"):
+        return   # no turn brindle saw running: a repeated Stop of one already ended
+    try:
+        agent = db.get_agent(before.id)
+        if (agent is None or agent.status != "idle" or not chat.queue_snapshot(db, agent.id)
+                or mail_turn_starting(db, agent.id)):   # still idle, but a waiter took mail since
+            return
+        from brindle.providers import brindle_invocation
+
+        processes.detach([*brindle_invocation(), "_chat-turn-end", agent.id, chat.turn_id(before, payload)])
+    except Exception:  # noqa: BLE001 -- must never break the Stop hook
+        log.exception("brindle: couldn't release the chat queue at turn end")
+
+
+def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
+    if event == "codex-pre-tool":
+        return _codex_pre_tool_hook(db, agent_id, payload)
+    agent = db.get_agent(agent_id)
+    if agent is None:
+        if event == "pre-tool" and not _person_asked(payload):
+            return _pre_tool_unchecked("brindle doesn't know this agent")
+        return None
+    if agent.hooks_off:
+        db.update_agent(agent_id, hooks_off=None)  # its hooks run after all: turned back on
+    # A hook runs only once the session is going, so its launch is past any
+    # startup prompt: a menu on its pane from now on is the agent's own (a
+    # question for the user), which no sweep may answer.
+    from brindle import prompt_answer
+
+    prompt_answer.settled(db, agent)
+    if event in ("pre-tool", "tool-done", "stop", "codex-notify"):
+        from brindle import launch_health
+        launch_health.accepted(db, agent)
+    if event == "codex-permission-request":
+        # Session/status writes are bookkeeping, never prerequisites for
+        # returning a policy decision (especially a deny).
+        answer = permission_request_decision(db, agent, payload, provider="codex")
+        try:
+            _note_staged_prompt(db, agent, payload)
+            sid = payload.get("session_id")
+            if isinstance(sid, str) and sid and sid != agent.session_ref:
+                db.update_agent(agent_id, session_ref=sid)
+            if answer is None:
+                # Codex has no approval notification event.
+                db.set_status(agent_id, "waiting")
+        except Exception:  # noqa: BLE001
+            log.exception("brindle: couldn't record Codex permission status")
+        return answer
+    sid = payload.get("session_id")
+    if sid and sid != agent.session_ref:
+        db.update_agent(agent_id, session_ref=str(sid))
+    transcript = payload.get("transcript_path")
+    if transcript and agent.provider == "claude" and transcript != agent.transcript_path:
+        db.update_agent(agent_id, transcript_path=str(transcript))
+    if agent.provider == "claude" and agent.mode == "interactive" and (transcript or agent.transcript_path):
+        _note_absorbed_prompts(db, agent, str(transcript or agent.transcript_path))
+        if event != "prompt-submit":
+            _note_staged_prompt(db, agent, {"transcript_path": transcript or agent.transcript_path})
+
+    if event in ("prompt-submit", "pre-tool", "tool-done") and agent.unreported_noted:
+        # It's working again, so a later stop without a result is a new one
+        # its supervisor should hear about (see tell_parent_unreported). A
+        # tool call alone isn't proof: agy resumes briefly each time it polls
+        # a running command, so only a prompt or a long-enough gap counts.
+        if event == "prompt-submit" or unreported_note_expired(agent):
+            db.update_agent(agent_id, unreported_noted=None)
+    if event == "prompt-submit":
+        from brindle import open_items, supervisor_state
+
+        open_items.close(db, agent_id)   # at work again: a later stop is a new item
+        if agent.mode == "interactive":
+            # A new turn in the session a restart was claimed for: that restart no longer applies.
+            supervisor_state.cancel(db, agent_id, session=payload.get("session_id"))
+
+    if event == "session-start":
+        from brindle import inbox
+
+        # Only Claude Code runs this hook inside the agent's own process. For
+        # a CLI with no start hook it runs in whoever launched the agent (see
+        # ready), and the inbox in that environment is the launcher's own.
+        if agent.provider == "claude":
+            inbox.record_from_environment(db, agent_id)
+        if agent.parent_id is None and agent.mode == "interactive":
+            db.set_mark(agent_id, CLI_STARTED_MARK, f"{time.time():.3f}")
+        mark_baseline(db, agent)
+        db.set_status(agent_id, "idle", only_if="starting")
+        # 'waiting' before the session even started was its trust dialog
+        # (see screen_status), which has now been answered.
+        db.set_status(agent_id, "idle", only_if="waiting")
+        if db.pending_count(agent_id) and not agent.headless and not get_provider(agent.provider).announces_start:
+            # No start hook ran: this is `ready`, called once after_launch saw
+            # the CLI's input box, so it takes input now (agy's warm-up, then
+            # its task, would otherwise wait out ready_delay first).
+            try:
+                delivered = flush(db, agent_id)
+            except tmux.TmuxError:
+                delivered = False  # stays queued for the next flush
+            if not delivered and db.pending_count(agent_id):
+                # Held back: keys in its pane lately, or a viewer that just
+                # attached (tmux can't tell the two apart within a second).
+                # A CLI with no turn-end hook would sit without its task until
+                # cull's sweep, so one more flush once that input has gone quiet.
+                from brindle.providers import brindle_invocation
+
+                processes.detach([*brindle_invocation(), "_flush", agent_id, "--delay",
+                                  str(STARTUP_FLUSH_AFTER)])
+        elif db.pending_count(agent_id) and not agent.headless:
+            # Claude Code hasn't drawn its input box yet; deliver shortly after,
+            # from a detached process so this hook returns immediately.
+            from brindle.providers import brindle_invocation
+
+            processes.detach([*brindle_invocation(), "_flush", agent_id, "--delay",
+                          str(get_provider(agent.provider).ready_delay)])
+        from brindle import wake
+
+        if agent.provider == "claude" and wake.pokeable(agent):
+            # Watched for the session's FileChanged waiter hook (wake.poke).
+            return {"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                           "watchPaths": [str(wake.poke_path(agent_id))]}}
+    elif event == "prompt-submit":
+        # Queued messages (worker results) are typed into an idle chat too;
+        # only a prompt brindle didn't deliver is the user speaking.
+        prompt = str(payload.get("prompt", ""))
+        # brindle's own reminders also arrive as prompts, possibly wrapped or
+        # sent without being recorded as delivered (the unread-mail one): any
+        # prompt carrying brindle's tag is not the user speaking. Judged before
+        # an acknowledgement below marks anything delivered; sending a stopped
+        # delivery with their reply typed onto it is the user speaking, though.
+        # A waiter's hand-over (wake.take) is brindle's alone: no reply of theirs rides on it.
+        from brindle import wake
+
+        handed_over = wake.handed_over(db, agent_id, prompt)
+        person = not _brindle_input(db, agent_id, prompt)
+        carries_delivery = _acknowledge_submitted(db, agent_id, prompt)
+        person = not handed_over and (carries_delivery or person)
+        _end_background_wait(db, agent)
+        db.set_status(agent_id, "processing")
+        from brindle import launch_health
+        launch_health.accepted(db, agent)
+        if agent.mode == "interactive" and person:
+            if (agent.provider == "claude" and agent.profile == SUPERVISOR
+                    and agent.parent_id is None and not agent.headless
+                    and isinstance(payload.get("prompt"), str)
+                    and prompt.strip() and not prompt.lstrip().startswith("brindle delivered")):
+                from brindle import active_ping
+
+                active_ping.note_supervisor_prompt(db, agent)
+            from brindle import autopilot as pilot
+
+            pilot.user_spoke(db, agent)
+            from brindle import visual_offers
+
+            # A prompt carrying brindle's delivery isn't all the person's words: it answers no visual.
+            visual_offers.person_spoke(db, agent, prompt, cli_prompt=True, carries_delivery=carries_delivery,
+                                       fold_visuals=not carries_delivery)
+    elif event == "notification":
+        text = str(payload.get("message", "")).lower()
+        if "permission" in text or "approval" in text:
+            db.set_status(agent_id, "waiting")
+    elif event == "pre-tool":
+        if not _subagent_of(payload) and db.mark(agent_id, ANSWERED_PERMISSION_PANE):
+            db.set_mark(agent_id, ANSWERED_PERMISSION_PANE, None)
+        # A tool call means a turn is running. The hooks can miss its start:
+        # a turn that a finished background task or a queued message begins
+        # runs no UserPromptSubmit after the last Stop set 'idle', and the
+        # dashboard's one-sample screen read never overrides 'idle'.
+        if not _subagent_of(payload):   # a background subagent's calls are what's waited on
+            _end_background_wait(db, agent)
+        db.set_status(agent_id, "processing", only_if="idle")
+        return pre_tool_decision(db, agent, payload)
+    elif event == "permission-request":
+        return permission_request_decision(db, agent, payload)
+    elif event == "tool-done":
+        if agent_state(db, agent) != "waiting":
+            db.set_status(agent_id, "processing", only_if="waiting")
+        db.set_status(agent_id, "processing", only_if="idle")  # see "pre-tool"
+        note_permission_outcome(db, agent, payload)
+        from brindle import launch_health
+        try:
+            launch_health.check_mcp(db, agent)
+        except Exception:  # noqa: BLE001
+            log.exception("brindle: couldn't check the brindle MCP server's start")
+        if agent.provider == "claude":
+            from brindle import checkpoint
+
+            # The provider is about to cut off: the worker saves its work mid-turn.
+            current = db.get_agent(agent_id)
+            return checkpoint.hook_context(db, current) if current is not None else None
+    elif event == "stop":
+        from brindle import inbox, tasks
+
+        if payload.get(TURN_ABORTED) is not True:
+            turn_succeeded(db, agent)
+        # A request left to the person with no PostToolUse by the end of the
+        # turn wasn't approved (or we can't tell): drop it, learn nothing.
+        # Terminal approval commands must remain usable after this reply.
+        db.clear_permission_requests(agent_id, keep_terminal=True)
+        # A worker's turn is over: its branch may now share changed files
+        # with another running branch, which the supervisor hears about now
+        # rather than at merge time.
+        if agent.mode in ("assign", "handoff", "handoff_detached") and agent.result is None:
+            tasks.warn_predicted_conflicts(db, agent)
+
+        # The turn is over: a worker's worktree is snapshotted (brindle.rewind)
+        # before anything below could start its next turn.
+        snapshot_turn(db, agent)
+        analysis_docs_turn(db, agent)
+
+        if agent.mode == "interactive":
+            # The supervisor's goal state is brought up to date; past the repo's
+            # context threshold it restarts fresh from it (brindle.supervisor_state),
+            # and this turn ends as it is: queued messages wait for the fresh session.
+            from brindle import supervisor_state
+
+            try:
+                if supervisor_state.on_turn_end(db, agent, payload):
+                    db.set_status(agent_id, "idle")
+                    return None
+            except Exception:  # noqa: BLE001 -- must never break the Stop hook
+                log.exception("brindle: supervisor state update failed")
+
+        # Claude Code shows any blocked stop as "Stop hook error" in the chat.
+        # Where a person watches (an interactive agent), brindle lets the stop
+        # happen and hands the same text to the waiter this Stop just started
+        # (brindle.wake), which wakes the model with it as one "Stop hook
+        # feedback" line; a session without a waiter gets it through its
+        # inbox, as a message from another session.
+        from brindle import wake
+
+        if agent.mode == "interactive" and wake.enabled(agent):
+            decision = _stop_decision(db, agent, payload, via_inbox=True, waiter=True)
+            if decision:
+                db.enqueue(agent_id, decision["reason"], None)
+            return None
+        if agent.mode == "interactive" and inbox.usable(agent):
+            decision = _stop_decision(db, agent, payload, via_inbox=True)
+            if decision and inbox.send(agent, decision["reason"]):
+                return None
+            if decision and payload.get("stop_hook_active"):
+                db.enqueue(agent_id, decision["reason"], None)   # kept, not blocked again
+                db.set_status(agent_id, "idle")
+                return None
+            return decision  # nothing to say, or the inbox failed: block after all
+        # A worker with the waiter: its queued mail goes to the waiter this
+        # Stop just started, framed like a supervisor's; its own reminders
+        # (report_result) still block the stop.
+        return _stop_decision(db, agent, payload, waiter=wake.enabled(agent))
+    elif event == "codex-notify":
+        # Codex's notify command runs when a turn completes; it can't block the
+        # stop, so a queued message is typed into the pane instead.
+        from brindle import quota
+
+        thread = payload.get("thread-id")
+        if isinstance(thread, str) and thread and thread != agent.session_ref:
+            db.update_agent(agent_id, session_ref=thread)   # names its rollout (brindle.usage)
+        try:
+            quota.refresh_codex()
+        except OSError:
+            pass
+        if payload.get("type") == "agent-turn-complete":
+            turn_succeeded(db, agent)
+            inputs = payload.get("input-messages")
+            if isinstance(inputs, list):
+                _acknowledge_submitted(db, agent_id, "\n".join(str(m) for m in inputs))
+            db.set_status(agent_id, "idle")
+            snapshot_turn(db, agent)
+            analysis_docs_turn(db, agent)
+            if agent.mode == "interactive" and not db.pending_count(agent_id):
+                # What the Stop hook does for Claude Code: an autopilot
+                # supervisor that stops short is told to keep going (capped
+                # by autopilot's own nudge limit), as a typed-in message.
+                from brindle import autopilot as pilot
+
+                decision = pilot.on_stop(db, agent, payload)
+                if decision:
+                    # Like any message from brindle: one line (or a notice), the rest via read_messages.
+                    try:
+                        send_message(db, agent_id, decision["reason"])
+                    except AgentError:
+                        pass  # gone since its turn ended: nobody to nudge
+            if (agent.mode in REPORTING_MODES and agent.result is None
+                    and not db.pending_count(agent_id)):
+                # No Stop hook can remind it to report, and no hook says when
+                # it resumes: every turn it ends without a result is a stop
+                # its supervisor hears about.
+                if unreported_note_expired(agent):
+                    db.update_agent(agent_id, unreported_noted=None)
+                from brindle import prompt_answer
+
+                if not prompt_answer.at_turn_end(db, agent):   # a question it ended on says more
+                    tell_parent_unreported(db, db.get_agent(agent_id) or agent)
+            if db.pending_count(agent_id) and not agent.headless:
+                flush(db, agent_id)
+    elif event == "stop-failure":
+        # The turn ended on an API error; no Stop hook follows.
+        from brindle import quota
+
+        raw_err = " ".join(
+            str(payload.get(k) or "") for k in (
+                "error", "error_type", "error_details", "last_assistant_message",
+                "message", "reason", "details", "status", "status_code", "code"
+            )
+        )
+        err_fields = raw_err.lower()
+        is_quota_limit = quota.is_limit_error(err_fields)
+        is_rate_limit = is_quota_limit or bool(re.search(
+            r"\b(429|rate_limit_error|rate_limit|rate-limit|overloaded|resource_exhausted)\b", err_fields))
+        auth_enums = {
+            "oauth_org_not_allowed", "billing_error", "authentication_error",
+            "permission_error", "invalid_api_key", "account_suspended", "revoked_api_key"
+        }
+        is_auth = not is_rate_limit and (
+            payload.get("error_type") == "auth"
+            or str(payload.get("error") or "").lower() in auth_enums
+            or str(payload.get("error_type") or "").lower() in auth_enums
+            or bool(re.search(r"\b(401|403|oauth_org_not_allowed|billing_error)\b", err_fields))
+            or any(w in err_fields for w in (
+                "unauthorized", "authentication", "auth_fail", "auth fail",
+                "invalid api key", "invalid_api_key", "expired token", "expired_token",
+                "credit balance", "credit-balance", "revoked", "forbidden",
+                "oauth_org_not_allowed", "billing_error"
+            ))
+        )
+        # Claude Code's line for a --model its backend doesn't serve: every
+        # turn fails the same way, so the agent can't go on (launch_health
+        # reads the same line on screen).
+        from brindle import launch_health
+
+        is_model = not is_rate_limit and not is_auth and bool(
+            re.search(launch_health.SELECTED_MODEL, err_fields))
+        from brindle import provider_health
+
+        # An overloaded API (529) is the provider's capacity, not this account's usage.
+        overloaded = bool(re.search(r"\b(529|overloaded|overloaded_error)\b", err_fields))
+        if is_quota_limit and not overloaded and not is_auth and not is_model:
+            from brindle import limit_report, provider_switch
+            from brindle.config import RepoConfig, load_repo_config
+
+            ws = db.get_workspace(agent.workspace_id)
+            cfg = load_repo_config(ws.repo_root) if ws else RepoConfig()
+            route_env = limit_report._agent_route_env(agent, ws)
+            _note_health(quota.record_limit, agent.provider, cfg,
+                         until=quota.parse_limit_reset(raw_err),
+                         repo_root=ws.repo_root if ws else None, env=route_env,
+                         model=limit_report.model_of(agent, ws) or None)
+            try:
+                provider_switch.sweep(db, time.time())
+            except Exception:  # noqa: BLE001 - a hook never fails over a switch sweep
+                log.exception("brindle: couldn't sweep provider switches after limit error")
+        elif is_rate_limit and not overloaded:
+            _note_health(provider_health.record_rate_limited, agent.provider)
+        elif not is_auth and not is_model:
+            _note_health(provider_health.record_error, agent.provider)
+        if is_auth or is_model:
+            if is_auth:
+                from brindle import limit_report
+
+                # Before the reviewer's ending is noted: a sign-in stop isn't the model's.
+                limit_report.park(db, agent, provider_health.SIGNED_OUT)
+            db.update_agent(agent_id, failed_why="auth" if is_auth else "model")
+            db.set_status(agent_id, "failed")
+            db.clear_permission_requests(agent_id)
+            _note_reviewer_end(db, agent)
+            from brindle import providers, autopilot as pilot
+            if is_auth:
+                providers.invalidate_signed_in(agent.provider)
+                _retest_keys(agent.provider)
+                err_desc = payload.get("error_details") or payload.get("error") or payload.get("error_type") or "401/403"
+                msg = (
+                    f"[brindle] Agent {agent_id} encountered an authentication failure "
+                    f"(invalid or expired credentials): {err_desc}. "
+                    "Check API keys or login status."
+                )
+                if agent.mode in FORWARDING_MODES and agent.result is None:
+                    from brindle import limit_report, provider_health
+
+                    msg = limit_report.body(db, agent, provider_health.Health(
+                        provider_health.SIGNED_OUT, None, f"credentials refused: {err_desc}"),
+                        f"the worker is marked failed and won't go on by itself. Sign {agent.provider} "
+                        "in again (`brindle doctor` shows how), then assign the task again")
+            else:
+                err_desc = "its model isn't available on this route"
+                msg = (
+                    f"[brindle] Agent {agent_id} failed: Claude Code says there's an issue with "
+                    "the selected model (it may not exist, or the account or route may lack access). "
+                    "Check the profile's model and the Claude route (`brindle doctor`), then retry."
+                )
+            if agent.parent_id:
+                try:
+                    send_message(db, agent.parent_id, msg, sender_id="brindle")
+                except Exception:
+                    try:
+                        db.enqueue(agent.parent_id, msg, "brindle")
+                    except Exception:
+                        pass
+            root_id = pilot.root_of(db, agent_id)
+            if db.get_autopilot(root_id):
+                what = "Credentials need" if is_auth else "The model needs"
+                pilot.need_user(db, root_id, f"{what} attention for agent {agent_id}: {err_desc}")
+        else:
+            db.set_status(agent_id, "idle")
+            db.clear_permission_requests(agent_id)
+            from brindle import limit_report
+
+            # Overloaded (529): it pauses nothing, and its worker is reported
+            # (in full once the provider is erroring).
+            stopped = db.get_agent(agent_id)
+            if stopped is not None:
+                limit_report.on_stop_failure(db, stopped, rate_limited=is_rate_limit and not overloaded,
+                                             overloaded=overloaded)
+            current = db.get_agent(agent_id)
+            # Not paused for a usage limit, reported at its limit or running its
+            # turn again; agy's own stop tells its parent itself.
+            if (current is not None and current.status == "idle" and current.provider == "claude"
+                    and not limit_report.told(db, current)):
+                tell_parent_api_error(db, current, err_fields)
+    elif event == "subagent-start":
+        # A crash can skip SubagentStop, so this doesn't touch agent.status:
+        # the sidebar hides a subagent that's been "running" too long instead.
+        sub_id = payload.get("agent_id")
+        if sub_id:
+            db.start_native_subagent(str(sub_id), agent_id, payload.get("agent_type"))
+    elif event == "subagent-stop":
+        sub_id = payload.get("agent_id")
+        if sub_id:
+            db.stop_native_subagent(str(sub_id))
+    return None
+
+
+def mark_baseline(db: DB, agent: Agent) -> None:
+    """Remember where a worker started (brindle.rewind), at its session
+    start. Never fails the hook."""
+    from brindle import rewind
+
+    if agent.mode not in rewind.SNAPSHOT_MODES:
+        return
+    try:
+        ws = db.get_workspace(agent.workspace_id)
+        if ws:
+            rewind.mark_baseline(agent, ws)
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: couldn't record %s's starting commit", agent.id)
+
+
+def snapshot_turn(db: DB, agent: Agent) -> int | None:
+    """Snapshot a worker's worktree at the end of a turn (brindle.rewind), if
+    it changed. A hook must never fail over this, so any error is logged."""
+    from brindle import rewind
+
+    if agent.mode not in rewind.SNAPSHOT_MODES:
+        return None
+    try:
+        ws = db.get_workspace(agent.workspace_id)
+        return rewind.snapshot(db, agent, ws) if ws else None
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: couldn't snapshot %s's turn", agent.id)
+        return None
+
+
+def stale_analysis_docs(db: DB, agent_id: str) -> str | None:
+    """Why ``agent_id``'s result can't be accepted yet: analysis docs it read
+    have newer versions it hasn't read (brindle.pro.analysis_docs). None to
+    go ahead. Never raises."""
+    try:
+        from brindle.pro import analysis_docs
+
+        return analysis_docs.stale_before_result(db, agent_id)
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: couldn't check %s's analysis docs", agent_id)
+        return None
+
+
+def analysis_docs_turn(db: DB, agent: Agent) -> None:
+    """At the end of a turn: tell the agent about analysis docs it read that
+    have changed since, and settle drafts its session still owes the server
+    (brindle.pro.analysis_docs). Never raises."""
+    try:
+        from brindle.pro import analysis_docs
+
+        analysis_docs.on_turn(db, agent)
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: couldn't check %s's analysis docs", agent.id)
+
+
+def agent_for_session(db: DB, session_id: object) -> str | None:
+    """The newest agent whose CLI session is ``session_id``, if any."""
+    if not session_id:
+        return None
+    matches = [a for a in db.list_agents() if a.session_ref == str(session_id)]
+    return matches[-1].id if matches else None
+
+
+UNREPORTED_REALERT_SECONDS = 600
+
+
+def unreported_note_expired(agent: Agent) -> bool:
+    """Whether the stop alert recorded in ``unreported_noted`` (the time it
+    was sent) is old enough that a new stop deserves its own alert."""
+    noted = agent.unreported_noted
+    return not noted or time.time() - noted > UNREPORTED_REALERT_SECONDS
+
+
+def command_running(db: DB, agent: Agent) -> bool:
+    """Whether a command the agent started (possibly in the background) is
+    still running under it. Never raises: when unsure, it says no, as always
+    on Windows, where a command can't be told from what brings it up (a
+    console's host, Git's bash)."""
+    from brindle import pidctl
+
+    if pidctl.WINDOWS:
+        return False
+    try:
+        from brindle import procs
+
+        window = agent.tmux_window if same_server(agent) and owns_pane(db, agent) else ""
+        pane_pids = tmux.window_pids(window) if window else []
+        return bool(procs.running_commands(agent.id, pane_pids))
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: couldn't look for %s's running commands", agent.id)
+        return False
+
+
+STALL_AFTER_SECONDS = 180.0
+
+
+def last_turn_activity(db: DB, a: Agent, *, read_pane: bool = False) -> float | None:
+    """Most recent transcript (or pane, when ``read_pane`` and no transcript exists) mtime for ``a``."""
+    from brindle import usage
+
+    last = None
+    try:
+        paths = usage.agent_transcripts(db, a)
+    except OSError:
+        paths = []
+    for path in paths:
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        last = max(last or modified, modified)
+    if last is None and read_pane and a.tmux_window and not a.headless:
+        try:
+            last = tmux.window_activity(a.tmux_window, server=server_of(a))
+        except tmux.TmuxError:
+            pass
+    if last is None:
+        return None
+    return max(last, a.status_since or a.created_at)
+
+
+def waiting_state_enabled(db: DB, agent: Agent | None) -> bool:
+    """Whether the repo's ``waiting_state`` feature flag is on for ``agent``."""
+    if agent is None:
+        return True
+    from brindle.config import load_repo_config
+
+    ws = db.get_workspace(agent.workspace_id)
+    if ws is None:
+        return True
+    try:
+        return bool(load_repo_config(ws.repo_root).waiting_state)
+    except ValueError:
+        return True
+
+
+def agent_state(db: DB, agent: Agent, now: float | None = None, *, read_pane: bool = False,
+                screen: str | None = None) -> str:
+    """First-class state of ``agent``: ``"working" | "waiting" | "blocked" | "stuck" | "done"``.
+    Computed from turns, waits, pending prompts and the report."""
+    now = time.time() if now is None else now
+    if agent.status == "done" or agent.dismissed_at is not None or finished_reporting(agent):
+        return "done"
+    if agent.plan_state == "proposed" or db.hook_permission_request(agent.id) is not None:
+        return "blocked"
+    wait = db.get_agent_wait(agent.id)
+    if wait is not None and (wait.kind == "job" or waiting_state_enabled(db, agent)):
+        # A CLI can show its own permission menu after its hook releases the
+        # request. The pane tells us whether that menu is still actionable.
+        if agent.status == "waiting" and agent.tmux_window and not agent.headless:
+            from brindle import worker_prompts
+
+            prompt = worker_prompts.current(db, agent, screen)
+            if prompt is not None and prompt.kind == "permission":
+                return "blocked"
+        return "waiting"
+    if agent.status == "waiting":
+        return "blocked"
+    if agent.mode == "interactive":
+        ap = db.get_autopilot(agent.id)
+        if ap is not None and (ap.state == "blocked" or ap.question is not None or ap.proposal is not None):
+            return "blocked"
+    if agent.status in ("failed", "paused") or agent.unreported_noted is not None or agent.stuck_noted is not None:
+        return "stuck"
+    if agent.mode in REPORTING_MODES and agent.status == "idle" and agent.result is None:
+        return "stuck"
+    if agent.status in ("processing", "starting", "unknown"):
+        last = last_turn_activity(db, agent, read_pane=read_pane)
+        if last is not None and now - last >= STALL_AFTER_SECONDS:
+            return "stuck"
+    return "working"
+
+
+def counts_as_load(db: DB, agent: Agent, *, active_only: bool = True) -> bool:
+    """Whether worker ``agent`` counts toward scheduler/machine load.
+    A background-shell/monitor wait or declared pid wait counts as load;
+    a declared wait on until or path only does not."""
+    if not waiting_state_enabled(db, agent):
+        if active_only:
+            return agent.status in ("starting", "processing") and runs_process(agent)
+        return agent.status not in ("paused", "done") and agent.dismissed_at is None
+    state = agent_state(db, agent)
+    if state == "done" or agent.status == "paused":
+        return False
+    if active_only and not runs_process(agent):
+        return False
+    if state == "waiting":
+        wait = db.get_agent_wait(agent.id)
+        if wait is not None:
+            if wait.kind == "declared" and wait.pid is None:
+                return False
+            if wait.kind == "background" or (wait.kind == "declared" and wait.pid is not None):
+                return True
+    if active_only:
+        return agent.status in ("starting", "processing")
+    return True
+
+
+def _record_background_wait_from_stop(db: DB, agent: Agent, running_bg: list[dict]):
+    task_ids = [str(t["id"]) for t in running_bg if t.get("id") is not None]
+    task_types = [str(t.get("type") or "shell") for t in running_bg]
+    commands = [str(t["command"]).strip() for t in running_bg if t.get("command") and str(t["command"]).strip()]
+    command = commands[0] if commands else None
+    descs = [
+        str(t.get("description") or t.get("command") or t.get("type") or t.get("id") or "background task").strip()
+        for t in running_bg
+    ]
+    description = ", ".join(d for d in descs if d) or "background task"
+    pid = next(
+        (int(t["pid"]) for t in running_bg if isinstance(t, dict) and isinstance(t.get("pid"), int) and t["pid"] > 0),
+        None,
+    )
+    job_id = next(
+        (str(t["job_id"]) for t in running_bg if isinstance(t, dict) and t.get("job_id")),
+        None,
+    )
+    return db.set_background_wait(
+        agent.id,
+        description=description,
+        command=command,
+        task_ids=task_ids,
+        task_types=task_types,
+        pid=pid,
+        job_id=job_id,
+        now=time.time(),
+    )
+
+
+def _end_background_wait(db: DB, agent: Agent) -> None:
+    """An agent taking its next step (a finished background task starts one)
+    is no longer waiting on what ran at its last Stop; the next Stop records
+    what still runs. Never raises: a hook's decision doesn't hang on it."""
+    try:
+        if db.get_agent_wait(agent.id, kind="background") is None:
+            return
+        db.end_background_wait(agent.id)
+        if db.get_agent_wait(agent.id) is None:
+            db.set_status(agent.id, "processing", only_if="waiting")
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: couldn't end %s's background wait", agent.id)
+
+
+def _alert_parent_wait(db: DB, agent: Agent, message: str) -> None:
+    if not agent.parent_id:
+        return
+    try:
+        send_message(db, agent.parent_id, message, sender_id=None)
+    except (AgentError, tmux.TmuxError):
+        db.enqueue(agent.parent_id, message, None)
+
+
+def _wait_target_state(db: DB, agent: Agent, wait, now: float) -> str:
+    """``"alive"``, ``"exited"`` or ``"unknown"`` for what ``wait`` is on.
+    ``"exited"`` only on proof: a declared wait's end condition holds."""
+    from brindle import procs
+
+    if wait.kind == "declared":
+        if ((wait.until is not None and now >= wait.until)
+                or (wait.path is not None and os.path.exists(wait.path))
+                or (wait.pid is not None and not procs.alive(wait.pid))):
+            return "exited"
+        return "alive" if wait.pid is not None else "unknown"
+    if wait.pid is not None and procs.alive(wait.pid):
+        return "alive"
+    return "alive" if command_running(db, agent) else "unknown"
+
+
+def check_wait_ceiling(
+    db: DB,
+    agent: Agent,
+    wait=None,
+    now: float | None = None,
+) -> str | None:
+    """Temporary 60-min safety net while ``agent`` is in ``"waiting"`` state:
+    send a single ``"still waiting on <description> for N min (target
+    <state>)"`` note to its parent once ``wait_ceiling_minutes`` has elapsed.
+    A background wait whose process has exited is cleared instead."""
+    from brindle import procs
+    from brindle.config import RepoConfig, load_repo_config
+
+    now = time.time() if now is None else now
+    current = db.get_agent_wait(agent.id)
+    if current is None or current.job_id is not None:
+        return None
+    if wait is not None and (wait.kind, wait.since) != (current.kind, current.since):
+        return None
+    wait = current
+    if agent.status == "paused" or agent_state(db, agent, now=now) != "waiting":
+        return None
+    # A recorded pid is one task's: with several, the others may still run.
+    if (wait.kind == "background" and wait.pid is not None and len(wait.task_ids) <= 1
+            and not procs.alive(wait.pid)):
+        cleared = db.clear_agent_wait(agent.id, kind="background", pid=wait.pid, now=now)
+        if cleared is not None and db.get_agent_wait(agent.id) is None:
+            db.set_status(agent.id, "idle", only_if="waiting")
+        return None
+    ws = db.get_workspace(agent.workspace_id)
+    try:
+        cfg = load_repo_config(ws.repo_root) if ws else RepoConfig()
+    except ValueError:
+        cfg = RepoConfig()
+    ceiling_s = cfg.wait_ceiling_minutes * 60.0
+    if now - wait.since < ceiling_s:
+        return None
+    mins = int((now - wait.since) // 60)
+    state = _wait_target_state(db, agent, wait, now)
+    what = (f"wait on {wait.description} ended after" if state == "exited"
+            else f"still waiting on {wait.description} for")
+    msg = f"worker {agent.id}: {what} {mins} min (target {state})"
+    if agent.parent_id:
+        with db.tx() as conn:
+            claimed = conn.execute(
+                "UPDATE agent_waits SET alerted_at=? WHERE agent_id=? AND kind=? AND since=? "
+                "AND alerted_at IS NULL AND job_id IS NULL",
+                (now, wait.agent_id, wait.kind, wait.since),
+            ).rowcount
+        if claimed:
+            db.record_wait_ceiling_hit(agent.id, now)
+            _alert_parent_wait(db, agent, msg)
+    return msg
+
+
+def check_wait_ceilings(db: DB, now: float | None = None) -> list[str]:
+    """Check the wait ceiling on every agent currently in ``"waiting"`` state."""
+    now = time.time() if now is None else now
+    alerts: list[str] = []
+    for w in db.list_agent_waits():
+        agent = db.get_agent(w.agent_id)
+        if agent is None or not agent.parent_id:
+            continue
+        alert = check_wait_ceiling(db, agent, w, now=now)
+        if alert:
+            alerts.append(alert)
+    return alerts
+
+
+TRANSCRIPT_ACTIVE_SECONDS = 45
+REOPEN_VERDICT_PROMPT = (
+    "Submit your verdict now: call the brindle `submit_review` tool with "
+    "`approved` and `summary` based on what you have already read."
+)
+
+
+def transcript_file(agent: Agent) -> str | None:
+    """The path to ``agent``'s own recorded transcript or rollout file, if one
+    exists on disk; None when the agent has no recorded session."""
+    if agent.transcript_path and os.path.isfile(agent.transcript_path):
+        return agent.transcript_path
+    ref = (agent.session_ref or "").strip()
+    if not ref:
+        return None
+    if agent.provider == "claude":
+        import glob
+
+        config = providers.claude_config_dir()
+        found = glob.glob(os.path.join(glob.escape(config), "projects", "*", f"{glob.escape(ref)}.jsonl"))
+        return found[0] if found else None
+    if agent.provider == "codex":
+        from brindle import usage
+
+        rollout = usage.find_codex_rollout(ref, None, agent.created_at)
+        return str(rollout) if rollout and rollout.is_file() else None
+    if agent.provider == "antigravity":
+        candidate = os.path.expanduser(
+            f"~/.gemini/antigravity-cli/brain/{ref}/.system_generated/logs/transcript.jsonl"
+        )
+        return candidate if os.path.isfile(candidate) else None
+    if agent.provider == "native":
+        return ref if os.path.isfile(ref) else None
+    return None
+
+
+def transcript_active(agent: Agent, now: float | None = None) -> bool:
+    """Whether ``agent`` wrote to its transcript within
+    ``TRANSCRIPT_ACTIVE_SECONDS``. Never raises: when unsure, it says no."""
+    try:
+        path = transcript_file(agent)
+        if not path:
+            return False
+        now = time.time() if now is None else now
+        return now - os.stat(path).st_mtime < TRANSCRIPT_ACTIVE_SECONDS
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def recorded_session(agent: Agent) -> str | None:
+    """The CLI session id recorded for ``agent`` itself, if its provider can
+    resume that conversation; None when no resumable session was recorded.
+    Never guesses from the working directory (``--continue``, ``resume --last``),
+    since a reviewer shares its worker's worktree."""
+    provider = get_provider(agent.provider)
+    ref = (agent.session_ref or "").strip()
+    if not ref and agent.provider == "claude" and agent.transcript_path:
+        if os.path.isfile(agent.transcript_path):
+            return Path(agent.transcript_path).stem
+    if not ref:
+        return None
+    if agent.provider == "claude" and agent.transcript_path and os.path.isfile(agent.transcript_path):
+        return ref
+    return ref if provider.can_resume(ref) else None
+
+
+def reopen_reviewer(db: DB, agent: Agent, ws: Workspace,
+                    prompt: str = REOPEN_VERDICT_PROMPT) -> bool:
+    """Resume a stalled reviewer once with a short verdict prompt: send the
+    prompt as a message if the reviewer's process is still alive (or keep an
+    already-queued reminder in flight), or reopen its own recorded CLI session
+    if the process exited. Returns True if resumed or queued, False when it has
+    no live pane or recorded session of its own."""
+    if not os.path.isdir(ws.path):
+        return False
+    if is_alive(agent):
+        if db.pending_count(agent.id) > 0:
+            try:
+                flush(db, agent.id)
+            except tmux.TmuxError:
+                db.set_status(agent.id, "idle", only_if="processing")
+            return True
+        try:
+            return send_message(db, agent.id, prompt) in ("delivered", "queued")
+        except (AgentError, tmux.TmuxError):
+            db.set_status(agent.id, "idle", only_if="processing")
+            return False
+    ref = recorded_session(agent)
+    if not ref:
+        return False
+    if agent.dismissed_at is not None:
+        db.update_agent(agent.id, dismissed_at=None)
+    _launch(db, agent, ws, prompt=prompt, resume=ref, watch_pane=False, background_setup=True)
+    return True
+
+
+def reopen_worker(db: DB, agent: Agent, ws: Workspace, prompt: str) -> bool:
+    """Start a worker whose process has exited (closed once it reported, say)
+    again in its own worktree with ``prompt``: in its own recorded CLI session
+    if it has one, else fresh on its task with ``prompt`` after it. False when
+    its worktree is gone, its session is paused, or it can't start."""
+    if not os.path.isdir(ws.path) or agent.status == "paused" or not runs_process(agent):
+        return False
+    ref = recorded_session(agent)
+    text = prompt if ref else _fresh_start_prompt(
+        db, agent, ws, get_provider(agent.provider),
+        "\n\n(You stopped after reporting and have just been restarted on your branch; "
+        "`git log` shows what you already did.)\n\n" + prompt) or prompt
+    try:
+        _launch(db, agent, ws, prompt=text, resume=ref, watch_pane=False, background_setup=True)
+    except AgentError:
+        return False
+    if agent.dismissed_at is not None:
+        db.update_agent(agent.id, dismissed_at=None)  # running again: show it again
+    return True
+
+
+def review_moot(db: DB, agent: Agent) -> bool:
+    """A reviewer whose branch already merged at its current commit: there is
+    nothing left for it to review or report. A reviewer of commits made after
+    the merge is not moot."""
+    if agent.mode != "review":
+        return False
+    ws = db.get_workspace(agent.workspace_id)
+    if ws is None:
+        return False
+    from brindle import pipeline
+
+    return (pipeline._settled(db, ws) or "").startswith(pipeline.ALREADY_MERGED)
+
+
+def liveness(db: DB, a: Agent, ws: Workspace | None, panes: dict[str, bool] | None = None) -> str:
+    """What brindle can see of an agent for free, as one line for its
+    supervisor: whether it's running, when it last did anything, and what
+    its branch holds, so deciding what to do about it takes no digging.
+    Never raises: a fact it can't read is left out."""
+    parts = []
+    try:
+        parts.append("running" if is_alive(a, panes) else "not running")
+        path = transcript_file(a)
+        last = (os.stat(path).st_mtime if path else
+                tmux.window_activity(a.tmux_window, server=server_of(a)) if a.tmux_window else None)
+        if last:
+            parts[-1] += f", last active {int((time.time() - last) // 60)} min ago"
+        if ws is not None and os.path.isdir(ws.path):
+            base = git.base_ref(ws.path, ws.base_branch or git.default_branch(ws.repo_root))
+            ahead = git.ahead_behind(ws.path, base)[1]
+            stat = git.out(["diff", "--stat", git.merge_base(ws.path, base)], ws.path).splitlines()
+            files = ", ".join(ln.split("|")[0].strip() for ln in stat[:-1][:5])
+            more = f" and {len(stat) - 6} more" if len(stat) > 6 else ""
+            parts.append(f"{ahead} commit(s) ahead of {base}"
+                         + (f" ({files}{more}: {stat[-1].strip()})" if stat else ""))
+            parts.append(f"{len(git.dirty_files(ws.path))} uncommitted file(s)")
+    except Exception:  # noqa: BLE001
+        pass
+    return "; ".join(parts)
+
+
+def tell_parent_unreported(db: DB, agent: Agent, *, remind: bool = False, now: float | None = None) -> bool:
+    """A worker stopped again after being reminded to report, still without a
+    result. It won't be reminded again on its own, and its supervisor has
+    usually gone idle waiting for it with nothing left to wake it, so tell the
+    supervisor (queued if it's busy, delivered now if it's idle), and open an
+    item it has to close (brindle.open_items), which from then on does the
+    reminding. Returns whether the supervisor was told."""
+    if agent.mode not in FORWARDING_MODES or not agent.parent_id:
+        return False  # a synchronous handoff's caller is still waiting on it
+    from brindle import open_items
+
+    if open_items.told_of_this_stop(db, agent):
+        return False  # its item says the rest, each notice once
+    if db.get_agent(agent.parent_id) is None:
+        _note_reviewer_end(db, agent)
+        return False
+    ws = db.get_workspace(agent.workspace_id)
+    if review_moot(db, agent):
+        close_later(agent.id)
+        return False
+    if agent.mode == "review" and ws is not None and os.path.isdir(ws.path):
+        from brindle import gates
+
+        # Its own verdict only: another reviewer's (a second review's) says
+        # nothing about whether this one's call got through.
+        if any(r.reviewer_id == agent.id for r in db.reviews_at(ws.id, gates.head(ws))):
+            return False  # its verdict for the current commit is already recorded
+    if agent.unreported_noted and not (remind and unreported_note_expired(agent)):
+        return False  # the supervisor was told about this stop; cleared once it resumes
+    if agent_state(db, agent, now=now) == "waiting" or command_running(db, agent) or (is_alive(agent) and transcript_active(agent)):
+        # Its turn ended while a long or background command (a test run) is
+        # still going, or it is still writing to its transcript: it isn't
+        # stopped. Not marked noted, so a real stop later still gets its alert.
+        return False
+    claimed_at = time.time()
+    if not db.claim_unreported(agent.id, claimed_at, agent.unreported_noted,
+                               reopened_at=agent.reopened_at,
+                               status_since=agent.status_since or agent.created_at):
+        return False
+    sent = False
+    try:
+        sent = _tell_parent_unreported(db, agent, ws)
+        if sent:
+            open_items.track(db, agent, ("stopped in a review fix round without committing or reporting"
+                                         if agent.pipeline == "fixing" and agent.result is not None
+                                         else "stopped without calling report_result"), now)
+        return sent
+    finally:
+        if not sent:
+            db.release_note(agent.id, claimed_at, agent.unreported_noted, field="unreported_noted")
+
+
+# What kind of API error a turn ended on, as its supervisor is told it: a
+# fixed label, never the error text (which can quote request ids or headers).
+API_ERROR_KINDS = (
+    (re.compile(r"\b529\b|overloaded"), "overloaded (529)"),
+    (re.compile(r"\b429\b|rate.?limit|usage.?limit|resource.?exhausted"), "rate limited (429)"),
+    (re.compile(r"\b40[13]\b|unauthori[sz]ed|authentication|forbidden"), "authentication refused (401/403)"),
+    (re.compile(r"\b5\d\d\b|internal server error|bad gateway|service unavailable|api_error"),
+     "server error (5xx)"),
+    (re.compile(r"timed? ?out|timeout"), "request timed out"),
+    (re.compile(r"connection|network|econnreset|socket"), "connection error"),
+)
+
+
+def api_error_kind(text: str) -> str:
+    """The kind of API error ``text`` describes, as a fixed label."""
+    low = (text or "").lower()
+    return next((label for pattern, label in API_ERROR_KINDS if pattern.search(low)), "API error")
+
+
+API_ERROR_MARK = "api-error-told"
+
+
+def api_error_stop(agent: Agent) -> str:
+    """Which stop of ``agent``'s an API-error notice is about: when it went
+    idle. Each new turn moves it, so each stop gets its own notice."""
+    return repr(agent.status_since or agent.created_at)
+
+
+def tell_parent_api_error(db: DB, agent: Agent, error: str) -> bool:
+    """A worker's turn ended on an API error (Claude Code gave up on it, or
+    never runs a hook after it) before the worker reported. Its CLI sits idle
+    at its prompt and nothing wakes it, so tell its supervisor now, naming
+    only the error's kind. Once per stop, by a mark of its own: a generic
+    idle reminder sent first doesn't stand in for it (it can't say why the
+    worker stopped), while this one, sent first, stands in for that reminder.
+    Returns whether the supervisor was told."""
+    if agent.mode not in ("assign", "handoff_detached") or not agent.parent_id or agent.result is not None:
+        return False
+    if db.get_agent(agent.parent_id) is None:
+        return False
+    stop = agent.status_since or agent.created_at
+    won, previous = db.claim_stop_mark(agent.id, API_ERROR_MARK, stop, agent.reopened_at)
+    if not won:
+        return False  # this stop was told already, or it isn't the worker's current one
+    ws = db.get_workspace(agent.workspace_id)
+    where = f" on branch `{ws.branch}` (workspace {ws.id})" if ws else ""
+    body = (f"[brindle] Worker {agent.id} ({agent.profile}, {agent.provider}){where} stopped on an "
+            f"API error before reporting: {api_error_kind(error)}. Its CLI is idle at its prompt and "
+            "won't go on by itself. send_message it to run the turn again, assign the task to "
+            "another profile, or remove_workspace if the work is abandoned. "
+            f"What brindle sees: {liveness(db, agent, ws)}.")
+    try:
+        send_message(db, agent.parent_id, body, sender_id=agent.id)
+    except (AgentError, tmux.TmuxError):
+        try:
+            db.enqueue(agent.parent_id, body, agent.id)
+        except Exception:  # noqa: BLE001
+            db.release_stop_mark(agent.id, API_ERROR_MARK, stop, previous)
+            return False
+    if not agent.unreported_noted:
+        # The idle reminder would only repeat this, less exactly.
+        db.claim_unreported(agent.id, time.time(), None, reopened_at=agent.reopened_at,
+                            status_since=agent.status_since or agent.created_at)
+    from brindle import open_items
+
+    open_items.track(db, agent, f"stopped on an API error: {api_error_kind(error)}")
+    return True
+
+
+def _tell_parent_unreported(db: DB, agent: Agent, ws: Workspace | None) -> bool:
+    """Handle the stop whose alert this caller has claimed."""
+    if agent.mode == "review" and ws is not None:
+        from brindle import pipeline
+
+        if pipeline.on_reviewer_unreported(db, get(db, agent.id), ws):
+            return True  # resumed, a fallback reviewer took over, or the supervisor was told
+    _note_reviewer_end(db, agent, ws)
+    where =f" (branch `{ws.branch}`, workspace {ws.id})" if ws else ""
+    tool = "submit_review" if agent.mode == "review" else "report_result"
+    who = "Reviewer" if agent.mode == "review" else "Worker"
+    # A fix round's worker reported once already; the review's fixes are what's missing.
+    what = (f"stopped in a review fix round without committing or calling {tool} again "
+            "(it may have lost its brindle connection)"
+            if agent.pipeline == "fixing" and agent.result is not None
+            else f"stopped without calling {tool}")
+    body = (
+        f"{who} {agent.id}{where} {what}, and won't be reminded again on its own. "
+        f"What brindle sees: {liveness(db, agent, ws)}. Decide from that: send_message to "
+        f"ask it to finish or report, workspace_diff for the full change, or remove_workspace "
+        f"if the work is abandoned."
+    )
+    try:
+        send_message(db, agent.parent_id, body)
+    except (AgentError, tmux.TmuxError):
+        # Release the alert so a later sweep can reach the parent.
+        return False
+    return True
+
+
+CODEX_PRE_TOOL = "codex-pre-tool"
+PERMISSION_EVENTS = ("permission-request", "codex-permission-request", CODEX_PRE_TOOL)
+# The hooks that run before a call (Claude Code's and Codex's PreToolUse). Both
+# CLIs run the call on no answer, or on a failed hook, so a failure is a deny.
+PRE_TOOL_EVENTS = ("pre-tool", CODEX_PRE_TOOL)
+
+
+def codex_pre_tool_failure() -> dict:
+    """Codex's PreToolUse answer when brindle couldn't check the call."""
+    from brindle import permissions
+
+    return permissions.codex_pre_tool_output(None)
+
+
+def pre_tool_failure(event: str, error: BaseException | None = None) -> str:
+    """What a PRE_TOOL_EVENTS hook prints when brindle couldn't check the call:
+    ``error`` raised while deciding it, or (None) the hook doesn't know its
+    agent. Only the exception's type is named: its message can hold a path or a secret."""
+    if event == CODEX_PRE_TOOL:
+        return json.dumps(codex_pre_tool_failure())
+    why = f"the check failed with {type(error).__name__}" if error is not None else "it doesn't know this agent"
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": (
+            f"brindle couldn't check this call ({why}), so it is refused. "
+            "Try again; if it keeps happening, tell your supervisor or the person"),
+    }})
+
+
+def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool = True) -> str:
+    """``trusted`` is False when ``agent_id`` came from the environment,
+    which can be stale (see ClaudeCode._hook): then an agent already known
+    by the payload's session id wins over it."""
+    try:
+        payload = json.loads(stdin_text) if stdin_text.strip() else {}
+    except json.JSONDecodeError:
+        payload = {}
+    if event == "pre-tool" and not (isinstance(payload, dict) and payload.get("tool_name")):
+        # Nothing says what the call or the mode is. Fail the hook: its caller
+        # (entry's fast path, cli.hook) refuses the call (pre_tool_failure).
+        raise ValueError("brindle: unreadable PreToolUse input")
+    if event in PERMISSION_EVENTS:
+        # Never let a failure turn into an allow: anything wrong means no
+        # output, so the CLI prompts the person as usual; except Codex's
+        # PreToolUse, where no output runs the call, so it's a deny.
+        failed = json.dumps(codex_pre_tool_failure()) if event == CODEX_PRE_TOOL else ""
+        if not isinstance(payload, dict):
+            return failed
+        try:
+            if not trusted:
+                agent_id = agent_for_session(db, payload.get("session_id")) or agent_id
+            out = handle_hook(db, agent_id, event, payload)
+        except Exception:  # noqa: BLE001
+            log.exception("brindle: permission-request hook failed")
+            return failed
+        return json.dumps(out) if out else ""
+    if not trusted:
+        agent_id = agent_for_session(db, payload.get("session_id")) or agent_id
+    out = handle_hook(db, agent_id, event, payload)
+    return json.dumps(out) if out else ""

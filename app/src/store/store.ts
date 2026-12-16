@@ -43,6 +43,8 @@ export interface AppState {
   lastEventId: number;
   /* The last event that may change the Library's list of local plans. */
   libraryPlanEvent: number;
+  /* A plan event without a document ID requires every mounted record to be read again. */
+  libraryUnscopedEvent: number;
   /* Per-document invalidation for mounted chat cards. */
   libraryDocChanges: ReadonlyMap<string, number>;
   workspaces: WorkspaceDTO[];
@@ -115,6 +117,7 @@ export const initialState: AppState = {
   accountBegan: 0,
   lastEventId: 0,
   libraryPlanEvent: 0,
+  libraryUnscopedEvent: 0,
   libraryDocChanges: new Map(),
   workspaces: [],
   inbox: [],
@@ -303,8 +306,9 @@ function liveSnapshot(workspaces: WorkspaceDTO[], inbox: InboxItemDTO[], previou
 function applyMessage(state: AppState, m: StreamMessage): AppState {
   switch (m.type) {
     case "event": {
-      const changesLibrary = m.kind === "visual.plan_changed" || m.kind === "visual.published" || m.kind === "library.plan_filed"
-        || (m.kind === "visual.answered" && m.payload.option === "approved");
+      const changesLibrary = m.payload.library_refresh_deferred !== true && (m.kind === "visual.plan_changed"
+        || m.kind === "visual.published" || m.kind === "library.plan_filed"
+        || (m.kind === "visual.answered" && m.payload.option === "approved"));
       const doc = m.payload.doc_id;
       const libraryDocChanges = changesLibrary && typeof doc === "string"
         ? new Map(state.libraryDocChanges).set(doc, (state.libraryDocChanges.get(doc) ?? 0) + 1)
@@ -312,6 +316,7 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
       return applyEvent(
         { ...state, lastEventId: Math.max(state.lastEventId, m.id), recent: [...state.recent, m].slice(-RECENT_EVENTS),
           libraryPlanEvent: changesLibrary ? Math.max(state.libraryPlanEvent, m.id) : state.libraryPlanEvent,
+          libraryUnscopedEvent: changesLibrary && typeof doc !== "string" ? Math.max(state.libraryUnscopedEvent, m.id) : state.libraryUnscopedEvent,
           libraryDocChanges },
         m,
       );

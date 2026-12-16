@@ -280,3 +280,536 @@ def drain_pending(db, owner, client, store, *, org_id=None):
     """Deliver a signed-in reviewer's changes on the daemon's shared-plan sync pass."""
     _drain_visual_replies(db, owner, org_id, client, store)
     docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind='plan' AND state='waiting' "
+                           "GROUP BY doc ORDER BY min(seq)", (owner,)).fetchall()
+    for row in docs:
+        key = (db.path, owner, row["doc"])
+        if not _claim_drain(key):
+            continue
+        try:
+            _deliver(db, owner, row["doc"], client, store)
+        except RuntimeError:
+            logging.getLogger(__name__).warning("Library plan delivery is still pending for %s", row["doc"])
+        finally:
+            _release_drain(key)
+
+
+def _ask(doc_id: str, method: str, tail: str, body: dict | None, client, store) -> dict:
+    from brindle import plan_outbox
+
+    if method == "POST" and tail in ("/comments", "/suggestions", "/votes", "/sign-offs") and not (body or {}).get("question"):
+        client, store = ad._session(client, store)
+        me = ad.require_entitlement(store).sub
+        with plan_outbox.destination() as (db, client_id, repo, legacy):
+            view, items = _deliver(db, me, doc_id, client, store, item=(client_id, tail, body, repo), legacy=legacy)
+        if view is None:
+            return {"id": doc_id, "me": me, "outbox": items}
+        names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
+        return {**_dto(doc_id, _titled(doc_id, view, client, store), me, names=names), "outbox": items}
+    return _asked(doc_id, lambda call: call(method, tail, body), client, store)
+
+
+def _call_design(doc_id: str, method: str, tail: str, body: dict | None, client, store) -> dict:
+    """One Library call under the design. A pin an older Library rejects is sent
+    again on the whole figure, so the comment itself still arrives."""
+    path = sd._path(doc_id, tail)
+    status, resp = ad._call(method, path, body, client=client, store=store)
+    pin = (body or {}).get("anchor") or {}
+    if tail == "/comments" and sd._refused_pin(status, resp, pin):
+        body = {**body, "anchor": {"kind": "diagram", "section": pin.get("section")}}
+        status, resp = ad._call(method, path, body, client=client, store=store)
+    if status != 200:
+        raise ad.Refused.from_response(status, resp, body)
+    return resp if isinstance(resp, dict) else {}
+
+
+def _asked(doc_id: str, work, client, store) -> dict:
+    """The design as ``work`` leaves it: ``work(call)`` makes its Library calls
+    with ``call(method, tail, body)``, under the design, and returns the view."""
+    client, store = ad._session(client, store)
+    me = ad.require_entitlement(store).sub
+    view = work(lambda method, tail, body=None: _call_design(doc_id, method, tail, body, client, store))
+    return _write_view(doc_id, view, me, client, store)
+
+
+def _write_view(doc_id: str, view: dict, me: str, client, store) -> dict:
+    if "rev" not in view and isinstance(view.get("access_request"), dict):
+        # Someone who may not read the design is told only that they asked (UC-36).
+        return {"id": doc_id, "me": me, "access_request": view["access_request"]}
+    names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
+    return _dto(doc_id, _titled(doc_id, view, client, store), me, names=names)
+
+
+def _rev(rev: Any) -> int:
+    if not isinstance(rev, int) or isinstance(rev, bool):
+        raise ServiceError("invalid", "name the revision on screen", 400)
+    return rev
+
+
+def _text(text: Any) -> str:
+    if not isinstance(text, str) or not text.strip():
+        raise ServiceError("invalid", "write something first", 400)
+    return text
+
+
+def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
+    """The design as this account may read it now."""
+    from brindle import plan_outbox
+
+    client, store = ad._session(client, store)
+    me = ad.require_entitlement(store).sub
+
+    def load():
+        return ad.api("GET", sd._path(doc_id), client=client, store=store)
+
+    items = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        title = pool.submit(copy_context().run, _title, doc_id, client, store)
+        if db is None:
+            view = load()
+        else:
+            view, items = plan_outbox.read_design(db, me, doc_id, load)
+        # The design carries the current permission. The directory requires edit access.
+        names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
+        if not (isinstance(view.get("title"), str) and view["title"].strip()) and (name := title.result()):
+            view = {**view, "title": name}
+    design = {**_dto(doc_id, view, me, names=names), **({"outbox": items} if items else {})}
+    if db is not None and any(item["state"] in ("waiting", "unconfirmed") for item in items):
+        # The receipt snapshot precedes this Library read. A later change needs its own evidence.
+        observed = {item["client_id"]: view for item in items if item["state"] == "unconfirmed"}
+        _deliver_after_read(db.path, me, doc_id, client, store, observed)
+    return design
+
+
+def request_access(doc_id: str, role: Any, sub: str | None = None, *, action: str = "grant", client=None, store=None) -> dict:
+    """Ask as the signed-in reader, or grant a request as its author; the Library checks both."""
+    if role not in ("comment", "edit"):
+        raise ServiceError("invalid", "request comment or edit access", 400)
+    if action not in ("grant", "decline"):
+        raise ServiceError("invalid", "grant or decline the access request", 400)
+    tail = "/access-requests" + (f"/{quote(sub, safe='')}/{action}" if sub is not None else "")
+    return _ask(doc_id, "POST", tail, {"role": role}, client, store)
+
+
+def _str(raw: Any) -> str:
+    return raw if isinstance(raw, str) else ""
+
+
+def _person(raw: Any) -> dict | None:
+    """One row of the Library's people search as the share panel reads it, or
+    None for a row nobody could be added by (no account id). A field an older
+    Library doesn't send takes its empty value, and a plan role a newer one
+    names that this brindle doesn't know reads as none (``on_plan`` still
+    says they have it): one such row must never fail the whole search."""
+    if not isinstance(raw, dict) or not _str(raw.get("id")):
+        return None
+    sub, email, role = raw["id"], _str(raw.get("email")), raw.get("on_plan_role")
+    teams = raw.get("teams") if isinstance(raw.get("teams"), list) else []
+    return {"id": sub, "display_name": _str(raw.get("display_name")).strip() or email or sub, "email": email,
+            "teams": [{"id": t["id"], "name": _str(t.get("name")) or t["id"]} for t in teams
+                      if isinstance(t, dict) and _str(t.get("id"))],
+            "role": _str(raw.get("role")),
+            "on_plan": raw["on_plan"] if isinstance(raw.get("on_plan"), bool) else bool(role),
+            "on_plan_role": role if role in ON_PLAN_ROLES else None}
+
+
+def people(doc_id: str, filters: dict, *, client=None, store=None) -> dict:
+    """Search people the Library says can already read this design, or with
+    ``include_unshared`` also the org's members who could be given it."""
+    client, store = ad._session(client, store)
+    ad.require_entitlement(store)
+    query = urlencode({k: v for k, v in filters.items() if k in ("q", "team", "role", "on_plan", "include_unshared")})
+    got = ad.api("GET", sd._path(doc_id, "/people") + (f"?{query}" if query else ""), client=client, store=store)
+    rows = got.get("people") if isinstance(got.get("people"), list) else []
+    return SharePeopleDTO.model_validate({"people": [p for p in map(_person, rows) if p]}).model_dump()
+
+
+def reviewer(doc_id: str, sub: str, required: bool | None, *, client=None, store=None) -> dict:
+    """Change one person without replacing anyone else's invitation."""
+    if required is None:
+        return _ask(doc_id, "DELETE", f"/reviewers/{quote(sub, safe='')}", None, client, store)
+    return _asked(doc_id, lambda call: sd.ask_to_sign(call, sub, required), client, store)
+
+
+def timeline(doc_id: str, *, client=None, store=None) -> dict:
+    """Read the Library's retained revision metadata and sign-offs without keeping a copy."""
+    client, store = ad._session(client, store)
+    me = ad.require_entitlement(store).sub
+    view = ad.api("GET", sd._path(doc_id), client=client, store=store)
+    revisions, sign_offs, requests = view.get("revisions"), view.get("sign_offs"), view.get("change_requests")
+    events = [{"id": f"revision:{r['rev']}", "kind": "revision", "actor": _who(r.get("author"), me),
+               "rev": r["rev"], "version": None, "at": _at(r.get("at")),
+               "source": r.get("source"), "changed": r.get("changed") or []}
+              for r in (revisions if isinstance(revisions, list) else [])
+              if isinstance(r, dict) and isinstance(r.get("rev"), int)]
+    events += [{"id": f"sign_off:{s['rev']}:{s['sub']}", "kind": "sign_off", "actor": _who(s["sub"], me),
+                "rev": s["rev"], "version": None, "at": _at(s.get("at"))}
+               for s in (sign_offs if isinstance(sign_offs, list) else [])
+               if isinstance(s, dict) and isinstance(s.get("rev"), int) and isinstance(s.get("sub"), str)]
+    # From the Library's durable change_requests events: a resolved request stays in history.
+    events += [{"id": f"changes:{e['thread']}", "kind": "changes", "actor": _who(e["by"], me),
+                "rev": e["rev"], "version": None, "at": _at(e.get("at"))}
+               for e in (requests if isinstance(requests, list) else [])
+               if isinstance(e, dict) and isinstance(e.get("rev"), int) and isinstance(e.get("by"), str)
+               and isinstance(e.get("thread"), int)]
+    return {"events": sorted(events, key=lambda e: (e["at"], e["id"]), reverse=True)}
+
+
+def comparison(doc_id: str, rev: int, *, client=None, store=None) -> dict:
+    """Fetch immutable Library revisions under this account's current access checks."""
+    client, store = ad._session(client, store)
+    ad.require_entitlement(store)
+    view = ad.api("GET", sd._path(doc_id), client=client, store=store)
+    retained = [r["rev"] for r in view.get("revisions") or [] if isinstance(r, dict)
+                and isinstance(r.get("rev"), int) and r["rev"] < rev]
+
+    def revision(n: int) -> dict:
+        content = ad.api("GET", sd._path(doc_id, f"/revisions/{n}"), client=client, store=store)
+        return {"rev": n, **sd._readable(content)}
+
+    return plan_docs.compare_revisions(revision(rev), revision(max(retained)) if retained else None)
+
+
+def restore(doc_id: str, rev: Any, from_rev: Any, *, client=None, store=None) -> dict:
+    """Restore through the Library with the same head check as an ordinary revision."""
+    rev = _rev(rev)
+    from_rev = plan_docs.restore_source(rev, from_rev)
+    client, store = ad._session(client, store)
+    me = ad.require_entitlement(store).sub
+    view = ad.api("GET", sd._path(doc_id), client=client, store=store)
+    if not _can(view, me, "can_edit"):
+        raise ServiceError("forbidden", "Editing access is required to restore a revision.", 403)
+    live = isinstance(view.get("draft"), dict) and plan_docs.live_restore(view)
+    plan_docs.require_revision_write(view.get("draft"), restoring_live=live)
+    if view["rev"] != rev:
+        raise ServiceError("stale", "The Library has moved on. Read the plan again before restoring.", 409)
+
+    def write(tail, body):
+        return ad._call("POST", sd._path(doc_id, tail), {"rev": rev, **body}, client=client, store=store)
+
+    if live:     # into the open draft: the Library makes the revision from the earlier one itself
+        status, restored = write("/restore", {"from_rev": from_rev})
+    else:
+        old = ad.api("GET", sd._path(doc_id, f"/revisions/{from_rev}"), client=client, store=store)
+        status, restored, _ = sd._write_revision(write, old, client)
+    if status != 200:
+        raise ad.Refused.from_response(status, restored)
+    return _dto(doc_id, _titled(doc_id, restored, client, store), me)
+
+
+def _comment_body(rev: Any, anchor: Any, text: Any, *, question: bool) -> dict:
+    if not isinstance(anchor, dict):
+        raise ServiceError("invalid", "a comment is anchored on part of the plan", 400)
+    return {"rev": _rev(rev), "anchor": anchor, "text": _text(text), **({"question": True} if question else {})}
+
+
+def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = False, request_changes: bool = False,
+            client=None, store=None) -> dict:
+    """A comment on the revision on screen, optionally a change request or a question for the supervisor."""
+    body = _comment_body(rev, anchor, text, question=question)
+    if request_changes:
+        body["request_changes"] = True
+    return _ask(doc_id, "POST", "/comments", body, client, store)
+
+
+def ask_visual(db: DB, doc_id: str, rev: Any, anchor: Any, text: Any, *,
+               client=None, store=None) -> tuple[dict, Callable[[], None] | None]:
+    """Answer in the Library view, with a completion callback if the reply could not be confirmed."""
+    client, store = ad._session(client, store)
+    ent = ad.require_entitlement(store)
+    body = _comment_body(rev, anchor, text, question=True)
+    view = _call_design(doc_id, "POST", "/comments", body, client, store)
+    thread_id = asked_thread(view, text, author=ent.sub)
+    answer = plan_docs.VISUAL_UNAVAILABLE
+    if thread_id is not None:
+        supervisor, answer = _shared_visual_answer(db, doc_id, view, body, ent)
+        try:
+            _require_question_account(store, ent.sub, ent.org_id)
+            view = _call_design(doc_id, "POST", "/comments", {
+                "rev": view["rev"], "parent": thread_id, "text": answer, "from_supervisor": supervisor,
+            }, client, store)
+        except Exception:
+            pass  # Recheck the Library after the response before posting a terminal reply.
+        else:
+            return _write_view(doc_id, view, ent.sub, client, store), None
+
+    # The normal Library sync can finish delivery even if the request's callback cannot run.
+    owed = db.conn.execute(
+        "INSERT INTO doc_visual_replies (doc_id, owner, org_id, thread_id, question, attempted_answer) VALUES (?,?,?,?,?,?)",
+        (doc_id, ent.sub, ent.org_id, thread_id, mask(text), answer),
+    ).lastrowid
+    finish = partial(_finish_visual_after_response, db.path, owed)
+    try:
+        design = _write_view(doc_id, view, ent.sub, client, store)
+    except (RuntimeError, ValueError):
+        # The question was saved even if its returned document cannot be displayed.
+        design = {"id": doc_id, "me": ent.sub}
+    return design, finish
+
+
+def _shared_visual_answer(db: DB, doc_id: str, view: dict, body: dict, ent) -> tuple[bool, str]:
+    try:
+        # Only the author's own share binds the Library document to a local session.
+        if ent.sub and view.get("author") == ent.sub:
+            root = db.conn.execute("SELECT p.root_id FROM plans p JOIN plan_shares s ON s.plan_id=p.id"
+                                   " WHERE s.doc_id=? AND s.owner=? AND (s.org_id IS NULL OR s.org_id=?)",
+                                   (doc_id, ent.sub, ent.org_id)).fetchone()
+            if root:
+                author, answer = plan_docs.visual_answer(db, root["root_id"], sd._readable(view),
+                                                         _anchor(body["anchor"]) or {}, body["text"])
+                return author == plan_docs.SUPERVISOR, answer
+    except Exception as e:
+        logging.getLogger(__name__).warning("Could not look up a shared plan visual (%s)", type(e).__name__)
+    return False, plan_docs.VISUAL_UNAVAILABLE
+
+
+def _require_question_account(store, owner: str, org_id: str | None) -> None:
+    current = ad.require_entitlement(store)
+    if (current.sub, current.org_id) != (owner, org_id):
+        raise ServiceError("forbidden", "the signed-in account changed", 403)
+
+
+def _finish_visual_after_response(path: str, owed: int) -> None:
+    from brindle import spawn
+
+    try:
+        with spawn.after_response():
+            client, store = ad._session()
+            ent = ad.require_entitlement(store)
+            db = DB(path)
+            try:
+                _drain_visual_replies(db, ent.sub, ent.org_id, client, store, owed=owed)
+            finally:
+                db.conn.close()
+    except Exception as e:
+        logging.getLogger(__name__).debug("Shared visual reply deferred (%s)", type(e).__name__)
+
+
+def _drain_visual_replies(db: DB, owner: str, org_id: str | None, client, store, *, owed: int | None = None) -> None:
+    rows = db.conn.execute("SELECT id FROM doc_visual_replies WHERE owner=? AND org_id IS ? AND (? IS NULL OR id=?)",
+                           (owner, org_id, owed, owed)).fetchall()
+    for row in rows:
+        key = (db.path, owner, f"visual:{row['id']}")
+        if not _claim_drain(key):
+            continue
+        try:
+            pending = db.conn.execute("SELECT * FROM doc_visual_replies WHERE id=?", (row["id"],)).fetchone()
+            if pending is not None:
+                _deliver_visual_reply(db, pending, client, store)
+                db.conn.execute("DELETE FROM doc_visual_replies WHERE id=?", (row["id"],))
+        except Exception as e:
+            logging.getLogger(__name__).debug("Shared visual reply deferred (%s)", type(e).__name__)
+        finally:
+            _release_drain(key)
+
+
+def _deliver_visual_reply(db: DB, pending, client, store) -> None:
+    from brindle.pro import doc_questions
+
+    doc_id, owner, org_id = pending["doc_id"], pending["owner"], pending["org_id"]
+    _require_question_account(store, owner, org_id)
+    view = _call_design(doc_id, "GET", "", None, client, store)
+    thread_id = pending["thread_id"]
+    if thread_id is None:
+        thread_id = asked_thread(view, pending["question"], author=owner)
+        if thread_id is None:
+            raise RuntimeError("the Library did not return the saved visual question")
+        db.conn.execute("UPDATE doc_visual_replies SET thread_id=? WHERE id=?", (thread_id, pending["id"]))
+    thread = doc_questions._question(view, thread_id, owner)
+    unavailable = plan_docs.VISUAL_UNAVAILABLE
+    if any(r.get("author") == owner and r.get("text") in (pending["attempted_answer"], unavailable)
+           for r in thread.get("replies") or [] if isinstance(r, dict)):
+        return  # The Library may have saved the reply before its response was lost.
+    _require_question_account(store, owner, org_id)
+    _call_design(doc_id, "POST", "/comments", {
+        "rev": view["rev"], "parent": thread_id, "text": unavailable, "from_supervisor": False,
+    }, client, store)
+
+
+def reply(doc_id: str, rev: Any, parent: Any, text: Any, *, client=None, store=None) -> dict:
+    if not isinstance(parent, int):
+        raise ServiceError("invalid", "a reply names its thread", 400)
+    return _ask(doc_id, "POST", "/comments", {"rev": _rev(rev), "parent": parent, "text": _text(text)}, client, store)
+
+
+def suggest(doc_id: str, rev: Any, section: Any, start: Any, before: Any, after: Any, text: Any = "", *,
+            client=None, store=None) -> dict:
+    """``before`` at ``start`` of ``section`` becomes ``after``; an empty ``before`` inserts."""
+    if not isinstance(section, str) or not isinstance(start, int) or not isinstance(before, str) or not isinstance(after, str):
+        raise ServiceError("invalid", "a suggestion names a section, a place and the new text", 400)
+    body = {"rev": _rev(rev), "section": section, "start": start, "before": before, "after": after,
+            "text": text if isinstance(text, str) else ""}
+    return _ask(doc_id, "POST", "/suggestions", body, client, store)
+
+
+def act(doc_id: str, thread: int, rev: Any, action: Any, *, client=None, store=None) -> dict:
+    """Resolve or reopen a comment; accepting a suggestion changes the text and isn't offered here."""
+    if action not in THREAD_ACTIONS:
+        raise ServiceError("invalid", "this reader can only resolve or reopen a thread", 400)
+    return _ask(doc_id, "POST", f"/threads/{thread}", {"rev": _rev(rev), "action": action}, client, store)
+
+
+def vote(doc_id: str, rev: Any, decision: Any, option: Any, *, client=None, store=None) -> dict:
+    return _ask(doc_id, "POST", "/votes", {"rev": _rev(rev), "decision": decision, "option": option}, client, store)
+
+
+def add_answer(doc_id: str, rev: Any, decision: Any, text: Any, *, client=None, store=None) -> dict:
+    """This account's own answer on a decision, and its pick of it (brindle.plan_answers)."""
+    from brindle import plan_answers
+
+    rev, text = _rev(rev), plan_answers._text(text)
+    answer_id = plan_answers.new_id()
+    client, store = ad._session(client, store)
+    ad.api("POST", sd._path(doc_id, "/answers"), {"rev": rev, "decision": decision, "id": answer_id, "text": text},
+           client=client, store=store)
+    return vote(doc_id, rev, decision, answer_id, client=client, store=store)
+
+
+def _answer_id(answer_id: Any) -> str:
+    from brindle import plan_answers
+
+    if not isinstance(answer_id, str) or not plan_answers.ID.fullmatch(answer_id):
+        raise ServiceError("invalid", "name one of the answers on this plan", 400)
+    return answer_id
+
+
+def edit_answer(doc_id: str, rev: Any, answer_id: Any, text: Any, *, client=None, store=None) -> dict:
+    """Reword this account's own answer; the Library refuses once someone else picked it (409 picked)."""
+    from brindle import plan_answers
+
+    return _ask(doc_id, "PUT", f"/answers/{_answer_id(answer_id)}", {"rev": _rev(rev), "text": plan_answers._text(text)},
+                client, store)
+
+
+def remove_answer(doc_id: str, rev: Any, answer_id: Any, *, client=None, store=None) -> dict:
+    return _ask(doc_id, "DELETE", f"/answers/{_answer_id(answer_id)}?{urlencode({'rev': _rev(rev)})}", None,
+                client, store)
+
+
+def sign_off(doc_id: str, rev: Any, *, client=None, store=None) -> dict:
+    """This account's sign-off on the revision (or frozen version) on screen. The Library's 409
+    ``not_a_version`` (what was signed isn't its latest version) is answered as
+    shared_docs.sign_off answers it: the design is read again and the sign-off refused as stale,
+    naming the revision to read now."""
+    try:
+        return _ask(doc_id, "POST", "/sign-offs", {"rev": _rev(rev)}, client, store)
+    except ad.Refused as e:
+        sd.stale_if_not_a_version(e, lambda: _rev_now(doc_id, client, store))
+        raise
+
+
+def _rev_now(doc_id: str, client, store) -> int | None:
+    """A newer version of ``doc_id`` is out for sign-off: the design's revision to read now (a read
+    that fails names none: the stale answer still stands)."""
+    client, store = ad._session(client, store)
+    try:
+        now = ad.api("GET", sd._path(doc_id), client=client, store=store).get("rev")
+    except Exception:  # noqa: BLE001 - unknown: the reader reads the design again anyway
+        logging.getLogger(__name__).info("brindle: couldn't read design %s after the Library named a newer version",
+                                         doc_id, exc_info=True)
+        return None
+    return now if type(now) is int else None
+
+
+def asked_thread(design: dict, text: str, *, author: str = plan_docs.PERSON) -> int | None:
+    """Match this account's newest question with these words in a POST response.
+
+    Reader DTOs use PERSON. Raw Library views use the account subject.
+    """
+    text = mask(text)
+    return max((t["id"] for t in design.get("threads") or [] if isinstance(t, dict)
+                and isinstance(t.get("id"), int) and t.get("question") is True and t.get("author") == author
+                and mask(t.get("text") or "") == text), default=None)
+
+
+# -- a design opened from its share link (the app's brindle://plan/… deep link) -------------------------
+
+# A share link's token: dsl_ and 43 URL-safe characters (docs/share-links-api.md in pawdelta-web).
+LINK_TOKEN = re.compile(r"dsl_[A-Za-z0-9_-]{43}")
+# A Library document id, as a link names it for a reader the design is also shared with.
+DOC_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+LINK_REFUSALS = ("sign_in_required", "org_only", "team_only", "share_links_off", "sso_required")
+NO_LINK = "This link doesn't open a plan for this account. It may have been turned off or replaced."
+
+
+def link_id(token: str) -> str:
+    """What the app keys a link's design by: never the token itself, which is the link's whole secret."""
+    return "link_" + hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def _signed_in(store) -> str:
+    """This account's id, before anything is sent: a link opens for whoever is signed in, on any plan."""
+    from brindle import airgap, keystore
+    from brindle.pro import license
+
+    if airgap.enabled():
+        raise ServiceError("air_gapped", "air-gap mode is on: brindle sends nothing, so it can't open this link", 403)
+    try:
+        return license.current(refresh=False, store=store).sub
+    except license.LicenseError as e:
+        if isinstance(e.__cause__, keystore.KeychainReadBlocked):
+            raise e.__cause__
+        raise ServiceError("signed_out", "sign in to brindle to open this link", 402) from e
+
+
+def _link_refused(status: int, resp: dict) -> ServiceError | ad.Refused:
+    refused = ad.Refused.from_response(status, resp)
+    if 400 <= status < 500 and refused.code in LINK_REFUSALS:
+        return ad.Refused(str(refused), 403, refused.code)
+    if refused.code == "key_unavailable":
+        return refused
+    if status in (403, 404):
+        return ServiceError("not_found", NO_LINK, 404)
+    if status == 429:
+        return ad.Refused("HTTP 429", status, "rate_limited")
+    return refused
+
+
+def read_link(token: Any, *, client=None, store=None) -> dict:
+    """The design a share link opens, read through the link as the account
+    signed in now: the Library runs the link's own checks (revoked, the org's
+    policy, an org or team scope), the same as for the link's web page, so
+    this opens nothing the browser wouldn't. Read only: no comments, votes or
+    sign-offs from here, and nothing is kept. When the Library names the
+    design (it does only for someone the design is shared with), it opens in
+    the shared reader with what this account may do there (:func:`_as_member`)."""
+    from brindle.pro import auth
+
+    if not isinstance(token, str) or not LINK_TOKEN.fullmatch(token):
+        raise ServiceError("invalid_link", "that isn't a brindle plan link", 400)
+    client, store = ad._session(client, store)
+    me = _signed_in(store)
+    status, resp = auth.authed(client, store, "GET", f"/share-links/{token}/design")
+    resp = resp if isinstance(resp, dict) else {}
+    if status != 200:
+        raise _link_refused(status, resp)
+    doc_id = resp.get("doc_id")
+    if doc_id is not None:
+        if not isinstance(doc_id, str) or not DOC_ID.fullmatch(doc_id):
+            raise ServiceError("upstream", "the Library named a plan brindle can't read", 502)
+        member = _as_member(doc_id, resp.get("title"), client, store)
+        if member is not None:
+            return member
+    view = {**resp, "can_edit": False, "can_comment": False, "can_suggest": False}
+    return _dto(link_id(token), view, me, review=False)
+
+
+def _as_member(doc_id: str, title: Any, client, store) -> dict | None:
+    """The design a link named for someone it is also shared with (through a
+    scope or a reviewer grant): the Library names it only for them. It opens
+    in the shared reader, as the Library's own design view says this account
+    may use it, never more. A refusal there is a not-found, as on the web.
+    None when this account has no Library here (no Team plan): the link's own
+    read-only view, which the link already allows."""
+    try:
+        me = ad.require_entitlement(store).sub
+    except ad.NotEntitled:
+        return None
+    try:
+        view = ad.api("GET", sd._path(doc_id), client=client, store=store)
+    except ad.Refused as e:
+        if e.status in (403, 404):
+            raise ServiceError("not_found", NO_LINK, 404) from e
+        raise
+    named = {**view, "title": title} if isinstance(title, str) and title.strip() else view
+    names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
+    return _dto(doc_id, _titled(doc_id, named, client, store), me, names=names)

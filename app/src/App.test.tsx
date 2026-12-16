@@ -1505,6 +1505,13 @@ describe("App", () => {
     await act(() => new Promise((settled) => window.setTimeout(settled, PLAN_EVENTS_SETTLE_MS)));
     await flush();
     expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await act(async () => {
+      store.dispatch({ type: "stream", message: { type: "event", id: 13, ts: 13, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: { doc_id: "a2" } } });
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS); });
+    vi.useRealTimers();
+    await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs": 3, "/analysis-docs/a1": 2, "/analysis-docs/a2": 3 }));
     sync.stop();
   });
 

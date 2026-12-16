@@ -410,24 +410,25 @@ def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
     return _conv_dto(chat_cache.conv_row(db, org, conv), got)
 
 
-def _members(link: Any, conv: str) -> dict:
-    rows = _server(link.api.members, conv).get("members") or []
+def _members(link: Any, sub: str, conv: str) -> dict:
+    rows = _server(link.directory, sub, conv, "members").get("members") or []
     return {"members": [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
                                       member=not m.get("former")).to_json()
                         for m in rows if isinstance(m, dict)]}
 
 
 def chat_members(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
-    return _members(link, _conv(db, org, params)["conv"])
+    org, sub, link = _account(db)
+    return _members(link, sub, _conv(db, org, params)["conv"])
 
 
 def chat_add_member(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
+    org, sub, link = _account(db)
     conv = _conv(db, org, params)["conv"]
     add = ChatAddMembersDTO.model_validate(body)
     _server(link.api.add_member, conv, [{"kind": w.kind, "id": w.id} for w in add.add], add.notify_seq)
-    return _members(link, conv)
+    link.forget_directory()
+    return _members(link, sub, conv)
 
 
 def chat_remove_member(db: DB, params: Params, body: Body) -> dict:
@@ -436,7 +437,8 @@ def chat_remove_member(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _account(db)
     conv = _conv(db, org, params)["conv"]
     _server(link.api.remove_member, conv, params["sub"])
-    return {"members": []} if params["sub"] == sub else _members(link, conv)
+    link.forget_directory()
+    return {"members": []} if params["sub"] == sub else _members(link, sub, conv)
 
 
 def chat_links(db: DB, params: Params, body: Body) -> dict:
@@ -456,11 +458,12 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_people(db: DB, params: Params, body: Body) -> dict:
-    """The picker's rows, from the server and not cached: people, the organization's teams (UC-12: any
+    """The picker's rows: people, the organization's teams (UC-12: any
     member may add one), then supervisor sessions."""
-    org, _sub, link = _account(db)
+    org, sub, link = _account(db)
     conv = params.get("conv") or None
-    got = _server(link.api.people, params.get("q", ""), conv)
+    q = params.get("q")
+    got = _server(link.api.people, q, conv) if q else _server(link.directory, sub, conv, "people")
     people = [ChatPrincipalDTO(kind="person", sub=p.get("sub"), handle=p.get("handle"), name=p.get("name"),
                                member=p.get("member")).to_json()
               for p in got.get("people") or [] if isinstance(p, dict)]
@@ -569,6 +572,7 @@ def chat_me(db: DB, params: Params, body: Body) -> dict:
     got = _server(link.api.set_me, change).get("me") or {}
     me = {**(chat_cache.person(db, org, "me") or {}), **got}
     chat_cache.set_person(db, org, "me", me)
+    link.forget_directory()
     _publish(db, org, "state")
     return ChatMeDTO.model_validate(me).to_json()
 
@@ -908,7 +912,7 @@ def _library_snapshot(db: DB, org: str, link: Any, back: dict) -> dict | None:
     return library if isinstance(library, dict) and library.get("doc") else None
 
 
-def _stage(design: dict | None) -> str:
+def _stage(design: dict | None, *, shared: bool = False) -> str:
     """The board's column for a Library item (``stageOf`` in app/src/screens/Library/libraryStages.ts),
     from the Library's design view; an item with no design is a draft, as the board shows it."""
     design = design or {}
@@ -919,7 +923,7 @@ def _stage(design: dict | None) -> str:
     signed = [s for s in design.get("sign_offs") or [] if isinstance(s, dict)]
     if design.get("ready") and rev is not None and any(s.get("rev") == rev for s in signed):
         return "approved"
-    if any(design.get(k) for k in ("reviewers", "pending_reviewers", "pending_policies", "shared_with")):
+    if shared or any(design.get(k) for k in ("reviewers", "pending_reviewers", "pending_policies", "shared_with")):
         return "in-review"
     return "drafting"
 
@@ -927,6 +931,7 @@ def _stage(design: dict | None) -> str:
 def _library_access(doc: str) -> dict | None:
     """The Library item as the person may read it (``{title, kind, stage}``), or None when the Library
     refuses them: the content may be opened only then (server.md, "Settle 5")."""
+    from brindle.daemon.routes_actions import _doc_has_shares
     from brindle.pro import analysis_docs, shared_docs
 
     def ask(path: str, refused: tuple[int, ...]) -> dict | None:
@@ -940,8 +945,10 @@ def _library_access(doc: str) -> dict | None:
     got = ask(analysis_docs._doc_path(doc), (403, 404))
     if got is None:
         return None
-    design = ask(shared_docs._path(doc), tuple(range(400, 500)))      # a document that is not a design has none
-    return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design)}
+    design = got.get("design")
+    if not isinstance(design, dict) or design.get("rev") is None:
+        design = ask(shared_docs._path(doc), (403, 404))  # older detail responses omit the design
+    return {"title": got.get("title"), "kind": got.get("kind"), "stage": _stage(design, shared=_doc_has_shares(got))}
 
 
 def chat_library_links(db: DB, params: Params, body: Body) -> dict:
