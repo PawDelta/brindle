@@ -14,19 +14,26 @@ from test_shared_reader import AUTH, DOC, ROUTE, SECTION, TOKEN, backend, lib, p
 @pytest.mark.parametrize("outcome", [
     "unavailable",
     "answered",
+    "teammate",
     pytest.param("disconnect", marks=pytest.mark.variant("a blocked response cancelled by the client launches no supervisor")),
 ])
 def test_library_plan_follow_up_finishes_in_the_same_thread(db, lib, session, monkeypatch, outcome):
-    lib.author = "user_1"
+    teammate = outcome == "teammate"
+    answered = outcome in ("answered", "teammate")
+    if not teammate:
+        lib.author = "user_1"
     lib.comment({"rev": 1, "anchor": SECTION, "text": "Please review this."}, {})
     lib.comment({"rev": 1, "parent": 1, "text": "See the diagram.", "from_supervisor": True}, {})
     lib.comment({"rev": 1, "parent": 1, "text": "I checked the plan."}, {})
     lib.comment({"rev": 1, "parent": 1, "text": "The diagram looks blank."}, {})
+    if teammate:
+        lib.threads[0]["author"] = lib.author
+        lib.threads[0]["replies"][0]["author"] = lib.author
     monkeypatch.setattr("brindle.service.sessions.default_provider", lambda _: None)
     other, _ = session
-    doc_questions.remember_session(db, other, owner="other-account")
+    doc_questions.remember_session(db, other, owner=lib.author if teammate else "other-account")
     own = replace(other, id="own-supervisor")
-    if outcome == "answered":
+    if answered:
         db.add_agent(own)
         doc_questions.remember_session(db, own, owner="user_1")
     repo = db.get_workspace(other.workspace_id).repo_root
@@ -74,9 +81,13 @@ def test_library_plan_follow_up_finishes_in_the_same_thread(db, lib, session, mo
         question = thread["replies"][-1]
         assert assignment is not None
         assert (assignment["thread_id"], assignment["owner"]) == (question["id"], "user_1")
-        if outcome == "answered":
+        if answered:
             assert (assignment["agent_id"], assignment["state"]) == (own.id, "sent")
             assert db.pending_count(own.id) == 1
+            if teammate:
+                assert question["question"] is True
+                pending, = client.get(ROUTE).json()["threads"]
+                assert pending["replies"][-1]["question"] is True
             assert doc_questions.dispatch(db, DOC, question["id"], repo_root=repo)["state"] == "sent"
             assert db.pending_count(own.id) == 1
             with pytest.raises(ServiceError):
@@ -89,4 +100,6 @@ def test_library_plan_follow_up_finishes_in_the_same_thread(db, lib, session, mo
         reloaded, = client.get(ROUTE).json()["threads"]
         assert reloaded["replies"][-2]["id"] == question["id"]
         assert reloaded["replies"][-1]["text"] == answer
-        assert reloaded["replies"][-1]["from_supervisor"] is (outcome == "answered")
+        assert reloaded["replies"][-1]["from_supervisor"] is answered
+        if teammate:
+            assert not reloaded["replies"][-2].get("question")

@@ -679,7 +679,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const reviewBlocked = useLiveReview && reviewVersion === undefined;
   const canComment = !readOnly && (!teammate || teammate.rights.comment);
   const repliesReach = canAskBrindle && source.repliesReach === true;
-  const replyQuestions = canAskBrindle && canComment && (repliesReach || teammate?.author === "person");
+  const replyQuestions = canAskBrindle && canComment && (repliesReach || source.replyQuestions === true);
   const canResolve = (thread: PlanThreadDTO) => canComment && (!teammate ||
     teammate.author === "person" || (!!teammate.me && teammate.author === teammate.me) || thread.author === "person");
   const canSuggest = !readOnly && (!teammate || teammate.rights.suggest);
@@ -1996,7 +1996,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         // A teammate's suggestions are the author's to judge, and a teammate resolves only their own comments.
         node: <div onClick={() => setFollowed({ thread: String(t.id) })}>
           <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canAccept={!frozenText} canReply={canComment} canResolve={canResolve(t)} actions={actions} lit={activeThread === t.id}
-            request={isRequestNote(t)} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />
+            request={isRequestNote(t)} supervisorReplying={isSupervisorReplying(t, plan, mentionScope)} />
         </div>,
       })),
       // A comment being written opens in the margin at its words.
@@ -2193,7 +2193,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           <div key={t.id} data-pin-thread={t.id} onMouseEnter={() => setHoveredPin(t.id)} onMouseLeave={() => setHoveredPin(null)}>
             <Thread thread={t} where={where(t)} busy={busy} can={open} accepts={!frozenText} actions={actions} onShow={() => followPin(t.id)}
               limits={teammate ? { reply: canComment, resolve: canResolve } : undefined}
-              active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />
+              active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope)} />
           </div>
         ))}
       </>} />
@@ -2210,7 +2210,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       key: String(t.id), anchor: t.anchor.kind === "text" ? `[data-threads~="${t.id}"]` : null,
       node: <Thread thread={t} where={where(t)} busy={busy} can={open} accepts={!frozenText} actions={actions} onShow={() => showThread(t)}
         limits={teammate ? { reply: canComment, resolve: canResolve } : undefined}
-        active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />,
+        active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope)} />,
     }));
     return <Annotated notes={notes}>{children}</Annotated>;
   }

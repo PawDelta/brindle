@@ -246,7 +246,9 @@ it("keeps website mentions and review writes between people and opens the app to
   const thread = screen.getByTestId("thread-7");
   fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
   const replyBox = within(thread).getByRole("textbox");
-  const reply = "@supervisor what about rollback?";
+  fireEvent.change(replyBox, { target: { value: "@" } });
+  expect(screen.queryByTestId("mention-list")?.querySelector('[data-mention="brindle"]')).toBeFalsy();
+  const reply = "@brindle what about rollback?";
   fireEvent.change(replyBox, { target: { value: reply } });
   await act(async () => fireEvent.submit(replyBox.closest("form")!));
   const notes = site.sent.filter(({ method, url }) => method === "POST" && url.endsWith("/design/comments"))

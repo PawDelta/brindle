@@ -16,6 +16,8 @@ export interface DocSource<P extends Plan = Plan> {
   readonly id: string;
   /* The local plan delivers replies in a thread where its supervisor has spoken. */
   readonly repliesReach?: boolean;
+  /* The Library can send an explicit reply question to the asker's supervisor. */
+  readonly replyQuestions?: boolean;
   history?: HistoryClient;
   restore?(rev: number, from: number): Promise<P>;
   people?: SharePeopleTarget;
@@ -121,6 +123,7 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
   };
   return {
     id,
+    replyQuestions: true,
     people: client.designAccess && client.inviteDesignPerson && client.setDesignPersonAccess && client.setDesignPersonSignOff
       && client.removeDesignPerson && client.removeDesignScope ? {
       members: () => client.libraryPeople(repo),
