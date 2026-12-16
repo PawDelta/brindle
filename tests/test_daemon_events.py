@@ -4,6 +4,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from brindle import bus
+from brindle.daemon import auth
 from brindle.daemon.app import build_app
 from brindle.daemon.auth import WS_UNAUTHORIZED
 
@@ -396,6 +397,15 @@ def test_missing_token_is_rejected(db):
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
     assert closed.value.code == WS_UNAUTHORIZED
+
+
+def test_first_frame_deadline_closes_event_socket(db, monkeypatch):
+    monkeypatch.setattr(auth, "FIRST_FRAME_TIMEOUT", 0)
+    with TestClient(build_app(TOKEN)) as client, \
+            client.websocket_connect("/v1/events") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == 4408
 
 
 @pytest.mark.parametrize("since,first", [(1, ["event", "event"])])
