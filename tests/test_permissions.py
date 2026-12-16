@@ -940,7 +940,8 @@ def test_wrapped_git_still_guarded(tmp_path, bare, wrapped):
     pytest.param(("mcp__brindle__kb_search", {"query": "x"}), False, None, False, None, id="own-mcp"),
     pytest.param("some-tool --run", False, None, False, "ask", id="unknown-command",
                  marks=pytest.mark.variant("what no rule covers asks, where the person's preset runs it")),
-    pytest.param("git commit -m wip", False, None, False, "allow", id="local-git"),
+    pytest.param("git commit -m wip", False, None, False, "allow", id="local-git",
+                 marks=pytest.mark.variant("the restricted preset allows local commits even with file writes off")),
     pytest.param("npm install left-pad", False, None, True, "deny", id="worker-inherits",
                  marks=pytest.mark.variant("a worker of the session is decided under its preset")),
 ])
