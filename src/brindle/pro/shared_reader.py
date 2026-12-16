@@ -348,6 +348,14 @@ def _text(text: Any) -> str:
     return text
 
 
+def mark_reply_questions(design: dict, question_ids: set[int]) -> None:
+    """Add the local question flag to replies in the desktop reader's DTO."""
+    for thread in design["threads"]:
+        for reply in thread.get("replies") or []:
+            if reply["id"] in question_ids and reply["author"] == plan_docs.PERSON and not reply["from_supervisor"]:
+                reply["question"] = True
+
+
 def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
     """The design as this account may read it now."""
     from brindle import plan_outbox
@@ -370,6 +378,12 @@ def read(doc_id: str, *, client=None, store=None, db=None) -> dict:
         if not (isinstance(view.get("title"), str) and view["title"].strip()) and (name := title.result()):
             view = {**view, "title": name}
     design = {**_dto(doc_id, view, me, names=names), **({"outbox": items} if items else {})}
+    if db is not None:
+        pending = {row["thread_id"] for row in db.conn.execute(
+            "SELECT thread_id FROM doc_questions WHERE doc_id=? AND owner=? AND state IN ('starting', 'sent')",
+            (doc_id, me))}
+        if pending:
+            mark_reply_questions(design, pending)
     if db is not None and any(item["state"] in ("waiting", "unconfirmed") for item in items):
         # The receipt snapshot precedes this Library read. A later change needs its own evidence.
         observed = {item["client_id"]: view for item in items if item["state"] == "unconfirmed"}

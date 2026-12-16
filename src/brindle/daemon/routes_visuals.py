@@ -1208,7 +1208,10 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
         log.warning("brindle: a question saved on design %s wasn't found in the Library's answer", doc)
         return design
     dispatch = BackgroundTask(doc_questions.after_reply, doc_id=doc, thread_id=thread, owner=design["me"], repo_root=repo)
-    return _SharedFollowUpResponse(design, dispatch) if parent is not None else JSONResponse(design, background=dispatch)
+    if parent is not None:
+        shared_reader.mark_reply_questions(design, {thread})
+        return _SharedFollowUpResponse(design, dispatch)
+    return JSONResponse(design, background=dispatch)
 
 
 def shared_design_suggest(db: DB, params: dict, body: dict) -> Any:
