@@ -89,14 +89,21 @@ def test_no_person_to_ask_is_never_shown_or_waited_for(person, monkeypatch, sett
     assert person.started == [setting == "seen"]
 
 
-@pytest.mark.parametrize("change", [
-    pytest.param("opt_out", marks=pytest.mark.variant("switched off (DO_NOT_TRACK) while the person read the notice")),
-    pytest.param("signin", marks=pytest.mark.variant("another sign-in stored while the person read the notice")),
-    pytest.param("region", marks=pytest.mark.variant("the opt-in notice applies now, not the one shown")),
+@pytest.mark.parametrize("change, recorded", [
+    pytest.param("opt_out", False, marks=pytest.mark.variant(
+        "switched off (DO_NOT_TRACK) while the person read the notice")),
+    pytest.param("signin", False, marks=pytest.mark.variant("another sign-in stored while the person read the notice")),
+    pytest.param("region", False, marks=pytest.mark.variant("the opt-in notice applies now, not the one shown")),
+    ("repo", False),    # the repo's config turned the ping off: read again after Enter, not before
+    pytest.param("slow", True, marks=pytest.mark.variant(
+        "a read older than REPO_SNAPSHOT_AGE fails closed under the lock: a slow reader must still be recorded")),
 ])
-def test_a_change_while_the_person_reads_leaves_the_notice_unrecorded(person, monkeypatch, change):
+def test_a_change_while_the_person_reads_is_checked_before_recording(person, monkeypatch, tmp_path, change,
+                                                                     recorded):
     signin = SimpleNamespace(mark="signin-a")
     monkeypatch.setattr(active_ping, "_signin_mark", lambda: signin.mark)
+    monotonic, later = active_ping.time.monotonic, SimpleNamespace(by=0.0)
+    monkeypatch.setattr(active_ping.time, "monotonic", lambda: monotonic() + later.by)
 
     def changed_then_enter():
         if change == "signin":
@@ -105,12 +112,17 @@ def test_a_change_while_the_person_reads_leaves_the_notice_unrecorded(person, mo
             monkeypatch.setenv("DO_NOT_TRACK", "1")
         elif change == "region":
             monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+        elif change == "repo":
+            (tmp_path / ".brindle").mkdir()
+            (tmp_path / ".brindle" / "config.json").write_text('{"active_ping": false}')
+        elif change == "slow":
+            later.by = active_ping.REPO_SNAPSHOT_AGE + 1
         return "\n"
 
     person.answer = changed_then_enter
     _bare()
     assert person.reads == [True]
-    assert active_ping._notice_current(active_ping.config._read_json(active_ping._state_path())) is False
+    assert active_ping._notice_current(active_ping.config._read_json(active_ping._state_path())) is recorded
 
 
 def test_ctrl_c_at_the_prompt_reads_as_no_answer(monkeypatch):

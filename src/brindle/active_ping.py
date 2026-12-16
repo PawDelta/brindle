@@ -2170,8 +2170,14 @@ def cli_trigger(show_notice, launch, *, count_activity: bool, waits: bool = Fals
             held = False
         if send and not held and not _notice_current(state):
             shown, signin = notice_text(state), (_signin_mark() if waits else None)
-            if waits and not show_notice(shown):
-                shown = None
+            if waits:
+                if show_notice(shown):
+                    # The repo's config read again now, holding no lock: the
+                    # check under the lock goes by this read, not the one made
+                    # before the person started reading (a minute ago, maybe).
+                    _snapshot_repos(False, fresh=True)
+                else:
+                    shown = None
             if shown is not None:
                 with _locked(path):
                     state = config._read_json(path)
