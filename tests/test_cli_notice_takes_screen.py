@@ -53,7 +53,8 @@ def _bare():
 
 
 @pytest.mark.parametrize("answer, recorded", [
-    pytest.param("\n", True, id="enter"),
+    pytest.param("\n", True, id="enter", marks=pytest.mark.variant(
+        "the main path: Enter records the notice before bare brindle takes the screen")),
     # The input ended (Ctrl-D, or Ctrl-C: _read_answer): goes on, shown again next time.
     pytest.param("", False, id="eof", marks=pytest.mark.variant(
         "readline returns '' at EOF instead of raising: it must not count as Enter")),
@@ -89,7 +90,7 @@ def test_no_person_to_ask_is_never_shown_or_waited_for(person, monkeypatch, sett
 
 
 @pytest.mark.parametrize("change", [
-    "opt_out",
+    pytest.param("opt_out", marks=pytest.mark.variant("switched off (DO_NOT_TRACK) while the person read the notice")),
     pytest.param("signin", marks=pytest.mark.variant("another sign-in stored while the person read the notice")),
     pytest.param("region", marks=pytest.mark.variant("the opt-in notice applies now, not the one shown")),
 ])
