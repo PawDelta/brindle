@@ -5565,10 +5565,17 @@ class DB:
         now: float | None = None,
         record_spell: bool = True,
         pid: int | None = None,
+        *,
+        background_session_ref: str | None = None,
     ) -> AgentWait | None:
         """``pid``: clear only a wait still on that process."""
         now = time.time() if now is None else now
         with self.tx() as c:
+            if background_session_ref is not None and c.execute(
+                "SELECT 1 FROM agents WHERE id=? AND session_ref=?",
+                (agent_id, background_session_ref),
+            ).fetchone() is None:
+                return None
             row = c.execute(
                 "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?)",
                 (agent_id, kind, kind),
@@ -5599,6 +5606,12 @@ class DB:
                 c.execute("UPDATE autopilot SET external_wait=NULL WHERE root_id=?", (agent_id,))
             elif kind in ("background", "job"):
                 self._restore_declared_wait_tx(c, agent_id)
+            if background_session_ref is not None:
+                c.execute(
+                    "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
+                    "AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id)",
+                    (now, agent_id),
+                )
             if record_spell:
                 for w in cleared:
                     self._record_wait_spell_tx(c, agent_id, now - w.since, now)

@@ -7801,14 +7801,14 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     then limited to one per NOTICE_TTL (DB.claim_stop_reminder). ``waiter``:
     the agent runs brindle's waiter (brindle.wake), which this Stop has just
     started: queued messages stay queued for it."""
-    has_bg_key = isinstance(payload, dict) and "background_tasks" in payload
-    raw_bg = payload.get("background_tasks") if has_bg_key else None
+    raw_bg = payload.get("background_tasks")
     running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
                   if isinstance(t, dict) and t.get("status", "running") in ("running", "pending")]
-    if waiting_state_enabled(db, agent) and has_bg_key:
+    if waiting_state_enabled(db, agent) and isinstance(raw_bg, list):
         if running_bg:
             _record_background_wait_from_stop(db, agent, running_bg)
-        else:
+        elif all(isinstance(t, dict) and t.get("status") in ("completed", "failed", "stopped", "killed")
+                 for t in raw_bg):
             cleared = db.clear_agent_wait(agent.id, kind="background")
             if cleared is not None:
                 db.update_agent(agent.id, status_since=time.time())
@@ -8208,6 +8208,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             log.exception("brindle: couldn't record Codex permission status")
         return answer
     sid = payload.get("session_id")
+    if event == "subagent-stop" and agent.provider == "claude" and sid and agent.session_ref and sid != agent.session_ref:
+        return None  # a subagent from a previous session can finish after relaunch
     if sid and sid != agent.session_ref:
         db.update_agent(agent_id, session_ref=str(sid))
     transcript = payload.get("transcript_path")
@@ -8585,6 +8587,11 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         sub_id = payload.get("agent_id")
         if sub_id:
             db.stop_native_subagent(str(sub_id))
+        # Claude supplies the parent session's in-flight registry here. The
+        # subagent ID alone is insufficient: another hook can extend its turn.
+        if (agent.provider == "claude" and sid and sid == agent.session_ref
+                and payload.get("background_tasks") == []):
+            db.clear_agent_wait(agent_id, kind="background", background_session_ref=sid)
     return None
 
 

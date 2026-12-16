@@ -276,6 +276,40 @@ def test_stop_hook_background_tasks_lifecycle_and_config_flag(db, tmp_path, monk
     assert db.get_wait_metrics(worker.id).reminders_bg_nonempty == 1
 
 
+def test_pidless_background_tasks_lifecycle_uses_parent_registry(db, tmp_path, monkeypatch):
+    now = time.time()
+    _, boss, worker = _setup_workspace(db, tmp_path, now)
+    monkeypatch.setattr(agents, "snapshot_turn", lambda *a, **k: None)
+    monkeypatch.setattr(tasks, "warn_predicted_conflicts", lambda *a, **k: None)
+    shell = {"id": "task-001", "type": "shell", "status": "running",
+             "description": "Run tests", "command": "pytest -q"}
+    common = {"session_id": "abc123", "cwd": str(tmp_path), "permission_mode": "default",
+              "transcript_path": str(tmp_path / "abc123.jsonl"), "stop_hook_active": False}
+    agents.handle_hook(db, worker.id, "stop", {
+        **common, "hook_event_name": "Stop", "last_assistant_message": "Waiting for tests",
+        "background_tasks": [shell], "session_crons": [],
+    })
+    assert db.get_agent_wait(worker.id).pid is None
+    subagent_stop = {**common, "hook_event_name": "SubagentStop", "agent_id": "def456",
+                     "agent_type": "Explore", "last_assistant_message": "Done",
+                     "agent_transcript_path": str(tmp_path / "agent-def456.jsonl")}
+    agents.handle_hook(db, worker.id, "subagent-stop", subagent_stop)
+    agents.handle_hook(db, worker.id, "subagent-stop", {
+        **subagent_stop, "session_id": "older-session", "background_tasks": [], "session_crons": [],
+    })
+    agents.handle_hook(db, worker.id, "subagent-stop", {
+        **subagent_stop, "background_tasks": [shell], "session_crons": [],
+    })
+    assert db.get_agent_wait(worker.id).task_ids == [shell["id"]]
+    agents.handle_hook(db, worker.id, "subagent-stop", {
+        **subagent_stop, "background_tasks": [], "session_crons": [],
+    })
+    assert db.get_agent_wait(worker.id) is None
+    assert db.get_agent(worker.id).status == "idle"
+    assert agents.check_wait_ceilings(db, now=now + 61 * 60) == []
+    assert db.pending_count(boss.id) == 0
+
+
 def test_agent_state_transitions_and_stall_safety_net(db, tmp_path, monkeypatch):
     now = [time.time()]
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
