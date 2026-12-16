@@ -253,6 +253,8 @@ export function OpenPr({ item, actions, onDone, openUrl, look = MAIN, onOpened }
           actions.report(item, "GitHub's CLI couldn't open the PR; open it from the compare page.", true);
           return;
         }
+        // The daemon suppresses the PR-opened Inbox item for the person who opened it.
+        if (url && openUrl) void openUrl(url);
         actions.settle(item);
         onOpened?.();
         onDone();

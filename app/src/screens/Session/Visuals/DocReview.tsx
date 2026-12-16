@@ -10,7 +10,7 @@
    comments, decisions still to take) and opens it again. */
 
 import { useContext, useState, type FormEvent, type ReactNode } from "react";
-import { usePlanDraft } from "./planDrafts";
+import { useReplyDraft } from "./planDrafts";
 import type { Plan, PlanAnchor } from "../../../api/client";
 import type { PlanThreadDTO } from "../../../api/schema";
 import { NoteStatus, NoteText, PendingNote, PendingReplies, usePendingNotes } from "./PlanDelivery";
@@ -21,7 +21,7 @@ import { button, field, label, main, quiet } from "../../../components/ui";
 import { WorkItems, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
 import { WorkPanel, type Work } from "./WorkPanel";
-import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor, type PickedMention } from "./Mentions";
+import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor, type MentionScope, type PickedMention } from "./Mentions";
 import { visualLink } from "./client";
 import { VISUAL_LINK, VisualLinkContext } from "./link";
 
@@ -43,7 +43,7 @@ export interface TodoItem {
 }
 
 export interface ThreadActions {
-  reply(thread: number, text: string): Promise<boolean>;
+  reply(thread: number, text: string, picked?: PickedMention[]): Promise<boolean>;
   resolve(thread: number, resolved: boolean): Promise<boolean>;
   accept(thread: number): Promise<boolean>;
   reject(thread: number): Promise<boolean>;
@@ -87,11 +87,12 @@ function Who({ who, supervisor = false, children }: { who: string; supervisor?: 
   );
 }
 
-/* On the author's own plan the engine routes an explicit question or a reply where brindle has spoken. */
-export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">, repliesReach = false): boolean {
+export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">,
+                                     { repliesReach, replyQuestions }: Pick<MentionScope, "repliesReach" | "replyQuestions">): boolean {
   if (t.status !== "open" || (plan.state !== "open" && plan.state !== "redirected")) return false;
   const reply = t.replies?.at(-1);
-  if (repliesReach && reply?.author === "person" && !isBrindleAuthor(reply) && (reply.question || brindleInThread(t))) return true;
+  if (reply?.author === "person" && !isBrindleAuthor(reply)
+      && ((replyQuestions && reply.question) || (repliesReach && brindleInThread(t)))) return true;
   if (t.question) return t.author === "person" && !reply;
   const latest = reply ?? t;
   return plan.state === "redirected" && plan.verdict?.rev === plan.rev
@@ -144,9 +145,8 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
   judge?: string;
   supervisorReplying: boolean;
 }) {
-  const [draft, setDraft, clearDraft] = usePlanDraft<string>(`reply:${t.id}`);
-  const [replying, setReplying] = useState(!!draft);
-  const text = draft ?? "";
+  const { text, picked, setText, clearDraft } = useReplyDraft(t.id);
+  const [replying, setReplying] = useState(!!text);
   const open = t.status === "open";
   const canReply = open && (!limits || limits.reply);
   const suggestion = t.kind === "suggestion";
@@ -155,7 +155,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
   const seesReplies = useContext(Mentions).repliesReach && brindleSeesReplies(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || !(await actions.reply(t.id, text.trim()))) return;
+    if (!text.trim() || !(await actions.reply(t.id, text, picked))) return;
     clearDraft();
     setReplying(false);
   };
@@ -198,7 +198,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
       )}
       {canReply && replying && (
         <form className="flex items-center gap-2" onSubmit={(e) => void send(e)}>
-          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} onText={(next) => setDraft(next || null)} />
+          <MentionBox reply wrapClass="min-w-0 flex-1" className={`${field} w-full text-[12.5px]`} label="Reply" placeholder="Reply…" autoFocus value={text} picked={picked} onText={setText} />
           <button type="submit" className={`${button} text-xs`} disabled={busy || !text.trim()}>Send</button>
         </form>
       )}
@@ -216,7 +216,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
 }
 
 const draftWords = {
-  comment: { name: "Comment", placeholder: "What should change here? @brindle to ask.", send: "Comment" },
+  comment: { name: "Comment", placeholder: "What should change here?", send: "Comment" },
   suggest: { name: "Why (optional)", placeholder: "Why (optional)", send: "Send suggestion" },
 };
 
@@ -234,6 +234,7 @@ export function DraftCard({ draft, number, stale, busy, text, pickedMentions, on
     // A draft saved before Ask left the toolbar may still say "ask": it is a comment now.
     : draftWords[draft.kind] ?? draftWords.comment;
   const mentions = draft.kind !== "suggest" && !draft.rail;
+  const { canAskBrindle = true } = useContext(Mentions);
   const hasChange = !!change && (!!change.before || !!change.after);
   const asComment = draft.kind === "suggest" && !hasChange && !!text.trim();
   const ready = !stale && (draft.kind === "suggest" ? hasChange || asComment : !!text.trim());
@@ -254,7 +255,7 @@ export function DraftCard({ draft, number, stale, busy, text, pickedMentions, on
         ? <Change before={change.before} after={change.after} />
         : <p className="font-medium text-ink">Type your change in the plan: what you delete is struck through, what you type is green.</p>)}
       {mentions
-        ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={words.placeholder} autoFocus value={text} picked={pickedMentions} onText={onText} />
+        ? <MentionBox multiline className={`${field} min-h-16 w-full text-[12.5px]`} label={words.name} placeholder={canAskBrindle ? `${words.placeholder} @brindle to ask.` : words.placeholder} autoFocus value={text} picked={pickedMentions} onText={onText} />
         : <textarea className={`${field} ${draft.kind === "suggest" ? "min-h-8" : "min-h-16"} w-full text-[12.5px]`} aria-label={words.name} placeholder={words.placeholder} autoFocus={draft.kind !== "suggest"} value={text} onChange={(e) => onText(e.target.value)} />}
       {stale && <p role="alert" className="text-xs text-sap">This part of the plan changed in a newer revision. Cancel, and start again on the new text.</p>}
       <div className="flex items-center gap-1.5">
@@ -315,8 +316,8 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   const answered = threads.filter((t) => t.status !== "open" && (t.kind === "suggestion" || !resolvedInMargin));
   const counts: Record<ReviewTab, string | null> = { comments: String(open.length), decisions: todo.length ? `${decided}/${todo.length}` : null, tasks: null };
   const nextNumber = Math.max(0, ...threads.map((t) => t.id)) + 1;
-  const { repliesReach } = useContext(Mentions);
-  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} accepts={accepts} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, repliesReach)} />;
+  const mentions = useContext(Mentions);
+  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} accepts={accepts} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, mentions)} />;
   let body: ReactNode;
   if (tab === "tasks") {
     body = (

@@ -277,6 +277,7 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
   }
 
   const client: WebReaderClient = {
+    canAskBrindle: false,
     sharedDesign: (id) => read(id),
     writeSharedDesign: (id, tail, body) => write(id, tail, body),
     libraryPeople: async () => {
