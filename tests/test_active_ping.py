@@ -798,9 +798,9 @@ def test_privacy_status_lists_every_field_a_ping_sends(ping):
 ])
 def test_a_command_that_takes_the_screen_never_uses_up_the_notice(ping, args, shown):
     """A pager (`diff`) or a tmux attach (`new --attach`) would hide the
-    notice the moment it is written: it isn't shown or recorded, so a
-    later command shows it. (Each `new` here stops at its usage error,
-    after its trigger.)"""
+    notice the moment it is written: with no terminal on stdin to press
+    Enter at (CliRunner's), it isn't shown or recorded, so a later command
+    shows it. (Each `new` here stops at its usage error, after its trigger.)"""
     assert (active_ping.NOTICE in CliRunner().invoke(cli.app, args).stderr) is shown
     assert ping.app.get("/v1/active-ping").json()["notice_seen"] is shown
 
@@ -3626,7 +3626,8 @@ def test_an_opt_out_is_on_disk_before_a_disable_waits_on_anything(ping, monkeypa
 
 def test_a_command_that_takes_the_screen_over_never_records_the_notice(ping, monkeypatch):
     """Bare `brindle` attaches tmux at once, which would hide the notice:
-    it isn't shown or recorded, and the next command's output shows it."""
+    with no terminal on stdin (CliRunner's) it isn't shown or recorded, and
+    the next command's output shows it (test_cli_notice_takes_screen: with one)."""
     started = []
     monkeypatch.setattr(cli, "start", lambda **kwargs: started.append(kwargs))
     result = CliRunner().invoke(cli.app, [])

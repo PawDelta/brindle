@@ -2131,10 +2131,13 @@ def _kept_signed_in(state: dict) -> bool | None:
     return kept["value"] if mark is not None and kept.get("signin") == mark else None
 
 
-def cli_trigger(show_notice, launch, *, count_activity: bool) -> None:
+def cli_trigger(show_notice, launch, *, count_activity: bool, waits: bool = False) -> None:
     """Handle the privacy notice and pending forgets for a CLI command.
 
-    Work commands can also send the day's ping and usage batch.
+    Work commands can also send the day's ping and usage batch. ``waits``:
+    ``show_notice`` waits for the person (a key press) before it says the
+    notice was seen, so it runs without the state's lock: the daemon, hooks
+    and other commands go on meanwhile.
     """
     from brindle import usage_events
 
@@ -2165,10 +2168,11 @@ def cli_trigger(show_notice, launch, *, count_activity: bool) -> None:
             state = config._read_json(path)
         else:
             held = False
-        if send and not held and not _notice_current(state):
+        if send and not held and not _notice_current(state) and (not waits or show_notice(notice_text(state))):
             with _locked(path):
                 state = config._read_json(path)
-                if not _notice_current(state) and show_notice(notice_text(state)):
+                # Seen elsewhere while the person read it: recorded once, there.
+                if not _notice_current(state) and (waits or show_notice(notice_text(state))):
                     _acknowledge(state)
                     config._replace_json(path, state)
                     # A send waiting elsewhere (the daemon's, another
