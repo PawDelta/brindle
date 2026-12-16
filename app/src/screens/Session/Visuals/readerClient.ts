@@ -134,6 +134,8 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
   keepVisual?: Call<"keepVisual">;
   unkeepVisual?: Call<"unkeepVisual">;
   visualLive?: Call<"visualLive">;
+  /* Whether this reader can route questions to a supervisor. Defaults to enabled. */
+  canAskBrindle?: boolean;
   /* A host without the app opens the doc there instead: where Build would be, and in the
      Viewing menu. The app itself has no such action. */
   openInApp?(): void;
