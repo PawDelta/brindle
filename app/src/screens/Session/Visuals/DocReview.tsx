@@ -21,7 +21,7 @@ import { button, field, label, main, quiet } from "../../../components/ui";
 import { WorkItems, type WorkItem } from "./DocHistory";
 import { Avatar, Tasks, personName } from "./PlanCards";
 import { WorkPanel, type Work } from "./WorkPanel";
-import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor, type PickedMention } from "./Mentions";
+import { BrindleSeesReplies, MentionBox, MentionText, Mentions, brindleInThread, brindleSeesReplies, isBrindleAuthor, type MentionScope, type PickedMention } from "./Mentions";
 import { visualLink } from "./client";
 import { VISUAL_LINK, VisualLinkContext } from "./link";
 
@@ -87,11 +87,12 @@ function Who({ who, supervisor = false, children }: { who: string; supervisor?: 
   );
 }
 
-/* On the author's own plan the engine routes an explicit question or a reply where brindle has spoken. */
-export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">, repliesReach = false): boolean {
+export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">,
+                                     { repliesReach, replyQuestions }: Pick<MentionScope, "repliesReach" | "replyQuestions">): boolean {
   if (t.status !== "open" || (plan.state !== "open" && plan.state !== "redirected")) return false;
   const reply = t.replies?.at(-1);
-  if (repliesReach && reply?.author === "person" && !isBrindleAuthor(reply) && (reply.question || brindleInThread(t))) return true;
+  if (reply?.author === "person" && !isBrindleAuthor(reply)
+      && ((replyQuestions && reply.question) || (repliesReach && brindleInThread(t)))) return true;
   if (t.question) return t.author === "person" && !reply;
   const latest = reply ?? t;
   return plan.state === "redirected" && plan.verdict?.rev === plan.rev
@@ -315,8 +316,8 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   const answered = threads.filter((t) => t.status !== "open" && (t.kind === "suggestion" || !resolvedInMargin));
   const counts: Record<ReviewTab, string | null> = { comments: String(open.length), decisions: todo.length ? `${decided}/${todo.length}` : null, tasks: null };
   const nextNumber = Math.max(0, ...threads.map((t) => t.id)) + 1;
-  const { repliesReach } = useContext(Mentions);
-  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} accepts={accepts} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, repliesReach)} />;
+  const mentions = useContext(Mentions);
+  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} accepts={accepts} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, mentions)} />;
   let body: ReactNode;
   if (tab === "tasks") {
     body = (
