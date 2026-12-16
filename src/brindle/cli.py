@@ -1012,6 +1012,10 @@ def _stdout_is_terminal() -> bool:
     return _is_terminal(sys.stdout)
 
 
+def _stdin_is_terminal() -> bool:
+    return _is_terminal(sys.stdin)
+
+
 def _in_ci() -> bool:
     from brindle.active_ping import in_ci
 
@@ -1029,6 +1033,30 @@ def _show_privacy_notice(notice: str) -> bool:
         return False
     typer.echo(notice, err=True)
     return True
+
+
+def _read_answer() -> str:
+    """The line the person typed at the terminal, "\\n" for a bare Enter;
+    "" at the input's end or on Ctrl-C."""
+    try:
+        return sys.stdin.readline()
+    except (KeyboardInterrupt, EOFError, OSError, ValueError):
+        return ""
+
+
+def _show_privacy_notice_and_wait(notice: str) -> bool:
+    # A command about to take the screen over (tmux attaching, a dashboard)
+    # would hide the notice the moment it's written: it is shown only where
+    # the person can answer at the keyboard, and seen only once they press
+    # Enter. Ctrl-C or the input's end goes on without it: a later command
+    # shows it again. Without a terminal on stdin nothing is shown or waited for.
+    if not _stdin_is_terminal() or not _show_privacy_notice(notice):
+        return False
+    typer.echo("Press Enter to continue.", err=True, nl=False)
+    if _read_answer().endswith("\n"):
+        return True
+    typer.echo("", err=True)    # Enter ended the line itself; Ctrl-C or the input's end didn't
+    return False
 
 
 def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: str | None = None,
@@ -1072,10 +1100,13 @@ def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = F
     from brindle.active_ping import cli_trigger
 
     # A command that takes the screen over at once (tmux attaching, a live
-    # dashboard) would hide the notice the moment it's written: it isn't
-    # shown or recorded then, and a later command's output shows it.
-    cli_trigger((lambda _notice: False) if takes_screen else _show_privacy_notice,
-                _launch_active_ping, count_activity=count_activity)
+    # dashboard) shows the notice before it does and waits for Enter
+    # (_show_privacy_notice_and_wait); the state isn't locked while it waits.
+    if takes_screen:
+        cli_trigger(_show_privacy_notice_and_wait, _launch_active_ping, count_activity=count_activity,
+                    waits=True)
+    else:
+        cli_trigger(_show_privacy_notice, _launch_active_ping, count_activity=count_activity)
 
 
 # Commands that take the terminal over as they start: bare `brindle` (not

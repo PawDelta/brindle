@@ -2131,10 +2131,13 @@ def _kept_signed_in(state: dict) -> bool | None:
     return kept["value"] if mark is not None and kept.get("signin") == mark else None
 
 
-def cli_trigger(show_notice, launch, *, count_activity: bool) -> None:
+def cli_trigger(show_notice, launch, *, count_activity: bool, waits: bool = False) -> None:
     """Handle the privacy notice and pending forgets for a CLI command.
 
-    Work commands can also send the day's ping and usage batch.
+    Work commands can also send the day's ping and usage batch. ``waits``:
+    ``show_notice`` waits for the person (a key press) before it says the
+    notice was seen, so it runs without the state's lock: the daemon, hooks
+    and other commands go on meanwhile.
     """
     from brindle import usage_events
 
@@ -2166,14 +2169,33 @@ def cli_trigger(show_notice, launch, *, count_activity: bool) -> None:
         else:
             held = False
         if send and not held and not _notice_current(state):
-            with _locked(path):
-                state = config._read_json(path)
-                if not _notice_current(state) and show_notice(notice_text(state)):
-                    _acknowledge(state)
-                    config._replace_json(path, state)
-                    # A send waiting elsewhere (the daemon's, another
-                    # command's helper) goes by the notice's while now.
-                    _wake_waiting_sends()
+            shown, signin = notice_text(state), (_signin_mark() if waits else None)
+            if waits:
+                if show_notice(shown):
+                    # The repo's config read again now, holding no lock: the
+                    # check under the lock goes by this read, not the one made
+                    # before the person started reading (a minute ago, maybe).
+                    _snapshot_repos(False, fresh=True)
+                else:
+                    shown = None
+            if shown is not None:
+                with _locked(path):
+                    state = config._read_json(path)
+                    if waits:
+                        # The person took their time: what was shown is recorded
+                        # only while it still holds. Not seen elsewhere meanwhile,
+                        # not switched off, the same sign-in and the same notice.
+                        send = _switched_on()
+                        record = (send and not _notice_current(state) and _signin_mark() == signin
+                                  and notice_text(state) == shown)
+                    else:
+                        record = not _notice_current(state) and show_notice(notice_text(state))
+                    if record:
+                        _acknowledge(state)
+                        config._replace_json(path, state)
+                        # A send waiting elsewhere (the daemon's, another
+                        # command's helper) goes by the notice's while now.
+                        _wake_waiting_sends()
         send = send and activity_due(state)
         # The staff answer is learned by the helper (send_pending), never
         # here: a slow keychain holds up no command. So is the account's
