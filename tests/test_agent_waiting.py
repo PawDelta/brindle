@@ -487,7 +487,8 @@ def test_stale_wait_of_paused_worker_is_not_alerted(db, tmp_path):
 
 
 @pytest.mark.parametrize("restart_boot", [
-    pytest.param("first-boot-id", id="same-boot"),
+    pytest.param("first-boot-id", id="same-boot", marks=pytest.mark.variant(
+        "A same-boot daemon restart must preserve elapsed wait time and allow an overdue alert")),
     pytest.param("second-boot-id", id="changed-boot",
                  marks=pytest.mark.variant("a confirmed reboot still resets the wait clock")),
 ])
@@ -518,7 +519,8 @@ def test_stale_wait_clock_after_daemon_restart(db, tmp_path, monkeypatch, restar
 
 
 @pytest.mark.parametrize("target, preserved", [
-    ("missing_file", True),
+    pytest.param("missing_file", True, marks=pytest.mark.variant(
+        "A pending file condition must survive relaunch without a deadline or PID")),
     pytest.param("future_time", True, marks=pytest.mark.variant(
         "A future deadline must survive even when no file condition was declared")),
     ("elapsed_time", False),
