@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 from test_chat_link import ORG, FakeApi
 from test_routes_chat import ME, signed_in, synced
 
-from brindle import agents, bus, chat_verbs, permission_grants, plan_outbox
+from brindle import agents, bus, chat_cache, chat_verbs, permission_grants, plan_outbox
 from brindle.daemon import events, holds
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB, Agent, Workspace
@@ -37,6 +37,9 @@ class LibraryApi(FakeApi):
     def library_links(self, doc: str) -> dict:
         return {"links": [{"conv": CONV, "name": "general", "seq": 1, "root": None, "at": 1, "by": ME}]}
 
+    def file(self, conv: str, file: str) -> bytes:
+        return self.uploads[file]
+
     def upload_file(self, conv: str, name: str, data: bytes, type: str, key: str | None = None) -> dict:
         assert key                                               # the outbox row's key, so a resend is one file
         file = f"{len(self.uploads) + 1:032x}"
@@ -50,6 +53,31 @@ class LibraryApi(FakeApi):
 
 def _refused(method, path, body=None, **kw):
     raise analysis_docs.Refused("not shared with you", 403, "forbidden")
+
+
+def test_deleted_reply_evicts_only_its_attachment_at_the_same_seq(db, monkeypatch):
+    main, reply, other = ("1" * 32, "2" * 32, "3" * 32)
+    first = {"t": "message", "seq": 1, "files": [{"id": main}]}
+    api = LibraryApi(convs={CONV: [first, {"t": "message", "seq": 2}]})
+    signed_in(monkeypatch, api)
+    synced(db, CONV, api.log[CONV])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    for root, file in enumerate((reply, other), 1):
+        chat_cache.apply_thread(db, ORG, CONV, root, {"replies": [{"seq": 1, "files": [{"id": file}]}]})
+    for file in (main, reply, other):
+        api.uploads[file] = file.encode()
+        assert client.get(f"/v1/chat/files/{file}").status_code == 200
+    folder = chat_cache.files_dir(ORG, CONV)
+    assert (folder / reply).is_file()
+    synced(db, CONV, [{"t": "delete", "seq": 3, "root": 1, "target": 1}])
+    assert client.get(f"/v1/chat/files/{reply}").status_code == 404
+    assert not (folder / reply).exists()
+    assert (folder / main).read_bytes() == main.encode()
+    synced(db, CONV, [{"t": "delete", "seq": 4, "target": 1}])
+    assert not (folder / main).exists()
+    assert (folder / other).read_bytes() == other.encode()
+    chat_cache.apply_thread(db, ORG, CONV, 2, {"replies": [{"seq": 1, "deleted": True}]})
+    assert not (folder / other).exists()
 
 
 def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_file_is_uploaded(monkeypatch):
