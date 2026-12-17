@@ -5080,8 +5080,6 @@ class DB:
 
     def update_autopilot(self, root_id: str, **fields: object) -> None:
         """Update goal fields, joining a caller's goal-replacement transaction."""
-        if fields.get("state") == "done":
-            fields["external_wait"] = None
         has_summary = "summary" in fields
         summary = fields.pop("summary", None)
         offer = fields.pop("plan_offer", "keep")
@@ -5091,7 +5089,6 @@ class DB:
         question_fields = {k: fields[k] for k in fields.keys() & {"state", "note", "question"}}
         if update_asker:
             question_fields["asked_by"] = asked_by
-        cols = ", ".join(f"{k}=?" for k in fields)
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             nudged_time = fields.get("nudged_time")
             if isinstance(nudged_time, (int, float)) and nudged_time < 0:
@@ -5100,6 +5097,8 @@ class DB:
                 before = c.execute("SELECT ap.state, ap.note, ap.question, asker.asked_by FROM autopilot ap "
                                    "LEFT JOIN inbox_question_askers asker ON asker.root_id=ap.root_id "
                                    "WHERE ap.root_id=?", (root_id,)).fetchone()
+                if before and before["state"] != "done" and fields.get("state") == "done":
+                    fields["external_wait"] = None
                 if before and any(value != before[key] for key, value in question_fields.items()):
                     c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?,1) "
                               "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
@@ -5116,6 +5115,7 @@ class DB:
                     c.execute("INSERT INTO goal_summaries (root_id, summary) VALUES (?,?) "
                               "ON CONFLICT(root_id) DO UPDATE SET summary=excluded.summary", (root_id, summary))
             if fields:
+                cols = ", ".join(f"{k}=?" for k in fields)
                 c.execute(f"UPDATE autopilot SET {cols} WHERE root_id=?", (*fields.values(), root_id))
             if "external_wait" in fields:
                 ext = fields["external_wait"]

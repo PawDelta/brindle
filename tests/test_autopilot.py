@@ -813,13 +813,14 @@ def test_a_reached_goal_is_kept_with_its_milestones_and_autopilot_idles(db, tmp_
 
 def test_wait_cleared_when_goal_reached(db, root, monkeypatch):
     agent, _ = root
+    cfg = RepoConfig(goal_audit=False)
     with_goal(db)
     autopilot.wait_on(db, agent.id, until=time.time() + 3600, note="external verdict")
     assert db.get_autopilot(agent.id).external_wait
     assert db.get_agent_wait(agent.id, kind="declared") is not None
     for milestone in db.milestones(agent.id):
         db.record_check(milestone.id, True, "", "sha", passed_sha="sha")
-    monkeypatch.setattr(autopilot, "load_repo_config", lambda _: RepoConfig(goal_audit=False))
+    monkeypatch.setattr(autopilot, "load_repo_config", lambda _: cfg)
 
     assert autopilot.on_stop(db, agent, {}) is None
 
@@ -828,6 +829,16 @@ def test_wait_cleared_when_goal_reached(db, root, monkeypatch):
     assert ap.external_wait is None
     assert db.get_agent_wait(agent.id, kind="declared") is None
     assert db.pending_count(agent.id) == 0
+
+    autopilot.wait_on(db, agent.id, until=time.time() + 3600, note="PR checks")
+    declared = db.get_agent_wait(agent.id, kind="declared")
+    external = db.get_autopilot(agent.id).external_wait
+    assert declared is not None and external is not None
+
+    autopilot.settle_checked(db, agent.id, cfg, "sha", newly_passed=False)
+
+    assert db.get_autopilot(agent.id).external_wait == external
+    assert db.get_agent_wait(agent.id, kind="declared") == declared
 
 
 def _crash(*a, **k):
