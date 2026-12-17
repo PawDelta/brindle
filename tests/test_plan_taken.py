@@ -46,6 +46,7 @@ def approved_shared_plan(db, boss, split=SCHEMA) -> str:
     return pid
 
 
+@pytest.mark.variant("session cleanup must keep a visual the written plan links to")
 def test_kept_plan_keeps_linked_visuals(db, session):
     boss, _ = session
     html = "<p>Design sketch</p>"
@@ -150,7 +151,8 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
         assert app.get(plan_path).status_code == 404
 
 
-@pytest.mark.parametrize("recorded", [False, True])
+@pytest.mark.parametrize("recorded", [pytest.param(False, marks=pytest.mark.variant(
+    "a plan with no signed-out marker must still open for a signed-out reader")), True])
 def test_kept_plan_written_signed_out_is_readable(db, session, who, monkeypatch, recorded):
     boss, _ = session
     account = SimpleNamespace(sub=None, features=())
@@ -209,7 +211,8 @@ def test_kept_plan_list_checks_claude_identity_once(db, monkeypatch):
     assert checks == 2
 
 
-@pytest.mark.parametrize("private_save", [True, pytest.param(False, marks=pytest.mark.variant(
+@pytest.mark.parametrize("private_save", [pytest.param(True, marks=pytest.mark.variant(
+    "a private save supplies the owner after the supervisor row is gone")), pytest.param(False, marks=pytest.mark.variant(
     "a share alone supplies the legacy owner when there is no private save"))])
 def test_kept_plan_owner_migration_after_agent_removal(db, session, monkeypatch, private_save):
     boss, _ = session
