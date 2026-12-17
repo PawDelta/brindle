@@ -3223,7 +3223,6 @@ class Codex(Provider):
     INPUT_LINE = re.compile(r"^[ \t]*›(.*)$")
     FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
-    MODEL_STATUS = re.compile(r"^  (?:gpt-[\w.-]+|o\d[\w.-]*)\b", re.I)
     WARNING_ROW = re.compile(r"^\s*⚠\s+\d+ warnings? · f2 to view\s*$")
 
     def _composer_bounds(self, lines: list[str]) -> tuple[int, int]:
@@ -3243,10 +3242,11 @@ class Codex(Provider):
             # Codex hides shortcuts as soon as the delivery lead is typed.
             # Only accept a detached final status block, never a path-like
             # continuation followed by more draft text.
-            if (footer_start > start + 1
-                and (end < len(lines) or self.MODEL_STATUS.match(lines[footer_start]))
-                and all(self.WARNING_ROW.fullmatch(line) for line in lines[footer_start + 1:block_end])
-            ):
+            # Model names are configurable. Without shortcuts, require a
+            # nonempty prompt so a path-like draft can never look empty.
+            has_input = start >= 0 and lines[start].strip() != "›"
+            if (footer_start > start + 1 and (end < len(lines) or has_input)
+                    and all(self.WARNING_ROW.fullmatch(line) for line in lines[footer_start + 1:block_end])):
                 end = footer_start
         return start, end
 

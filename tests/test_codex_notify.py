@@ -74,7 +74,7 @@ def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, mon
     def paste(target, body, *, lead, authorize, progress, **kwargs):
         nonlocal screen
         authorize()
-        screen = f"› {lead}\n\n  GPT-6.3-Astra default · ~/project\n"
+        screen = f"› {lead}\n\n  custom-model medium · ~/project\n"
         if not sent:
             screen += "      ⚠ 1 warning · f2 to view\n"
         progress("lead")
