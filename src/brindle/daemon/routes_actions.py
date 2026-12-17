@@ -3198,8 +3198,36 @@ def _doc_has_shares(doc: dict) -> bool:
 
 def delete_kept_plan(db: DB, params: dict, body: Body) -> Any:
     from brindle import plans
+    from brindle.pro import local_library
 
-    return plans.delete_kept(db, params["id"])
+    def delete_library_copy(plan: dict, repo: str, account: str | None) -> None:
+        linked = plan["library_doc_id"]
+        ids = []
+        if linked:
+            # A copy migrated to this Mac can still have a distinct Library ID on the server.
+            ids = [r["doc_id"] for r in local_library.records() if linked in (r["doc_id"], r.get("server_id"))]
+            ids = ids or [linked]
+        elif plan["state"] == "approved":
+            # Earlier approvals filed their record asynchronously without saving its ID on the plan.
+            def matches(doc: dict) -> bool:
+                source = doc.get("source") or {}
+                return (source.get("kind"), source.get("session"), source.get("ref")) == (
+                    "goal", plan["root_id"], plan["id"])
+
+            ids = [r["doc_id"] for r in local_library.records() if matches(r)]
+            if not ids and account is not None:
+                found = docs_api("GET", "/analysis-docs", repo=repo, scope="user",
+                                 query={"session": plan["root_id"]})
+                ids = [d["doc_id"] for d in found.get("docs") or [] if matches(d)]
+        for doc_id in ids:
+            try:
+                delete_doc(db, {"id": doc_id, "repo": repo}, {})
+            except ServiceError as e:
+                if e.code in ("shared_plan", "doc_shared"):
+                    raise ServiceError("shared_plan", "This plan is shared. Unshare it first.", 409) from e
+                raise
+
+    return plans.delete_kept(db, params["id"], delete_library_copy)
 
 
 def delete_doc(db: DB, params: dict, body: Body) -> Any:

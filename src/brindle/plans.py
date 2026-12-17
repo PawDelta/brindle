@@ -292,39 +292,69 @@ def get(db: DB, plan_id: str) -> dict:
 
 
 def owns_kept_plan(db: DB, plan_id: str, account: str | None) -> bool:
-    """Use the original author, even when someone else now owns the shared plan."""
+    """Use the original author, or the session identity for a legacy local plan."""
+    from brindle import signin_pause
+
     row = db.conn.execute(
-        "SELECT COALESCE(json_extract(p.origin, '$.author'), p.author_account, s.owner, ls.owner) AS author"
-        " FROM plans p LEFT JOIN plan_shares s ON s.plan_id=p.id"
-        " LEFT JOIN plan_library_saves ls ON ls.plan_id=p.id WHERE p.id=?", (plan_id,),
+        "SELECT root_id, COALESCE(json_extract(origin, '$.author'), author_account) AS author"
+        " FROM plans WHERE id=?", (plan_id,),
     ).fetchone()
-    # An unlinked plan belongs to the local person. The session's identity
-    # lock still applies, and a signed-in account cannot claim the plan.
-    return row is not None and account == row["author"]
+    if row is None:
+        return False
+    if row["author"] is not None:
+        return account == row["author"]
+    # The caller checks the lock independently, freshly for a delete.
+    return signin_pause.recorded_identity(row["root_id"]) is not None or account is None
 
 
-def delete_kept(db: DB, plan_id: str) -> dict:
-    """Delete the local archive of a written plan after its session has been removed."""
+def _kept_for_delete(db: DB, plan_id: str) -> dict:
+    from brindle.pro import shared_docs
+
+    p = _row(db, plan_id)
+    if db.get_agent(p["root_id"]) is not None:
+        raise ServiceError("session_exists", "This plan still belongs to a session.", 409)
+    if p["rev"] == 0:
+        raise ServiceError("not_found", "no such kept plan", 404)
+    if db.conn.execute(
+            "SELECT 1 FROM plan_shares WHERE plan_id=? UNION ALL SELECT 1 FROM plan_unshares WHERE doc_id=?",
+            (plan_id, p["library_doc_id"]),
+    ).fetchone():
+        raise ServiceError("shared_plan", "This plan is shared. Unshare it first.", 409)
+    if db.conn.execute("SELECT 1 FROM plan_library_saves WHERE plan_id=? AND claimed_at>=?",
+                       (plan_id, time.time() - shared_docs.CLAIM_FOR)).fetchone():
+        raise ServiceError("plan_busy", "This plan is being saved to the Library. Try again in a moment.", 409)
+    return p
+
+
+def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, str | None], None]) -> dict:
+    """Delete a written plan and its Library copy after the session has been removed."""
     from brindle import identity_lock, plan_docs, signin_pause
     from brindle.pro import shared_docs
 
-    with db.tx() as c:
-        p = _row(db, plan_id)
-        root_id = p["root_id"]
-        if not owns_kept_plan(db, plan_id, shared_docs.account()) or identity_lock.locked_by(root_id, fresh=True):
-            raise ServiceError("forbidden", "Only the author can delete this plan.", 403)
-        if db.get_agent(root_id) is not None:
-            raise ServiceError("session_exists", "This plan still belongs to a session.", 409)
-        if p["rev"] == 0:
-            raise ServiceError("not_found", "no such kept plan", 404)
+    p = _row(db, plan_id)
+    root_id = p["root_id"]
+    account = shared_docs.account()
+    if who := identity_lock.locked_by(root_id, fresh=True):
+        raise ServiceError("locked", identity_lock.message(who), 403)
+    if not owns_kept_plan(db, plan_id, account):
+        raise ServiceError("forbidden", "Only the author can delete this plan.", 403)
+    with plan_docs.revision_guard(db, plan_id, deleting=True):
+        if _kept_for_delete(db, plan_id) != p:
+            raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
         visual = visuals.get(db, plan_id)
-        kept = c.execute("DELETE FROM kept_visuals WHERE id=? RETURNING repo", (plan_id,)).fetchone()
-        c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
-        c.execute("DELETE FROM visuals WHERE id=?", (plan_id,))
+        delete_library_copy(p, visual["repo_root"], account)
+        with db.tx() as c:
+            if _kept_for_delete(db, plan_id) != p:
+                raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
+            kept = c.execute("DELETE FROM kept_visuals WHERE id=? RETURNING repo", (plan_id,)).fetchone()
+            c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
+            c.execute("DELETE FROM visuals WHERE id=?", (plan_id,))
+    try:
         visuals.remove_plan_files(visual, kept["repo"] if kept else None)
-    plan_docs.forget_guards(db, [plan_id])
-    signin_pause.forget_removed_session(db, root_id)
-    bus.publish(db, "visual.removed", repo_root=visual["repo_root"], root_id=root_id, visual=plan_id)
+    finally:
+        plan_docs.forget_guards(db, [plan_id])
+        signin_pause.forget_removed_session(db, root_id)
+        bus.publish(db, "visual.removed", repo_root=visual["repo_root"], root_id=root_id, visual=plan_id)
     return {"deleted": plan_id}
 
 

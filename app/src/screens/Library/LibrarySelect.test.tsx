@@ -24,7 +24,7 @@ const repo = "/repo with spaces";
 async function library({ failure, hiddenShare, kept }: { failure?: BulkDocResult; hiddenShare?: string; kept?: boolean } = {}) {
   let remaining = kept ? [
     ...docs,
-    { id: "kept", title: "Kept plan", draft: { repo, session: "gone", can_delete: true } },
+    { id: "approval-record", title: "Kept plan", kept_plan_id: "kept" },
     { id: "live", title: "Live plan", draft: { repo, session: "active" } },
   ] : docs;
   const inFolder = new Set(["first", "second"]);
@@ -35,7 +35,7 @@ async function library({ failure, hiddenShare, kept }: { failure?: BulkDocResult
     fetch: async (url, init) => {
       const path = new URL(String(url)).pathname;
       if (path === "/v1/plans/kept" && init?.method === "DELETE") {
-        remaining = remaining.filter((doc) => doc.id !== "kept");
+        remaining = remaining.filter((doc) => doc.id !== "approval-record");
         return Response.json({ deleted: "kept" });
       }
       const body = JSON.parse(String(init?.body));
@@ -110,10 +110,10 @@ it("deletes a kept plan from its Library row after confirmation", async () => {
   await library({ kept: true });
   const row = (id: string) => within(document.querySelector<HTMLElement>(`[data-doc="${id}"]`)!);
   expect(row("live").queryByRole("button", { name: "Delete" })).toBeNull();
-  fireEvent.click(row("kept").getByRole("button", { name: "Delete" }));
+  fireEvent.click(row("approval-record").getByRole("button", { name: "Delete" }));
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  fireEvent.click(row("kept").getByRole("button", { name: "Delete" }));
+  fireEvent.click(row("approval-record").getByRole("button", { name: "Delete" }));
   const confirm = within(screen.getByRole("alertdialog"));
   expect(screen.getByText("Kept plan")).toBeTruthy();
   fireEvent.click(confirm.getByRole("button", { name: /delete/i }));

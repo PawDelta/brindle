@@ -17,11 +17,11 @@ from starlette.testclient import TestClient
 from brindle import agents, git, plan_docs, plan_progress, plans, procs, signin_pause, spawn, visual_offers, visuals, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
-from brindle.daemon import lifecycle, routes_read
+from brindle.daemon import lifecycle, routes_actions, routes_read
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Task
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, license, shared_docs, shared_reader
+from brindle.pro import auth, license, local_library, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from conftest import sh
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
@@ -264,7 +264,8 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
     monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (
         signin_pause.Check("ok", ident=signed_in_as[0]), False))
     signin_pause._save({"identity": {boss.id: identity}})
-    monkeypatch.setattr(routes_read, "_all_docs", lambda *args, **kwargs: [])
+    monkeypatch.setattr(local_library, "entitlement", lambda store=None: SimpleNamespace(sub="author", org_id=None))
+    monkeypatch.setattr(routes_actions, "_docs_entitlement", lambda repo: local_library.entitlement())
 
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     first = plans.propose(db, boss, PLAN)["id"]
@@ -277,6 +278,33 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
     visuals.keep(db, pid)
     pages = [visuals.page(db, pid, rev) for rev in ("1", "2")]
     kept = visuals.kept_page(db, pid)
+    remote_id = "approval-record"
+    owner = {"kind": "user", "id": "author"}
+    remote = {remote_id: {"doc_id": remote_id, "scope": owner, "scopes": [owner],
+                          "source": {"kind": "goal", "ref": pid, "session": boss.id}}}
+    refuse_delete = True
+
+    def docs_api(method, path, **kwargs):
+        doc_id = path.rsplit("/", 1)[1]
+        if doc_id not in remote:
+            raise ServiceError("not_found", "No such document.", 404)
+        if method == "GET":
+            return remote[doc_id]
+        if method == "DELETE":
+            if refuse_delete:
+                raise ServiceError("upstream", "The Library could not delete the document.", 502)
+            del remote[doc_id]
+            return {"deleted": doc_id}
+        raise ValueError(f"Unexpected Library method {method}")
+
+    monkeypatch.setattr(routes_actions, "docs_api", docs_api)
+    monkeypatch.setattr(routes_read, "_all_docs", lambda *args, **kwargs: [*remote.values(), *local_library.listed()])
+    local = local_library.add([{"name": "plan.md", "md": PLAN}],
+                              {"kind": "goal", "ref": first, "session": boss.id})
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='approved', library_doc_id=? WHERE id=?", (remote_id, pid))
+        c.execute("UPDATE plans SET state='approved', author_account=NULL WHERE id=?", (first,))
+
     path = f"/v1/plans/{pid}"
     listing = "/v1/analysis-docs?drafts=true"
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
@@ -287,24 +315,39 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
         account[0] = "someone-else"
         assert client.delete(path).status_code == 403
         assert client.get(path).status_code == 200
-        row = next(d for d in client.get(listing).json()["docs"] if d["doc_id"] == pid)
-        assert not row["draft"].get("can_delete")
+        row = next(d for d in client.get(listing).json()["docs"] if d["doc_id"] == remote_id)
+        assert "kept_plan_id" not in row
 
         account[0] = "author"
         signed_in_as[0] = "claude org Another org (org-2)"
-        assert client.delete(path).status_code == 403
+        assert client.delete(path).json()["error"]["code"] == "locked"
+        assert client.delete(f"/v1/plans/{first}").json()["error"]["code"] == "locked"
         signed_in_as[0] = identity
-        assert any(d["doc_id"] == pid and d["draft"]["can_delete"] for d in client.get(listing).json()["docs"])
+        with db.tx() as c:
+            c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?,?,?)", (pid, remote_id, "author"))
+        assert client.delete(path).json()["error"]["code"] == "shared_plan"
+        assert all(d.get("kept_plan_id") != pid for d in client.get(listing).json()["docs"])
+        with db.tx() as c:
+            c.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+
+        assert any(d["doc_id"] == remote_id and d.get("kept_plan_id") == pid for d in client.get(listing).json()["docs"])
+        assert client.delete(path).status_code == 502
+        assert client.get(path).status_code == 200
+        assert all(page.is_file() for page in pages) and kept.is_file()
+        refuse_delete = False
         assert client.delete(path).status_code == 200
         assert client.get(path).status_code == 404
-        assert pid not in {d["doc_id"] for d in client.get(listing).json()["docs"]}
+        assert {pid, remote_id}.isdisjoint(d["doc_id"] for d in client.get(listing).json()["docs"])
         assert not any(page.exists() for page in pages) and not kept.exists()
         assert client.get(f"/v1/kept-visuals/{pid}").status_code == 404
         assert not db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=?", (pid,)).fetchone()
         assert not db.conn.execute("SELECT 1 FROM plan_threads WHERE id=?", (note,)).fetchone()
         assert signin_pause.recorded_identity(boss.id) == identity
 
+        assert any(d.get("kept_plan_id") == first for d in client.get(listing).json()["docs"])
         assert client.delete(f"/v1/plans/{first}").status_code == 200
+        assert local_library.get(local["doc_id"]) is None
+        assert client.get(listing).json()["docs"] == []
         assert signin_pause.recorded_identity(boss.id) is None
 
 

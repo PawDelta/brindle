@@ -18,7 +18,7 @@ import { ArchivedVersions, scopeLabel, SignOffs, StagePill, VersionTag, WorkItem
 export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_150px_120px_150px_124px_76px] items-center gap-x-4 px-8";
 // A 1400px window leaves 1048px for the Library beside the 352px sidebar.
 const TABLE_MIN_WIDTH = 1048;
-const checkbox = "absolute left-2 top-1/2 size-4 -translate-y-1/2 accent-branch";
+const checkbox = "absolute left-2 top-1/2 z-1 size-4 -translate-y-1/2 accent-branch";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -115,7 +115,7 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
       </div>
       {onDelete && confirmDelete && (
         <div role="alertdialog" aria-label="Delete kept plan" aria-describedby={description} className={`${alert} mx-8 mb-2 flex flex-wrap items-center gap-s1`}>
-          <span id={description} className="flex-1">Delete this kept copy and its revisions, comments and saved visuals? This can't be undone.</span>
+          <span id={description} className="flex-1">Delete this plan from the Library along with its revisions, comments and saved visuals? This can't be undone.</span>
           <button type="button" className={quiet} disabled={deleting} onClick={() => { setConfirmDelete(false); setDeleteError(null); }}>Cancel</button>
           <button type="button" className={danger} disabled={deleting} onClick={() => void deletePlan()}>{deleting ? "Deleting…" : "Delete for good"}</button>
           {deleteError && <p role="alert" className="w-full text-sap">{deleteError}</p>}
@@ -407,7 +407,8 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
               <Row key={d.id} doc={d} record={records.get(d.id)} queue={queue} scopes={scopes} match={matches?.get(d.id)} failure={failures.get(d.id)} stacked={stacked} onOpen={() => onOpen(d.id)}
                 onOpenVersion={(version) => onOpen(d.id, false, { version, readOnly: true })}
                 onShare={d.draft ? () => onOpen(d.id, true) : undefined}
-                onDelete={d.draft?.can_delete && client.deleteKeptPlan ? () => client.deleteKeptPlan!(d.id) : undefined}
+                onDelete={d.kept_plan_id && !sharedWith(d.id).length && client.deleteKeptPlan
+                  ? () => client.deleteKeptPlan!(d.kept_plan_id!) : undefined}
                 check={!d.draft && <input type="checkbox" aria-label={`Select ${d.title || d.id}`} checked={selected.has(d.id)} disabled={busy}
                   className={`${checkbox} ${hasSelection ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
                   onChange={(event) => selectRow(d, event.currentTarget.checked, (event.nativeEvent as MouseEvent).shiftKey)} />} />

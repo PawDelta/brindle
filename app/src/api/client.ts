@@ -835,6 +835,7 @@ interface WireMentions {
 interface WireListedDoc {
   doc_id: string;
   draft?: LocalPlanDraft;
+  kept_plan_id?: string;
   plan_repo?: string;
   local_only?: boolean;
   version?: number;
@@ -867,7 +868,6 @@ interface WireDoc extends Omit<WireListedDoc, "doc_id"> {
 export interface LocalPlanDraft {
   repo: string;
   session: string;
-  can_delete?: boolean;
   /* Shared from this Mac, but not in the Library the org signed in now reads: listed from here so its author keeps it. */
   shared?: boolean;
   /* The org it was shared under (plan_shares.org_id), when known: the one to switch back to. */
@@ -877,6 +877,8 @@ export interface LocalPlanDraft {
 export interface AnalysisDoc {
   id: string;
   draft?: LocalPlanDraft;
+  /* The retained local plan this row can delete, including any approval record. */
+  kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
   plan_repo?: string;
   /* The plan is kept on this device and has no server copy to put in a folder. */

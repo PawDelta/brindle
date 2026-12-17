@@ -54,7 +54,7 @@ from brindle import (
 )
 from brindle.daemon import session_review
 from brindle.daemon.routes_actions import (
-    doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes, library_on_this_mac, own_scope,
+    _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes, library_on_this_mac, own_scope,
     read_edit_target,
 )
 from brindle.db import DB, READERS
@@ -1318,6 +1318,8 @@ def _with_kept(request: Request, query: dict[str, str], ask: Callable[[], list[d
             if ((r.get("source") or {}).get("kind") == "goal" and isinstance(r.get("repo_root"), str)
                     and r["doc_id"] in seen):
                 seen[r["doc_id"]]["plan_repo"] = r["repo_root"]
+                if r.get("shared"):
+                    seen[r["doc_id"]]["shared_with"] = r["shared"]
     held = {r["server_id"] for r in kept if r.get("server_id")}
     try:
         got = ask()
@@ -1343,7 +1345,12 @@ def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
                                                for d in got.get("docs") or []], plan_repos=plan_repos)
 
 
-def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
+def _listed_plan_shared(doc: dict) -> bool:
+    return bool((doc.get("scope") or {}).get("kind", "user") != "user"
+                or doc.get("shared_with") or _doc_has_shares(doc))
+
+
+def _local_plan_drafts(db: DB, session: str | None, listed: set, shared_copies: set) -> list[dict]:
     """This Mac's drafts, including written plans retained after their
     session ended. A plan shared from here is the Library's doc
     ``listed`` there; one the Library didn't list (the org signed in now has
@@ -1358,9 +1365,10 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id,"
         " p.state, p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version,"
-        " p.rev>0 AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id) AS retained"
+        " p.rev>0 AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id) AS retained,"
+        " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p JOIN visuals v ON v.id=p.id"
-        " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
+        " LEFT JOIN plan_shares s ON s.plan_id=p.id"
         " WHERE (p.state IN ('writing', 'open', 'redirected')"
         " OR (p.state='closed' AND p.rev>0)"
         " OR (p.state='approved' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)))"
@@ -1372,9 +1380,9 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
              **({"latest_version": r["latest_version"]} if r["latest_version"] else {}),
              # Its private Library copy (shared_docs.save_private), which this row stands for in the list.
              **({"private_copy": r["library_doc_id"]} if r["library_doc_id"] and not r["shared"] else {}),
+             **({"kept_plan_id": r["id"]} if r["retained"] and not r["sharing"]
+                 and r["library_doc_id"] not in shared_copies and plans.owns_kept_plan(db, r["id"], account) else {}),
              "draft": {"repo": r["repo_root"], "session": r["root_id"],
-                       **({"can_delete": True} if r["retained"] and plans.owns_kept_plan(
-                           db, r["id"], account) else {}),
                        **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
             for r in rows if (not r["shared"] or r["shared"] not in listed)
             and not (r["state"] == "approved" and r["library_doc_id"] in listed)
@@ -1382,8 +1390,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Keep a local plan's repo after approval or a share from this Mac."""
-    from brindle import identity_lock
+    """Keep a local plan's repo and any delete action for its Library approval record."""
+    from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
     if not docs:
@@ -1392,15 +1400,21 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.state, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused FROM plans p"
+        "SELECT p.id, p.root_id, p.state, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
+        " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
+        " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
+        " FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
         " LEFT JOIN agents a ON a.id=p.root_id"
-        " WHERE s.doc_id IN (SELECT value FROM json_each(?))"
-        " OR (p.state='approved' AND p.id IN (SELECT value FROM json_each(?)))"
+        " WHERE s.doc_id IN (SELECT value FROM json_each(:docs))"
+        " OR (p.state='approved' AND (p.library_doc_id IN (SELECT value FROM json_each(:docs))"
+        " OR p.id IN (SELECT value FROM json_each(:refs))))"
         f" ORDER BY {shared_docs.PLAN_SHARE_ORDER}",
-        (json.dumps([d["doc_id"] for d in docs]), json.dumps(list({ref for ref, _ in sources.values()}))),
+        {"docs": json.dumps([d["doc_id"] for d in docs]), "refs": json.dumps(list({ref for ref, _ in sources.values()}))},
     ).fetchall()
     approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
+    filed = {r["library_doc_id"]: r for r in approved.values() if r["library_doc_id"]}
+    account = shared_docs.account() if any(r["retained"] for r in approved.values()) else None
     links = [r for r in rows if r["shared_id"]]
     owner = None
     if links:
@@ -1415,13 +1429,19 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     placed = []
     for d in docs:
         doc_id = d["doc_id"]
-        row = approved.get(sources.get(doc_id))
+        row = filed.get(doc_id) or approved.get(sources.get(doc_id))
         if row and row["shared_id"] == doc_id:
             row = None
         origin = shared.get(doc_id)
         if origin and not origin["access_refused"]:
             row = origin
-        placed.append(dict(d, plan_repo=row["repo_root"]) if row and not identity_lock.locked_by(row["root_id"]) else d)
+        if row and not identity_lock.locked_by(row["root_id"]):
+            d = dict(d, plan_repo=row["repo_root"])
+            if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
+                    and (d.get("scope") or {}).get("id", account) == account
+                    and plans.owns_kept_plan(db, row["id"], account)):
+                d["kept_plan_id"] = row["id"]
+        placed.append(d)
     return placed
 
 
@@ -1461,8 +1481,11 @@ def analysis_docs(db: DB, request: Request) -> Any:
             raise
         error = e
         docs = []
-    listed = {d.get("doc_id") for d in docs if isinstance(d, dict)}
-    drafts = _local_plan_drafts(db, query.get("session"), listed) if include_drafts else []
+    drafts = []
+    if include_drafts:
+        listed = {d.get("doc_id") for d in docs if isinstance(d, dict)}
+        shared_copies = {d.get("doc_id") for d in docs if isinstance(d, dict) and _listed_plan_shared(d)}
+        drafts = _local_plan_drafts(db, query.get("session"), listed, shared_copies)
     if error and not drafts:
         raise error
     docs = _designs_marked(docs)
