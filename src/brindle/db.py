@@ -3079,6 +3079,10 @@ class DB:
                     "ON background_command_runs (repo_root, norm_command)"
                 )
         outbox_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_outbox)")}
+        if "launch" not in outbox_cols:
+            with self.tx() as c:
+                if not any(r["name"] == "launch" for r in c.execute("PRAGMA table_info(plan_outbox)")):
+                    c.execute("ALTER TABLE plan_outbox ADD COLUMN launch TEXT")
         if "attempted" not in outbox_cols:
             with self.tx() as c:
                 c.execute("ALTER TABLE plan_outbox ADD COLUMN attempted INTEGER NOT NULL DEFAULT 0")

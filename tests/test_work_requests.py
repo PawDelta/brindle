@@ -3,6 +3,7 @@ docs/design/team-chat/spec.md, sections 5.6, 5.12 and 5.19)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -127,6 +128,47 @@ def test_inbox_supervisors_5_the_sender_of_a_supervisors_request_deletes_it_and_
 
     refused = client.post("/v1/chat/requests/req_2/act", json={"action": "delete", "expect": "submitted"})
     assert refused.status_code == 403 and len(api.acts) == 1
+
+
+@pytest.mark.parametrize("start_fails", [False, True])
+def test_queued_accept_launches_once_on_delivery(accepting, monkeypatch, start_fails):
+    api, launched, client, repo = accepting
+    path = "/v1/chat/requests/req_1/act"
+    body = {"action": "accept", "expect": "submitted", "repo": repo}
+
+    def offline(*args):
+        raise chat_link.ChatError(503, "unavailable", "offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "act", offline)
+        assert client.post(path, json=body).status_code == 202
+        assert client.post(path, json=body).status_code == 202
+    assert not launched
+    link = signed_in(monkeypatch, api)
+    if start_fails:
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("provider unavailable")
+
+        # Delivery succeeds, but the link loses contact before it can verify the current request.
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "request", offline)
+            asyncio.run(link.drain_outbox())
+        assert api.requests["req_1"]["state"] == "working" and not launched
+        link = signed_in(monkeypatch, api)
+        with monkeypatch.context() as patch:
+            patch.setattr(sessions, "_launch_checks", unavailable)
+            asyncio.run(link.drain_outbox())
+        assert client.post(path, json=body).status_code == 409
+        asyncio.run(link.drain_outbox())
+        assert api.requests["req_1"]["state"] == "failed" and not launched
+        return
+    asyncio.run(link.drain_outbox())
+    asyncio.run(link.drain_outbox())
+    root = session_log.session_for_request(DB(), "req_1")
+    assert root and launched == [root]
+    assert permissions.load_store().session_presets[root] == "restricted"
+    assert client.post(path, json=body).json()["session"] == root
+    assert launched == [root] and len(api.acts) == 1
 
 
 def test_a3_a_second_accept_starts_nothing(accepting):
