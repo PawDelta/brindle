@@ -900,21 +900,31 @@ def kept_page(db: DB, kept_id: str) -> Path:
 # -- a session going -------------------------------------------------------------------
 
 
-def forget_sessions(db: DB, repo_root: str, root_ids: list[str]) -> None:
-    """Delete the visuals of sessions being removed: their rows and files.
-    Kept copies (their own rows and files) stay. Re-reads the rows to go at
-    the moment of deleting, so only what belongs to these sessions goes."""
+def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: bool = False) -> None:
+    """Remove session visuals and files, leaving kept copies alone. Workspace
+    cleanup also keeps written plans and their visuals under their original ids."""
+    from brindle import plan_docs
+
     for root_id in root_ids:
         if not _SEGMENT.fullmatch(root_id or "") or root_id in (".", ".."):
             continue
         with db.tx() as c:
-            gone = [r["id"] for r in c.execute("SELECT id FROM visuals WHERE root_id=?", (root_id,))]
-            c.execute("DELETE FROM visuals WHERE root_id=?", (root_id,))
-            plan_ids = [r["id"] for r in c.execute("SELECT id FROM plans WHERE root_id=?", (root_id,))]
-            c.execute("DELETE FROM plans WHERE root_id=?", (root_id,))
-        from brindle import plan_docs
+            # Revision zero is an empty writing placeholder. Deleting a written
+            # plan would cascade to its revision history and discussion.
+            plan_ids = [r["id"] for r in c.execute(
+                "DELETE FROM plans WHERE root_id=? AND (NOT ? OR rev=0) RETURNING id", (root_id, keep_plans))]
+            retained = c.execute("SELECT 1 FROM plans WHERE root_id=?", (root_id,)).fetchone()
+            gone = [r["id"] for r in c.execute(
+                "DELETE FROM visuals WHERE root_id=? AND id NOT IN (SELECT id FROM plans WHERE root_id=?)"
+                " RETURNING id", (root_id, root_id))]
 
         plan_docs.forget_guards(db, plan_ids)
-        shutil.rmtree(store_root(repo_root) / root_id, ignore_errors=True)
+        directory = store_root(repo_root) / root_id
+        if not retained:
+            shutil.rmtree(directory, ignore_errors=True)
+        elif not directory.is_symlink():
+            for vid in gone:
+                if ID.fullmatch(vid):
+                    shutil.rmtree(directory / vid, ignore_errors=True)
         for vid in gone:
             bus.publish(db, "visual.removed", repo_root=repo_root, root_id=root_id, visual=vid)

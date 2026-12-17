@@ -278,8 +278,10 @@ def test_a_discarded_drafts_reviewers_are_not_asked_to_sign_the_version(db, plan
 
 
 @pytest.mark.variant("a freeze the person made over a teammate's last words must be recorded as asked by the person")
-def test_a_freeze_made_by_the_person_on_a_teammates_words_is_asked_by_the_person(db, plan, clock):
+def test_a_freeze_made_by_the_person_on_a_teammates_words_is_asked_by_the_person(db, plan, clock, monkeypatch):
     from brindle import plan_docs
+
+    monkeypatch.setattr(shared_docs, "account", lambda store=None: "me")
 
     review = {"rev": 2, "reviewers": [], "policy_reviewers": [], "sign_offs": [], "draft": {"frozen": None}}
     with db.tx() as c:          # a live draft whose Library r2 is this plan's r1

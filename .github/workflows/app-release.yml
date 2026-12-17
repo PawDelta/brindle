@@ -6,26 +6,26 @@
 # when TAURI_SIGNING_PRIVATE_KEY is set. With notarization credentials, Tauri
 # notarizes the .app; the job then notarizes and staples the DMG as well, and
 # fails unless Gatekeeper (spctl) accepts both the .app and the DMG as
-# Notarized Developer ID. Once both have passed, `macos-publish` writes one
-# latest.json naming each architecture's own updater bundle and signature, and
-# publishes both DMGs, both updater bundles and latest.json to the site's
-# public downloads (served as getbrindle.io/downloads/desktop/).
+# Notarized Developer ID. No build job writes to the downloads bucket.
 #
-# latest.json (the updater's manifest) has one writer: `macos-publish`, which
-# waits for the `windows` job as well as both Macs, and builds it with
-# scripts/desktop_manifest.py (tests/test_windows_release_updater.py). It names
-# darwin-aarch64 and darwin-x86_64 always, and windows-x86_64 and
-# windows-aarch64 each only when that architecture's windows build handed
-# over its updater signature (brindle-desktop-windows-<arch>-updater-<version>,
-# uploaded only after that build had published the installer). A Windows
-# build that failed, is unsigned, didn't publish or was signed with another
-# key is left out alone: it never drops the other Windows build and never
-# stops the Macs' publish. The order of uploads: each windows build's versioned
-# installer and its .sig (then, for a final release, brindle_x64-setup.exe or
-# brindle_arm64-setup.exe);
-# then macos-publish's versioned Mac files, the stable DMG names (final
-# release only), and last the manifest (latest.json, or rc/<version>/latest.json
-# then rc/latest.json), so it never names a bundle that isn't there yet.
+# A pushed tag publishes everything or nothing: `desktop-publish`, its one
+# writer, runs only once both Macs, both Windows builds and the Linux build
+# have all passed, each having handed over only what passed its own checks
+# with the SHA-256 of each file it tested (macos-<arch>.status.json,
+# windows-<arch>.status.json, linux.status.json). scripts/desktop_publish.py
+# `plan` refuses unless every architecture is there, signed where its
+# platform signs, each file exactly as tested, and latest.json
+# (scripts/desktop_manifest.py --require-windows) names darwin-aarch64,
+# darwin-x86_64, windows-x86_64 and windows-aarch64, each a file of this
+# release. `publish` then writes, reading each object back from the bucket
+# and checking its bytes before the next: every versioned file (immutable),
+# then a final release's stable names (brindle_aarch64.dmg,
+# brindle_x86_64.dmg, brindle.dmg, brindle_amd64.AppImage, brindle_amd64.deb,
+# brindle_x64-setup.exe, brindle_arm64-setup.exe), and last the feed
+# (latest.json, or rc/<version>/latest.json then rc/latest.json), so it never
+# names a file that isn't hosted as tested. A failed build, or a failure
+# before the feed, leaves the feed and the stable names as they were
+# (tests/test_desktop_release_gate.py, tests/test_windows_release_updater.py).
 # Without the Apple secrets the builds are unsigned and only kept as workflow
 # artifacts: nothing unsigned is published. app/README.md lists the secrets
 # and variables.
@@ -37,8 +37,8 @@
 #
 # Beside it the `linux` job builds the AppImage and the .deb on ubuntu-22.04
 # (x86_64) with app/scripts/smoke_bundle.sh --linux, which also checks them
-# (the .deb's control file, each binary's --version under xvfb), and publishes
-# them to the same downloads. They need no OS signing; they carry no updater
+# (the .deb's control file, each binary's --version under xvfb), and hands
+# both over to desktop-publish. They need no OS signing; they carry no updater
 # bundle yet (latest.json lists the Macs and Windows only).
 #
 # The `windows` job builds the Windows app as an NSIS installer per
@@ -59,8 +59,8 @@
 # signCommand (signtool with the Azure dlib) signs the app exe and the
 # installer, the engine build signs each of the engine's PE .exe, .dll and .pyd
 # files that has no valid signature with that same command, signtool verify
-# /pa must accept all of them, and a pushed tag publishes the installer to the
-# same downloads (brindle_x64-setup.exe, brindle_arm64-setup.exe). The ARM64
+# /pa must accept all of them, and only then is the installer handed over to
+# desktop-publish (brindle_x64-setup.exe, brindle_arm64-setup.exe). The ARM64
 # installer's app and psmux are native ARM64 and its engine's Python is
 # x86_64, run under emulation, until every locked dependency has a win_arm64
 # wheel (loro has none: the windows job's comment). Without them the installer is
@@ -77,7 +77,7 @@
 # releases, and app tags stay out of it.
 #
 # Secrets: the jobs that read the Apple, Tauri, Azure or AWS secrets (macos,
-# macos-publish, linux, windows) run in the `desktop-release` GitHub environment, which
+# desktop-publish, windows) run in the `desktop-release` GitHub environment, which
 # holds the Apple, Tauri and Azure secrets and the TAURI_UPDATER_PUBKEY variable,
 # admits only app-v* tags, with no required reviewers. The release role's
 # OIDC trust accepts that environment's subject.
@@ -89,6 +89,14 @@
 # Release gate: a pushed app-v* tag builds nothing until `release-gate` finds its
 # commit on main (the staff channel builds main) and a release-gate reviewer approves.
 # Only that job uses the protected release-gate environment; it holds no secrets.
+# One exception, decided first by `rc-automation` (scripts/desktop_release_gate.py):
+# a release candidate the RC automation's GitHub App pushed runs `release-gate`
+# without the environment, so without an approval, only when the push's
+# sender, and this run's trigger, is exactly `<vars.DESKTOP_RC_APP_SLUG>[bot]`,
+# the push created the tag app-v<X.Y.Z>-rc.<N> (canonical, package.json's
+# version) and that commit is on main. A tag anyone else pushed waits for a
+# reviewer as ever; a tag the bot pushed that fails a check fails
+# `rc-automation`, and nothing builds. A stable tag always needs a reviewer.
 #
 # Release candidates: an app-v<X.Y.Z>-rc<N> tag (package.json version
 # X.Y.Z-rc<N>, e.g. 0.2.0-rc.1) publishes under brindle/downloads/desktop/rc/<version>/
@@ -133,9 +141,9 @@
 # Apple; the .app's staple and Gatekeeper's checks retry in place.
 # app/docs/release-failures.md has every failed run and what fixed it.
 #
-# A tag's run that fails is not re-run: rc.7's re-run never started
-# (startup_failure, no jobs), and a re-run would publish its Linux bundles
-# again. Fix the cause and push the next release candidate's tag.
+# If all three OS builds succeeded and desktop-publish failed, re-run only
+# desktop-publish with those same build artifacts. For other tag failures
+# (including startup), fix the cause and push a new version's tag.
 #
 # Every night (schedule), or by hand with nightly: true, the `nightly` job
 # instead builds the unsigned bundle and runs it against the real engine:
@@ -189,13 +197,47 @@ env:
   AWS_MAX_ATTEMPTS: "8"
 
 jobs:
+  # Whether this tag is an automated release candidate (auto=true), which
+  # release-gate lets through without an approval, or waits for a reviewer
+  # (auto=false). A tag the RC automation's bot pushed that fails any check
+  # fails this job, and with it everything after (fail closed). Holds no
+  # secrets and runs in no environment. The values come in through env,
+  # never into the script's text.
+  rc-automation:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      auto: ${{ steps.decide.outputs.auto }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # origin/main and the tag, to check the commit is on main and is the tag's
+          persist-credentials: false
+      - name: Automated release candidate?
+        id: decide
+        env:
+          SENDER_LOGIN: ${{ github.event.sender.login }}
+          SENDER_TYPE: ${{ github.event.sender.type }}
+          TAG_CREATED: ${{ github.event.created }}
+          TAG_FORCED: ${{ github.event.forced }}
+          DESKTOP_RC_APP_SLUG: ${{ vars.DESKTOP_RC_APP_SLUG }}
+        run: python3 scripts/desktop_release_gate.py
+
   # One approval for the whole tag release, before any production credentials.
   # Configure release-gate with required reviewers and app-v* tags only;
   # desktop-release retains secrets and OIDC trust but has no reviewers.
+  # Only an initial attempt with rc-automation's exact auto=true skips the
+  # environment. A re-run of this job can inherit that output, so it must use
+  # the current attempt too. rc-automation failing skips every dependent job.
   release-gate:
+    needs: rc-automation
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    environment: release-gate
+    # (Not `== 'true' && '' || ...`: '' is falsy, so that always gives the || side.)
+    environment: ${{ (github.run_attempt != '1' || needs.rc-automation.outputs.auto != 'true') && 'release-gate' || '' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -208,10 +250,15 @@ jobs:
       - name: On main, approved
         env:
           GH_TOKEN: ${{ github.token }}
+          AUTO: ${{ needs.rc-automation.outputs.auto }}
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_SHA ($GITHUB_REF_NAME) is not on main: land it there (the staff channel) first"
             exit 1
+          fi
+          if [ "$AUTO" = true ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+            echo "Release gate: $GITHUB_REF_NAME at $GITHUB_SHA is on main; an automated release candidate, no approval needed" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | join(", ")' || echo "unknown")"
@@ -287,8 +334,8 @@ jobs:
 
   # Staff builds only need Apple Silicon; tagged releases retain both arches.
   # Nothing is published from here: the
-  # `macos-publish` job does that once both have passed (`release-publish`
-  # for a release-branch build).
+  # `desktop-publish` job does that once every build has passed
+  # (`release-publish` for a release-branch build).
   macos:
     # A staff build starts once its identity is known, without waiting for
     # CI; only release-publish, which needs staff-gate's go, publishes it.
@@ -692,12 +739,16 @@ jobs:
           plist_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
           app_version="$("$APP/Contents/MacOS/brindle-desktop" --version)"
           app_version="${app_version#brindle }"
-          # Read by macos-publish (or release-publish); beside the version's directory, never published.
+          # The SHA-256 of each file this job checked, as handed over: desktop-publish
+          # publishes only these exact bytes (scripts/desktop_publish.py).
+          hashes="$(cd "$out" && shasum -a 256 -- * | jq -R 'capture("^(?<sha>[0-9a-f]{64}) [ *](?<name>.+)$") | {(.name): .sha}' | jq -s 'add')"
+          # Read by desktop-publish (or release-publish); beside the version's directory, never published.
           jq -n --arg version "$VERSION" --arg arch "$ARCH" \
             --arg plist_version "$plist_version" --arg app_version "$app_version" \
             --argjson signed "$SIGNED" --argjson notarized "$NOTARIZED" --argjson updater "$UPDATER" \
+            --argjson sha256 "$hashes" \
             '{version: $version, arch: $arch, plist_version: $plist_version, app_version: $app_version,
-              signed: $signed, notarized: $notarized, updater: $updater}' \
+              signed: $signed, notarized: $notarized, updater: $updater, sha256: $sha256}' \
             > "$RUNNER_TEMP/desktop/macos-$ARCH.status.json"
           echo "dir=$RUNNER_TEMP/desktop" >> "$GITHUB_OUTPUT"
           ls -lR "$RUNNER_TEMP/desktop"
@@ -708,21 +759,36 @@ jobs:
           path: ${{ steps.collect.outputs.dir }}
           if-no-files-found: error
 
-  # Both Mac builds' files, one latest.json naming each architecture's own
-  # updater bundle and signature (and Windows', when the windows job published
-  # one), and the publish, only once both builds (and their Gatekeeper checks)
-  # have passed. The only job that writes latest.json.
-  macos-publish:
+  # A tag's one publish, the shared barrier: every Mac, Windows and Linux
+  # build's hand-over, one latest.json naming all four updater platforms, and
+  # the publish (scripts/desktop_publish.py), only once every build (and its
+  # own checks) has passed. The only job that writes a tag's objects or
+  # latest.json. Run by hand it combines the Mac builds' files and publishes
+  # nothing, as before.
+  desktop-publish:
     # Never for a release-branch build (release-publish is its publish).
     # needs.macos.result: macos's own needs (staff-identity) is skipped here.
     # It needs staff-gate too, so nothing that publishes runs before the CI
     # gate has decided; skipped (tags, dispatch) it holds nothing up.
-    # It waits for windows so the manifest can name its installer once that
-    # is uploaded; whatever windows' result, only macos's decides this job.
+    # A tag runs it only when macos, linux and windows all succeeded: a
+    # matrix job's result is failure when any leg failed, so one failed
+    # architecture publishes nothing at all.
     if: >-
       !cancelled() && needs.macos.result == 'success'
-      && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly))
-    needs: [release-gate, staff-gate, macos, windows]
+      && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success'
+           && needs.linux.result == 'success' && needs.windows.result == 'success')
+          || (github.event_name == 'workflow_dispatch' && !inputs.nightly))
+    needs: [release-gate, staff-gate, macos, linux, windows]
+    # One tag publish per channel at a time (the rc channel's and the stable
+    # one's write disjoint keys), whatever the tag: two releases' publishes
+    # never interleave their stable names and feed. A manual run publishes
+    # nothing and waits for nobody. desktop_publish.py's forward-only,
+    # conditional feed write still stops an older release, and GitHub keeps
+    # only one waiting run per group. If a later arrival cancels a waiting
+    # publish, re-run only this job with the original builds.
+    concurrency:
+      group: desktop-publish-${{ github.event_name == 'push' && github.ref_type == 'tag' && (contains(github.ref_name, '-rc') && 'rc' || 'stable') || github.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'push' && 'desktop-release' || '' }}
     timeout-minutes: 20
@@ -753,13 +819,12 @@ jobs:
           path: ${{ runner.temp }}/desktop
           merge-multiple: true
 
-      # Each windows build's updater signature and status (one artifact per
-      # architecture), uploaded only once that build had published its
-      # installer, outside the Mac files' directory (never re-uploaded from
-      # here). Whichever is missing (that build failed, unsigned, a dispatch),
-      # the manifest leaves out that one alone; a failed download never stops
-      # the Macs. Not gated on needs.windows.result: a matrix job's is failure
-      # when either architecture failed, which would drop the other one too.
+      # Each windows build's hand-over (one artifact per architecture): the
+      # installer, its updater signature and status, uploaded only once its
+      # Authenticode signature verified, outside the Mac files' directory.
+      # A dispatch has none (unsigned), so a failed download is no error here:
+      # for a tag, the manifest (--require-windows) and the plan refuse
+      # unless both architectures handed theirs over.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
@@ -767,8 +832,19 @@ jobs:
           path: ${{ runner.temp }}/windows
           merge-multiple: true
 
+      # The Linux build's AppImage and .deb, past its smoke test, and its
+      # status, into the version's directory beside the Mac files.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: brindle-desktop-linux-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/desktop
+          merge-multiple: true
+
       # Signed, notarized and with an updater bundle only if both builds are.
-      # The manifest itself: scripts/desktop_manifest.py.
+      # The manifest itself: scripts/desktop_manifest.py; for a pushed tag
+      # every Windows build is required too, and its installer is copied in
+      # beside the Mac files.
       - name: Combine (latest.json)
         id: collect
         env:
@@ -802,7 +878,12 @@ jobs:
             [ "$(jq -r .notarized "$status")" = true ] || notarized=false
             [ "$(jq -r .updater "$status")" = true ] || updater=false
           done
-          rm -f "$dir"/macos-*.status.json
+          # The builds' statuses, out of the files kept and published, for the plan.
+          mkdir -p "$RUNNER_TEMP/handoff"
+          mv "$dir"/macos-*.status.json "$RUNNER_TEMP/handoff/"
+          [ ! -f "$dir/linux.status.json" ] || mv "$dir/linux.status.json" "$RUNNER_TEMP/handoff/"
+          require=()
+          if [ "$EVENT" = push ] && [ "$REF_TYPE" = tag ]; then require=(--require-windows); fi
           if [ "$updater" = true ]; then
             # The updater's static manifest: each architecture gets its own bundle and signature,
             # Windows its installer when the windows job handed one over (the Macs alone otherwise).
@@ -816,22 +897,44 @@ jobs:
             python3 scripts/desktop_manifest.py --version "$VERSION" --notes "$notes" \
               --pub-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --base "$SITE_DOWNLOADS/$DEST_PATH" \
               --pubkey "$(jq -r '.plugins.updater.pubkey' app/src-tauri/tauri.conf.json)" \
-              --mac-dir "$dir/$VERSION" "${arch_args[@]}" --windows-dir "$RUNNER_TEMP/windows" --out "$manifest"
+              --mac-dir "$dir/$VERSION" "${arch_args[@]}" --windows-dir "$RUNNER_TEMP/windows" \
+              --stage-windows "${require[@]}" --out "$manifest"
           else
             echo "::warning::not both builds have an updater bundle: no latest.json"
           fi
-          { echo "signed=$signed"; echo "notarized=$notarized"; echo "dir=$dir"; } >> "$GITHUB_OUTPUT"
+          { echo "signed=$signed"; echo "notarized=$notarized"; echo "dir=$dir"; echo "manifest=${manifest:-}"; } >> "$GITHUB_OUTPUT"
           ls -lR "$dir"
+
+      # A pushed tag's barrier: every architecture handed over, signed where
+      # its platform signs, each file the very bytes its build tested, and a
+      # manifest naming all four updater platforms; else nothing is published.
+      # The plan is the ordered upload list the publish step follows.
+      - name: Plan (every platform, as tested)
+        id: plan
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RC: ${{ steps.version.outputs.rc }}
+          DEST_PATH: ${{ steps.version.outputs.path }}
+          DIR: ${{ steps.collect.outputs.dir }}
+          MANIFEST: ${{ steps.collect.outputs.manifest }}
+        run: |
+          python3 scripts/desktop_publish.py plan --version "$VERSION" --rc "$RC" --path "$DEST_PATH" \
+            --dir "$DIR/$VERSION" --status-dir "$RUNNER_TEMP/handoff" --windows-dir "$RUNNER_TEMP/windows" \
+            --feed "${MANIFEST:-$DIR/latest.json}" --site "$SITE_DOWNLOADS" --prefix "$S3_PREFIX" \
+            --out "$RUNNER_TEMP/publish-plan.json"
+          echo "plan=$RUNNER_TEMP/publish-plan.json" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: brindle-desktop-macos-${{ steps.version.outputs.version }}
+          name: brindle-desktop-${{ steps.version.outputs.version }}-${{ github.run_attempt }}
           path: ${{ steps.collect.outputs.dir }}
           if-no-files-found: error
 
       # Published only from a pushed tag (never a manual run, even of an
-      # existing tag), only signed and notarized (both builds, each past its
-      # Gatekeeper check), and only once the bucket's role and name are set.
+      # existing tag), only signed and notarized (both Macs, each past its
+      # Gatekeeper check; the plan above has checked every other platform),
+      # and only once the bucket's role and name are set.
       # The two steps after this one repeat the push check in their own `if:`
       # as well (app/scripts/publish_gate.test.ts checks both).
       - name: Publish?
@@ -886,45 +989,25 @@ jobs:
       - name: Publish to getbrindle.io/downloads/desktop/
         if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          RC: ${{ steps.version.outputs.rc }}
-          DEST_PATH: ${{ steps.version.outputs.path }}
-          DIR: ${{ steps.collect.outputs.dir }}
+          PLAN: ${{ steps.plan.outputs.plan }}
           BUCKET: ${{ vars.DESKTOP_DOWNLOADS_BUCKET }}
+        # The plan's order, each object read back and checked before the next:
+        # the version's release record and every versioned file (created only
+        # if absent; already there, it must be the same bytes), each then
+        # downloaded anonymously through $SITE_DOWNLOADS (the route customers
+        # use) and checked against the tested hash; then, only if the channel
+        # holds no newer release, a final release's stable names and the feed
+        # (latest.json, or rc/latest.json, which rc builds read), written only
+        # if nobody moved it since it was read; last the version's promoted
+        # record, which app-feed-rollback.yml requires. A failure before the
+        # stable names leaves them and the feed as they were; one among them
+        # puts each stable name it moved back to the bytes it held before.
+        # A version directory published before this writer is never written
+        # into.
+        # The script writes the step summary (what moved, or why the feed didn't).
         run: |
-          dest="s3://$BUCKET/$S3_PREFIX"
-          # The versioned files first (immutable), then the stable DMG names the
-          # site links to (brindle.dmg stays the Apple Silicon one), and
-          # latest.json last, so the manifest never names a bundle that isn't
-          # there yet (the windows job, which this one waits for, has already
-          # uploaded the installer it names). A release candidate stops after
-          # its own directory, then its own rc/<version>/latest.json (not part
-          # of the recursive copy, which uploads files in no set order), then
-          # the rc channel's rc/latest.json, a copy of that manifest, which rc
-          # builds read.
-          aws s3 cp --recursive "$DIR/$VERSION" "$dest/$DEST_PATH" --exclude latest.json \
-            --cache-control "public, max-age=31536000, immutable"
-          if [ "$RC" = true ]; then
-            if [ -f "$DIR/$VERSION/latest.json" ]; then
-              aws s3 cp "$DIR/$VERSION/latest.json" "$dest/$DEST_PATH/latest.json" \
-                --cache-control no-cache --content-type application/json
-              aws s3 cp "$DIR/$VERSION/latest.json" "$dest/rc/latest.json" \
-                --cache-control no-cache --content-type application/json
-            fi
-            echo "Published brindle desktop $VERSION (release candidate, macOS) to $SITE_DOWNLOADS/$DEST_PATH/" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          for arch in aarch64 x86_64; do
-            aws s3 cp "$DIR/$VERSION/brindle_${VERSION}_${arch}.dmg" "$dest/brindle_${arch}.dmg" \
-              --cache-control no-cache --content-type application/x-apple-diskimage
-          done
-          aws s3 cp "$DIR/$VERSION/brindle_${VERSION}_aarch64.dmg" "$dest/brindle.dmg" \
-            --cache-control no-cache --content-type application/x-apple-diskimage
-          if [ -f "$DIR/latest.json" ]; then
-            aws s3 cp "$DIR/latest.json" "$dest/latest.json" \
-              --cache-control no-cache --content-type application/json
-          fi
-          echo "Published brindle desktop $VERSION (macOS aarch64 + x86_64) to $SITE_DOWNLOADS/" >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$PLAN" ] || { echo "::error::no publish plan: nothing published"; exit 1; }
+          python3 scripts/desktop_publish.py publish --plan "$PLAN" --bucket "$BUCKET"
 
   # A release-branch build's publish: its Apple Silicon Mac build, signed,
   # notarized, past Gatekeeper and carrying the build's version, and the
@@ -1099,16 +1182,16 @@ jobs:
             --cache-control no-cache --content-type application/json "${condition[@]}"
           echo "Published brindle desktop $VERSION (release build: $platforms) to $SITE_DOWNLOADS/$DEST_PATH/ and release/latest.json" >> "$GITHUB_STEP_SUMMARY"
 
+  # Builds and smoke-tests the AppImage and the .deb and hands both over to
+  # desktop-publish; it reads no secrets and publishes nothing itself.
   linux:
     needs: release-gate
     if: >-
       !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly))
     runs-on: ubuntu-22.04
-    environment: ${{ github.event_name == 'push' && 'desktop-release' || '' }}
     timeout-minutes: 60
     permissions:
       contents: read
-      id-token: write   # the downloads bucket's role, through GitHub's OIDC
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1179,6 +1262,11 @@ jobs:
           out="$RUNNER_TEMP/desktop/$VERSION"
           mkdir -p "$out"
           cp "$bundle/appimage/brindle_${VERSION}_amd64.AppImage" "$bundle/deb/brindle_${VERSION}_amd64.deb" "$out/"
+          # The SHA-256 of both bundles the smoke test checked: desktop-publish
+          # publishes only these exact bytes, and only with both.
+          hashes="$(cd "$out" && sha256sum -- * | jq -R 'capture("^(?<sha>[0-9a-f]{64}) [ *](?<name>.+)$") | {(.name): .sha}' | jq -s 'add')"
+          jq -n --arg version "$VERSION" --argjson sha256 "$hashes" '{version: $version, sha256: $sha256}' \
+            > "$RUNNER_TEMP/desktop/linux.status.json"
           echo "dir=$RUNNER_TEMP/desktop" >> "$GITHUB_OUTPUT"
           ls -lR "$RUNNER_TEMP/desktop"
 
@@ -1187,80 +1275,6 @@ jobs:
           name: brindle-desktop-linux-${{ steps.version.outputs.version }}
           path: ${{ steps.collect.outputs.dir }}
           if-no-files-found: error
-
-      # The macOS job's gate without the signing check: only a pushed tag,
-      # with the bucket's role and name set.
-      - name: Publish?
-        id: publish
-        env:
-          PLATFORM: linux
-          EVENT: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          ROLE: ${{ secrets.AWS_DESKTOP_RELEASE_ROLE_ARN }}
-          BUCKET: ${{ vars.DESKTOP_DOWNLOADS_BUCKET }}
-        run: bash app/scripts/publish_gate.sh
-
-      - name: AWS credentials
-        if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
-        env:
-          ROLE_ARN: ${{ secrets.AWS_DESKTOP_RELEASE_ROLE_ARN }}
-          REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
-        # GitHub's OIDC token exchanged for the release role's session (no
-        # third-party credentials action). The token is never printed.
-        run: |
-          set -euo pipefail
-          token="$(curl -fsS --retry 5 --retry-all-errors -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r '.value // empty')"
-          if [ -z "$token" ]; then
-            echo "::error::no OIDC token from GitHub (does the job have id-token: write?)"
-            exit 1
-          fi
-          echo "::add-mask::$token"
-          creds="$(AWS_REGION="$REGION" aws sts assume-role-with-web-identity \
-            --role-arn "$ROLE_ARN" \
-            --role-session-name "desktop-release-${GITHUB_RUN_ID}" \
-            --web-identity-token "$token" \
-            --duration-seconds 3600 \
-            --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' \
-            --output text)"
-          unset token
-          read -r key secret session <<<"$creds"
-          if [ -z "$key" ] || [ -z "$secret" ] || [ -z "$session" ]; then
-            echo "::error::assume-role-with-web-identity returned no credentials"
-            exit 1
-          fi
-          for v in "$key" "$secret" "$session"; do echo "::add-mask::$v"; done
-          {
-            echo "AWS_ACCESS_KEY_ID=$key"
-            echo "AWS_SECRET_ACCESS_KEY=$secret"
-            echo "AWS_SESSION_TOKEN=$session"
-            echo "AWS_REGION=$REGION"
-            echo "AWS_DEFAULT_REGION=$REGION"
-          } >> "$GITHUB_ENV"
-
-      - name: Publish Linux bundles to getbrindle.io/downloads/desktop/
-        if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          RC: ${{ steps.version.outputs.rc }}
-          DEST_PATH: ${{ steps.version.outputs.path }}
-          DIR: ${{ steps.collect.outputs.dir }}
-          BUCKET: ${{ vars.DESKTOP_DOWNLOADS_BUCKET }}
-        run: |
-          dest="s3://$BUCKET/$S3_PREFIX"
-          # The versioned files first (immutable), then the stable names the
-          # site links to (not for a release candidate: rc/<version>/ only).
-          aws s3 cp --recursive "$DIR/$VERSION" "$dest/$DEST_PATH" \
-            --cache-control "public, max-age=31536000, immutable"
-          if [ "$RC" = true ]; then
-            echo "Published brindle desktop $VERSION (release candidate, Linux) to $SITE_DOWNLOADS/$DEST_PATH/" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          aws s3 cp "$DIR/$VERSION/brindle_${VERSION}_amd64.AppImage" "$dest/brindle_amd64.AppImage" \
-            --cache-control no-cache --content-type application/vnd.appimage
-          aws s3 cp "$DIR/$VERSION/brindle_${VERSION}_amd64.deb" "$dest/brindle_amd64.deb" \
-            --cache-control no-cache --content-type application/vnd.debian.binary-package
-          echo "Published brindle desktop $VERSION (Linux) to $SITE_DOWNLOADS/" >> "$GITHUB_STEP_SUMMARY"
 
   windows:
     # A staff build (a main push) starts once its identity is known, as the
@@ -1273,10 +1287,11 @@ jobs:
       || needs.staff-identity.result == 'success')
     # One build per architecture, as the macos job's: x64, and for a tag, a
     # release candidate or a manual run ARM64 too (a staff build is x64 only).
-    # Each publishes its own installer and hands over its own updater
-    # signature; one that fails never cancels the other (fail-fast off) and
-    # never stops the Macs, and latest.json leaves out only the one that
-    # handed nothing over (scripts/desktop_manifest.py).
+    # Each hands over its own installer and updater signature and publishes
+    # nothing; one that fails never cancels the other (fail-fast off). For a
+    # tag, either one failing stops desktop-publish, so nothing of the
+    # release is published; for a staff build, release-publish's feed leaves
+    # out what wasn't handed over (scripts/desktop_manifest.py).
     name: windows (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -1305,11 +1320,10 @@ jobs:
       id-token: write   # the downloads bucket's role, and Azure signing without a client secret, through GitHub's OIDC
     # No job outputs: a matrix job's are one leg's, whichever wrote last. Each
     # leg's updater signature is handed over as its own artifact
-    # (brindle-desktop-windows-<arch>-updater-<name>), uploaded only once it is
-    # usable: for a tag once the installer is published, and macos-publish
-    # names it in latest.json; for a staff build with the signed installer
-    # itself, which release-publish uploads before it names it in release/'s
-    # latest.json.
+    # (brindle-desktop-windows-<arch>-updater-<name>) with the signed installer
+    # itself, uploaded only once its Authenticode signature verified;
+    # desktop-publish (a tag) or release-publish (a staff build) uploads it
+    # before the latest.json that names it.
     env:
       # Set for a release-branch (staff) build only: the version it is built with.
       RELEASE_VERSION: ${{ needs.staff-identity.outputs.version }}
@@ -1696,115 +1710,30 @@ jobs:
           path: ${{ steps.collect.outputs.dir }}
           if-no-files-found: error
 
-      # The macOS job's gate for the Windows installer: only a pushed tag, a
-      # signature that verified, and the bucket's role and name set. A
-      # release-branch build never publishes here (not a tag, and the staff
-      # environment has no production role): release-publish does.
-      - name: Publish?
-        id: publish
-        env:
-          PLATFORM: windows
-          EVENT: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          SIGNED: ${{ steps.verify.outputs.verified }}
-          ROLE: ${{ secrets.AWS_DESKTOP_RELEASE_ROLE_ARN }}
-          BUCKET: ${{ vars.DESKTOP_DOWNLOADS_BUCKET }}
-        run: bash app/scripts/publish_gate.sh
-
-      - name: AWS credentials
-        if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
-        env:
-          ROLE_ARN: ${{ secrets.AWS_DESKTOP_RELEASE_ROLE_ARN }}
-          REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
-        # GitHub's OIDC token exchanged for the release role's session (no
-        # third-party credentials action). The token is never printed.
-        run: |
-          set -euo pipefail
-          # node (set up above) fetches the token.
-          token="$(node -e 'fetch(process.env.ACTIONS_ID_TOKEN_REQUEST_URL + "&audience=sts.amazonaws.com", {headers: {Authorization: "bearer " + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}}).then((r) => r.json()).then((j) => console.log(j.value || ""))')"
-          if [ -z "$token" ]; then
-            echo "::error::no OIDC token from GitHub (does the job have id-token: write?)"
-            exit 1
-          fi
-          echo "::add-mask::$token"
-          creds="$(AWS_REGION="$REGION" aws sts assume-role-with-web-identity \
-            --role-arn "$ROLE_ARN" \
-            --role-session-name "desktop-release-${GITHUB_RUN_ID}" \
-            --web-identity-token "$token" \
-            --duration-seconds 3600 \
-            --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' \
-            --output text)"
-          unset token
-          read -r key secret session <<<"$creds"
-          if [ -z "$key" ] || [ -z "$secret" ] || [ -z "$session" ]; then
-            echo "::error::assume-role-with-web-identity returned no credentials"
-            exit 1
-          fi
-          for v in "$key" "$secret" "$session"; do echo "::add-mask::$v"; done
-          {
-            echo "AWS_ACCESS_KEY_ID=$key"
-            echo "AWS_SECRET_ACCESS_KEY=$secret"
-            echo "AWS_SESSION_TOKEN=$session"
-            echo "AWS_REGION=$REGION"
-            echo "AWS_DEFAULT_REGION=$REGION"
-          } >> "$GITHUB_ENV"
-
-      - name: Publish Windows installer to getbrindle.io/downloads/desktop/
-        if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
-        id: published
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          RC: ${{ steps.version.outputs.rc }}
-          DEST_PATH: ${{ steps.version.outputs.path }}
-          DIR: ${{ steps.collect.outputs.dir }}
-          BUCKET: ${{ vars.DESKTOP_DOWNLOADS_BUCKET }}
-        run: |
-          dest="s3://$BUCKET/$S3_PREFIX"
-          # The versioned files first (immutable: the installer, the updater
-          # bundle latest.json names, and its .sig; this architecture's only,
-          # beside the other leg's), then this architecture's stable name the
-          # site links to, brindle_x64-setup.exe or brindle_arm64-setup.exe
-          # (not for a release candidate: rc/<version>/ only). latest.json is
-          # macos-publish's to write, after this job.
-          aws s3 cp --recursive "$DIR/$VERSION" "$dest/$DEST_PATH" \
-            --cache-control "public, max-age=31536000, immutable"
-          if [ "$RC" = true ]; then
-            echo "Published brindle desktop $VERSION (release candidate, Windows $SETUP_ARCH) to $SITE_DOWNLOADS/$DEST_PATH/" >> "$GITHUB_STEP_SUMMARY"
-          else
-            aws s3 cp "$DIR/$VERSION/brindle_${VERSION}_${SETUP_ARCH}-setup.exe" "$dest/brindle_${SETUP_ARCH}-setup.exe" \
-              --cache-control no-cache --content-type application/vnd.microsoft.portable-executable
-            echo "Published brindle desktop $VERSION (Windows $SETUP_ARCH) to $SITE_DOWNLOADS/" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "published=true" >> "$GITHUB_OUTPUT"
-
-      # The hand-over, only with its updater signature: the signature and this
-      # build's status, outside the published files. For a tag, to
-      # macos-publish once the installer is published. For a release-branch
-      # build, which publishes nothing here, to release-publish once its
-      # Authenticode signature verified, with the installer itself: that job
-      # uploads it before the manifest that names it (desktop_manifest.py
-      # --stage-windows). Either names the installer only when this leg
-      # handed it over (its own artifact and windows-<arch>.status.json, so
-      # the other leg's failure never hides it).
+      # The hand-over, only once the installer's Authenticode signature
+      # verified and with its updater signature: the installer, its .sig and
+      # this build's status (with the SHA-256 of both as tested), outside the
+      # kept files. This job publishes nothing: desktop-publish (a tag) or
+      # release-publish (a staff build) uploads the installer before the
+      # manifest that names it (desktop_manifest.py --stage-windows). Each
+      # leg hands over its own artifact and windows-<arch>.status.json, so the
+      # other leg's failure never hides it; for a tag, a leg that hands
+      # nothing over stops the whole release's publish.
       - name: Updater entry (for latest.json)
         id: updater
-        if: >-
-          steps.updater_key.outputs.updater == 'true'
-          && (steps.published.outputs.published == 'true' || (env.RELEASE_VERSION != '' && steps.verify.outputs.verified == 'true'))
+        if: steps.updater_key.outputs.updater == 'true' && steps.verify.outputs.verified == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           NAME: ${{ steps.version.outputs.name }}
           DIR: ${{ steps.collect.outputs.dir }}
-          PUBLISHED: ${{ steps.published.outputs.published == 'true' }}
-          SIGNED: ${{ steps.verify.outputs.verified == 'true' }}
         run: |
           out="$RUNNER_TEMP/windows-updater"
           mkdir -p "$out"
           setup="$DIR/$NAME/brindle_${NAME}_${SETUP_ARCH}-setup.exe"
-          cp "$setup.sig" "$out/"
-          [ "$PUBLISHED" = true ] || cp "$setup" "$out/"
-          jq -n --arg version "$VERSION" --argjson published "$PUBLISHED" --argjson signed "$SIGNED" \
-            '{version: $version, published: $published, signed: $signed}' > "$out/windows-$ARCH.status.json"
+          cp "$setup" "$setup.sig" "$out/"
+          hashes="$(cd "$out" && sha256sum -- *-setup.exe *-setup.exe.sig | jq -R 'capture("^(?<sha>[0-9a-f]{64}) [ *](?<name>.+)$") | {(.name): .sha}' | jq -s 'add')"
+          jq -n --arg version "$VERSION" --argjson sha256 "$hashes" \
+            '{version: $version, signed: true, updater: true, sha256: $sha256}' > "$out/windows-$ARCH.status.json"
           { echo "dir=$out"; echo "ready=true"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

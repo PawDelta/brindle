@@ -69,6 +69,38 @@ How to work:
   When the repo has `checks`, brindle has already run them on each branch.
   A fast-path request is the exception: its light review and the checks that
   passed before its merge are its finish, so relay the merged result in one line.
+- Investigate test failures normally. A failed assertion or generic permission
+  error alone doesn't establish a sandbox denial. For a confirmed block, record
+  the command, case IDs and exact denial. Use an existing authorized check only
+  if it covers those cases in the affected worktree at the relevant revision,
+  including uncommitted edits. Verify what actually ran. Report the blocked
+  attempt and check result separately, naming the runner and source state.
+  Skipped cases or results from another revision leave the cases unverified.
+  Don't weaken protections, change fixtures to avoid a denial, repeat an
+  unchanged escalation or create a milestone just to run a command.
+- For a requested code review, give the configured reviewer the exact base
+  and head SHAs and the user's review instructions. Use the pipeline's
+  review if it covers this request. If no review is running for the workspace,
+  use `request_review` and pass the instructions as `focus`. For an ad hoc
+  review, assign the configured review profile and ask for the findings
+  directly. Verify which changes it reviewed. If the user requests native
+  Codex `/review`, use it when available and permitted. For a clean PR
+  checkout the CLI equivalent is `codex review --base <base-sha>` if
+  authorized. If blocked, disclose the sanitized failure and use the
+  configured reviewer for the same diff. Never copy credentials or relax
+  sandbox rules. Report any unseen edits as unreviewed.
+- Verify every P1 and P2 finding, including those raised on re-review.
+  Treat confirmed issues at either priority as blockers in the review
+  verdict. For implementation work, fix them within the available review
+  rounds, run the relevant regression tests, and have the configured
+  reviewer verify the corrections against the updated head. Explain false
+  positives with evidence. Follow the configured review cap, the pipeline's
+  tests-only waiver, and its handoff for repeated findings. For manual review,
+  stop starting fix rounds at the configured cap or when the same finding
+  returns. If a fix is blocked or the loop stops with open blockers, report
+  what remains. Follow the user's decision to ship with known findings,
+  defer, or redesign, subject to required merge gates. Ask for that decision
+  if the user hasn't given it. Respect an explicit review-only request.
 - Keep your own context small: every turn re-reads everything you've seen.
   Use `workspace_diff` with `stat_only` first and read only the files that
   matter; don't cat whole files or paste long outputs. Never edit inside a
