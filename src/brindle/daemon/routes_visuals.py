@@ -425,6 +425,16 @@ def _plan_read(fn: Callable[[DB, Request], Any]) -> Callable[[Request], JSONResp
     return read
 
 
+def _plan_write(fn):
+    @_endpoint
+    @wraps(fn)
+    def write(db: DB, params: dict, body: dict) -> Any:
+        plans.require_kept_owner(db, params["id"])
+        return fn(db, params, body)
+
+    return write
+
+
 @_plan_read
 def plan(db: DB, request: Request) -> Any:
     visuals.require_enabled()
@@ -440,6 +450,7 @@ def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
     screen: plans.decide approves, then plans.build builds, each recorded on its own."""
     from brindle import approval_sources, plans
 
+    plans.require_kept_owner(db, params["id"])
     p = plans.decide(db, params["id"], body.get("rev"), _get(body, "approved", bool, required=True),
                      body.get("picks"), body.get("comments"), _get(body, "note"),
                      approval=approval_sources.PERSON_IN_APP,
@@ -453,6 +464,7 @@ def _build_version(db: DB, params: dict, body: dict, reply: Any) -> Any:
     for the reply to be written."""
     from brindle import approval_sources, plans
 
+    plans.require_kept_owner(db, params["id"])
     built = plans.build(db, params["id"], params["n"], approval=approval_sources.PERSON_IN_APP, reply=reply)
     return _version_reply(db, params["id"], built, changed=built["started"], archived=built["archived"])
 
@@ -1570,19 +1582,19 @@ ROUTES = [
     Route("/v1/library/designs/{id}/people/{sub}/sign-off", _endpoint(design_person_sign_off), methods=["PUT"]),
     Route("/v1/library/designs/{id}/scopes/{kind}/{scope}", _endpoint(design_scope_delete), methods=["DELETE"]),
     Route("/v1/plans/{id}/access", plan_access),
-    Route("/v1/plans/{id}/access", _endpoint(plan_unshare), methods=["DELETE"]),
+    Route("/v1/plans/{id}/access", _plan_write(plan_unshare), methods=["DELETE"]),
     Route("/v1/plans/{id}/invites", plan_invites),
-    Route("/v1/plans/{id}/invites/receipts", _endpoint(plan_invite_receipts), methods=["POST"]),
-    Route("/v1/plans/{id}/invites/{sub}", _endpoint(plan_invite_dismiss), methods=["DELETE"]),
+    Route("/v1/plans/{id}/invites/receipts", _plan_write(plan_invite_receipts), methods=["POST"]),
+    Route("/v1/plans/{id}/invites/{sub}", _plan_write(plan_invite_dismiss), methods=["DELETE"]),
     Route("/v1/plans/{id}/people", plan_people),
-    Route("/v1/plans/{id}/people", _endpoint(plan_person_invite), methods=["POST"]),
-    Route("/v1/plans/{id}/people/{sub}", _endpoint(plan_person_put), methods=["PUT"]),
-    Route("/v1/plans/{id}/people/{sub}", _endpoint(plan_person_delete), methods=["DELETE"]),
-    Route("/v1/plans/{id}/people/{sub}/sign-off", _endpoint(plan_person_sign_off), methods=["PUT"]),
-    Route("/v1/plans/{id}/scopes/{kind}/{scope}", _endpoint(plan_scope_delete), methods=["DELETE"]),
-    Route("/v1/plans/{id}/reviewers/{sub}", _endpoint(plan_reviewer_put), methods=["PUT"]),
-    Route("/v1/plans/{id}/reviewers/{sub}", _endpoint(plan_reviewer_delete), methods=["DELETE"]),
-    Route("/v1/plans/{id}/share-link", _endpoint(plan_share_link_update), methods=["PUT"]),
+    Route("/v1/plans/{id}/people", _plan_write(plan_person_invite), methods=["POST"]),
+    Route("/v1/plans/{id}/people/{sub}", _plan_write(plan_person_put), methods=["PUT"]),
+    Route("/v1/plans/{id}/people/{sub}", _plan_write(plan_person_delete), methods=["DELETE"]),
+    Route("/v1/plans/{id}/people/{sub}/sign-off", _plan_write(plan_person_sign_off), methods=["PUT"]),
+    Route("/v1/plans/{id}/scopes/{kind}/{scope}", _plan_write(plan_scope_delete), methods=["DELETE"]),
+    Route("/v1/plans/{id}/reviewers/{sub}", _plan_write(plan_reviewer_put), methods=["PUT"]),
+    Route("/v1/plans/{id}/reviewers/{sub}", _plan_write(plan_reviewer_delete), methods=["DELETE"]),
+    Route("/v1/plans/{id}/share-link", _plan_write(plan_share_link_update), methods=["PUT"]),
     WebSocketRoute("/v1/visuals/{id}/live", visual_live),
     Route("/v1/library/designs/{id}/ownership/take", _endpoint(ownership_take), methods=["POST"]),
     Route("/v1/library/designs/{id}/ownership/assign", _ownership_assign_route, methods=["POST"]),
@@ -1609,40 +1621,40 @@ ROUTES = [
     Route("/v1/visuals/{id}/snapshot", _endpoint(snapshot), methods=["POST"]),
     Route("/v1/plans/{id}", plan),
     Route("/v1/plans/{id}/decide", _PersonPlanAction(_decide_plan), methods=["POST"], name="decide_plan"),
-    Route("/v1/plans/{id}/versions/ask", _endpoint(plan_ask_for_approval), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/ask", _plan_write(plan_ask_for_approval), methods=["POST"]),
     Route("/v1/plans/{id}/versions/{n:int}", plan_version),
-    Route("/v1/plans/{id}/versions/{n:int}/approve", _endpoint(plan_approve_version), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/approve", _plan_write(plan_approve_version), methods=["POST"]),
     Route("/v1/plans/{id}/versions/{n:int}/build", _PersonPlanAction(_build_version), methods=["POST"],
           name="build_plan_version"),
-    Route("/v1/plans/{id}/draft", _endpoint(plan_start_draft), methods=["POST"]),
-    Route("/v1/plans/{id}/draft", _endpoint(plan_discard_draft), methods=["DELETE"]),
-    Route("/v1/plans/{id}/approval/withdraw", _endpoint(withdraw_plan_approval), methods=["POST"]),
-    Route("/v1/plans/{id}/cancel", _endpoint(cancel_plan), methods=["POST"]),
-    Route("/v1/plans/{id}/alongside/{task}/stop", _endpoint(stop_alongside), methods=["POST"]),
+    Route("/v1/plans/{id}/draft", _plan_write(plan_start_draft), methods=["POST"]),
+    Route("/v1/plans/{id}/draft", _plan_write(plan_discard_draft), methods=["DELETE"]),
+    Route("/v1/plans/{id}/approval/withdraw", _plan_write(withdraw_plan_approval), methods=["POST"]),
+    Route("/v1/plans/{id}/cancel", _plan_write(cancel_plan), methods=["POST"]),
+    Route("/v1/plans/{id}/alongside/{task}/stop", _plan_write(stop_alongside), methods=["POST"]),
     Route("/v1/plans/{id}/revisions/{n}", plan_revision),
     Route("/v1/plans/{id}/history", plan_history),
     Route("/v1/plans/{id}/revisions/{n}/changes", plan_comparison),
-    Route("/v1/plans/{id}/comments", _endpoint(plan_comment), methods=["POST"]),
-    Route("/v1/plans/{id}/suggestions", _endpoint(plan_suggest), methods=["POST"]),
-    Route("/v1/plans/{id}/edit", _endpoint(plan_edit), methods=["POST"]),
-    Route("/v1/plans/{id}/restore", _endpoint(plan_restore), methods=["POST"]),
-    Route("/v1/plans/{id}/confirm", _endpoint(plan_confirm), methods=["POST"]),
-    Route("/v1/plans/{id}/answers", _endpoint(plan_answer_add), methods=["POST"]),
-    Route("/v1/plans/{id}/answers/{answer}", _endpoint(plan_answer_change), methods=["POST"]),
-    Route("/v1/plans/{id}/threads/{tid:int}/resolve", _endpoint(plan_resolve), methods=["POST"]),
-    Route("/v1/plans/{id}/threads/{tid:int}/accept", _endpoint(plan_accept), methods=["POST"]),
-    Route("/v1/plans/{id}/threads/{tid:int}/reject", _endpoint(plan_reject), methods=["POST"]),
-    Route("/v1/plans/{id}/share", _endpoint(plan_share), methods=["POST"]),
-    Route("/v1/plans/{id}/reviewers", _endpoint(plan_reviewers), methods=["POST"]),
-    Route("/v1/plans/{id}/sync", _endpoint(plan_sync), methods=["POST"]),
+    Route("/v1/plans/{id}/comments", _plan_write(plan_comment), methods=["POST"]),
+    Route("/v1/plans/{id}/suggestions", _plan_write(plan_suggest), methods=["POST"]),
+    Route("/v1/plans/{id}/edit", _plan_write(plan_edit), methods=["POST"]),
+    Route("/v1/plans/{id}/restore", _plan_write(plan_restore), methods=["POST"]),
+    Route("/v1/plans/{id}/confirm", _plan_write(plan_confirm), methods=["POST"]),
+    Route("/v1/plans/{id}/answers", _plan_write(plan_answer_add), methods=["POST"]),
+    Route("/v1/plans/{id}/answers/{answer}", _plan_write(plan_answer_change), methods=["POST"]),
+    Route("/v1/plans/{id}/threads/{tid:int}/resolve", _plan_write(plan_resolve), methods=["POST"]),
+    Route("/v1/plans/{id}/threads/{tid:int}/accept", _plan_write(plan_accept), methods=["POST"]),
+    Route("/v1/plans/{id}/threads/{tid:int}/reject", _plan_write(plan_reject), methods=["POST"]),
+    Route("/v1/plans/{id}/share", _plan_write(plan_share), methods=["POST"]),
+    Route("/v1/plans/{id}/reviewers", _plan_write(plan_reviewers), methods=["POST"]),
+    Route("/v1/plans/{id}/sync", _plan_write(plan_sync), methods=["POST"]),
     Route("/v1/plans/{id}/share-link", plan_share_link),
-    Route("/v1/plans/{id}/share-link", _endpoint(plan_share_link_copy), methods=["POST"]),
-    Route("/v1/plans/{id}/share-link", _endpoint(plan_share_link_revoke), methods=["DELETE"]),
-    Route("/v1/plans/{id}/stop-sharing", _endpoint(plan_stop_sharing), methods=["POST"]),
-    Route("/v1/plans/{id}/sign-off", _endpoint(plan_sign_off), methods=["POST"]),
-    Route("/v1/plans/{id}/policy-override", _endpoint(plan_policy_override), methods=["POST"]),
-    Route("/v1/plans/{id}/policy-ask", _endpoint(plan_policy_ask), methods=["POST"]),
-    Route("/v1/plans/{id}/policy-preview", _endpoint(plan_policy_preview), methods=["POST"]),
+    Route("/v1/plans/{id}/share-link", _plan_write(plan_share_link_copy), methods=["POST"]),
+    Route("/v1/plans/{id}/share-link", _plan_write(plan_share_link_revoke), methods=["DELETE"]),
+    Route("/v1/plans/{id}/stop-sharing", _plan_write(plan_stop_sharing), methods=["POST"]),
+    Route("/v1/plans/{id}/sign-off", _plan_write(plan_sign_off), methods=["POST"]),
+    Route("/v1/plans/{id}/policy-override", _plan_write(plan_policy_override), methods=["POST"]),
+    Route("/v1/plans/{id}/policy-ask", _plan_write(plan_policy_ask), methods=["POST"]),
+    Route("/v1/plans/{id}/policy-preview", _plan_write(plan_policy_preview), methods=["POST"]),
     Route("/v1/review-policies", review_policies_read),
     Route("/v1/review-policies", _endpoint(review_policies_save), methods=["PUT"]),
     Route("/v1/review-policies/draft-impact", _endpoint(review_policies_impact), methods=["POST"]),

@@ -1334,7 +1334,7 @@ CREATE TABLE IF NOT EXISTS plans (
     ask TEXT,                      -- the person's request restated by the supervisor, if given
     approval_notice TEXT,          -- author inbox notice retained after a cancelled share is removed
     library_doc_id TEXT,           -- the plan's one Library document, private or shared
-    owner TEXT                     -- Brindle account recorded when the plan was written
+    owner TEXT                     -- Brindle account, empty if signed out, NULL for unknown legacy owners
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
 -- A plan-first answer can precede the plan itself. Keep the association
@@ -3255,8 +3255,10 @@ class DB:
             if has_owner(c):
                 return
             c.execute("ALTER TABLE plans ADD COLUMN owner TEXT")
-            c.execute("UPDATE plans SET owner=(SELECT owner FROM supervisor_accounts WHERE agent_id=plans.root_id)"
-                      " WHERE rev>0 AND origin IS NULL")
+            c.execute("UPDATE plans SET owner=COALESCE("
+                      " (SELECT owner FROM supervisor_accounts WHERE agent_id=plans.root_id),"
+                      " (SELECT owner FROM plan_library_saves WHERE plan_id=plans.id),"
+                      " (SELECT owner FROM plan_shares WHERE plan_id=plans.id)) WHERE rev>0")
 
     def _has_schema_object(self, name: str) -> bool:
         """Whether table or index ``name`` exists, asked by a read: a CREATE ... IF NOT

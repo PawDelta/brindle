@@ -291,25 +291,31 @@ def get(db: DB, plan_id: str) -> dict:
     return p
 
 
-def hidden_kept_plans(db: DB, plan_ids: list[str], *, account: str | None = None) -> set[str]:
-    """Written plans from ended sessions hidden from the current account.
+def kept_owner_ok(root_id: str, owner: str | None, account: str | None) -> bool:
+    """Check a kept plan against its account or the session's Claude identity."""
+    from brindle import identity_lock, signin_pause
 
-    Older shared plans and local imports can still use their stored Library
-    binding when they have no author recorded on the plan itself.
-    """
+    if owner:
+        return owner == account and identity_lock.locked_by(root_id) is None
+    if signin_pause.recorded_identity(root_id):
+        return identity_lock.locked_by(root_id, fresh=True) is None
+    return owner == "" and not account
+
+
+def hidden_kept_plans(db: DB, plan_ids: list[str], *, account: str | None = None) -> set[str]:
+    """Written plans from ended sessions hidden from the current account."""
     from brindle.pro import shared_docs
 
     rows = db.conn.execute(
-        "SELECT p.id, COALESCE(p.owner, s.owner) AS owner FROM plans p"
+        "SELECT p.id, p.root_id, p.owner FROM plans p"
         " LEFT JOIN agents a ON a.id=p.root_id"
-        " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
         " WHERE p.id IN (SELECT value FROM json_each(?)) AND p.rev>0"
         " AND (a.id IS NULL OR a.dismissed_at IS NOT NULL OR a.status='done')",
         (json.dumps(plan_ids),)).fetchall()
     if not rows:
         return set()
     account = account or shared_docs.account()
-    return {r["id"] for r in rows if not account or r["owner"] != account}
+    return {r["id"] for r in rows if not kept_owner_ok(r["root_id"], r["owner"], account)}
 
 
 def require_kept_owner(db: DB, plan_id: str, *, account: str | None = None) -> None:
@@ -1282,7 +1288,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         from brindle.pro import shared_docs
 
         account = db.conn.execute("SELECT owner FROM supervisor_accounts WHERE agent_id=?", (root.id,)).fetchone()
-        owner = account["owner"] if account else shared_docs.account()
+        owner = account["owner"] if account else shared_docs.account() or ""
 
     def write(c, vid: str, visual_rev: int) -> None:
         now = time.time()

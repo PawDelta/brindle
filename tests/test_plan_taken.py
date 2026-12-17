@@ -14,17 +14,18 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, git, plan_docs, plan_progress, plans, procs, spawn, visual_offers, workspaces
+from brindle import agents, git, plan_docs, plan_progress, plans, procs, signin_pause, spawn, visual_offers, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import lifecycle
 from brindle.daemon import routes_read
 from brindle.daemon.app import build_app
-from brindle.db import Agent, Task
+from brindle.db import Agent, DB, Task
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, license, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from conftest import sh
+from test_identity_isolation import ACME, OTHER, who  # noqa: F401 - who is a fixture
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
 from test_services import fake_docker  # noqa: F401 - a fixture
 
@@ -103,13 +104,71 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
         leaked = listed()
         replies = {path: app.get(path) for path in reads}
         replies["question"] = app.post(f"{plan_path}/comments", json=question)
+        replies["resolve"] = app.post(f"{plan_path}/threads/{thread_id}/resolve", json={})
         assert (leaked, {path: response.status_code for path, response in replies.items()}) == (
             [], dict.fromkeys(replies, 404))
         assert all(response.json()["error"]["code"] == "not_found" for response in replies.values())
+        assert db.conn.execute("SELECT status FROM plan_threads WHERE id=?", (thread_id,)).fetchone()[0] == "open"
         assert app.get("/v1/kept-visuals").json() == []
         with pytest.raises(ServiceError) as refused:
             doc_questions.ask_plan(db, pid, thread_id)
         assert refused.value.code == "not_found"
+        account.sub = None
+        assert app.get(plan_path).status_code == 404
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_kept_plan_written_signed_out_is_readable(db, session, who, monkeypatch, recorded):
+    boss, _ = session
+    account = SimpleNamespace(sub=None, features=())
+    monkeypatch.setattr(license, "current", lambda **kwargs: account)
+    monkeypatch.setattr(routes_read, "_own_docs", lambda *args, **kwargs: [])
+    if recorded:
+        signin_pause.record_launch(boss)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    db.delete_agent(boss.id)
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        path = f"/v1/plans/{pid}"
+        assert app.get(path).status_code == 200
+        docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
+        assert [doc["doc_id"] for doc in docs] == [pid]
+
+        account.sub = "same-claude-identity"
+        if not recorded:
+            assert app.get(path).status_code == 404
+            return
+        assert app.get(path).status_code == 200
+        who.ident = OTHER
+        signin_pause.adopt(OTHER)
+        assert app.get(path).status_code == 404
+        who.ident = ACME
+        assert app.get(path).status_code == 200
+
+
+@pytest.mark.parametrize("private_save", [True, pytest.param(False, marks=pytest.mark.variant(
+    "a share alone supplies the legacy owner when there is no private save"))])
+def test_kept_plan_owner_migration_after_agent_removal(db, session, monkeypatch, private_save):
+    boss, _ = session
+    account = SimpleNamespace(sub="author", features=())
+    monkeypatch.setattr(license, "current", lambda **kwargs: account)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    if private_save:
+        db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner) VALUES (?,?)", (pid, account.sub))
+    _shared(db, pid, {"rev": 1, "reviewers": []})
+    db.delete_agent(boss.id)
+    db.conn.execute("ALTER TABLE plans DROP COLUMN owner")
+    upgraded = DB(db.path)
+    upgraded.conn.close()
+    db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        account.sub = "author" if private_save else "me"
+        assert app.get(f"/v1/plans/{pid}").status_code == 200
+        account.sub = "me" if private_save else "author"
+        assert app.get(f"/v1/plans/{pid}").status_code == 404
 
 
 def test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan(db, session):

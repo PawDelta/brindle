@@ -256,9 +256,16 @@ def _record(state: dict, agent_id: str, ident: str, signed_in: bool | None = Non
         state["unowned"].append(agent_id)
 
 
-def _adopt_into(state: dict, ident: str, signed_in: bool = True) -> list[str]:
+def _adopt_into(db, state: dict, ident: str, signed_in: bool = True) -> list[str]:
     """``adopt`` on a loaded ``state``; the caller saves it."""
-    ids = list(state["unowned"])
+    if not state["unowned"]:
+        return []
+    # Kept plans still use their ended session's identity to authorize local reads.
+    retained = {r[0] for r in db.conn.execute(
+        "SELECT DISTINCT p.root_id FROM plans p LEFT JOIN agents a ON a.id=p.root_id"
+        " WHERE p.rev>0 AND (a.id IS NULL OR a.dismissed_at IS NOT NULL OR a.status='done')"
+        " AND p.root_id IN (SELECT value FROM json_each(?))", (json.dumps(state["unowned"]),))}
+    ids = [aid for aid in state["unowned"] if aid not in retained]
     for aid in ids:
         state["identity"][aid] = ident
     if signed_in:
@@ -276,10 +283,18 @@ def adopt(ident: str, signed_in: bool = True) -> list[str]:
     try:
         if not isinstance(ident, str) or not ident:
             return []
+        from brindle.db import DB
+
         with _locked():
             state = _load()
-            ids = _adopt_into(state, ident, signed_in)
-            if ids:
+            if not state["unowned"]:
+                return []
+            db = DB()
+            try:
+                ids = _adopt_into(db, state, ident, signed_in)
+            finally:
+                db.conn.close()
+            if signed_in or ids:
                 _save(state)
         return ids
     except Exception:  # noqa: BLE001 - a sign-in never fails over this
@@ -415,7 +430,7 @@ def _handle(db, state, base, provider, running, res: Check, enforce: bool) -> li
             if signed_in is None:
                 signed_in = _brindle_signed_in()
             if signed_in:
-                _adopt_into(state, res.ident)
+                _adopt_into(db, state, res.ident)
     if res.problem and enforce:
         return _pause(db, state, base, provider, running, f"{name} signed in as the wrong identity",
                       f"{name}'s sign-in doesn't match the org policy ({res.problem}) and the policy "
