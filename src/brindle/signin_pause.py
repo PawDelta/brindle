@@ -335,6 +335,24 @@ def _running(db) -> dict[str, list]:
     return out
 
 
+def _retains_identity(db, root_id: str) -> bool:
+    # Written plans outlive their session and use the original root's identity.
+    return db.get_agent(root_id) is not None or db.conn.execute(
+        "SELECT 1 FROM plans WHERE root_id=? AND rev>0 LIMIT 1", (root_id,)).fetchone() is not None
+
+
+def forget_removed_session(db, root_id: str) -> None:
+    """Release the identity when the session and its last written plan are gone."""
+    with _locked():
+        state = _load()
+        if root_id not in state["identity"] or _retains_identity(db, root_id):
+            return
+        state["identity"].pop(root_id)
+        if root_id in state["unowned"]:
+            state["unowned"].remove(root_id)
+        _save(state)
+
+
 def run(db) -> list[str]:
     """One check of every provider that has running or sign-in-paused agents."""
     state = _load()
@@ -347,10 +365,7 @@ def run(db) -> list[str]:
             state["paused"].pop(aid)
             state["different"].pop(aid, None)
     for aid in list(state["identity"]):
-        # Written plans outlive their session. Library and the reader still
-        # check the original root's identity until its last plan is gone.
-        if db.get_agent(aid) is None and not db.conn.execute(
-                "SELECT 1 FROM plans WHERE root_id=? AND rev>0 LIMIT 1", (aid,)).fetchone():
+        if not _retains_identity(db, aid):
             state["identity"].pop(aid)
     state["unowned"] = [aid for aid in state["unowned"] if aid in state["identity"]]
     running = _running(db)

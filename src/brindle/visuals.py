@@ -900,6 +900,18 @@ def kept_page(db: DB, kept_id: str) -> Path:
 # -- a session going -------------------------------------------------------------------
 
 
+def remove_plan_files(visual: dict, kept_repo: str | None) -> None:
+    """Remove only the plan's revision pages and its Library bookmark."""
+    directory = page_path(visual["repo_root"], visual["root_id"], visual["id"], 1).parent
+    if not directory.parent.is_symlink():
+        if directory.is_symlink():
+            directory.unlink()
+        elif directory.exists():
+            shutil.rmtree(directory)
+    if kept_repo is not None:
+        kept_path(kept_repo, visual["id"]).unlink(missing_ok=True)
+
+
 def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: bool = False) -> None:
     """Remove session visuals and files, leaving kept copies alone. Workspace
     cleanup also keeps written plans and their visuals under their original ids."""

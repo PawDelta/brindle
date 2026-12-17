@@ -14,10 +14,10 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, git, plan_docs, plan_progress, plans, procs, spawn, visual_offers, workspaces
+from brindle import agents, git, plan_docs, plan_progress, plans, procs, signin_pause, spawn, visual_offers, visuals, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
-from brindle.daemon import lifecycle
+from brindle.daemon import lifecycle, routes_read
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Task
 from brindle.pro import analysis_docs as ad
@@ -253,6 +253,59 @@ def test_take_back_persists_on_retained_plan_without_an_inbox(db, session, libra
     assert shared_docs.link(db, pid)["review"]["owner"]["id"] == "me"
     assert plans.get(db, pid)["state"] == "closed"
     assert any(event["kind"] == po.RETURNED for event in plan_docs.timeline(db, pid)["events"])
+
+
+def test_author_deletes_kept_plan(db, session, monkeypatch):
+    boss, _ = session
+    account = ["author"]
+    identity = "claude org Acme (org-1)"
+    signed_in_as = [identity]
+    monkeypatch.setattr(shared_docs, "account", lambda: account[0])
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (
+        signin_pause.Check("ok", ident=signed_in_as[0]), False))
+    signin_pause._save({"identity": {boss.id: identity}})
+    monkeypatch.setattr(routes_read, "_all_docs", lambda *args, **kwargs: [])
+
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    first = plans.propose(db, boss, PLAN)["id"]
+    plans.close_with_session(db, boss.id)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    section = plan_docs.revision(db, pid, 1)["sections"][0]["id"]
+    note = plan_docs.comment(db, pid, 1, {"kind": "section", "section": section}, "Keep this in the discussion.")
+    plans.propose(db, boss, PLAN.replace("Presets per org.", "Presets per team."), plan_id=pid)
+    visuals.keep(db, pid)
+    pages = [visuals.page(db, pid, rev) for rev in ("1", "2")]
+    kept = visuals.kept_page(db, pid)
+    path = f"/v1/plans/{pid}"
+    listing = "/v1/analysis-docs?drafts=true"
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.delete(path).status_code == 409
+        db.delete_workspace(boss.workspace_id)
+        assert all(page.is_file() for page in pages) and kept.is_file()
+
+        account[0] = "someone-else"
+        assert client.delete(path).status_code == 403
+        assert client.get(path).status_code == 200
+        row = next(d for d in client.get(listing).json()["docs"] if d["doc_id"] == pid)
+        assert not row["draft"].get("can_delete")
+
+        account[0] = "author"
+        signed_in_as[0] = "claude org Another org (org-2)"
+        assert client.delete(path).status_code == 403
+        signed_in_as[0] = identity
+        assert any(d["doc_id"] == pid and d["draft"]["can_delete"] for d in client.get(listing).json()["docs"])
+        assert client.delete(path).status_code == 200
+        assert client.get(path).status_code == 404
+        assert pid not in {d["doc_id"] for d in client.get(listing).json()["docs"]}
+        assert not any(page.exists() for page in pages) and not kept.exists()
+        assert client.get(f"/v1/kept-visuals/{pid}").status_code == 404
+        assert not db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=?", (pid,)).fetchone()
+        assert not db.conn.execute("SELECT 1 FROM plan_threads WHERE id=?", (note,)).fetchone()
+        assert signin_pause.recorded_identity(boss.id) == identity
+
+        assert client.delete(f"/v1/plans/{first}").status_code == 200
+        assert signin_pause.recorded_identity(boss.id) is None
 
 
 @pytest.mark.variant("released on the server, never marked here (the recovery table's middle step): releasing "

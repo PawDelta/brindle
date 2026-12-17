@@ -291,6 +291,43 @@ def get(db: DB, plan_id: str) -> dict:
     return p
 
 
+def owns_kept_plan(db: DB, plan_id: str, account: str | None) -> bool:
+    """Use the original author, even when someone else now owns the shared plan."""
+    row = db.conn.execute(
+        "SELECT COALESCE(json_extract(p.origin, '$.author'), p.author_account, s.owner, ls.owner) AS author"
+        " FROM plans p LEFT JOIN plan_shares s ON s.plan_id=p.id"
+        " LEFT JOIN plan_library_saves ls ON ls.plan_id=p.id WHERE p.id=?", (plan_id,),
+    ).fetchone()
+    # An unlinked plan belongs to the local person. The session's identity
+    # lock still applies, and a signed-in account cannot claim the plan.
+    return row is not None and account == row["author"]
+
+
+def delete_kept(db: DB, plan_id: str) -> dict:
+    """Delete the local archive of a written plan after its session has been removed."""
+    from brindle import identity_lock, plan_docs, signin_pause
+    from brindle.pro import shared_docs
+
+    with db.tx() as c:
+        p = _row(db, plan_id)
+        root_id = p["root_id"]
+        if not owns_kept_plan(db, plan_id, shared_docs.account()) or identity_lock.locked_by(root_id, fresh=True):
+            raise ServiceError("forbidden", "Only the author can delete this plan.", 403)
+        if db.get_agent(root_id) is not None:
+            raise ServiceError("session_exists", "This plan still belongs to a session.", 409)
+        if p["rev"] == 0:
+            raise ServiceError("not_found", "no such kept plan", 404)
+        visual = visuals.get(db, plan_id)
+        kept = c.execute("DELETE FROM kept_visuals WHERE id=? RETURNING repo", (plan_id,)).fetchone()
+        c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
+        c.execute("DELETE FROM visuals WHERE id=?", (plan_id,))
+        visuals.remove_plan_files(visual, kept["repo"] if kept else None)
+    plan_docs.forget_guards(db, [plan_id])
+    signin_pause.forget_removed_session(db, root_id)
+    bus.publish(db, "visual.removed", repo_root=visual["repo_root"], root_id=root_id, visual=plan_id)
+    return {"deleted": plan_id}
+
+
 def open_offer_id(offer: str | None) -> str | None:
     """The id of an unanswered offer to plan first, from its stored value; None otherwise."""
     return offer[len(OFFER_OPEN):] if offer and offer.startswith(OFFER_OPEN) else None
@@ -1102,6 +1139,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     ``title`` the plan keeps the one it has. ``base`` may then be the live
     draft as this call looked at it (plan_docs.look), which stores no base."""
     from brindle import inbox_team, plan_docs
+    from brindle.pro import shared_docs
 
     visuals.require_enabled()
     root, _ws = visuals._session(db, caller)
@@ -1251,6 +1289,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
 
     settled: list[int] = []
     numbered: list[bool] = []
+    author_account = shared_docs.account() if plan_id is None and not fill else None
 
     def write(c, vid: str, visual_rev: int) -> None:
         now = time.time()
@@ -1265,7 +1304,8 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         if visual_rev == 1 or fill:
             if not fill:
                 c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, created_at,"
-                          " updated_at) VALUES (?,?,?,?,?,?,?,'open',?,?)", (vid, root.id, *args[:5], now, now))
+                          " updated_at, author_account) VALUES (?,?,?,?,?,?,?,'open',?,?,?)",
+                          (vid, root.id, *args[:5], now, now, author_account))
             numbered.append(doc_templates.start(c, vid, template, fmt and fmt["naming"]["reference"], now))
             # The plan now holds the session's tasks: the offer to plan first is settled
             # (an open one too: the person asked for a plan in their own words).
@@ -1335,6 +1375,8 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
     open already, asking again just shows it (the supervisor revises it with plan_id). No new
     draft is made while one is open, or when ``asked_at`` (when the person sent the message) is no later than the session's newest
     plan: that is a repeated report of a message already answered."""
+    from brindle.pro import shared_docs
+
     if not visuals.enabled():
         return None
     root = db.get_agent(root_id)
@@ -1349,6 +1391,7 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
         return current["id"]
 
     queued: list[int] = []
+    author_account = shared_docs.account()
 
     def write(c, vid: str, visual_rev: int) -> None:
         if c.execute("SELECT 1 FROM plans WHERE root_id=? AND state IN ('writing','open','redirected')",
@@ -1359,7 +1402,8 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
             raise ServiceError("exists", "that ask already has its plan", 409)
         now = time.time()
         c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, created_at,"
-                  " updated_at) VALUES (?,?,0,'','[]','[]',NULL,?,?,?)", (vid, root_id, WRITING, now, now))
+                  " updated_at, author_account) VALUES (?,?,0,'','[]','[]',NULL,?,?,?,?)",
+                  (vid, root_id, WRITING, now, now, author_account))
         visual_offers._grant(c, root_id, "plan")    # the one revision that fills it
         queued.append(_queue_message(
             c, root_id, f"Planning draft {vid} is open. If the person explicitly asked for a planning document "

@@ -1350,13 +1350,15 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
     no Library, or isn't the one it was shared from) stays listed from here,
     ``draft.shared``, with the org it was shared under (``draft.org``) to
     switch back to, rather than vanishing from its author's Library."""
-    from brindle import identity_lock, visuals
+    from brindle import identity_lock, plans, visuals
+    from brindle.pro import shared_docs
 
     if not visuals.enabled():
         return []
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id,"
-        " p.state, p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version"
+        " p.state, p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version,"
+        " p.rev>0 AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id) AS retained"
         " FROM plans p JOIN visuals v ON v.id=p.id"
         " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
         " WHERE (p.state IN ('writing', 'open', 'redirected')"
@@ -1364,12 +1366,15 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
         " OR (p.state='approved' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)))"
         + (" AND p.root_id=?" if session else ""), (session,) if session else (),
     ).fetchall()
+    account = shared_docs.account() if any(r["retained"] for r in rows) else None
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
              **({"latest_version": r["latest_version"]} if r["latest_version"] else {}),
              # Its private Library copy (shared_docs.save_private), which this row stands for in the list.
              **({"private_copy": r["library_doc_id"]} if r["library_doc_id"] and not r["shared"] else {}),
              "draft": {"repo": r["repo_root"], "session": r["root_id"],
+                       **({"can_delete": True} if r["retained"] and plans.owns_kept_plan(
+                           db, r["id"], account) else {}),
                        **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
             for r in rows if (not r["shared"] or r["shared"] not in listed)
             and not (r["state"] == "approved" and r["library_doc_id"] in listed)

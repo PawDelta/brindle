@@ -3196,6 +3196,12 @@ def _doc_has_shares(doc: dict) -> bool:
                for scope in doc.get("scopes") or [])
 
 
+def delete_kept_plan(db: DB, params: dict, body: Body) -> Any:
+    from brindle import plans
+
+    return plans.delete_kept(db, params["id"])
+
+
 def delete_doc(db: DB, params: dict, body: Body) -> Any:
     """Delete a Library doc and its server copy if kept on this Mac.
 
@@ -4145,6 +4151,7 @@ ROUTES = [
     Route("/v1/analysis-docs/{id}/share", _endpoint(unshare_doc), methods=["DELETE"]),
     _post("/analysis-docs/{id}/export", export_doc),
     Route("/v1/analysis-docs/{id}", _endpoint(delete_doc), methods=["DELETE"]),
+    Route("/v1/plans/{id}", _endpoint(delete_kept_plan), methods=["DELETE"]),
     # Like every route, refused to agent callers by the guard.
     _post("/providers/{provider}/login", provider_login),
     _post("/providers/{provider}/preflight", profile_preflight),

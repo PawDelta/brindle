@@ -867,6 +867,7 @@ interface WireDoc extends Omit<WireListedDoc, "doc_id"> {
 export interface LocalPlanDraft {
   repo: string;
   session: string;
+  can_delete?: boolean;
   /* Shared from this Mac, but not in the Library the org signed in now reads: listed from here so its author keeps it. */
   shared?: boolean;
   /* The org it was shared under (plan_shares.org_id), when known: the one to switch back to. */
@@ -3048,6 +3049,10 @@ export class DaemonClient {
   /* Shared docs require `confirm` (409 shared_plan). Deletion ends sharing. */
   deleteDoc(id: string, confirm = false) {
     return this.delete<unknown>(`/analysis-docs/${encodeURIComponent(id)}`, confirm ? { confirm } : {});
+  }
+
+  deleteKeptPlan(id: string) {
+    return this.delete<{ deleted: string }>(`/plans/${encodeURIComponent(id)}`, {});
   }
 
   async bulkDocs(request: BulkDocsRequest) {
