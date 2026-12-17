@@ -457,12 +457,23 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict) -> dict:
     from brindle.pro.chat_link import ChatError
 
     if tail == "/log":
-        found = row(db, root_id) or {}
-        reply = api.log_append(root_id, {**body, "first": int(found.get("uploaded_seq") or 0) + 1})
-        if isinstance(reply.get("head"), int):
-            with db.tx() as c:
-                _save(c, root_id, uploaded_seq=reply["head"])
-        return reply
+        # deliver_chat snapshots waiting rows. A private switch can drop this batch
+        # even if the session is public again by the time we take the lock.
+        with _lock(root_id):
+            found = row(db, root_id)
+            if not found or found["private"] or not found["org"]:
+                return {}
+            waiting = db.conn.execute(
+                "SELECT 1 FROM plan_outbox WHERE doc=? AND client_id=? AND kind='session' "
+                "AND tail='/log' AND state='waiting'",
+                (doc(found["org"], root_id), body["idempotency_key"])).fetchone()
+            if waiting is None:
+                return {}
+            reply = api.log_append(root_id, {**body, "first": int(found["uploaded_seq"] or 0) + 1})
+            if isinstance(reply.get("head"), int):
+                with db.tx() as c:
+                    _save(c, root_id, uploaded_seq=reply["head"])
+            return reply
     if tail == "/status":
         # The status route takes no key and refuses a field it does not know; a repeat of one is harmless.
         body = {k: v for k, v in body.items() if k != "idempotency_key"}

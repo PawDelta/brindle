@@ -3,8 +3,11 @@ docs/design/team-chat/spec.md, sections 5.11 and 5.13)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
+
+import pytest
 
 from brindle import bus, chat_cache, plan_outbox, wake
 from brindle.db import DB, Agent, Workspace
@@ -79,6 +82,42 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     waiting = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'session' AND state = 'waiting'"
                               ).fetchall()
     assert [json.loads(row[0]).get("event") for row in waiting] == ["finish"]   # what still waited is dropped
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_selected_log_is_discarded_when_session_goes_private(reopen):
+    from test_chat_link import FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    class SwitchDuringStatus(Server):
+        org = "org_1"
+
+        def session_status(self, session, body):
+            # deliver_chat has already selected both rows for this pass.
+            db = DB()
+            try:
+                session_log.set_private(db, session, True)
+                if reopen:  # Public again, but the old batch was withdrawn.
+                    session_log.set_private(db, session, False)
+                    session_log.note_offered(db, session, self.org, CONV)
+            finally:
+                db.conn.close()
+            return super().session_status(session, body)
+
+    db = DB()
+    server = SwitchDuringStatus()
+    session_log.note_offered(db, "root_1", server.org, CONV)
+    doc = session_log.doc(server.org, "root_1")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("start", "/status", {"tag": "index"}), kind="session")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("batch", "/log", {"events": [{"text": "draft"}]}), kind="session")
+    link = ChatLink(server, FakeTransport())
+    link.me = {"sub": "usr_me"}
+    asyncio.run(link.deliver_session("root_1"))
+
+    assert bool(session_log.row(db, "root_1")["private"]) is not reopen
+    assert [kind for kind, _ in server.got] == ["status"]
+    assert session_log.row(db, "root_1")["uploaded_seq"] == 0
 
 
 def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
