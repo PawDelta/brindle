@@ -602,6 +602,10 @@ def _session_root(db: DB, params: Params) -> str:
     """The person's own local session the path names: a session's root agent on this machine. Team chat
     off refuses first, as every chat route does (UC-92), before the path or the body is read."""
     _account(db)
+    return _local_root(db, params)
+
+
+def _local_root(db: DB, params: Params) -> str:
     root_id = params.get("root", "")
     agent = db.get_agent(root_id) if root_id else None
     if agent is None or agent.parent_id is not None or agent.mode != "interactive":
@@ -690,13 +694,20 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     uploader's next pass."""
     from brindle.pro import session_log
 
-    root_id = _session_root(db, params)
+    org, sub, link = _account(db)
+    root_id = _local_root(db, params)
     private = ChatPrivateDTO.model_validate(body).private
     done = session_log.set_private(db, root_id, private)
-    link, _ = _link(db)
-    if done["delete_log"] and link is not None and not link.off:
+
+    def check_account() -> None:
+        if _account(db) != (org, sub, link):
+            raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+
+    check_account()
+    if done["delete_log"]:
         link.wake_session(root_id)
         _server(link.api.log_delete, root_id)
+        check_account()
     if done.get("org"):
         _publish(db, done["org"], "session", root_id=root_id, session=root_id)
     return _session_dto(db, root_id)

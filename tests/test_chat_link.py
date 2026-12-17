@@ -664,6 +664,33 @@ def test_same_org_identity_switch_hides_the_old_cache_before_recheck_and_starts_
     asyncio.run(scenario())
 
 
+def test_same_org_identity_switch_during_privacy_change_refuses_cached_session(monkeypatch, tmp_path):
+    from brindle.daemon import routes_chat
+    from brindle.db import Agent, Workspace
+    from brindle.pro import analysis_docs, session_log
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    db.add_workspace(Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0))
+    db.add_agent(Agent("boss", "ws", "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    session_log.set_tag(db, "boss", "secret")
+    ent = SimpleNamespace(org_id=ORG, sub="usr_me")
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda: ent)
+    link = ChatLink(FakeApi(), FakeTransport())
+    asyncio.run(link.refresh())
+    monkeypatch.setattr(chat_link, "_active", link)
+    set_private = session_log.set_private
+
+    def switch(db, root_id, private):
+        done = set_private(db, root_id, private)
+        ent.sub = "usr_next"
+        return done
+
+    monkeypatch.setattr(session_log, "set_private", switch)
+    with pytest.raises(ServiceError):
+        routes_chat.chat_session_private(db, {"root": "boss"}, {"private": True})
+
+
 def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
     db = DB()
     rechecks = Rechecks()
