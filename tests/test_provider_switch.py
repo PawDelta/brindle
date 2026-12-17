@@ -23,7 +23,7 @@ def world(monkeypatch):
     ``installed`` per test. Unknown quota reads as in quota, as quota.headroom does."""
     state = {"quotas": {}, "installed": {"claude", "codex", "antigravity"}}
     monkeypatch.setattr(quota, "get", lambda provider, **kw: state["quotas"].get(provider))
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(preflight, "check", lambda provider, repo_root=None, **kw:
                         [] if provider in state["installed"] else [f"{provider} not installed"])
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot())
@@ -154,7 +154,7 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
     world["installed"] = {"claude", "codex"}
     world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
     if billing == "quota":
-        monkeypatch.setattr(quota, "_key_billed", lambda provider: provider == "claude")
+        monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: provider == "claude")
     elif billing == "profile":
         from dataclasses import replace
 
@@ -355,7 +355,7 @@ def test_offer_plan_windows_and_headroom_use_the_supplied_clock(world, monkeypat
     assert provider_switch.limited_until("claude", NOW + HOUR) is None
     # Expired windows cannot reduce a target's headroom.
     assert provider_switch.pick_target("claude", None, NOW + HOUR) == "codex"
-    monkeypatch.setattr(quota, "_key_billed", lambda p: p == "claude")
+    monkeypatch.setattr(quota, "_key_billed", lambda p, *, auth=None: p == "claude")
     assert provider_switch.limited_until("claude", NOW) is None
     assert provider_switch.limited_until("native", NOW) is None
     assert provider_switch.pick_target("native", None, NOW) is None

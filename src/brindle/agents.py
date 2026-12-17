@@ -1010,7 +1010,7 @@ def supervisor_choice(repo_root: str):
             return why
         with _launch_step("profile_supervisor_routing_health_s"):
             health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
-                                           profile=name, repo_root=repo_root, env=p.env, installed=False)
+                                           profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=False)
         return None if health.ok else health.reason
 
     pinned = bool(cfg.routing_locked.get("supervisor"))
@@ -6153,7 +6153,7 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
     model = launch.model if launch else effective_profile_model(chosen, ws.repo_root) or None
     health = provider_health.check(chosen.provider, model=model,
                                    profile=name,
-                                   repo_root=ws.repo_root, env=chosen.env, installed=False)
+                                   repo_root=ws.repo_root, env=chosen.env, auth=chosen.auth, installed=False)
     if not health.ok:
         from brindle import limit_report
 
@@ -8117,25 +8117,19 @@ def turn_succeeded(db: DB, agent: Agent) -> None:
     try:
         if not quota.recorded_limit(agent.provider):
             return
-        from brindle import connections, limit_report
-        from brindle.profiles import load_profile
+        from brindle import limit_report
 
         ws = db.get_workspace(agent.workspace_id)
         repo_root = ws.repo_root if ws else None
-        try:
-            # model_of and the route env read the profile and swallow a
-            # failure, which would read as the subscription route on the CLI's
-            # default model: an unreadable profile proves nothing.
-            connections.apply(load_profile(agent.profile, repo_root), repo_root)
-        except Exception:  # noqa: BLE001
-            log.debug("brindle: %s's profile is unreadable; its turn lifts no limit", agent.id, exc_info=True)
-            return
+        profile = limit_report._agent_route_profile(agent, ws)
+        if profile is None:
+            return  # An unreadable profile proves nothing about a recorded route.
         # status_since: when it last went into "processing", no earlier than
         # the turn began (a permission prompt in between moves it later, past
         # the model calls that resumed the turn).
         quota.note_success(agent.provider, began_at=agent.status_since,
                            model=limit_report.model_of(agent, ws) or None,
-                           repo_root=repo_root, env=limit_report._agent_route_env(agent, ws))
+                           repo_root=repo_root, env=profile.env or None, auth=profile.auth)
     except Exception:  # noqa: BLE001 - a hook never fails over lifting a limit
         log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
 
@@ -8499,10 +8493,11 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
 
             ws = db.get_workspace(agent.workspace_id)
             cfg = load_repo_config(ws.repo_root) if ws else RepoConfig()
-            route_env = limit_report._agent_route_env(agent, ws)
+            profile = limit_report._agent_route_profile(agent, ws)
             _note_health(quota.record_limit, agent.provider, cfg,
                          until=quota.parse_limit_reset(raw_err),
-                         repo_root=ws.repo_root if ws else None, env=route_env,
+                         repo_root=ws.repo_root if ws else None,
+                         env=profile.env or None if profile else None, auth=profile.auth if profile else None,
                          model=limit_report.model_of(agent, ws) or None)
             try:
                 provider_switch.sweep(db, time.time())

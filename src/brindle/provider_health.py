@@ -183,6 +183,7 @@ def _window_applies(w: quota.Window, model: str | None) -> bool:
 
 def _quota_state(provider: str, model: str | None, now: float, *,
                  repo_root: str | None = None, env: dict[str, str] | None = None,
+                 auth: str | None = None,
                  observe_quota: Callable[[quota.Quota], None] | None = None) -> Health | None:
     """``limited`` or ``closing`` from the subscription windows, or None.
     A real recorded limit error (``limited_until``) applies even on keyed or
@@ -195,6 +196,8 @@ def _quota_state(provider: str, model: str | None, now: float, *,
         kw["repo_root"] = repo_root
     if env is not None:
         kw["env"] = env
+    if auth is not None:
+        kw["auth"] = auth
     q = quota.get(provider, **kw)
     if q is None:
         return None
@@ -204,7 +207,7 @@ def _quota_state(provider: str, model: str | None, now: float, *,
     if q.limited_until is not None and q.limited_until > now:
         return Health(LIMITED, q.limited_until, f"{label} limit reached")
     state = _windows_state(provider, model, now, q)
-    if state is not None and quota._non_subscription_route(provider, repo_root=repo_root, env=env):
+    if state is not None and quota._non_subscription_route(provider, repo_root=repo_root, env=env, auth=auth):
         # A limit error kept on its model only (quota.note_success) is no
         # subscription window: it holds that model on any route.
         held = [w for w in q.windows if w.held and _window_applies(w, model)]
@@ -242,17 +245,18 @@ def _windows_state(provider: str, model: str | None, now: float, q: quota.Quota)
 
 
 def closing(provider: str, model: str | None = None, *, now: float | None = None,
-            repo_root: str | None = None, env: dict[str, str] | None = None) -> Health | None:
+            repo_root: str | None = None, env: dict[str, str] | None = None, auth: str | None = None) -> Health | None:
     """``provider``'s (or ``model``'s) ``closing`` state, or None. Unlike
     ``limit``, a rate limit or error run doesn't mask it: a worker should
     save its work whatever else is going on."""
     now = _clock() if now is None else now
-    q = _quota_state(provider, model, now, repo_root=repo_root, env=env)
+    q = _quota_state(provider, model, now, repo_root=repo_root, env=env, auth=auth)
     return q if q is not None and q.state == CLOSING else None
 
 
 def limit(provider: str, model: str | None = None, *, now: float | None = None,
           repo_root: str | None = None, env: dict[str, str] | None = None,
+          auth: str | None = None,
           observe_quota: Callable[[quota.Quota], None] | None = None) -> Health:
     """The quota side of ``check``: ``limited``, ``rate_limited``,
     ``erroring`` or ``closing``, else ``ok``. Nothing about install, sign-in
@@ -261,7 +265,7 @@ def limit(provider: str, model: str | None = None, *, now: float | None = None,
     now = _clock() if now is None else now
     entry = _load().get(_key(provider))
     entry = entry if isinstance(entry, dict) else {}
-    q = _quota_state(provider, model, now, repo_root=repo_root, env=env,
+    q = _quota_state(provider, model, now, repo_root=repo_root, env=env, auth=auth,
                      observe_quota=observe_quota)
     if q is not None and q.state == LIMITED:
         return q
@@ -285,7 +289,7 @@ def limited_until(provider: str, model: str | None = None, *, now: float | None 
 
 def check(provider: str, *, model: str | None = None, profile: str | None = None,
           repo_root: str | None = None, env: dict[str, str] | None = None,
-          installed: bool = True, now: float | None = None) -> Health:
+          installed: bool = True, now: float | None = None, auth: str | None = None) -> Health:
     """Whether ``provider`` (running ``model``, for ``profile``) can take work
     now. ``installed=False`` skips the install and sign-in probe for callers
     that check it themselves."""
@@ -302,5 +306,5 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
         if why:
             return Health(SIGNED_OUT, None, why) if providers.signed_out(provider, env) \
                 else Health(NOT_INSTALLED, None, why)
-    health = limit(provider, model, now=now, repo_root=repo_root, env=env)
+    health = limit(provider, model, now=now, repo_root=repo_root, env=env, auth=auth)
     return _OK if health.state == CLOSING else health
