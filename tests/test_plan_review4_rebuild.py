@@ -99,3 +99,22 @@ def test_a_release_after_a_running_report_whose_reply_was_lost_hands_its_workers
         break
     assert answers[-1] == "released", answers
     assert [c[2] for c in library if c[1] == "progress"][-1]["workers"] == [{"id": "schema", "state": "queued"}]
+
+
+@pytest.mark.variant("An older retained share can mask the current import of the same Library document")
+def test_library_opens_live_reimport_after_session_removal(db, board, monkeypatch):
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_actions
+    from test_plan_retention_reader import reader
+
+    monkeypatch.setattr(routes_actions, "_docs_entitlement", lambda repo: SimpleNamespace(sub=board.me))
+    first = po.build_from_board(db, DOC, 3)
+    db.delete_agent(first["session"])
+    path = f"/v1/library/designs/{DOC}/plan"
+    with reader() as client:
+        assert client.get(path).json()["id"] == first["plan_id"]
+        second = po.build_from_board(db, DOC, 3)
+        assert client.get(path).json()["id"] == second["plan_id"]
+        db.conn.execute("UPDATE plan_shares SET access_refused=1 WHERE plan_id=?", (second["plan_id"],))
+        assert client.get(path).status_code == 404
