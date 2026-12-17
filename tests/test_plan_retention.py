@@ -17,6 +17,7 @@ def test_workspace_deletion_keeps_written_plans(db, session, tmp_path, who, libr
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
     plans.propose(db, boss, "## Plan\n\nRevised.", plan_id=pid)
+    db.conn.execute("UPDATE plans SET owner=NULL WHERE id=?", (pid,))  # legacy plan without an account binding
     thread = plan_docs.comment(db, pid, 2, {"kind": "section", "section": "s1"}, "Why?")
     history = [plan_docs.revision(db, pid, rev) for rev in (1, 2)]
     second = replace(boss, id="second", tmux_window="%2")
@@ -54,7 +55,7 @@ def test_workspace_deletion_keeps_written_plans(db, session, tmp_path, who, libr
 
     who.ident = OTHER
     assert listed() == []
-    assert app.get(f"/v1/plans/{pid}").status_code == 403
+    assert app.get(f"/v1/plans/{pid}").status_code == 404
     who.ident = ACME
     assert listed() == [pid]
     assert app.get(f"/v1/plans/{pid}").json()["markdown"] == plans.get(db, pid)["markdown"]

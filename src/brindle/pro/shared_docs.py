@@ -1147,7 +1147,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
         doc_templates.require(db, p["id"], doc_templates.SHARE, sections, team, destination)
     cur = plan_docs.revision(db, p["id"])
     content = _content(cur)          # a plan the API would refuse takes no claim
-    with _creating_lock:
+    with plan_docs.revision_guard(db, p["id"]), _creating_lock:
         # First: a share refused because this process's create is still out must not touch its claim.
         if p["id"] in _creating:
             raise CreateInFlight("this plan is already being shared")
