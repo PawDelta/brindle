@@ -18,6 +18,7 @@ from brindle import agents, git, plan_docs, plan_progress, plans, procs, spawn, 
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import lifecycle
+from brindle.daemon import routes_read
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Task
 from brindle.pro import analysis_docs as ad
@@ -58,6 +59,57 @@ def built_here(db, boss, split=SCHEMA) -> str:
     plans.build(db, pid, 1, approval=PERSON_IN_APP)
     po.apply_ownership(db, pid, mine(ownership("build")))
     return pid
+
+
+def test_kept_plan_other_account_refused(db, session, monkeypatch):
+    from brindle.pro import doc_questions
+
+    boss, _ = session
+    account = SimpleNamespace(sub="author", features=())
+    monkeypatch.setattr(license, "current", lambda **kwargs: account)
+    monkeypatch.setattr(routes_read, "_own_docs", lambda *args, **kwargs: [])
+    doc_questions.remember_session(db, boss)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+
+    plan_path = f"/v1/plans/{pid}"
+    kept_path = f"/v1/kept-visuals/{pid}"
+    reads = [plan_path, f"{plan_path}/history", f"{plan_path}/versions/1",
+             f"{plan_path}/revisions/1", f"{plan_path}/revisions/1/changes",
+             f"/v1/sessions/{boss.id}/visuals", f"/v1/visuals/{pid}/r/1", kept_path, f"{kept_path}/html"]
+    question = {"rev": 1, "anchor": {"kind": "section", "section": "lede"},
+                "text": "What led to this choice?", "question": True}
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        def listed():
+            response = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"})
+            return [doc["doc_id"] for doc in response.json()["docs"]]
+
+        assert app.post(f"/v1/visuals/{pid}/keep", json={}).status_code == 200
+        account.sub = "other"
+        assert app.get(plan_path).status_code == 200  # live session rules
+        db.delete_agent(boss.id)
+
+        account.sub = "author"
+        assert listed() == [pid]
+        assert all(app.get(path).status_code == 200 for path in reads)
+        asked = app.post(f"{plan_path}/comments", json=question)
+        assert asked.status_code == 200
+        thread_id = asked.json()["threads"][0]["id"]
+        assert [visual["id"] for visual in app.get("/v1/kept-visuals").json()] == [pid]
+
+        account.sub = "other"
+        leaked = listed()
+        replies = {path: app.get(path) for path in reads}
+        replies["question"] = app.post(f"{plan_path}/comments", json=question)
+        assert (leaked, {path: response.status_code for path, response in replies.items()}) == (
+            [], dict.fromkeys(replies, 404))
+        assert all(response.json()["error"]["code"] == "not_found" for response in replies.values())
+        assert app.get("/v1/kept-visuals").json() == []
+        with pytest.raises(ServiceError) as refused:
+            doc_questions.ask_plan(db, pid, thread_id)
+        assert refused.value.code == "not_found"
 
 
 def test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan(db, session):

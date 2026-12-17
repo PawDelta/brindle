@@ -29,7 +29,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from brindle import visuals, visual_offers
+from brindle import plans, visuals, visual_offers
 from brindle.daemon.routes_actions import _endpoint, _get
 from brindle.daemon.routes_read import _json
 from brindle.db import DB
@@ -76,6 +76,7 @@ def _live_doc(db: DB, visual_id: str) -> tuple[str, dict]:
     from brindle import plan_docs
     from brindle.pro import shared_docs
 
+    plans.require_kept_owner(db, visual_id)
     p = plan_docs._plan(db, visual_id)
     share = shared_docs.link(db, visual_id)
     if share is None or not share["doc_id"] or share["access_refused"]:
@@ -272,11 +273,14 @@ def _page(fn: Callable[[DB, Request], Path]) -> Callable[[Request], Response]:
     """A sync handler returning a page's file, sent as HTML with the visuals CSP."""
     @wraps(fn)
     def handler(request: Request) -> Response:
+        from brindle.pro import credentials
+
         try:
             visuals.require_enabled()
             db = DB()
             try:
-                body = fn(db, request).read_bytes()
+                with credentials.reading():
+                    body = fn(db, request).read_bytes()
             finally:
                 db.conn.close()
         except Exception as e:  # noqa: BLE001 - every engine error maps to a ServiceError
@@ -292,17 +296,20 @@ def _page(fn: Callable[[DB, Request], Path]) -> Callable[[Request], Response]:
 def session_visuals(db: DB, request: Request) -> Any:
     visuals.require_enabled()
     root = request.path_params["id"]
-    visuals._unlocked(root)
     items = visuals.for_session(db, root)
-    if db.get_agent(root) is None:
+    missing_root = db.get_agent(root) is None
+    if missing_root:
         # The Library reader locates a retained plan by its original session.
         # Nothing else from a removed session should become visible here.
         retained = {r[0] for r in db.conn.execute(
             "SELECT id FROM plans WHERE root_id=? AND rev>0 AND state IN ('closed','approved','open','redirected')",
             (root,))}
         items = [v for v in items if v["kind"] == "plan" and v["id"] in retained]
-        if not items:
-            raise ServiceError("not_found", f"no session {root}", 404)
+    hidden = plans.hidden_kept_plans(db, [v["id"] for v in items if v["kind"] == "plan"])
+    items = [v for v in items if v["id"] not in hidden]
+    if not items and (missing_root or hidden):
+        raise ServiceError("not_found", f"no session {root}", 404)
+    visuals._unlocked(root)
     return [visuals.to_dto(db, v) for v in items]
 
 
@@ -362,11 +369,13 @@ def visual_input(db: DB, params: dict, body: dict) -> Any:
 
 @_page
 def visual_page(db: DB, request: Request) -> Path:
+    plans.require_kept_owner(db, request.path_params["id"])
     return visuals.page(db, request.path_params["id"], request.path_params["n"])
 
 
 def answer(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    plans.require_kept_owner(db, params["id"])
     rev = body.get("rev")
     return visuals.to_dto(db, visuals.answer(db, params["id"], rev, _get(body, "option"),
                                              _get(body, "note"), _get(body, "attachments", list), body.get("picks")))
@@ -374,37 +383,50 @@ def answer(db: DB, params: dict, body: dict) -> Any:
 
 def dismiss(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    plans.require_kept_owner(db, params["id"])
     return visuals.to_dto(db, visuals.dismiss(db, params["id"], body.get("rev")))
 
 
 def keep(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    plans.require_kept_owner(db, params["id"])
     return visuals.to_dto(db, visuals.keep(db, params["id"]))
 
 
 def unkeep(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    plans.require_kept_owner(db, params["id"])
     return visuals.to_dto(db, visuals.unkeep(db, params["id"]))
 
 
 def mark_read(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
+    plans.require_kept_owner(db, params["id"])
     return visuals.to_dto(db, visuals.mark_read(db, params["id"], _get(body, "rev", int)))
 
 
 def snapshot(db: DB, params: dict, body: dict) -> Any:
     from brindle import visual_export
 
+    plans.require_kept_owner(db, params["id"])
     return visual_export.snapshot(db, params["id"], body.get("rev"),
                                   _get(body, "html", default=""),
                                   _get(body, "destination", default="download"),
                                   markdown=_get(body, "markdown"))
 
 
-@_json
-def plan(db: DB, request: Request) -> Any:
-    from brindle import plans
+def _plan_read(fn: Callable[[DB, Request], Any]) -> Callable[[Request], JSONResponse]:
+    @_json
+    @wraps(fn)
+    def read(db: DB, request: Request) -> Any:
+        plans.require_kept_owner(db, request.path_params["id"])
+        return fn(db, request)
 
+    return read
+
+
+@_plan_read
+def plan(db: DB, request: Request) -> Any:
     visuals.require_enabled()
     p = plans.get(db, request.path_params["id"])
     visuals._unlocked(p["root_id"])
@@ -526,8 +548,7 @@ def stop_alongside(db: DB, params: dict, body: dict) -> Any:
 
 
 def _plan_now(db: DB, plan_id: str) -> Any:
-    from brindle import plans
-
+    plans.require_kept_owner(db, plan_id)
     return plans.to_dto(db, plans.get(db, plan_id))
 
 
@@ -537,9 +558,9 @@ def _plan_now(db: DB, plan_id: str) -> Any:
 
 
 def _version_reply(db: DB, plan_id: str, got: dict, **extra: Any) -> Any:
-    from brindle import plans
     from brindle.service.dto import PlanVersionActionDTO
 
+    plans.require_kept_owner(db, plan_id)
     p = plans.get(db, plan_id)
     latest = db.latest_plan_version(p["id"])
     return PlanVersionActionDTO(plan_id=p["id"], rev=p["rev"], phase=plans.phase(db, p["id"]),
@@ -580,28 +601,28 @@ def plan_discard_draft(db: DB, params: dict, body: dict) -> Any:
                           library_draft_kept=got["library_draft_kept"])
 
 
-@_json
+@_plan_read
 def plan_version(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
     return plan_docs.version_dto(db, request.path_params["id"], request.path_params["n"])
 
 
-@_json
+@_plan_read
 def plan_history(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
     return plan_docs.timeline(db, request.path_params["id"])
 
 
-@_json
+@_plan_read
 def plan_comparison(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
     return plan_docs.comparison(db, request.path_params["id"], request.path_params["n"])
 
 
-@_json
+@_plan_read
 def plan_revision(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
@@ -626,6 +647,7 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     from brindle import plan_docs
 
     plan_id = params["id"]
+    plans.require_kept_owner(db, plan_id)
     parent = _get(body, "parent", int)
     question = _comment_question(body)
     text = body.get("text")
@@ -743,6 +765,7 @@ def _library_call(work: Callable[[Any], Any]) -> Any:
 
 
 def _library(db: DB, plan_id: str, work: Callable[[Any], Any]) -> Any:
+    plans.require_kept_owner(db, plan_id)
     _library_call(work)
     return _plan_now(db, plan_id)
 
@@ -780,7 +803,7 @@ def _kept_here() -> bool | None:
         return None
 
 
-@_json
+@_plan_read
 def plan_access(db: DB, request: Request) -> Any:
     """Who has the plan and what each may do (pro/share_access.py)."""
     from brindle.pro import share_access, share_invites
@@ -791,7 +814,7 @@ def plan_access(db: DB, request: Request) -> Any:
     return {**got, "kept_here": None if got["shared"] else _kept_here()}
 
 
-@_json
+@_plan_read
 def plan_invites(db: DB, request: Request) -> Any:
     """The share panel's changes still on their way to the Library, read
     from this Mac alone: shown even while the Library can't be reached."""
@@ -914,7 +937,7 @@ def plan_unshare(db: DB, params: dict, body: dict) -> Any:
         return _access_write(db, plan_id, stop, revoking=True)
 
 
-@_json
+@_plan_read
 def plan_people(db: DB, request: Request) -> Any:
     """Per-doc search for older clients: the Library's search of its doc, or the
     org's member list when the search is for anyone in the org and the doc
@@ -967,6 +990,7 @@ def plan_sync(db: DB, params: dict, body: dict) -> Any:
     from brindle.pro import share_invites
 
     plan_id = params["id"]
+    plans.require_kept_owner(db, plan_id)
     include_access = _get(body, "include_access", bool, default=False)
     got = _library_call(lambda sd: sd.sync(db, plan_id, include_access=True) if include_access
                         else sd.sync(db, plan_id))
@@ -1013,7 +1037,8 @@ def plan_policy_preview(db: DB, params: dict, body: dict) -> Any:
     from brindle.daemon import routes_actions as actions
     from brindle.pro import review_policies
 
-    paths =review_policies.design_paths(plan_docs.revision(db, params["id"]))
+    plans.require_kept_owner(db, params["id"])
+    paths = review_policies.design_paths(plan_docs.revision(db, params["id"]))
     got = actions.docs_org_api("POST", "review-policies/preview", {"paths": paths, "labels": []}).get("policy_reviewers")
     return {"policies": [r for r in map(review_policies.preview_row, got if isinstance(got, list) else []) if r]}
 
@@ -1297,6 +1322,7 @@ def library_design_plan(db: DB, request: Request) -> Any:
     row = shared_docs.plan_share_for_doc(db.conn, request.path_params["id"], me, allow_retained=True)
     if row is None:
         raise ServiceError("not_found", "this plan wasn't shared from here by this account", 404)
+    plans.require_kept_owner(db, row["plan_id"], account=me)
     v = visuals.get(db, row["plan_id"])
     visuals._unlocked(v["root_id"])
     return visuals.to_dto(db, v)
@@ -1352,7 +1378,7 @@ def _plan_doc(db: DB, plan_id: str) -> str:
     return doc
 
 
-@_json
+@_plan_read
 def plan_share_link(db: DB, request: Request) -> Any:
     repo = request.query_params.get("repo") or None
     doc = _share_link(repo, lambda s: s.plan_doc(db, request.path_params["id"]))
@@ -1514,17 +1540,21 @@ def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
 @_json
 def kept_list(db: DB, request: Request) -> Any:
     visuals.require_enabled()
-    return [visuals.kept_to_dto(k) for k in visuals.kept(db, request.query_params.get("repo") or None)]
+    items = visuals.kept(db, request.query_params.get("repo") or None)
+    hidden = plans.hidden_kept_plans(db, [v["id"] for v in items])
+    return [visuals.kept_to_dto(v) for v in items if v["id"] not in hidden]
 
 
 @_json
 def kept_one(db: DB, request: Request) -> Any:
     visuals.require_enabled()
+    plans.require_kept_owner(db, request.path_params["id"])
     return visuals.kept_to_dto(visuals.get_kept(db, request.path_params["id"]))
 
 
 @_page
 def kept_page(db: DB, request: Request) -> Path:
+    plans.require_kept_owner(db, request.path_params["id"])
     return visuals.kept_page(db, request.path_params["id"])
 
 

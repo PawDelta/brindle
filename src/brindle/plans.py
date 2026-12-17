@@ -291,6 +291,32 @@ def get(db: DB, plan_id: str) -> dict:
     return p
 
 
+def hidden_kept_plans(db: DB, plan_ids: list[str], *, account: str | None = None) -> set[str]:
+    """Written plans from ended sessions hidden from the current account.
+
+    Older shared plans and local imports can still use their stored Library
+    binding when they have no author recorded on the plan itself.
+    """
+    from brindle.pro import shared_docs
+
+    rows = db.conn.execute(
+        "SELECT p.id, COALESCE(p.owner, s.owner) AS owner FROM plans p"
+        " LEFT JOIN agents a ON a.id=p.root_id"
+        " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
+        " WHERE p.id IN (SELECT value FROM json_each(?)) AND p.rev>0"
+        " AND (a.id IS NULL OR a.dismissed_at IS NOT NULL OR a.status='done')",
+        (json.dumps(plan_ids),)).fetchall()
+    if not rows:
+        return set()
+    account = account or shared_docs.account()
+    return {r["id"] for r in rows if not account or r["owner"] != account}
+
+
+def require_kept_owner(db: DB, plan_id: str, *, account: str | None = None) -> None:
+    if plan_id in hidden_kept_plans(db, [plan_id], account=account):
+        raise ServiceError("not_found", "no such plan", 404)
+
+
 def open_offer_id(offer: str | None) -> str | None:
     """The id of an unanswered offer to plan first, from its stored value; None otherwise."""
     return offer[len(OFFER_OPEN):] if offer and offer.startswith(OFFER_OPEN) else None
@@ -1251,6 +1277,12 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
 
     settled: list[int] = []
     numbered: list[bool] = []
+    owner = None
+    if not plan_id or fill:
+        from brindle.pro import shared_docs
+
+        account = db.conn.execute("SELECT owner FROM supervisor_accounts WHERE agent_id=?", (root.id,)).fetchone()
+        owner = account["owner"] if account else shared_docs.account()
 
     def write(c, vid: str, visual_rev: int) -> None:
         now = time.time()
@@ -1260,12 +1292,13 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         args = (rev, markdown, json.dumps(decisions), json.dumps(split), ask, now)
         if fill:
             if not c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=?,"
-                             " state='open' WHERE id=? AND state=?", (*args, vid, WRITING)).rowcount:
+                             " owner=?, state='open' WHERE id=? AND state=?", (*args, owner, vid, WRITING)).rowcount:
                 raise ServiceError("stale", "the draft changed meanwhile; propose again", 409)
         if visual_rev == 1 or fill:
             if not fill:
                 c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, created_at,"
-                          " updated_at) VALUES (?,?,?,?,?,?,?,'open',?,?)", (vid, root.id, *args[:5], now, now))
+                          " updated_at, owner) VALUES (?,?,?,?,?,?,?,'open',?,?,?)",
+                          (vid, root.id, *args[:5], now, now, owner))
             numbered.append(doc_templates.start(c, vid, template, fmt and fmt["naming"]["reference"], now))
             # The plan now holds the session's tasks: the offer to plan first is settled
             # (an open one too: the person asked for a plan in their own words).

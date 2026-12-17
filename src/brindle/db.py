@@ -1333,7 +1333,8 @@ CREATE TABLE IF NOT EXISTS plans (
     updated_at REAL NOT NULL,
     ask TEXT,                      -- the person's request restated by the supervisor, if given
     approval_notice TEXT,          -- author inbox notice retained after a cancelled share is removed
-    library_doc_id TEXT            -- the plan's one Library document, private or shared
+    library_doc_id TEXT,           -- the plan's one Library document, private or shared
+    owner TEXT                     -- Brindle account recorded when the plan was written
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
 -- A plan-first answer can precede the plan itself. Keep the association
@@ -3223,6 +3224,7 @@ class DB:
             # JSON (plan_ownership.Origin): where a plan this machine built from the Library board came
             # from; NULL for a plan written here.
             self.conn.execute("ALTER TABLE plans ADD COLUMN origin TEXT")
+        self._migrate_plan_owners()
         try:   # only brindle.kb needs FTS5: a SQLite built without it still opens
             if not self._has_schema_object("kb_fts"):
                 self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5("
@@ -3242,6 +3244,19 @@ class DB:
                 c.execute("ALTER TABLE visual_grants ADD COLUMN scope TEXT NOT NULL DEFAULT 'visual'")
                 c.execute("DELETE FROM visual_grants")
             adopt_visual_grants(c)
+
+    def _migrate_plan_owners(self) -> None:
+        def has_owner(c: sqlite3.Connection) -> bool:
+            return any(row["name"] == "owner" for row in c.execute("PRAGMA table_info(plans)"))
+
+        if has_owner(self.conn):
+            return
+        with self.tx() as c:
+            if has_owner(c):
+                return
+            c.execute("ALTER TABLE plans ADD COLUMN owner TEXT")
+            c.execute("UPDATE plans SET owner=(SELECT owner FROM supervisor_accounts WHERE agent_id=plans.root_id)"
+                      " WHERE rev>0 AND origin IS NULL")
 
     def _has_schema_object(self, name: str) -> bool:
         """Whether table or index ``name`` exists, asked by a read: a CREATE ... IF NOT
