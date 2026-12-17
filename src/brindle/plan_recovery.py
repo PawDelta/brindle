@@ -1,0 +1,32 @@
+"""Recover a supervisor's queued plan updates without flushing other mail."""
+
+from brindle import agents, identity_lock, wake
+from brindle.db import DB, Agent
+
+
+def recover_plan_delivery(db: DB, caller: Agent, plan_id: str | None = None) -> dict:
+    """Use the tool response for Codex and chats that normally use a waiter."""
+    messages: list[str] = []
+    delivered = 0
+    with agents.delivery_lock(caller.id):
+        agent = db.get_agent(caller.id)
+        if agent is None or agents._delivery_held(db, agent) or db.pane_delivery_holds(caller.id):
+            return {"delivered": 0, "messages": []}
+        rows = db.conn.execute(
+            "SELECT i.id, i.body, i.sender_id FROM plan_messages p JOIN inbox i ON i.id=p.message_id "
+            "WHERE p.plan_id IS ? AND i.agent_id=? AND i.delivered_at IS NULL "
+            "AND COALESCE(i.held, 0)=0 ORDER BY i.id", (plan_id, caller.id),
+        ).fetchall()
+        if agent.provider == "codex" or wake.enabled(agent) or wake.pokeable(agent):
+            identity_lock.ensure(agent)
+            for row in rows:
+                msg = db.pop_pending(agent.id, message_id=row["id"])
+                if msg is not None:
+                    messages.append(msg.body)
+            delivered = len(messages)
+        else:
+            for row in rows:
+                if not agents._deliver_to_inbox(db, agent, row["id"], row["body"], row["sender_id"]):
+                    break
+                delivered += 1
+    return {"delivered": delivered, "messages": messages}
