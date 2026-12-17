@@ -175,6 +175,39 @@ def test_queued_accept_launches_once_on_delivery(accepting, monkeypatch, start_f
     assert launched == [root] and len(api.acts) == 1
 
 
+@pytest.mark.variant("A stop after kickoff must not leave a request marker that skips the remote mail on restart")
+def test_queued_accept_resumes_both_messages_on_the_same_root_after_interruption(accepting, monkeypatch):
+    api, launched, _, repo = accepting
+    db = DB()
+    plan_outbox.queue_chat(db, api.sub, f"{api.org}/{CONV}",
+                           ("act-accept-req_1", "/requests/req_1/act", {"action": "accept", "expect": "submitted"}),
+                           kind="request", launch={"request": "req_1", "repo": repo, "provider": "claude"})
+
+    class DaemonStopped(BaseException):
+        pass
+
+    enqueue = DB.enqueue
+
+    def interrupt_after_kickoff(self, agent_id, body, sender_id, *args, **kwargs):
+        message = enqueue(self, agent_id, body, sender_id, *args, **kwargs)
+        if agent_id in launched and sender_id is None:
+            raise DaemonStopped
+        return message
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DB, "enqueue", interrupt_after_kickoff)
+        with pytest.raises(DaemonStopped):
+            asyncio.run(chat_link.active().drain_outbox())
+    root, = launched
+    link = signed_in(monkeypatch, api)
+    asyncio.run(link.drain_outbox())
+    asyncio.run(link.drain_outbox())
+    assert launched == [root] and session_log.session_for_request(db, "req_1") == root
+    mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id=? ORDER BY id", (root,)).fetchall()
+    assert [row["sender_id"] for row in mail] == [None, "remote:agent:planner-bot"]
+    assert REQUEST_TEXT not in mail[0]["body"] and REQUEST_TEXT in mail[1]["body"]
+
+
 def test_queued_accept_from_an_older_client_can_be_recovered_explicitly(accepting):
     api, launched, client, repo = accepting
     act = {"action": "accept", "expect": "submitted"}

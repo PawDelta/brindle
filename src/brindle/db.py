@@ -4257,7 +4257,7 @@ class DB:
         return row["value"] if row else None
 
     def set_mark(self, agent_id: str, kind: str, value: str | None) -> None:
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             if value is None:
                 c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (agent_id, kind))
             else:

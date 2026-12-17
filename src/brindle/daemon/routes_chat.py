@@ -1448,11 +1448,13 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
                         (json.dumps(launch), sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}"))
     with cache_lock:
         check_account()
-        session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset)
-        db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
-                                                repo=launch["workspace"], branch=branch), None)
-        title, text = str(view.get("title") or ""), str(view.get("text") or "")
-        db.enqueue(root, f"{title}\n\n{text}".strip(), _sender_name(view.get("from") or {}))
+        # Both recovery paths treat the request mark as proof that all instructions are queued.
+        with db.tx():
+            session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset)
+            db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
+                                                    repo=launch["workspace"], branch=branch), None)
+            title, text = str(view.get("title") or ""), str(view.get("text") or "")
+            db.enqueue(root, f"{title}\n\n{text}".strip(), _sender_name(view.get("from") or {}))
     return root
 
 
