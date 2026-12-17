@@ -18,6 +18,8 @@ from test_routing import config
 
 @pytest.mark.parametrize("stop,new_commit", [
     pytest.param(True, True, marks=pytest.mark.variant("repeated findings on a new commit past the cap stop the fix loop")),
+    pytest.param(True, "revision-lines", id="revision-lines", marks=pytest.mark.variant(
+        "different revision lines must not prevent a stall when the findings repeat")),
     pytest.param(False, True, marks=pytest.mark.variant(
         "opting out preserves fix dispatch even when findings repeat past the cap")),
     pytest.param(True, False, marks=pytest.mark.variant("repeated findings with no new commit past the cap still stall")),
@@ -41,6 +43,9 @@ def test_review_stall_stops_only_repeated_findings_past_cap(db, repo, monkeypatc
         if stop == "late" and round_ == 4:
             config(repo, review_stall_stop=True, review_rounds=2)
         sha = f"commit-{round_}" if new_commit else "unchanged-commit"
+        if new_commit == "revision-lines":
+            sha = f"{round_:040x}"
+            summary += f"\nRevisions examined: {'a' * 40}...{sha}"
         monkeypatch.setattr(gates, "head", lambda ws_: sha)
         db.update_agent("writer", pipeline="reviewing")
         rid = f"reviewer-{round_}"

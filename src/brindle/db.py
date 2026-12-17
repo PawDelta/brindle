@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import os
 import re
 import shlex
@@ -848,6 +849,17 @@ CREATE TABLE IF NOT EXISTS session_prs (
     merged_at REAL,                 -- when gh first reported the PR merged (session_review.poll_merged)
     PRIMARY KEY (root_id, branch)
 );
+-- The forge can change a PR's head after the session pushes. Keep its final
+-- head, any locally known fallback, and the landing boundary in the session's history.
+CREATE TABLE IF NOT EXISTS session_pr_merge_heads (
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    url TEXT NOT NULL,
+    forge_head_sha TEXT NOT NULL,
+    local_head_sha TEXT,
+    landed_sha TEXT,
+    PRIMARY KEY (root_id, branch)
+);
 -- A durable claim prevents overlapping daemons from merging the same PR twice.
 -- Keep failed attempts for the Inbox; only poll_merged records an actual merge.
 CREATE TABLE IF NOT EXISTS session_pr_merges (
@@ -1307,7 +1319,7 @@ CREATE TABLE IF NOT EXISTS kept_visuals (
 );
 -- Planning docs (brindle.plans): a plan is a visuals row of kind 'plan' with
 -- this row beside it. While one is open or redirected, the session's queued
--- tasks wait; the person's approval releases them. Deleted with the session.
+-- tasks wait; the person's approval releases them. Written plans survive workspace removal.
 CREATE TABLE IF NOT EXISTS plans (
     id TEXT PRIMARY KEY,           -- the plan's visual id
     root_id TEXT NOT NULL,         -- the session (its root agent)
@@ -2034,6 +2046,7 @@ class Autopilot:
 
 WAIT_KINDS = ("background", "declared", "job")
 DECLARED_WAIT_MARK = "declared-wait"
+RELAUNCH_WAIT_NOTICE = "relaunch-wait-notice"
 ENDED_WAIT_MARK = "ended-background-wait"   # a background wait its agent's next step ended (end_background_wait)
 OWNED_JOB_KEY_VERSION = "v1"
 OWNED_JOB_KEY_PREFIX = f"job:{OWNED_JOB_KEY_VERSION}:"
@@ -2986,6 +2999,10 @@ class DB:
         merge_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merges)")}
         if "owner" not in merge_cols:
             self.conn.execute("ALTER TABLE session_pr_merges ADD COLUMN owner TEXT")
+        if "landed_sha" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merge_heads)")}:
+            with self.tx() as c:
+                if "landed_sha" not in {r["name"] for r in c.execute("PRAGMA table_info(session_pr_merge_heads)")}:
+                    c.execute("ALTER TABLE session_pr_merge_heads ADD COLUMN landed_sha TEXT")
         if "boot" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_releases)")}:
             self.conn.execute("ALTER TABLE plan_releases ADD COLUMN boot TEXT")
         input_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_input_state)")}
@@ -3408,20 +3425,29 @@ class DB:
         ).fetchone()
         return _load(Workspace, row) if row else None
 
+    @staticmethod
+    def _close_root_plans(c: sqlite3.Connection, root_id: str) -> None:
+        """Close locally before removing the root so sync never sees an orphaned open plan."""
+        c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
+                  " AND state IN ('open','redirected','writing')", (time.time(), root_id))
+
     def delete_workspace(self, ws_id: str) -> None:
-        ws = self.get_workspace(ws_id)
-        # The sessions this workspace is home to go with it, and their visuals.
-        roots = [r[0] for r in self.conn.execute(
-            "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
         with self.tx() as c:
+            ws = self.get_workspace(ws_id)
+            # Capture the roots under the same write lock as the cascade. Their
+            # written plans survive, but no longer have a session to act on them.
+            roots = [r[0] for r in c.execute(
+                "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
+            for root_id in roots:
+                self._close_root_plans(c, root_id)
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
             c.execute("DELETE FROM workspaces WHERE id=?", (ws_id,))
         if ws:
             if roots:
                 from brindle import visuals
 
-                visuals.forget_sessions(self, ws.repo_root, roots)
+                visuals.forget_sessions(self, ws.repo_root, roots, keep_plans=True)
             bus.publish_ws(self, "workspace.removed", ws, branch=ws.branch)
 
     # -- attached repos (brindle.repos) ---------------------------------------
@@ -4329,6 +4355,8 @@ class DB:
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
         with self.tx() as c:
             self._archive_goals(kept)   # before the cascade from agents takes the goal
+            # Session retention may drop just the supervisor, keeping its workspace.
+            self._close_root_plans(c, agent_id)
             c.execute("DELETE FROM agents WHERE id=?", (agent_id,))
             c.execute("DELETE FROM agent_marks WHERE agent_id=?", (agent_id,))
             c.execute("DELETE FROM report_outbox WHERE agent_id=?", (agent_id,))
@@ -4388,12 +4416,13 @@ class DB:
 
     def enqueue(self, agent_id: str, body: str, sender_id: str | None,
                 notice: bool = False, *, reported_at: float | None = None,
-                fold_visuals: bool = True) -> int:
+                fold_visuals: bool = True, relaunch_notice: str | None = None) -> int:
         """Queue ``body`` for delivery. ``notice``: it is a pull-mode "new
         messages" notice (noticed_at set), dropped once those are read (read_held).
         ``reported_at``: it is worker ``sender_id``'s report, or carries it, made
         then (see _record_worker). ``fold_visuals=False``: the person's message
-        that must not close their open visual prompts (inbox_unfolded)."""
+        that must not close their open visual prompts (inbox_unfolded).
+        ``relaunch_notice`` consumes the matching saved notice in the same write."""
         now = time.time()
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             cur = c.execute(
@@ -4405,6 +4434,9 @@ class DB:
                 self._record_worker(c, message_id, sender_id, reported_at)
             if not fold_visuals:
                 c.execute("INSERT INTO inbox_unfolded (message_id) VALUES (?)", (message_id,))
+            if relaunch_notice is not None:
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND value=?",
+                          (agent_id, RELAUNCH_WAIT_NOTICE, relaunch_notice))
         if not notice:
             bus.publish_agent(self, "message.queued", agent_id, message_id=message_id,
                               sender_id=sender_id)
@@ -5398,7 +5430,12 @@ class DB:
             valid_job_id = self._resolve_valid_job_link_tx(c, agent_id, job_id)
             if existing is not None and existing["kind"] == "background":
                 out_path = output_path if output_path is not None else existing["output_path"]
-                use_pid = pid if pid is not None else existing["pid"]
+                # The saved PID is only attributable when both snapshots
+                # identify the same single task.
+                same_task = len(task_ids) == len(task_types) == 1 and (
+                    existing["task_ids"] == ids_json and existing["task_types"] == types_json
+                )
+                use_pid = existing["pid"] if pid is None and same_task else pid
                 use_job = (
                     valid_job_id
                     if job_id is not None
@@ -5584,18 +5621,25 @@ class DB:
         now: float | None = None,
         record_spell: bool = True,
         pid: int | None = None,
+        *,
+        since: float | None = None,
+        relaunch_notice: str | None = None,
+        background_session_ref: str | None = None,
     ) -> AgentWait | None:
-        """``pid``: clear only a wait still on that process."""
+        """Clear a matching wait and atomically save its relaunch notice, if supplied."""
         now = time.time() if now is None else now
         with self.tx() as c:
+            if background_session_ref is not None and c.execute(
+                "SELECT 1 FROM agents WHERE id=? AND session_ref=?",
+                (agent_id, background_session_ref),
+            ).fetchone() is None:
+                return None
             row = c.execute(
                 "SELECT * FROM agent_waits WHERE agent_id=? AND (? IS NULL OR kind=?)",
                 (agent_id, kind, kind),
             ).fetchone()
             if pid is not None and (row is None or row["pid"] != pid):
                 return None
-            if kind in (None, "background") and (ended := self._take_ended_wait_tx(c, agent_id)) and record_spell:
-                self._record_wait_spell_tx(c, agent_id, ended["ended"] - ended["since"], now)
             mark_wait = None
             if kind in (None, "declared"):
                 mark_row = c.execute(
@@ -5604,6 +5648,11 @@ class DB:
                 ).fetchone()
                 if mark_row is not None:
                     mark_wait = self._mark_to_declared_wait(agent_id, mark_row["value"])
+            current_since = row["since"] if row is not None else mark_wait.since if mark_wait else None
+            if since is not None and current_since != since:
+                return None
+            if kind in (None, "background") and (ended := self._take_ended_wait_tx(c, agent_id)) and record_spell:
+                self._record_wait_spell_tx(c, agent_id, ended["ended"] - ended["since"], now)
             if row is None and mark_wait is None:
                 return None
             cleared: list[AgentWait] = []
@@ -5618,10 +5667,25 @@ class DB:
                 c.execute("UPDATE autopilot SET external_wait=NULL WHERE root_id=?", (agent_id,))
             elif kind in ("background", "job"):
                 self._restore_declared_wait_tx(c, agent_id)
+            moved = 0
+            if background_session_ref is not None:
+                moved = c.execute(
+                    "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
+                    "AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id) "
+                    "AND NOT EXISTS (SELECT 1 FROM permission_requests WHERE agent_id=agents.id "
+                    "AND channel IN ('hook', 'supervisor'))",
+                    (now, agent_id),
+                ).rowcount
             if record_spell:
                 for w in cleared:
                     self._record_wait_spell_tx(c, agent_id, now - w.since, now)
-            return cleared[0]
+            if relaunch_notice is not None:
+                c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
+                          "ON CONFLICT(agent_id, kind) DO UPDATE SET value=agent_marks.value || ? || excluded.value",
+                          (agent_id, RELAUNCH_WAIT_NOTICE, mask(relaunch_notice), "\n\n"))
+        if moved:
+            bus.publish_agent(self, "agent.status", agent_id, status="idle")
+        return cleared[0]
 
     def finish_agent_wait(self, agent_id: str, since: float, now: float, message: str) -> bool:
         """Atomically finish a declared wait on ``agent_id`` and enqueue its wake-up."""
@@ -6513,29 +6577,49 @@ class DB:
 
     def branch_check_duration(self, repo_root: str, branch: str, command: str) -> float | None:
         """Seconds the last passing run of ``command`` took on ``branch``."""
+        return self.check_baselines(repo_root, branch, command)[0]
+
+    def check_baselines(self, repo_root: str, branch: str, command: str) -> tuple[float | None, float | None]:
+        """Read both baselines together, counting a single run only on its own branch."""
+        root = _path_arg(repo_root)
         row = self.conn.execute(
-            f"SELECT seconds FROM branch_check_durations WHERE {_same_path('repo_root')} AND branch=? AND command=? "
-            "ORDER BY updated_at DESC LIMIT 1",
-            (_path_arg(repo_root), branch, command),
+            f"WITH local AS (SELECT seconds, updated_at FROM branch_check_durations WHERE {_same_path('repo_root')} "
+            "AND branch=? AND command=? ORDER BY updated_at DESC LIMIT 1), "
+            f"repo AS (SELECT seconds, updated_at FROM check_durations WHERE {_same_path('repo_root')} "
+            "AND command=? ORDER BY updated_at DESC LIMIT 1) "
+            "SELECT (SELECT seconds FROM local), (SELECT updated_at FROM local), "
+            "(SELECT seconds FROM repo), (SELECT updated_at FROM repo)",
+            (root, branch, command, root, command),
         ).fetchone()
-        return row["seconds"] if row else None
+        own, own_at, repo, repo_at = row
+        return own, None if own_at == repo_at and own == repo else repo
 
     def set_check_duration(self, repo_root: str, command: str, seconds: float,
                            branch: str | None = None) -> None:
         repo_root = paths.native(repo_root)
         with self.tx() as c:
+            # Both rows identify the same run, even when two runs take equally
+            # long. Keep the timestamp distinct on coarse or frozen clocks.
+            recorded = time.time()
+            previous = c.execute(
+                f"SELECT updated_at FROM check_durations WHERE {_same_path('repo_root')} AND command=? "
+                "ORDER BY updated_at DESC LIMIT 1",
+                (_path_arg(repo_root), command),
+            ).fetchone()
+            if previous and recorded <= previous[0]:
+                recorded = math.nextafter(previous[0], math.inf)
             if branch is not None:
                 c.execute(
                     "INSERT INTO branch_check_durations (repo_root, branch, command, seconds, updated_at) "
                     "VALUES (?,?,?,?,?) ON CONFLICT(repo_root, branch, command) DO UPDATE SET "
                     "seconds=excluded.seconds, updated_at=excluded.updated_at",
-                    (repo_root, branch, command, seconds, time.time()),
+                    (repo_root, branch, command, seconds, recorded),
                 )
             c.execute(
                 "INSERT INTO check_durations (repo_root, command, seconds, updated_at) "
                 "VALUES (?,?,?,?) ON CONFLICT(repo_root, command) DO UPDATE SET "
                 "seconds=excluded.seconds, updated_at=excluded.updated_at",
-                (repo_root, command, seconds, time.time()),
+                (repo_root, command, seconds, recorded),
             )
 
     # -- native subagents ----------------------------------------------------

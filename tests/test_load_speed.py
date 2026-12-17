@@ -37,7 +37,7 @@ def test_inbox_read_shows_switch_card_without_checking_providers(db, repo, monke
     monkeypatch.setattr(provider_switch.time, "time", lambda: NOW)
     monkeypatch.setattr(quota, "get", lambda provider, **kw: (
         quota.Quota("claude", [], limited_until=NOW + 3600, updated_at=NOW) if provider == "claude" else None))
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot())
     slow = []
     monkeypatch.setattr(preflight, "check", lambda provider, repo_root=None, **kw: slow.append(provider) or [])

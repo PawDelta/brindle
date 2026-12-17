@@ -167,8 +167,44 @@ def test_idle_linked_checkout_reads_shared_refusal_marker_without_git(db, tmp_pa
     assert commands == []
 
 
+@pytest.fixture
+def ready_checkout(monkeypatch):
+    monkeypatch.setattr(review.git, "fetch_refused", lambda _: False)
+    monkeypatch.setattr(review, "_fingerprint", lambda *_: SimpleNamespace(index=0))
+    monkeypatch.setattr(review.ReadinessWatch, "_working_tree", lambda *_: ("clean",))
+    monkeypatch.setattr(review.workspaces, "refresh_branch", lambda _, ws: ws)
+    monkeypatch.setattr(review.status_cache, "tracked_dirty", lambda _: [])
+    monkeypatch.setattr(review, "has_pr_target", lambda _: True)
+    monkeypatch.setattr(review.session_sync, "pr_block", lambda _: None)
+    monkeypatch.setattr(review, "_pr_open_state", lambda *_: False)
+    monkeypatch.setattr(routes_actions, "prepare_pr", lambda *_: None)
+
+
+def test_transient_merge_failure_rechecks_unchanged_session(db, tmp_path, settled_sync, ready_checkout, monkeypatch):
+    add_root(db, tmp_path, settled_sync.now)
+    db.add_autopilot("root")
+    db.update_autopilot("root", state="done")
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at, merged_at)"
+                    " VALUES ('root', 'session', 'url', 'pushed', 1, 2)")
+    monkeypatch.setattr(review.git, "resolve", lambda *_: None)
+    busy = True
+
+    def read(argv, **kwargs):
+        nonlocal busy
+        if "rev-list" in argv and busy:
+            busy = False
+            raise review.spawn.Busy("busy")
+        return read_result(argv, "1", kwargs)
+
+    monkeypatch.setattr(review.spawn, "read", read)
+    watch = review.ReadinessWatch()
+    watch.sweep(db, sync_pending=False)
+    assert not busy and watch.ready == {"root": False}
+    assert watch.sweep(db, sync_pending=False) == ["root"]
+
+
 @pytest.mark.variant("one shared queue read per sweep must still apply held and pending tasks to their own roots")
-def test_readiness_reads_the_queue_once_for_all_candidates(db, tmp_path, settled_sync, monkeypatch):
+def test_readiness_reads_the_queue_once_for_all_candidates(db, tmp_path, settled_sync, ready_checkout, monkeypatch):
     add_root(db, tmp_path, settled_sync.now)
     db.add_workspace(replace(db.get_workspace("ws"), id="other-ws", name="other", branch="other"))
     db.add_agent(replace(db.get_agent("root"), id="other", workspace_id="other-ws"))
@@ -179,15 +215,6 @@ def test_readiness_reads_the_queue_once_for_all_candidates(db, tmp_path, settled
                 1, None, None, None, None, "held", settled_sync.now)
     db.add_task(held)
     db.add_task(replace(held, id="pending", caller_id="other", caller_ws_id="other-ws", state="pending"))
-    monkeypatch.setattr(review.git, "fetch_refused", lambda _: False)
-    monkeypatch.setattr(review, "_fingerprint", lambda *_: SimpleNamespace(index=0))
-    monkeypatch.setattr(review.ReadinessWatch, "_working_tree", lambda *_: ("clean",))
-    monkeypatch.setattr(review.workspaces, "refresh_branch", lambda _, ws: ws)
-    monkeypatch.setattr(review.status_cache, "tracked_dirty", lambda _: [])
-    monkeypatch.setattr(review, "has_pr_target", lambda _: True)
-    monkeypatch.setattr(review.session_sync, "pr_block", lambda _: None)
-    monkeypatch.setattr(review, "_pr_open_state", lambda *_: False)
-    monkeypatch.setattr(routes_actions, "prepare_pr", lambda *_: None)
 
     reads = []
     list_tasks = DB.list_tasks

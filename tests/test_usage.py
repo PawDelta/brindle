@@ -128,7 +128,7 @@ def test_served_claude_usage_follows_subscription_switch_and_back(tmp_path, monk
     monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")
     monkeypatch.setattr(provider_homes, "launch_env", lambda provider: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
     monkeypatch.setattr(providers, "_own_status_line", lambda project: None)
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(quota, "_refresh_codex_lazily", lambda: None)
     monkeypatch.setattr(quota, "_claude_usage_at", 0.0)
     used = 21

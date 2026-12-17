@@ -39,13 +39,13 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
-from brindle import paths, sweep_timing
+from brindle import disk, paths, sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
@@ -203,37 +203,64 @@ def has_pr_target(ws: Workspace) -> bool:
         ws.path, git.pr_base_ref(ws.path, ws.base_branch), git.head(ws.path))
 
 
-def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None) -> bool:
-    """Whether the session's branch has commits of its own beyond
-    ``pushed_sha``, its merged PR's: its next PR's. What a sync brings in
+def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
+                    forge_head_sha: str | None = None, local_head_sha: str | None = None) -> bool:
+    """Whether the session's branch has commits of its own beyond its
+    merged PR's head: its next PR's. What a sync brings in
     from the base (a squash of that PR included) doesn't count, nor does a
     merge that only joins its parents: git's own clean merge of them, the
     incoming side taken whole over a conflict, or the sync's ``-s ours``
     record of a squash (``session_squashes``, its tree the branch's own). A merge whose resolution adds
-    anything else does. An unknown or vanished ``pushed_sha`` counts as nothing new."""
-    if not pushed_sha:
+    anything else does. Even a fetched, unmerged commit excludes its shared
+    ancestors with the session. A rewritten commit is covered if its patch
+    is in the final PR or if the squash verifies its history."""
+    if not (forge_head_sha or pushed_sha):
         return False
+    landed_sha = pushed_sha
+    if forge_head_sha:
+        info = git.run(["cat-file", "--batch-check"], ws.path, input=f"{forge_head_sha}\n")
+        landed_sha = local_head_sha if info.stdout.strip() == f"{forge_head_sha} missing" else forge_head_sha
+    bases = [landed_sha] if landed_sha else []
+    if ws.base_branch:
+        bases.append(git.base_ref(ws.path, ws.base_branch))
+    upstream_ref = None
+    if (default := session_sync.upstream(ws)) and git.remote_branch_exists(ws.path, default):
+        upstream_ref = f"origin/{default}"
+        bases.append(upstream_ref)
+    compare_patches = bool(forge_head_sha and landed_sha == forge_head_sha and pushed_sha
+                           and not git.is_ancestor(ws.path, pushed_sha, landed_sha))
+    if forge_head_sha and upstream_ref and (compare_patches or not landed_sha):
+        bases.extend(covers for _, covers in session_sync.verified_squashes(db, ws, upstream_ref))
+    # By commit where the git files say which each name is: what git lists for the same
+    # commits never changes, so a session judged on every sweep is counted once.
+    shas = git.resolve(ws.path, "HEAD", *bases)
+    tip, *bases = shas or ["HEAD", *bases]
+    ask = git.out_once if shas else git.out
+    excluded = [f"^{base}" for base in dict.fromkeys(bases)]
+    non_merges = [tip, *excluded]
+    if compare_patches:
+        non_merges = ["--cherry-pick", "--right-only", f"{landed_sha}...{tip}",
+                      *(base for base in excluded if base != f"^{landed_sha}")]
     try:
-        bases = [pushed_sha]
-        if ws.base_branch:
-            bases.append(git.base_ref(ws.path, ws.base_branch))
-        if (default := session_sync.upstream(ws)) and git.remote_branch_exists(ws.path, default):
-            bases.append(f"origin/{default}")
-        # By commit where the git files say which each name is: what git lists for the same
-        # commits never changes, so a session judged on every sweep is counted once.
-        shas = git.resolve(ws.path, "HEAD", *bases)
-        tip, *bases = shas or ["HEAD", *bases]
-        ask = git.out_once if shas else git.out
-        excluded = [f"^{base}" for base in dict.fromkeys(bases)]
-        if int(ask(["rev-list", "--count", "--no-merges", tip, *excluded], ws.path)) > 0:
-            return True
-        squashes = {r["squash_sha"] for r in db.conn.execute(
-            f"SELECT squash_sha FROM session_squashes WHERE {paths.sql_same('repo_root')} AND branch = ?",
-            (paths.sql_arg(ws.repo_root), ws.branch))}
-        return any(_merge_adds(ws, line.split(), squashes)
-                   for line in ask(["rev-list", "--merges", "--parents", tip, *excluded], ws.path).splitlines())
-    except (git.GitError, ValueError):
-        return False
+        count = int(ask(["rev-list", "--count", "--no-merges", *non_merges], ws.path))
+    except git.GitError as exc:
+        # Only a failed Git command can indicate a vanished commit. Spawn failures
+        # (including a busy machine) must invalidate the watch's fingerprint.
+        if not landed_sha or isinstance(exc, git.GitBusy) or exc.__cause__ is not None:
+            raise
+        verify = git.run(["rev-parse", "--verify", "--quiet", f"{landed_sha}^{{commit}}"], ws.path, check=False)
+        if verify.returncode == 1:
+            return False
+        raise
+    except ValueError as exc:
+        raise git.GitError("invalid rev-list count") from exc
+    if count > 0:
+        return True
+    squashes = {r["squash_sha"] for r in db.conn.execute(
+        f"SELECT squash_sha FROM session_squashes WHERE {paths.sql_same('repo_root')} AND branch = ?",
+        (paths.sql_arg(ws.repo_root), ws.branch))}
+    return any(_merge_adds(ws, line.split(), squashes)
+               for line in ask(["rev-list", "--merges", "--parents", tip, *excluded], ws.path).splitlines())
 
 
 def _merge_adds(ws: Workspace, shas: list[str], squashes: set[str]) -> bool:
@@ -288,9 +315,11 @@ def current_pr(db: DB, root_id: str, ws: Workspace):
     ``merged_at``): its open PR, or the one that merged until the branch has
     commits beyond it (``new_since_merge``); then None: its next PR is to be
     opened, and replaces the merged one's row when it is."""
-    row = db.conn.execute("SELECT url, pushed_sha, merged_at FROM session_prs WHERE root_id = ? AND branch = ?"
-                          " AND url IS NOT NULL", (root_id, ws.branch)).fetchone()
-    if row is not None and row["merged_at"] and new_since_merge(db, ws, row["pushed_sha"]):
+    row = db.conn.execute("SELECT url, pushed_sha, merged_at, forge_head_sha, local_head_sha FROM session_prs"
+                          " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
+                          " WHERE root_id = ? AND branch = ? AND url IS NOT NULL", (root_id, ws.branch)).fetchone()
+    if row is not None and row["merged_at"] and new_since_merge(
+            db, ws, row["pushed_sha"], row["forge_head_sha"], row["local_head_sha"]):
         return None
     return row
 
@@ -864,7 +893,7 @@ def poll_merged(db: DB) -> None:
             for root_id in session_sync.unlanded(db):    # a merge whose landing an earlier round missed
                 _sync_after_merge(db, root_id)
             with spawn.deadline(MERGE_CHECK_SECONDS) as limit:
-                read = sweep_timing.timed("check_pr_merged")(workspaces.pull_request_merged)
+                read = sweep_timing.timed("check_pr_merged")(workspaces.merged_pull_request)
                 check = spawn.carry(read)
                 priority = {key: n for n, key in enumerate(_merge_order.get(path, []))}
                 rows = db.conn.execute("SELECT root_id, branch, url FROM session_prs"
@@ -898,11 +927,33 @@ def poll_merged(db: DB) -> None:
             except Exception:  # noqa: BLE001 - an unavailable PR never stops the round
                 log.exception("brindle: couldn't check a session PR")
                 continue
+            if not merged:
+                continue
             _, root_id, branch, url = key
-            if merged and db.conn.execute(
-                "UPDATE session_prs SET merged_at = ? WHERE root_id = ? AND branch = ?"
-                " AND url = ? AND merged_at IS NULL", (time.time(), root_id, branch, url)
-            ).rowcount:
+            local_head = None
+            if merged.head:
+                root = db.get_agent(root_id)
+                ws = db.get_workspace(root.workspace_id) if root else None
+                if ws is not None and Path(ws.repo_root).is_dir():
+                    try:
+                        if tip := disk.tip(ws.repo_root, branch):
+                            candidates = dict.fromkeys((merged.head, *merged.local_commits))
+                            local_head = next((sha for sha in candidates if git.is_ancestor(ws.repo_root, sha, tip)), None)
+                    except git.GitError:
+                        log.exception("brindle: couldn't read the landing history of %s", branch)
+                        continue
+            with db.tx() as conn:
+                recorded = conn.execute("UPDATE session_prs SET merged_at = ?"
+                                        " WHERE root_id = ? AND branch = ? AND url = ? AND merged_at IS NULL"
+                                        " RETURNING pushed_sha",
+                                        (time.time(), root_id, branch, url)).fetchone()
+                if recorded and merged.head:
+                    landed_sha = local_head or recorded["pushed_sha"]
+                    conn.execute("INSERT OR REPLACE INTO session_pr_merge_heads"
+                                 " (root_id, branch, url, forge_head_sha, local_head_sha, landed_sha)"
+                                 " VALUES (?, ?, ?, ?, ?, ?)",
+                                 (root_id, branch, url, merged.head, local_head, landed_sha))
+            if recorded:
                 bus.publish_agent(db, "session.pr_merged", root_id, url=url)
                 _sync_after_merge(db, root_id, branch, url)
                 try:   # tasks queued behind this session's work start now it has landed
@@ -919,21 +970,25 @@ def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str 
     the default branch back into the session (brindle.session_sync)."""
     root = db.get_agent(root_id)
     ws = db.get_workspace(root.workspace_id) if root else None
-    if ws is None or (branch and ws.branch != branch):
+    if ws is None:
         return
     try:
-        if url is None:
-            session_sync.resume_landing(db, ws)
+        if branch is None or url is None:
+            session_sync.resume_landing(db, root_id, ws)
             return
-        row = db.conn.execute("SELECT pushed_sha FROM session_prs WHERE root_id = ? AND branch = ?",
-                              (root_id, branch)).fetchone()
-        session_sync.on_pr_merged(db, root_id, ws, url, row["pushed_sha"] if row else None)
+        row = db.conn.execute("SELECT CASE WHEN forge_head_sha IS NULL THEN pushed_sha ELSE landed_sha END AS landed"
+                              " FROM session_prs"
+                              " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
+                              " WHERE root_id = ? AND branch = ? AND url = ?",
+                              (root_id, branch, url)).fetchone()
         if row:
-            from brindle import disk
-
-            disk.delete_pushed_remote(ws, row["pushed_sha"])   # opt-in: delete_pushed_branches
+            # Workspace reads refresh the checked-out branch independently of the PR.
+            pr_ws = replace(ws, branch=branch)
+            landed = row["landed"]
+            session_sync.on_pr_merged(db, root_id, pr_ws, url, landed)
+            disk.delete_pushed_remote(pr_ws, landed)   # opt-in: delete_pushed_branches
     except Exception:  # noqa: BLE001 - one session's sync never stops the round
-        log.exception("brindle: couldn't sync %s after its PR merged", ws.branch)
+        log.exception("brindle: couldn't sync session %s after its PR merged", root_id)
 
 
 def require_ready(db: DB, root: Agent, ws: Workspace) -> None:

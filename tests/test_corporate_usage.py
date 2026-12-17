@@ -51,7 +51,7 @@ def _claude_login(tmp_path, monkeypatch, account: dict):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(providers, "claude_global_config", lambda: str(cfg))
     monkeypatch.setattr(provider_homes, "launch_env", lambda provider: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     return cfg
 
 
