@@ -10,6 +10,21 @@ from brindle import config, doctor, local_setup, pidctl
 from brindle.daemon import winproc
 
 
+def test_gh_version_ignores_release_url(monkeypatch):
+    from brindle import providers
+
+    version = "gh version 2.83.1 (2025-11-14)"
+    output = f"{version}\nhttps://github.com/cli/cli/releases/tag/v2.83.1\n"
+    monkeypatch.setattr(providers, "which_cli", lambda name: "/fake/bin/gh")
+    monkeypatch.setattr(doctor, "_version", doctor._read_version)
+    monkeypatch.setattr(doctor.spawn, "read", lambda argv, **kwargs:
+                        subprocess.CompletedProcess(argv, 0, output, ""))
+
+    check = doctor._tool("gh", False, "only needed for pull requests")
+
+    assert version in check.detail
+
+
 def test_windows_check_concurrency_reads_ram_without_sysconf(monkeypatch):
     class Kernel32:
         def GlobalMemoryStatusEx(self, status):

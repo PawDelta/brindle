@@ -51,12 +51,13 @@ export interface ReviewSheetProps {
   state: SessionDiffState;
   onClose(): void;
   openUrl?: OpenUrl;
+  fixed?: boolean;
 }
 
 /* How many times a diff refused while the engine says ready is read again. */
 const RETRIES = 3;
 
-export function ReviewSheet({ client, root, readiness, state, onClose, openUrl = openExternal }: ReviewSheetProps) {
+export function ReviewSheet({ client, root, readiness, state, onClose, openUrl = openExternal, fixed }: ReviewSheetProps) {
   const { diff, files, error, notReady, reload } = state;
   const supervisor = useAppState((s) => s.workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === root));
   const editable = !!supervisor && !BUSY.has(supervisor.status);
@@ -120,7 +121,7 @@ export function ReviewSheet({ client, root, readiness, state, onClose, openUrl =
   ) : undefined;
 
   return (
-    <Sheet label="Review & open PR" title={title} subtitle={subtitle} onClose={onClose} wide={step === "diff"} testId="review-sheet" footer={step === "pr" ? undefined : <DiffFooter onOpen={() => setStep("pr")} />}>
+    <Sheet label="Review & open PR" title={title} subtitle={subtitle} onClose={onClose} wide={step === "diff"} fixed={fixed} testId="review-sheet" footer={step === "pr" ? undefined : <DiffFooter onOpen={() => setStep("pr")} />}>
       {opened && (
         <p className="flex flex-wrap items-center gap-s1 rounded-md bg-pass-soft px-s2 py-s1 text-sm text-ink" data-testid="pr-opened">
           <span className="font-medium text-pass">✓ The PR is open.</span>
