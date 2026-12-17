@@ -286,15 +286,6 @@ def forget(db: DB, root_id: str) -> None:
         c.execute("DELETE FROM chat_sessions WHERE root_id=?", (root_id,))
 
 
-def forget_org(db: DB, org: str) -> None:
-    """Forget account data, including tags set before an offer. Privacy is local to the session."""
-    with db.tx() as c:
-        private = c.execute("SELECT root_id FROM chat_sessions WHERE org=? AND private=1", (org,)).fetchall()
-        c.execute("DELETE FROM chat_sessions WHERE org=?", (org,))
-        c.executemany("INSERT INTO chat_sessions (root_id, private) VALUES (?, 1)", private)
-        c.execute("UPDATE chat_sessions SET tag='' WHERE org='' AND tag!=''")
-
-
 # -- permission events (section 5.13) ---------------------------------------------------------------
 
 

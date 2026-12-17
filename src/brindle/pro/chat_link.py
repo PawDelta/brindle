@@ -748,11 +748,8 @@ class ChatLink:
         self._gen += 1
 
         def forget(db: DB) -> None:
-            from brindle.pro import session_log
-
             with cache_lock:
                 chat_cache.forget_org(db, self.org)
-                session_log.forget_org(db, self.org)
             self._publish(db, "state")
 
         await self._db(forget)
@@ -1431,7 +1428,6 @@ class AccountLink:
     def _forget(self, old: str | None, keep: tuple[str, str] | None) -> None:
         """On startup too, reuse only a cache known to belong to the signed-in person."""
         from brindle import bus
-        from brindle.pro import session_log
 
         db = self._db_factory()
         try:
@@ -1442,7 +1438,6 @@ class AccountLink:
                         continue
                 with cache_lock:
                     chat_cache.forget_org(db, other)
-                    session_log.forget_org(db, other)
                 bus.publish(db, "chat.changed", org=other, what="state")
         finally:
             if self._db_factory is DB:

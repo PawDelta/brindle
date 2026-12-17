@@ -634,7 +634,8 @@ async def switching_accounts(monkeypatch):
         idle, make = offline_links(ORG)
         await rechecks.next()
         assert old._stopping and acct.link is not old
-        await idle[ORG]
+        if acct.link is not None:
+            await idle[ORG]
 
     acct = AccountLink(make=create, wait=rechecks.wait)
     acct.start()
@@ -728,7 +729,15 @@ def test_same_org_identity_switch_during_privacy_change_refuses_cached_session(m
             monkeypatch.setattr(session_log, "set_private", switch)
             with pytest.raises(ServiceError):
                 routes_chat.chat_session_private(db, params, {"private": True})
+            # Fail the tag cleanup after the cache owner deletion. The next check
+            # must still discover the old account and finish clearing its data.
+            db.conn.execute("CREATE TRIGGER fail_clear BEFORE UPDATE OF tag ON chat_sessions "
+                            "BEGIN SELECT RAISE(ABORT, 'blocked tag cleanup'); END")
             await recheck()
+            assert chat_link.active() is None
+            db.conn.execute("DROP TRIGGER fail_clear")
+            await recheck()
+            assert routes_chat.chat_state(db, {}, {})["me"]["sub"] == ent.sub
             assert not routes_chat.chat_session_get(db, params, {}).get("tag")
             assert session_log.row(db, "boss")["private"]
 
