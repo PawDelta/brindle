@@ -108,31 +108,17 @@ export function itemControls({ item, actions, repo, onDone, onGo, onReview, onNa
   if (item.kind === "pr_opened" || item.kind === "pr_failed") {
     const url = item.url;
     if (url && openUrl) return <button type="button" className={MAIN} onClick={() => { void openUrl(url); actions.run(item, "pr-not-now", {}); }}>Open on GitHub</button>;
-    if (item.kind === "pr_failed") {
-      if (onReview) return <button type="button" className={MAIN} onClick={onReview}>Review &amp; open PR</button>;
-      const root = item.root_id ?? item.agent_id;
-      if (!url && root) return <FailedPrReview key={root} root={root} openUrl={openUrl} />;
-    }
+    if (item.kind === "pr_failed" && onReview) return <button type="button" className={MAIN} data-testid="review-pr" data-primary aria-haspopup="dialog" onClick={onReview}>Review &amp; open PR</button>;
   }
   return null;
 }
 
-function FailedPrReview({ root, openUrl }: { root: string; openUrl?: OpenUrl }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button type="button" className={MAIN} data-testid="review-pr" data-primary aria-haspopup="dialog" onClick={() => setOpen(true)}>Review &amp; open PR</button>
-      {open && createPortal(<InboxReviewSheet root={root} openUrl={openUrl} onClose={() => setOpen(false)} />, document.body)}
-    </>
-  );
-}
-
-function InboxReviewSheet({ root, openUrl, onClose }: { root: string; openUrl?: OpenUrl; onClose(): void }) {
+export function InboxReviewSheet({ root, openUrl, onClose }: { root: string; openUrl?: OpenUrl; onClose(): void }) {
   const client = useDaemon();
   const store = useStore();
   const readiness = usePrReadiness(client, root, store);
   const state = useSessionDiff(client, root, store);
-  return <ReviewSheet client={client} root={root} readiness={readiness} state={state} openUrl={openUrl} onClose={onClose} fixed />;
+  return createPortal(<ReviewSheet client={client} root={root} readiness={readiness} state={state} openUrl={openUrl} onClose={onClose} fixed />, document.body);
 }
 
 /* Switch / Not now on a provider-switch offer, through the item's own route; the row leaves once the engine took the answer. */
