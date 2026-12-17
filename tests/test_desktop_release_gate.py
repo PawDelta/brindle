@@ -69,7 +69,7 @@ def test_non_automated_attempts_wait_for_the_reviewer(change):
     {"ref_name": "app-v0.7.0", "package_version": "0.7.0"},
     {"package_version": "0.7.0-rc.4"},
     {"tag_sha": "f" * 40},
-    {"on_main": False},
+    pytest.param({"on_main": False}, marks=pytest.mark.variant("a bot RC tag on a commit outside main must fail closed")),
     pytest.param({"on_main": False, "triggering_actor": "maintainer"}, marks=pytest.mark.variant(
         "a human re-run of an invalid bot push must still fail closed")),
 ])
