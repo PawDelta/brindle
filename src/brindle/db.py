@@ -5080,6 +5080,8 @@ class DB:
 
     def update_autopilot(self, root_id: str, **fields: object) -> None:
         """Update goal fields, joining a caller's goal-replacement transaction."""
+        if fields.get("state") == "done":
+            fields["external_wait"] = None
         has_summary = "summary" in fields
         summary = fields.pop("summary", None)
         offer = fields.pop("plan_offer", "keep")

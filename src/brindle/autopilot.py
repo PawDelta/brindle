@@ -1642,6 +1642,13 @@ def wait_on(db: DB, root_id: str, pid: int | None = None, until: float | None = 
                     pass
 
 
+def _wait_deadline(until: float) -> str:
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
+    except (OverflowError, OSError, ValueError):
+        return f"{until:g} Unix time"
+
+
 def wait_summary(ap: object) -> str | None:
     from brindle.db import AgentWait
 
@@ -1652,7 +1659,7 @@ def wait_summary(ap: object) -> str | None:
         if ap.pid is not None:
             parts.append(f"pid {ap.pid}")
         if ap.until is not None:
-            parts.append(f"until {ap.until:g}")
+            parts.append(f"until {_wait_deadline(ap.until)}")
         if ap.path:
             parts.append(f"file {ap.path}")
         label = ap.command or ap.description or "outside job"
@@ -1664,7 +1671,7 @@ def wait_summary(ap: object) -> str | None:
     if wait["pid"] is not None:
         parts.append(f"pid {wait['pid']}")
     if wait["until"] is not None:
-        parts.append(f"until {wait['until']:g}")
+        parts.append(f"until {_wait_deadline(wait['until'])}")
     if wait["path"]:
         parts.append(f"file {wait['path']}")
     return f"waiting on {wait['note'] or 'outside job'} ({', '.join(parts)})"
