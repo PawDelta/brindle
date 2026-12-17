@@ -112,7 +112,8 @@ def test_direct_completion_masks_secrets(db, session):
 
 
 @pytest.mark.parametrize("build_next", [
-    pytest.param(False, id="paused-draft"),
+    pytest.param(False, id="paused-draft", marks=pytest.mark.variant(
+        "while a draft is open, a card finished directly in the built version must stay finished")),
     pytest.param(True, id="next-build", marks=pytest.mark.variant(
         "a rebuilt split carries the completion to a renamed card but leaves changed work assignable")),
 ])

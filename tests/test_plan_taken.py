@@ -421,7 +421,8 @@ def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipp
 
 
 @pytest.mark.parametrize("action", [
-    pytest.param(po.release, id="release"),
+    pytest.param(po.release, id="release", marks=pytest.mark.variant(
+        "a release must count a card finished directly once its commit reached the remote")),
     pytest.param(po.assign, id="hand-over", marks=pytest.mark.variant(
         "assigning to another owner also hands on this build's direct work")),
 ])
