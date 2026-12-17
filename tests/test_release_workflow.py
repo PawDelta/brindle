@@ -31,10 +31,12 @@ def test_single_release_approval_precedes_credentials(workflow, gate_condition):
     assert gate["if"] == gate_condition
     assert "secrets." not in yaml.safe_dump(gate)
     if workflow == "app-release.yml":
-        # Only rc-automation's exact auto=true drops the approval, and its failure skips the gate
-        # (no !cancelled()/always()): scripts/desktop_release_gate.py, tests/test_desktop_release_gate.py.
+        # Only rc-automation's exact auto=true on the first attempt drops the approval; any re-run
+        # asks again, and its failure skips the gate (no !cancelled()/always()):
+        # scripts/desktop_release_gate.py, tests/test_desktop_release_gate.py.
         assert gate["needs"] == "rc-automation"
-        assert gate["environment"] == "${{ needs.rc-automation.outputs.auto != 'true' && 'release-gate' || '' }}"
+        assert gate["environment"] == (
+            "${{ (github.run_attempt != '1' || needs.rc-automation.outputs.auto != 'true') && 'release-gate' || '' }}")
         automation = jobs["rc-automation"]
         assert automation["if"] == gate_condition and "environment" not in automation
         assert "secrets." not in yaml.safe_dump(automation)
