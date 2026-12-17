@@ -318,6 +318,12 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
     return _reply(block, pid, root)
 
 
+_LIVE_AUTHORED = (
+    " WHERE p.library_doc_id=? AND p.origin IS NULL AND p.state IN ('open','redirected','approved')"
+    " AND EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id AND a.dismissed_at IS NULL AND a.status!='done')"
+)
+
+
 def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
     """The board's Build of the live plan written here that links ``doc_id``: its own Build
     (``plans.build``, whose ``claim_at_build`` claims it on the Library) of its version frozen at
@@ -330,8 +336,7 @@ def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
     row = db.conn.execute(
         "SELECT p.id, p.root_id, v.version FROM plans p"
         " LEFT JOIN plan_versions v ON v.plan_id=p.id AND v.library_rev=?"
-        " WHERE p.library_doc_id=? AND p.origin IS NULL AND p.state IN ('open','redirected','approved')"
-        " ORDER BY p.created_at DESC, v.version DESC LIMIT 1", (rev, doc_id)).fetchone()
+        + _LIVE_AUTHORED + " ORDER BY p.created_at DESC, p.rowid DESC, v.version DESC LIMIT 1", (rev, doc_id)).fetchone()
     if row is None or row["version"] is None:
         raise ServiceError(CONFLICT, "This plan was written on this machine and the Library's revision isn't one "
                            "of its versions: build it from its own page.", 409)
@@ -559,9 +564,7 @@ def _imported(conn, doc_id: str, owner: str | None, rev: int) -> str | None:
 def _written_here(db, doc_id: str) -> bool:
     """Whether a live plan written on this machine (no ``origin``) links ``doc_id``: its own
     Build builds it (use case 19, w7), never a second, imported copy."""
-    return db.conn.execute(
-        "SELECT 1 FROM plans WHERE library_doc_id=? AND origin IS NULL AND state IN ('open','redirected','approved')",
-        (doc_id,)).fetchone() is not None
+    return db.conn.execute("SELECT 1 FROM plans p" + _LIVE_AUTHORED, (doc_id,)).fetchone() is not None
 
 
 def _content(view: dict) -> dict:
