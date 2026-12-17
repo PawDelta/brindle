@@ -883,20 +883,58 @@ def _remove_started(db: DB, task: Task | None) -> None:
         raise ServiceError("kept", str(e), 409) from e
 
 
-def direct_completions(db: DB, plan_id: str, *, revision: int | None = None) -> dict[str, str]:
-    """Only the displayed revision owns the completed work. Library progress
-    can still show the paused build while the supervisor edits a new draft."""
-    return {r["worker_id"]: r["summary"] for r in db.conn.execute(
-        "SELECT d.worker_id, d.summary FROM plan_card_completions d "
-        "JOIN plan_versions v USING (plan_id, version) JOIN plans p ON p.id=d.plan_id "
-        "WHERE d.plan_id=? AND v.state IN (?,?) AND v.rev=COALESCE(?,p.rev)",
-        (plan_id, V_BUILDING, V_PAUSED, revision))}
+def direct_completion_records(db: DB, p: dict) -> dict[str, Row]:
+    """Match direct completions from frozen splits to the work in this revision."""
+    from brindle import plan_ownership
+
+    rows = db.conn.execute(
+        "SELECT d.worker_id, d.version, d.summary, d.landed, v.rev, r.split FROM plan_card_completions d "
+        "JOIN plan_versions v USING (plan_id, version) "
+        "LEFT JOIN plan_revisions r ON r.plan_id=v.plan_id AND r.rev=v.rev "
+        "WHERE d.plan_id=? AND v.rev<=? ORDER BY d.version DESC, d.worker_id",
+        (p["id"], p["rev"])).fetchall()
+    if not rows:
+        return {}
+    keys = {w["id"]: plan_ownership._work_key(w) for w in p["split"]}
+    completed: dict[str, Row] = {}
+    renamed: dict[str, Row] = {}
+    for row in rows:
+        wid = row["worker_id"]
+        if row["rev"] == p["rev"]:
+            if wid in keys:
+                completed.setdefault(wid, row)
+            continue
+        source = {w["id"]: plan_ownership._work_key(w) for w in json.loads(row["split"] or "[]")}
+        key = source.get(wid)
+        if key is None:
+            continue
+        if keys.get(wid) == key:
+            completed.setdefault(wid, row)
+        elif list(source.values()).count(key) == 1:
+            matches = [card for card, work in keys.items() if work == key]
+            if len(matches) == 1:
+                renamed.setdefault(matches[0], row)
+    return {**renamed, **completed}
+
+
+def direct_completions(db: DB, plan_id: str) -> dict[str, str]:
+    return {wid: redact.mask(row["summary"]) for wid, row in direct_completion_records(db, _row(db, plan_id)).items()}
+
+
+def assignment_already_completed(db: DB, plan_id: str, worker_id: str) -> bool:
+    from brindle import plan_progress
+
+    p = _row(db, plan_id)
+    if worker_id in direct_completion_records(db, p):
+        return True
+    built = plan_progress._built_plan(db, p)
+    return built["rev"] != p["rev"] and worker_id in direct_completion_records(db, built)
 
 
 def _board(db: DB, p: dict) -> list[dict]:
     out = []
     milestones = db.milestones(p["root_id"])
-    completed = direct_completions(db, p["id"], revision=p["rev"])
+    completed = direct_completion_records(db, p)
     for card in p["split"]:
         w = dict(card, state="queued", test_state="not run")
         if card["id"] in completed:

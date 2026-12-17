@@ -13,7 +13,7 @@ from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs as sd
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
-from test_plans import session  # noqa: F401 - fixture
+from test_plans import git_session, session  # noqa: F401 - fixtures
 from test_shared_plan_docs import BASE, DESIGN, TEAM, parts, sent  # noqa: F401 - parts is a fixture
 
 
@@ -21,7 +21,7 @@ def state(pid: str) -> dict:
     return json.loads(mcp_server.read_plan_state(pid))
 
 
-def test_plan_recovery_lifecycle(db, session, monkeypatch):
+def test_plan_recovery_lifecycle(db, git_session, monkeypatch):
     """Release an abandoned wait without crossing the human gate, then finish the other card locally."""
     import asyncio
     from dataclasses import replace
@@ -30,7 +30,7 @@ def test_plan_recovery_lifecycle(db, session, monkeypatch):
     from brindle.approval_sources import PERSON_IN_APP
     from test_plans import PLAN
 
-    boss, started = session
+    boss, started = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = mcp_server.propose_plan(PLAN, split=[
         {"id": "api", "title": "API", "test": "pytest tests/test_api.py"},
@@ -70,6 +70,83 @@ def test_plan_recovery_lifecycle(db, session, monkeypatch):
     asyncio.run(mcp_server.assign("developer", "Repeat docs", plan_worker=f"{pid}:docs"))
     assert len(started) == 1 and "docs" in state(pid)["direct_completions"]
     assert [c["state"] for c in plans._board(db, plans.get(db, pid))] == ["working", "merged"]
+
+
+@pytest.mark.variant("a cancelled task link leaves the card available for direct completion")
+def test_direct_completion_recovers_a_cancelled_card(db, git_session):
+    import asyncio
+
+    from brindle import supervisor_recovery, visual_offers
+    from brindle.approval_sources import PERSON_IN_APP
+    from test_plans import PLAN
+
+    boss, _ = git_session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    asyncio.run(mcp_server.assign("developer", "Build docs", plan_worker=f"{pid}:docs"))
+    [task] = db.list_tasks()
+    db.update_task(task.id, state="cancelled")
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+
+    supervisor_recovery.complete_plan_card(pid, "docs", 1, "Built the docs locally.")
+    assert plans._board(db, plans.get(db, pid))[0]["state"] == "merged"
+    asyncio.run(mcp_server.assign("developer", "Duplicate docs", plan_worker=f"{pid}:docs"))
+    assert [t.id for t in db.list_tasks()] == [task.id]
+
+
+@pytest.mark.variant("a credential in a supervisor's summary is masked before storage and return")
+def test_direct_completion_masks_secrets(db, git_session):
+    from brindle import supervisor_recovery, visual_offers
+    from brindle.approval_sources import PERSON_IN_APP
+    from test_plans import PLAN
+
+    boss, _ = git_session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+
+    token = "ghp_" + "ab" * 18
+    result = supervisor_recovery.complete_plan_card(pid, "docs", 1, f"Checked with {token}")
+    stored = db.conn.execute("SELECT summary FROM plan_card_completions WHERE plan_id=?", (pid,)).fetchone()[0]
+    assert token not in stored and token not in result
+
+
+@pytest.mark.parametrize("build_next", [
+    pytest.param(False, id="paused-draft", marks=pytest.mark.variant(
+        "while a draft is open, a card finished directly in the built version must stay finished")),
+    pytest.param(True, id="next-build", marks=pytest.mark.variant(
+        "a rebuilt split carries the completion to a renamed card but leaves changed work assignable")),
+])
+def test_direct_completion_follows_unchanged_work(db, git_session, build_next):
+    import asyncio
+
+    from brindle import supervisor_recovery, visual_offers
+    from brindle.approval_sources import PERSON_IN_APP
+    from test_plans import PLAN
+
+    boss, started = git_session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+    supervisor_recovery.complete_plan_card(pid, "docs", 1, "Built the docs locally.")
+    plans.start_draft(db, pid, author="supervisor")
+    plans.edit(db, boss, pid, [{"op": "lede", "markdown": "# Revised plan"}],
+               split=[{"id": "manual", "title": "Docs"}, {"id": "docs", "title": "New docs"}])
+
+    if build_next:
+        rev = plans.get(db, pid)["rev"]
+        plans.decide(db, pid, rev, True, approval=PERSON_IN_APP, then_build=True)
+        assert [c["state"] for c in plans._board(db, plans.get(db, pid))] == ["merged", "queued"]
+        asyncio.run(mcp_server.assign("developer", "Duplicate docs", plan_worker=f"{pid}:manual"))
+        assert not db.list_tasks()
+        asyncio.run(mcp_server.assign("developer", "Build new docs", plan_worker=f"{pid}:docs"))
+        assert len(started) == 1
+        with pytest.raises(ToolError):
+            supervisor_recovery.complete_plan_card(pid, "docs", 2, "Different work")
+    else:
+        # This id still names the completed card of the build while the draft is open.
+        asyncio.run(mcp_server.assign("developer", "Duplicate docs", plan_worker=f"{pid}:docs"))
+        assert not db.list_tasks()
 
 
 def test_supervisor_reads_plan_state(db, parts):

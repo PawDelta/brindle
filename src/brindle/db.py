@@ -1337,6 +1337,7 @@ CREATE TABLE IF NOT EXISTS plan_card_completions (
     worker_id TEXT NOT NULL,
     summary TEXT NOT NULL,
     completed_at REAL NOT NULL,
+    landed TEXT,
     PRIMARY KEY (plan_id, version, worker_id)
 );
 CREATE TABLE IF NOT EXISTS plan_reply_holds (
@@ -3011,6 +3012,8 @@ class DB:
             self.conn.execute("ALTER TABLE plan_revisions ADD COLUMN title TEXT")
         if "handed_on" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_task_work)")}:
             self.conn.execute("ALTER TABLE plan_task_work ADD COLUMN handed_on TEXT")
+        if "landed" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_card_completions)")}:
+            self.conn.execute("ALTER TABLE plan_card_completions ADD COLUMN landed TEXT")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}
         for col, kind in (("org_id", "TEXT"), ("lapsed_at", "REAL"), ("unconfirmed", "TEXT"),
                           ("approve_wanted", "TEXT"), ("approve_refused", "TEXT"), ("access_refused", "TEXT"),

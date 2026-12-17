@@ -975,7 +975,7 @@ class _Request:
             self.plan_worker = plans.assignment(db, caller, ref)
         except ServiceError as e:
             return f"Not started: {e}"
-        if self.plan_worker[1] in plans.direct_completions(db, self.plan_worker[0]):
+        if plans.assignment_already_completed(db, *self.plan_worker):
             return "Already completed directly by the supervisor."
         row = db.conn.execute("SELECT task_id FROM plan_tasks p JOIN tasks t ON t.id=p.task_id "
                               "WHERE plan_id=? AND worker_id=? AND t.state!='cancelled'",
@@ -991,7 +991,7 @@ class _Request:
 
             with db.tx() as c:
                 # A completion could have won since link_plan checked the card.
-                completed = self.plan_worker[1] in plans.direct_completions(db, self.plan_worker[0])
+                completed = plans.assignment_already_completed(db, *self.plan_worker)
                 linked = not completed and c.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?) "
                                    "ON CONFLICT(plan_id, worker_id) DO UPDATE SET task_id=excluded.task_id "
                                    "WHERE EXISTS (SELECT 1 FROM tasks WHERE id=plan_tasks.task_id AND state='cancelled')",
