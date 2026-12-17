@@ -1488,7 +1488,8 @@ def _review_round_pending(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig,
 def _review_stalled(db: DB, ws: Workspace, reviewer: Agent) -> bool:
     """Compare standing findings with the preceding review round.
 
-    Ignore line order and whitespace, but treat any changed text as progress.
+    Ignore line order, whitespace, and the reviewed revision range. Treat
+    changes in the remaining text as progress.
     Missing history or a verdict for an old commit cannot establish a stall.
     """
     sha = reviewer.review_sha
@@ -1496,9 +1497,11 @@ def _review_stalled(db: DB, ws: Workspace, reviewer: Agent) -> bool:
         return False
     history = db.workspace_reviews(ws.id)
 
-    def lines(reviews) -> set[str]:
-        return {" ".join(line.split()) for r in reviews
-                if not r.approved for line in r.summary.splitlines() if line.strip()}
+    def lines(reviews: list[Review]) -> set[str]:
+        normalized = {" ".join(line.split()) for r in reviews
+                      if not r.approved for line in r.summary.splitlines() if line.strip()}
+        return {line for line in normalized if not re.fullmatch(
+            r"Revisions examined: [0-9a-f]{7,64}\.\.\.[0-9a-f]{7,64}", line, re.IGNORECASE)}
 
     standing = gates.standing_reviews(db, ws.id, sha)
     current_ids = {r.id for r in standing}
