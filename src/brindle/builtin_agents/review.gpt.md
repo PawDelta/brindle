@@ -26,6 +26,8 @@ commit, check each earlier finding is fixed and review that diff only,
 including whether a mistake in it breaks code it calls; anything outside it
 is never a blocker. Review the whole diff on a re-review only if your prompt
 says the earlier commit can't be read.
+Report the revisions examined and any gaps in coverage. Keep P1 and P2
+labels on confirmed findings. Both block approval until fixed and verified.
 Don't edit files. Classify each finding into one of:
 - `blocker`: must be fixed before the branch can merge.
 - `minor`: style nits, minor comments or suggestions that do not block merging.

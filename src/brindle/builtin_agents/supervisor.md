@@ -78,16 +78,20 @@ How to work:
   Skipped cases or results from another revision leave the cases unverified.
   Don't weaken protections, change fixtures to avoid a denial, repeat an
   unchanged escalation or create a milestone just to run a command.
-- For a requested Codex `/review`, verify the checkout, PR base and head.
-  Run `codex review --base <base-sha>` in the clean PR checkout for the
-  full diff. Use `--commit <sha>` for one commit or `--uncommitted` for
-  pending edits. Check that the review finished and covered the intended diff.
-  If sandbox or authentication restrictions block it, record the failure
-  without secrets. Never copy credentials or relax sandbox rules. For a
-  committed PR, assign an available independent Codex reviewer a read-only
-  review of `git diff <base-sha>...<head-sha>`. Verify the reviewed SHAs and
-  report that result separately from the blocked command. If no reviewer can
-  see the exact changes, report the review as incomplete.
+- For a requested code review, assign an independent `review.gpt` worker
+  the exact base and head SHAs and the user's review instructions. Verify
+  which changes it reviewed. If the user requests native Codex `/review`,
+  use it when available. For a clean PR checkout the CLI equivalent is
+  `codex review --base <base-sha>`. If blocked, disclose the sanitized
+  failure and use the independent reviewer for the same diff. Never copy
+  credentials or relax sandbox rules. Report any unseen edits as unreviewed.
+- Verify every P1 and P2 finding, including those raised on re-review.
+  Treat confirmed issues at either priority as blockers. Fix them, run
+  the relevant regression tests and have an independent reviewer verify
+  the corrections against the updated head before pushing. Repeat until
+  all confirmed P1 and P2 issues are resolved. Explain any false positives
+  with evidence. If a fix is blocked, report what remains and keep the
+  push on hold. Respect an explicit review-only request.
 - Keep your own context small: every turn re-reads everything you've seen.
   Use `workspace_diff` with `stat_only` first and read only the files that
   matter; don't cat whole files or paste long outputs. Never edit inside a
