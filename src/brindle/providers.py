@@ -3234,7 +3234,7 @@ class Codex(Provider):
         # Current Codex puts model/path above shortcuts, in a status block
         # separated from the draft by a blank row. Retain all other rows.
         block_end = end
-        while block_end > start + 1 and not lines[block_end - 1].strip():
+        while end == len(lines) and block_end > start + 1 and not lines[block_end - 1].strip():
             block_end -= 1
         footer_start = block_end
         while footer_start > start + 1 and lines[footer_start - 1].strip():
@@ -3243,7 +3243,7 @@ class Codex(Provider):
             # Codex hides shortcuts as soon as the delivery lead is typed.
             # Only accept a detached final status block, never a path-like
             # continuation followed by more draft text.
-            if end < len(lines) or (
+            if (
                 footer_start > start + 1
                 and self.MODEL_STATUS.match(lines[footer_start])
                 and all(self.WARNING_ROW.fullmatch(line) for line in lines[footer_start + 1:block_end])

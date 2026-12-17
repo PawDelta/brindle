@@ -34,6 +34,8 @@ def codex_agent(db, ws, status="processing"):
 
 
 @pytest.mark.parametrize("input_text", [
+    pytest.param("\n  notes · /tmp/project\n  keep this draft", id="path-in-draft",
+                 marks=pytest.mark.variant("a path-like continuation above a blank separator is still user input")),
     "\x1b[2mplaceholder\x1b[22m real input",
     "\x1b[38;5;244mplaceholder\x1b[38;5;196m real input",
 ])
