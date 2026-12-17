@@ -717,8 +717,11 @@ def spawn(
     session_root = pilot.root_of(db, parent_id) if parent_id else None
     if session_root:
         db.set_workspace_session_root(ws.id, session_root)
-    profile = (compose(agent_name, profile_name, ws.repo_root) if agent_name
-               else load_profile(profile_name, ws.repo_root))
+    if profile_name == SUPERVISOR and mode == "interactive" and provider_name and provider_name != "native":
+        profile = supervisor_launch_profile(provider_name, ws.repo_root, agent_name=agent_name)
+    else:
+        profile = (compose(agent_name, profile_name, ws.repo_root) if agent_name
+                   else load_profile(profile_name, ws.repo_root))
     if (profile.name == "coordinator") != (mode == "coordinator"):
         # Only the sweep starts a coordinator (brindle.coordinator.wake).
         raise AgentError("the coordinator profile only runs as the repo's coordinator, which "
@@ -945,6 +948,8 @@ def _pause_when_done(agent_id: str, argv: list[str]) -> list[str]:
 def _load_agent_profile(agent: Agent, repo_root: str | None):
     from brindle.profiles import compose
 
+    if agent.profile == SUPERVISOR and agent.mode == "interactive" and agent.provider != "native":
+        return supervisor_launch_profile(agent.provider, repo_root, agent_name=agent.agent)
     return compose(agent.agent, agent.profile, repo_root) if agent.agent else load_profile(agent.profile, repo_root)
 
 
@@ -1057,6 +1062,31 @@ def _with_supervisor_choice(profile, provider: str, repo_root: str):
     return replace(profile, provider=choice.provider, model=choice.model, effort=choice.effort)
 
 
+def supervisor_launch_profile(provider: str, repo_root: str | None, name: str | None = None, *,
+                              agent_name: str | None = None):
+    """Resolve a CLI supervisor on its destination before applying its connection."""
+    from copy import deepcopy
+    from dataclasses import replace
+
+    from brindle import profiles
+
+    name = name or SUPERVISOR
+
+    def load():
+        return (profiles.compose_sources(agent_name, name, repo_root) if agent_name
+                else profiles.load_sources(name, repo_root))
+
+    if _shared_checks.get() is None:
+        profile, explicit_auth = load()
+    else:
+        profile, explicit_auth = deepcopy(_shared_profile_input(
+            "profile_supervisor", (repo_root, agent_name, name), load))
+    if repo_root:
+        with _launch_step("profile_supervisor_choice_s"):
+            profile = _with_supervisor_choice(profile, provider, repo_root)
+    return profiles.launch_profile((replace(profile, provider=provider), explicit_auth), repo_root)
+
+
 def _with_kind_overrides(db: DB, profile, agent: Agent, repo_root: str):
     """``profile`` with the effort and instructions the owner set for the kind
     of work ``agent`` does (its task's weight, a review, or the supervisor chat)."""
@@ -1099,6 +1129,8 @@ def _profile_inputs(agent: Agent, ws: Workspace):
 def _base_launch_profile(agent: Agent, ws: Workspace):
     from brindle import profiles
 
+    if agent.profile == SUPERVISOR and agent.mode == "interactive" and agent.provider != "native":
+        return _load_agent_profile(agent, ws.repo_root)
     if not agent.agent:
         return _named_launch_profile(agent, ws, agent.profile)
     if _shared_checks.get() is None:
@@ -1188,7 +1220,7 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     from brindle.native import supervisor as native_supervisor
 
     recorded = native_supervisor.recorded_route(db, agent, profile) is not None
-    if agent.profile == SUPERVISOR and agent.mode == "interactive" and not recorded:
+    if agent.profile == SUPERVISOR and agent.mode == "interactive" and agent.provider == "native" and not recorded:
         with _launch_step("profile_supervisor_choice_s"):
             choice = getattr(agent, "_native_choice", None)    # session start's explicit pick
             profile = (native_supervisor.supervisor_profile(profile, choice) if choice is not None
@@ -1668,9 +1700,12 @@ def model_problem(profile_name: str, ws: Workspace, *, agent: Agent | None = Non
         m = managed(ws.repo_root)
     resolve_version = profile is None
     if profile is None:
-        profile = guardrails.effective(load_profile(profile_name, ws.repo_root))
         if profile_name == SUPERVISOR and agent is not None and agent.mode == "interactive":
-            profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+            profile = guardrails.effective(_base_launch_profile(agent, ws))
+            if agent.provider == "native":
+                profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+        else:
+            profile = guardrails.effective(load_profile(profile_name, ws.repo_root))
         why = managed_models.refusal(m, profile) if m is not None else None
         if why:
             route_health.record(ws.repo_root, agent=profile.provider,

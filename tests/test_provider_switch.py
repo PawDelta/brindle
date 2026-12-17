@@ -199,6 +199,47 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
     assert provider_switch.open_offer(db, "root") is None
 
 
+@pytest.mark.parametrize("claude_method,codex_method,codex_auth", [
+    ("api_key", "sign_in", "subscription"),
+    pytest.param("sign_in", "api_key", "api_key", marks=pytest.mark.variant(
+        "a source subscription must not strip the key of a manually selected key route")),
+])
+def test_switched_supervisor_launch_uses_destination_connection(db, repo, world, monkeypatch,
+                                                               claude_method, codex_method, codex_auth):
+    from brindle import connections, prompt_answer, providers
+
+    ws = _session(db, repo)
+    config.set_user(connections.KEY, {"claude": {"method": claude_method},
+                                     "codex": {"method": codex_method}})
+    key = {"OPENAI_API_KEY": "test-codex-key"}
+    monkeypatch.setenv("OPENAI_API_KEY", key["OPENAI_API_KEY"])
+    monkeypatch.setattr(agents, "_inherited_environment", lambda session: key)
+    monkeypatch.setattr(providers, "codex_chatgpt_login", lambda: False)
+    monkeypatch.setattr(prompt_answer, "finish_launch", lambda *a: None)
+    monkeypatch.setattr(tmux, "mark_launched", lambda *a: None)
+    profiles, panes = [], []
+    command = providers.Codex.command
+
+    def build_command(provider, ctx):
+        profiles.append(ctx.profile)
+        return command(provider, ctx)
+
+    def open_window(db, agent, ws, *args, **kwargs):
+        panes.append(agents._effective_window_env(agent, ws))
+        return "%codex"
+
+    monkeypatch.setattr(providers.Codex, "command", build_command)
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    agents.spawn(db, ws, agents.SUPERVISOR, provider_name="codex", claim_goals=False)
+
+    [profile], [pane] = profiles, panes
+    assert profile.provider == "codex"
+    assert profile.auth == codex_auth
+    assert "CLAUDE_CODE_USE_BEDROCK" not in profile.env
+    assert "CLAUDE_CODE_USE_BEDROCK" not in pane
+    assert pane.get("OPENAI_API_KEY") == (key["OPENAI_API_KEY"] if codex_method == "api_key" else None)
+
+
 @pytest.mark.parametrize("change", [
     pytest.param("recovered", marks=pytest.mark.variant("an offer whose source limit has lifted must not switch")),
     pytest.param("new_limit", marks=pytest.mark.variant("a replacement quota window must get its own current-limit record")),

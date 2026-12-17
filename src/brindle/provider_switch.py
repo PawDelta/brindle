@@ -122,23 +122,13 @@ def limited_until(provider: str, now: float, model: str | None = None, *,
     return None if health.ok else health.until
 
 
-def _supervisor_profile(provider: str, repo_root: str | None, name: str | None = None):
-    """The profile a supervisor launched on ``provider`` would use: the
-    configured supervisor choice, on that provider."""
-    from brindle import agents
-    from brindle.profiles import launch_profile, load_sources
-
-    profile, explicit_auth = load_sources(name or agents.SUPERVISOR, repo_root)
-    if repo_root:
-        profile = agents._with_supervisor_choice(profile, provider, repo_root)
-    return launch_profile((replace(profile, provider=provider), explicit_auth), repo_root)
-
-
 def _supervisor_route(provider: str, repo_root: str | None,
                       name: str | None = None) -> tuple[dict[str, str] | None, str | None]:
     """The supervisor's connection environment and auth from its profile."""
+    from brindle import agents
+
     try:
-        profile = _supervisor_profile(provider, repo_root, name)
+        profile = agents.supervisor_launch_profile(provider, repo_root, name)
     except Exception:  # noqa: BLE001 - never fail switch checks over a missing profile
         return None, None
     return dict(profile.env) if profile.env else None, profile.auth
@@ -147,10 +137,10 @@ def _supervisor_route(provider: str, repo_root: str | None,
 def _supervisor_model(provider: str, repo_root: str | None, name: str | None = None) -> str | None:
     """The model a supervisor on ``provider`` runs, for one-model caps; None
     when it can't be told."""
-    from brindle import autopilot
+    from brindle import agents, autopilot
 
     try:
-        profile = _supervisor_profile(provider, repo_root, name)
+        profile = agents.supervisor_launch_profile(provider, repo_root, name)
     except (KeyError, OSError, ValueError):
         return None
     return autopilot.effective_profile_model(profile, repo_root) or None
@@ -166,7 +156,7 @@ def usable(provider: str, repo_root: str | None) -> bool:
 
 def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
     """Eligible targets, ordered by headroom with a stable provider tie break."""
-    from brindle import airgap, autopilot, policy
+    from brindle import agents, airgap, autopilot, policy
     from brindle.config import load_repo_config
     from brindle.pro import managed_models
     from brindle.service.routing import RoutingPolicy
@@ -183,7 +173,7 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
             continue
         # Judge the identity a supervisor launched with this provider would use,
         # including a configured supervisor choice and the org's managed route.
-        profile = _supervisor_profile(provider, repo_root)
+        profile = agents.supervisor_launch_profile(provider, repo_root)
         if gate.managed is not None:
             if managed_models.refusal(gate.managed, profile):
                 continue
