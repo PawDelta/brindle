@@ -680,10 +680,11 @@ def merged(repo_root: str, branch: str, base: str, known: frozenset[str] | None 
 def merged_pr(db, ws) -> bool:
     """Whether ``ws``'s branch landed through a session PR session_review saw
     merge, with nothing committed on it since the landing."""
-    row = db.conn.execute("SELECT COALESCE(landed_sha, pushed_sha) AS landed FROM session_prs"
+    row = db.conn.execute("SELECT CASE WHEN forge_head_sha IS NULL THEN pushed_sha ELSE landed_sha END AS landed"
+                          " FROM session_prs"
                           " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
                           " WHERE branch = ? AND merged_at IS NOT NULL"
-                          " AND COALESCE(landed_sha, pushed_sha) IS NOT NULL", (ws.branch,)).fetchone()
+                          " AND landed IS NOT NULL", (ws.branch,)).fetchone()
     if row is None:
         return False
     tip = git.run(["rev-parse", f"refs/heads/{ws.branch}"], ws.repo_root, check=False).stdout.strip()

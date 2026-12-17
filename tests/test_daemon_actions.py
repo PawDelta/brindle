@@ -2504,7 +2504,7 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     forge = phase_pr_forge
     url = "https://github.com/o/r/pull/71"
     first = _commit(forge.sess, "api.py", "draft\n")
-    remote_branch = "sess" if history == "outside-push" else "external"
+    remote_branch = "sess" if history in ("outside-push", "switched") else "external"
     sh(f"git push -q origin sess:{remote_branch}", repo)
     monkeypatch.setattr(session_review, "open_pr_for_head", lambda *a: {"url": url, "headRefName": remote_branch})
     monkeypatch.setattr(session_review, "_add_adopted_pr_footer", lambda *a: None)
@@ -2559,17 +2559,18 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     else:
         final = _commit(forge.sess, "api.py", "ready\n")
         forge.commits = [first, final]
-        if history == "outside-push":
+        if history in ("outside-push", "switched"):
             sh("git push -q origin sess", repo)
-        source = "origin/sess" if history == "outside-push" else "sess"
+        source = "origin/sess" if remote_branch == "sess" else "sess"
         sh(f"git merge --squash {source} && git commit -qm 'Squash the API' && git push -q origin main", repo)
-        if history == "switched":
-            sh("git checkout -qb another main", forge.sess)
-        if history == "outside-push":
+        if history in ("outside-push", "switched"):
             later = _commit(forge.sess, "api.py", "next\n")
             settings = repo / ".brindle" / "config.json"
             settings.parent.mkdir(exist_ok=True)
             settings.write_text(json.dumps({"delete_pushed_branches": True}))
+        if history == "switched":
+            sh("git checkout -qb another main^", forge.sess)
+            other_tip = git.head(forge.sess)
     forge.remote["sess"] = final
     forge.state = "MERGED"
     monkeypatch.setattr(session_review, "_merge_polled", {})
@@ -2580,7 +2581,20 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     session_review.poll_merged(db)
     assert forge.pr()[2] is not None
     if history == "switched":
-        assert db.conn.execute("SELECT landed_sha FROM session_pr_merge_heads").fetchone()[0] is None
+        session_review._merge_polled.clear()
+        session_review.poll_merged(db)
+        assert git.current_branch(forge.sess) == "another"
+        assert git.head(forge.sess) == other_tip
+        assert "lead" in session_sync.unlanded(db)
+        assert not sh("git ls-remote --heads origin sess", repo)
+        sh("git checkout -q sess", forge.sess)
+        session_review._merge_polled.clear()
+        session_review.poll_merged(db)
+        assert list(session_sync.verified_squashes(db, lead, "origin/main")) == [(squash, final)]
+        assert git.is_ancestor(forge.sess, squash, "HEAD")
+        assert git.is_ancestor(forge.sess, later, "HEAD")
+        assert (forge.sess / "api.py").read_text() == "next\n"
+        assert session_review.current_pr(db, "lead", lead) is None
         return
     assert git.is_ancestor(forge.sess, squash, "HEAD")
     assert forge.pr()[1] == first

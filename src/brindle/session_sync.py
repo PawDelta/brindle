@@ -515,7 +515,7 @@ def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False) -> O
     ``checks``, a clean merge starts the checks on the files it brought in.
     ``idle`` uses the sweep's fetched ref and rechecks quietness under the locks."""
     default = upstream(ws)
-    if default is None:
+    if default is None or git.current_branch(ws.path) != ws.branch:
         return None
     if not idle:
         fetch(ws.repo_root, default)
@@ -810,8 +810,8 @@ def unlanded(db: DB) -> list[str]:
 
 
 def resume_landing(db: DB, ws: Workspace) -> Outcome | None:
-    """Look up again how ``ws``'s merged PRs landed; once one is known, sync."""
-    return sync(db, ws) if _land_merged_prs(db, ws) else None
+    """When the session branch is checked out, look up its landings and sync."""
+    return sync(db, ws) if git.current_branch(ws.path) == ws.branch and _land_merged_prs(db, ws) else None
 
 
 def _land_merged_prs(db: DB, ws: Workspace) -> bool:

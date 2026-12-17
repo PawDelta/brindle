@@ -45,7 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
-from brindle import paths, sweep_timing
+from brindle import disk, paths, sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
@@ -931,17 +931,14 @@ def poll_merged(db: DB) -> None:
                 continue
             _, root_id, branch, url = key
             local_head = None
-            on_branch = False
             if merged.head:
                 root = db.get_agent(root_id)
                 ws = db.get_workspace(root.workspace_id) if root else None
-                if ws is not None and ws.branch == branch and Path(ws.path).is_dir():
+                if ws is not None and Path(ws.repo_root).is_dir():
                     try:
-                        on_branch = git.current_branch(ws.path) == branch
-                        if on_branch:
-                            tip = git.head(ws.path)
+                        if tip := disk.tip(ws.repo_root, branch):
                             candidates = dict.fromkeys((merged.head, *merged.local_commits))
-                            local_head = next((sha for sha in candidates if git.is_ancestor(ws.path, sha, tip)), None)
+                            local_head = next((sha for sha in candidates if git.is_ancestor(ws.repo_root, sha, tip)), None)
                     except git.GitError:
                         log.exception("brindle: couldn't read the landing history of %s", branch)
                         continue
@@ -951,7 +948,7 @@ def poll_merged(db: DB) -> None:
                                         " RETURNING pushed_sha",
                                         (time.time(), root_id, branch, url)).fetchone()
                 if recorded and merged.head:
-                    landed_sha = (local_head or recorded["pushed_sha"]) if on_branch else None
+                    landed_sha = local_head or recorded["pushed_sha"]
                     conn.execute("INSERT OR REPLACE INTO session_pr_merge_heads"
                                  " (root_id, branch, url, forge_head_sha, local_head_sha, landed_sha)"
                                  " VALUES (?, ?, ?, ?, ?, ?)",
@@ -976,20 +973,17 @@ def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str 
     if ws is None or (branch and ws.branch != branch):
         return
     try:
-        if branch and git.current_branch(ws.path) != branch:
-            return
         if url is None:
             session_sync.resume_landing(db, ws)
             return
-        row = db.conn.execute("SELECT COALESCE(landed_sha, pushed_sha) AS landed FROM session_prs"
+        row = db.conn.execute("SELECT CASE WHEN forge_head_sha IS NULL THEN pushed_sha ELSE landed_sha END AS landed"
+                              " FROM session_prs"
                               " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
                               " WHERE root_id = ? AND branch = ? AND url = ?",
                               (root_id, branch, url)).fetchone()
         landed = row["landed"] if row else None
         session_sync.on_pr_merged(db, root_id, ws, url, landed)
         if row:
-            from brindle import disk
-
             disk.delete_pushed_remote(ws, landed)   # opt-in: delete_pushed_branches
     except Exception:  # noqa: BLE001 - one session's sync never stops the round
         log.exception("brindle: couldn't sync %s after its PR merged", ws.branch)

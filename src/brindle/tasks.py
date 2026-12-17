@@ -951,7 +951,8 @@ def _cross_wait_over(db: DB, t: Task, caller_ws: Workspace, dep: str, since: flo
     if not roots or not branch:
         return None
     marks = ",".join("?" * len(roots))
-    landing = db.conn.execute("SELECT COALESCE(landed_sha, pushed_sha) AS landed FROM session_prs"
+    landing = db.conn.execute("SELECT CASE WHEN forge_head_sha IS NULL THEN pushed_sha ELSE landed_sha END AS landed"
+                              " FROM session_prs"
                               " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
                               f" WHERE root_id IN ({marks}) AND branch = ?"
                               " AND merged_at >= ? ORDER BY merged_at DESC LIMIT 1",
