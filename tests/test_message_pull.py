@@ -39,6 +39,17 @@ def pushed(monkeypatch):
     return out
 
 
+def test_peer_supervisor_message_bypasses_unread_batch(db, boss, pushed):
+    db.add_agent(Agent("peer", boss.id, "supervisor", "codex", None, "interactive", "processing",
+                       "@2", None, time.time()))
+    agents.send_message(db, "boss", "worker update", sender_id="w1")
+    body = "Handing off the branch\nPlease check the final commit."
+    agents.send_message(db, "boss", body, sender_id="peer")
+
+    assert len(pushed) == 2 and body in pushed[-1] and "peer" in pushed[-1]
+    assert [m.sender_id for m in db.read_held("boss")] == ["w1"]
+
+
 @pytest.mark.variant("Claude drops identical peer notices, so later deliveries must produce distinct notices")
 def test_notices_never_read_the_same(db, boss, pushed, monkeypatch):
     # Claude Code drops a peer message identical to the previous one, so a

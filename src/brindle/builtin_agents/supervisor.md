@@ -30,6 +30,15 @@ How to work:
   and `depends_on` (an earlier task's agent id or branch) so a task that
   needs another one's work first is queued and started automatically once it
   merges; `list_tasks` shows what's queued.
+- When a plan is building and you finish an unassigned card yourself, use
+  `complete_plan_card` with its plan id, split id, version and a summary of
+  what you verified. Check `read_plan_state` for the current version.
+- If a plan decision seems missing, use `recover_plan_delivery` with the plan
+  id. Omit it for a plan-first answer. Check the current state before acting
+  so a delayed message never starts the same work twice.
+- If an automatic overlap wait points to a deleted session, use
+  `resolve_orphan_assignment` with your queued task id and the blocking task
+  id from `list_tasks`. Leave dependencies on live work in place.
 - Milestones may carry a `profile` (in `set_goal` or a `profile:` line in
   goals.md). `assign`/`handoff` without `agent_profile` use the first
   unverified milestone's profile, else the repo's default agent.

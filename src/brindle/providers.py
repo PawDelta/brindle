@@ -3228,8 +3228,9 @@ class Codex(Provider):
                           r"|grant these permissions|send input to (?:the existing )?terminal)")
     ANSI_SGR = re.compile(r"\x1b\[([0-9;]*)m")
     INPUT_LINE = re.compile(r"^[ \t]*›(.*)$")
-    FOOTER = re.compile(r"^[ \t]*(?:\? for shortcuts|\d+% context left)")
+    FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
+    WARNING_ROW = re.compile(r"^\s*⚠\s+\d+ warnings? · f2 to view\s*$")
 
     def _composer_bounds(self, lines: list[str]) -> tuple[int, int]:
         prompts = [i for i, line in enumerate(lines) if self.INPUT_LINE.match(line)]
@@ -3238,11 +3239,22 @@ class Codex(Provider):
                     if self.FOOTER.match(lines[i])), len(lines))
         # Current Codex puts model/path above shortcuts, in a status block
         # separated from the draft by a blank row. Retain all other rows.
-        footer_start = end
+        block_end = end
+        while end == len(lines) and block_end > start + 1 and not lines[block_end - 1].strip():
+            block_end -= 1
+        footer_start = block_end
         while footer_start > start + 1 and lines[footer_start - 1].strip():
             footer_start -= 1
-        if end < len(lines) and footer_start < end and self.MODEL_PATH.match(lines[footer_start]):
-            end = footer_start
+        if footer_start < block_end and self.MODEL_PATH.match(lines[footer_start]):
+            # Codex hides shortcuts as soon as the delivery lead is typed.
+            # Only accept a detached final status block, never a path-like
+            # continuation followed by more draft text.
+            # Model names are configurable. Without shortcuts, require a
+            # nonempty prompt so a path-like draft can never look empty.
+            has_input = start >= 0 and lines[start].strip() != "›"
+            if (footer_start > start + 1 and (end < len(lines) or has_input)
+                    and all(self.WARNING_ROW.fullmatch(line) for line in lines[footer_start + 1:block_end])):
+                end = footer_start
         return start, end
 
     def paste_blocked(self, screen: str, interactive: bool) -> str | None:

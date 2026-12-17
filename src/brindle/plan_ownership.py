@@ -743,7 +743,7 @@ def _brief(db, plan_id: str, doc_id: str, block: dict, *, reply=None) -> None:
     with db.tx() as c:
         if c.execute("UPDATE agents SET task=? WHERE id=? AND task=?",
                      (text, root, BUILDER_TASK.format(doc_id=doc_id))).rowcount == 1:
-            queued = plans._queue_message(c, root, text)
+            queued = plans._queue_message(c, root, text, plan_id=plan_id)
             if reply is not None:
                 reply.hold(db, plan_id, root)   # what it assigns waits for the reply to be written
     if queued is None:
@@ -957,12 +957,16 @@ def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
 
 
 def _work(db, p: dict) -> list[dict]:
-    """Each worker of the built split: ``{id, task, state}`` (``plans._task_state``; queued
-    while no task was assigned for it)."""
+    """Each worker of the built split, including direct completion records."""
     from brindle import plan_progress, plans
 
+    built = plan_progress._built_plan(db, p)
+    completed = plans.direct_completion_records(db, built)
     out = []
-    for w in plan_progress._built_split(db, p):
+    for w in built["split"]:
+        if w["id"] in completed:
+            out.append({"id": w["id"], "task": None, "state": "merged", "completion": completed[w["id"]]})
+            continue
         link = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
                                (p["id"], w["id"])).fetchone()
         task = db.get_task(link["task_id"]) if link else None
@@ -1159,19 +1163,24 @@ def _pushed(where: str, branch: str) -> bool:
 
 def _merges(db, p: dict, where: str | None, remote_branches: tuple[str | None, ...],
             work: list[dict]) -> tuple[set[str], list[tuple[dict, str | None]]]:
-    """Of the merged workers: ``(done, unpushed)``. Done: its merge's commit on the session
-    branch (``plan_task_work.landed``, kept past its workspace; the merged tip for a merge
-    recorded before that was kept) has reached the remote (``_on_remote``). Unpushed: the
-    others, each with that commit (None when none is known: it stays unfinished)."""
+    """Return ``(done, unpushed)`` for merged work based on whether its commit reached
+    the remote. Direct completions without a recorded commit are handed on unfinished.
+    Worker merges use the saved merge commit or the merged tip for older records."""
     kept = _kept(db, p["id"])
     done, unpushed = set(), []
     for w in work:
         if w["state"] != "merged":
             continue
-        sha = (kept.get(w["id"]) or {}).get("landed")
-        if not sha:
-            agent = db.get_agent(w["task"].agent_id) if w["task"].agent_id else None
-            sha = db.merged_sha(agent.workspace_id) if agent else None
+        task = w["task"]
+        if task is None:
+            sha = w["completion"]["landed"]
+            if not sha:
+                continue
+        else:
+            sha = (kept.get(w["id"]) or {}).get("landed")
+            if not sha:
+                agent = db.get_agent(task.agent_id) if task.agent_id else None
+                sha = db.merged_sha(agent.workspace_id) if agent else None
         if sha and where and _on_remote(where, remote_branches, sha):
             done.add(w["id"])
         else:
@@ -1325,7 +1334,7 @@ def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused:
             if trashed:
                 text += f" Uncommitted edits of {', '.join(trashed)} couldn't be committed and went to the trash."
             text += " Restart them with assign, or release again once the refusal is dealt with."
-            queued = plans._queue_message(c, p["root_id"], text)
+            queued = plans._queue_message(c, p["root_id"], text, plan_id=p["id"])
     _told(db, p, queued)
 
 
@@ -1520,7 +1529,9 @@ def _went_through(db, p: dict, action: str, how: str = "before brindle stopped")
             f"{how}, so the build is no longer yours. These workers were stopped for it and go on "
             f"with the next builder: {_named(db, p, on)}. What they committed is on their branches.")
     with db.tx() as c:
-        queued = plans._queue_message(c, p["root_id"], text) if db.get_agent(p["root_id"]) is not None else None
+        queued = None
+        if db.get_agent(p["root_id"]) is not None:
+            queued = plans._queue_message(c, p["root_id"], text, plan_id=p["id"])
     _told(db, p, queued)
 
 
@@ -1844,7 +1855,7 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
             plan_docs.record_event(c, plan_id, f"{TAKEN_KEY}{since if since is not None else int(at)}:{p['state']}",
                                    PASSED if owner else RELEASED, actor, at, rev=p["rev"])
             if p["supervisor"] is not None:
-                queued = plans._queue_message(c, root, _taken_text(plan_id, block, held))
+                queued = plans._queue_message(c, root, _taken_text(plan_id, block, held), plan_id=plan_id)
         elif owner == share["owner"] and p["state"] == TAKEN and not _superseded(c, plan_id, share, held, block):
             left = c.execute("SELECT event_key FROM plan_history_events WHERE plan_id=? AND event_key LIKE ?"
                              " ORDER BY at DESC, rowid DESC LIMIT 1", (plan_id, TAKEN_KEY + "%")).fetchone()
@@ -1856,7 +1867,7 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
                                    plan_docs.PERSON, at, rev=p["rev"])
             if p["supervisor"] is not None:
                 queued = plans._queue_message(c, root, f"Plan {plan_id} is yours again on the Library board: you can "
-                                              "build, revise or withdraw it here.")
+                                              "build, revise or withdraw it here.", plan_id=plan_id)
     if queued is None:
         return
     bus.publish_agent(db, "visual.plan_changed", root, visual=plan_id, rev=p["rev"])
