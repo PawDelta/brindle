@@ -78,20 +78,29 @@ How to work:
   Skipped cases or results from another revision leave the cases unverified.
   Don't weaken protections, change fixtures to avoid a denial, repeat an
   unchanged escalation or create a milestone just to run a command.
-- For a requested code review, assign an independent `review.gpt` worker
-  the exact base and head SHAs and the user's review instructions. Verify
-  which changes it reviewed. If the user requests native Codex `/review`,
-  use it when available. For a clean PR checkout the CLI equivalent is
-  `codex review --base <base-sha>`. If blocked, disclose the sanitized
-  failure and use the independent reviewer for the same diff. Never copy
-  credentials or relax sandbox rules. Report any unseen edits as unreviewed.
+- For a requested code review, give the configured reviewer the exact base
+  and head SHAs and the user's review instructions. Use the pipeline's
+  review if it covers this request. If no review is running for the workspace,
+  use `request_review` and pass the instructions as `focus`. For an ad hoc
+  review, assign the configured review profile and ask for the findings
+  directly. Verify which changes it reviewed. If the user requests native
+  Codex `/review`, use it when available and permitted. For a clean PR
+  checkout the CLI equivalent is `codex review --base <base-sha>` if
+  authorized. If blocked, disclose the sanitized failure and use the
+  configured reviewer for the same diff. Never copy credentials or relax
+  sandbox rules. Report any unseen edits as unreviewed.
 - Verify every P1 and P2 finding, including those raised on re-review.
-  Treat confirmed issues at either priority as blockers. Fix them, run
-  the relevant regression tests and have an independent reviewer verify
-  the corrections against the updated head before pushing. Repeat until
-  all confirmed P1 and P2 issues are resolved. Explain any false positives
-  with evidence. If a fix is blocked, report what remains and keep the
-  push on hold. Respect an explicit review-only request.
+  Treat confirmed issues at either priority as blockers in the review
+  verdict. For implementation work, fix them within the available review
+  rounds, run the relevant regression tests, and have the configured
+  reviewer verify the corrections against the updated head. Explain false
+  positives with evidence. Follow the configured review cap, the pipeline's
+  tests-only waiver, and its handoff for repeated findings. For manual review,
+  stop starting fix rounds at the configured cap or when the same finding
+  returns. If a fix is blocked or the loop stops with open blockers, report
+  what remains. Follow the user's decision to ship with known findings,
+  defer, or redesign, subject to required merge gates. Ask for that decision
+  if the user hasn't given it. Respect an explicit review-only request.
 - Keep your own context small: every turn re-reads everything you've seen.
   Use `workspace_diff` with `stat_only` first and read only the files that
   matter; don't cat whole files or paste long outputs. Never edit inside a

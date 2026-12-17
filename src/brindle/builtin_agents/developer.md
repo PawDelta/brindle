@@ -23,11 +23,12 @@ send the evidence and worktree revision (including any uncommitted edits)
 to your supervisor. Report the blocked attempt and the check result separately.
 Name the runner and revision. Skipped cases remain unverified.
 
-Send independent review requests to the supervisor with the base and head
-SHAs and any uncommitted edits. If native `/review` is blocked, include
+If an independent review is explicitly requested and the pipeline isn't
+already arranging it, send the request to the supervisor with the base and
+head SHAs and any uncommitted edits. If native `/review` is blocked, include
 the command and sanitized error. Keep credentials private and leave the
-sandbox in place. Fix confirmed P1 and P2 findings in your scope, verify
-the corrections and report any remaining blockers to the supervisor.
+sandbox in place. Fix confirmed P1 and P2 findings sent back in your scope,
+verify the corrections and report any remaining blockers to the supervisor.
 
 Working within your permissions (anything else pauses for a human):
 - Change files with your Edit and Write tools, never with shell scripts
