@@ -698,6 +698,12 @@ def _verify_and_trust(binary: str, command: str, now: str, home: Path, *, allow_
     return TRUSTED
 
 
+def _can_auto_trust() -> bool:
+    # A throwaway BRINDLE_HOME has its own hook and trust record. Require an
+    # explicit Codex config home before it can write to Codex's trust slots.
+    return "BRINDLE_HOME" not in os.environ or "BRINDLE_CODEX_CONFIG_HOME" in os.environ
+
+
 def ensure(binary: str | None = None, command: str | None = None) -> str:
     """``status``, after trusting brindle's hook when it's NEW or MOVED: brindle
     trusts its own hook the first time it's needed, so Codex workers follow
@@ -708,7 +714,7 @@ def ensure(binary: str | None = None, command: str | None = None) -> str:
 
     command = command or hook_command()
     now = status(command)
-    if now not in (NEW, MOVED, TRUSTED):
+    if not _can_auto_trust() or now not in (NEW, MOVED, TRUSTED):
         return now
     binary = binary or codex_binary()
     home = codex_home()
@@ -804,9 +810,7 @@ def keep_trusted(settle: float = 0.0) -> str:
     try:
         command = hook_command()
         now = status(command)
-        # A throwaway BRINDLE_HOME that shares the person's Codex home (a
-        # feature branch's CLI) has its own record: it must not fight over the slot.
-        if "BRINDLE_HOME" in os.environ and "BRINDLE_CODEX_CONFIG_HOME" not in os.environ:
+        if not _can_auto_trust():
             return now
         if now not in (NEW, MOVED) or (now == NEW and not _policy_on_for_the_person()):
             return now
