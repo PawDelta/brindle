@@ -173,10 +173,12 @@ def _title(markdown: str) -> str | None:
 # -- checks ------------------------------------------------------------------------------
 
 
-def _queue_message(c, root_id: str, text: str) -> int:
+def _queue_message(c, root_id: str, text: str, *, plan_id: str | None) -> int:
     """Queue a plan update for the supervisor in the same transaction ``c``."""
-    return int(c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
-                         (root_id, redact.mask(text), time.time())).lastrowid)
+    mid = int(c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
+                        (root_id, redact.mask(text), time.time())).lastrowid)
+    c.execute("INSERT INTO plan_messages (message_id, plan_id) VALUES (?,?)", (mid, plan_id))
+    return mid
 
 
 def _strings(raw: Any, name: str, most: int, limit: int) -> list[str]:
@@ -319,7 +321,7 @@ def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) 
                             " AND state IN ('open','redirected','writing') RETURNING id, rev",
                             (CLOSED, at, root_id)).fetchall()
         if held:
-            queued = _queue_message(c, root_id, _cancelled_message(plan, held, None))
+            queued = _queue_message(c, root_id, _cancelled_message(plan, held, None), plan_id=plan["id"])
     if queued is not None:
         bus.publish_agent(db, "message.queued", root_id, message_id=queued, sender_id=None)
     for row in changed:
@@ -1310,7 +1312,7 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
         queued.append(_queue_message(
             c, root_id, f"Planning draft {vid} is open. If the person explicitly asked for a planning document "
             f"or accepted a planning offer, fill the draft with propose_plan using plan_id={vid!r}. "
-            f"If neither happened, close the draft with withdraw_plan(plan_id={vid!r})."))
+            f"If neither happened, close the draft with withdraw_plan(plan_id={vid!r}).", plan_id=vid))
 
     try:
         v = visuals.publish(db, root, "Plan", _page("Plan", "The supervisor is writing this plan."),
@@ -1632,7 +1634,7 @@ def withdraw_signoffs(c, plan_id: str, why: str, *, rev: int | None = None) -> b
                  " AND json_extract(approve_wanted,'$.signoffs')=1"
                  " AND (? IS NULL OR json_extract(approve_wanted,'$.rev')=?)", (why, plan_id, rev, rev)).rowcount:
         root = c.execute("SELECT root_id FROM plans WHERE id=?", (plan_id,)).fetchone()[0]
-        _queue_message(c, root, why)
+        _queue_message(c, root, why, plan_id=plan_id)
         return True
     return False
 
@@ -1653,7 +1655,7 @@ def _drop_held_approval(db: DB, p: dict, why: str, expected: str) -> None:
                          " WHERE plan_id=? AND approve_wanted=?", (why, p["id"], expected)).rowcount:
             return
         if json.loads(expected).get("signoffs"):
-            _queue_message(c, p["root_id"], why)
+            _queue_message(c, p["root_id"], why, plan_id=p["id"])
     plan_docs._changed(db, p, p["rev"])
 
 
@@ -1999,7 +2001,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             if not approved:
                 inbox_team.remember_handled_changes(c, p["id"])
                 visual_offers._grant(c, p["root_id"], "plan")   # the one revision the redirect asks for
-            queued = _queue_message(c, p["root_id"], text)
+            queued = _queue_message(c, p["root_id"], text, plan_id=p["id"])
     if held_for_signoffs:
         plan_docs._changed(db, p, rev)
         return get(db, plan_id)
@@ -2099,7 +2101,7 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
                 c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
                           (withdrawn_plan_changes_key(row["owner"], row["doc_id"]),))
             shared_docs.drop_share(c, row)
-        queued = _queue_message(c, root, _cancelled_message(p, held, person))
+        queued = _queue_message(c, root, _cancelled_message(p, held, person), plan_id=p["id"])
     bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=None)
     try:
         agents.flush(db, root)
@@ -2215,7 +2217,7 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
         if claimed:
             if accept:
                 visual_offers._grant(c, root_id, "plan")
-            queued = _queue_message(c, root_id, told)
+        queued = _queue_message(c, root_id, told, plan_id=None)
     if not claimed:
         raise ServiceError("stale", "this offer is no longer open", 409)
     if accept:
@@ -2568,7 +2570,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
             c.execute("UPDATE plan_shares SET approve_wanted=NULL WHERE plan_id=?", (p["id"],))
             queued = _queue_message(c, p["root_id"], f"The person is building version {n} of plan {p['id']} "
                                     f"(r{v['rev']}): the tasks you assigned behind the plan start now; assign the "
-                                    "rest as planned.")
+                                    "rest as planned.", plan_id=p["id"])
             paused = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND state=?",
                                (p["id"], V_PAUSED)).fetchone()[0]
             archived = [r[0] for r in c.execute(
