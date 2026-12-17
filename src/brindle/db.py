@@ -1333,7 +1333,6 @@ CREATE TABLE IF NOT EXISTS plans (
     updated_at REAL NOT NULL,
     ask TEXT,                      -- the person's request restated by the supervisor, if given
     approval_notice TEXT,          -- author inbox notice retained after a cancelled share is removed
-    author_account TEXT,           -- the Brindle account that first requested or wrote the plan here
     library_doc_id TEXT            -- the plan's one Library document, private or shared
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
@@ -3023,7 +3022,7 @@ class DB:
         if "consented_by" not in visual_cols:
             self.conn.execute("ALTER TABLE visuals ADD COLUMN consented_by TEXT")
         plan_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plans)")}
-        for col in ("ask", "approval_notice", "author_account"):
+        for col in ("ask", "approval_notice"):
             if col not in plan_cols:
                 self.conn.execute(f"ALTER TABLE plans ADD COLUMN {col} TEXT")
         if "title" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_revisions)")}:

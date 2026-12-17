@@ -292,17 +292,17 @@ def get(db: DB, plan_id: str) -> dict:
 
 
 def owns_kept_plan(db: DB, plan_id: str, account: str | None) -> bool:
-    """Use the original author, or the session identity for a legacy local plan."""
+    """Check the existing Library binding or the recorded session identity."""
     from brindle import signin_pause
 
     row = db.conn.execute(
-        "SELECT root_id, COALESCE(json_extract(origin, '$.author'), author_account) AS author"
-        " FROM plans WHERE id=?", (plan_id,),
+        "SELECT p.root_id, COALESCE(json_extract(p.origin, '$.author'), s.owner) AS owner"
+        " FROM plans p LEFT JOIN plan_library_saves s ON s.plan_id=p.id WHERE p.id=?", (plan_id,),
     ).fetchone()
     if row is None:
         return False
-    if row["author"] is not None:
-        return account == row["author"]
+    if row["owner"] is not None:
+        return account == row["owner"]
     # The caller checks the lock independently, freshly for a delete.
     return signin_pause.recorded_identity(row["root_id"]) is not None or account is None
 
@@ -1169,7 +1169,6 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     ``title`` the plan keeps the one it has. ``base`` may then be the live
     draft as this call looked at it (plan_docs.look), which stores no base."""
     from brindle import inbox_team, plan_docs
-    from brindle.pro import shared_docs
 
     visuals.require_enabled()
     root, _ws = visuals._session(db, caller)
@@ -1319,7 +1318,6 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
 
     settled: list[int] = []
     numbered: list[bool] = []
-    author_account = shared_docs.account() if plan_id is None and not fill else None
 
     def write(c, vid: str, visual_rev: int) -> None:
         now = time.time()
@@ -1334,8 +1332,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         if visual_rev == 1 or fill:
             if not fill:
                 c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, created_at,"
-                          " updated_at, author_account) VALUES (?,?,?,?,?,?,?,'open',?,?,?)",
-                          (vid, root.id, *args[:5], now, now, author_account))
+                          " updated_at) VALUES (?,?,?,?,?,?,?,'open',?,?)", (vid, root.id, *args[:5], now, now))
             numbered.append(doc_templates.start(c, vid, template, fmt and fmt["naming"]["reference"], now))
             # The plan now holds the session's tasks: the offer to plan first is settled
             # (an open one too: the person asked for a plan in their own words).
@@ -1405,8 +1402,6 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
     open already, asking again just shows it (the supervisor revises it with plan_id). No new
     draft is made while one is open, or when ``asked_at`` (when the person sent the message) is no later than the session's newest
     plan: that is a repeated report of a message already answered."""
-    from brindle.pro import shared_docs
-
     if not visuals.enabled():
         return None
     root = db.get_agent(root_id)
@@ -1421,7 +1416,6 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
         return current["id"]
 
     queued: list[int] = []
-    author_account = shared_docs.account()
 
     def write(c, vid: str, visual_rev: int) -> None:
         if c.execute("SELECT 1 FROM plans WHERE root_id=? AND state IN ('writing','open','redirected')",
@@ -1432,8 +1426,7 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
             raise ServiceError("exists", "that ask already has its plan", 409)
         now = time.time()
         c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, created_at,"
-                  " updated_at, author_account) VALUES (?,?,0,'','[]','[]',NULL,?,?,?,?)",
-                  (vid, root_id, WRITING, now, now, author_account))
+                  " updated_at) VALUES (?,?,0,'','[]','[]',NULL,?,?,?)", (vid, root_id, WRITING, now, now))
         visual_offers._grant(c, root_id, "plan")    # the one revision that fills it
         queued.append(_queue_message(
             c, root_id, f"Planning draft {vid} is open. If the person explicitly asked for a planning document "

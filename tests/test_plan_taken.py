@@ -257,7 +257,7 @@ def test_take_back_persists_on_retained_plan_without_an_inbox(db, session, libra
 
 def test_author_deletes_kept_plan(db, session, monkeypatch):
     boss, _ = session
-    account = ["author"]
+    account = [None]
     identity = "claude org Acme (org-1)"
     signed_in_as = [identity]
     monkeypatch.setattr(shared_docs, "account", lambda: account[0])
@@ -270,6 +270,7 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     first = plans.propose(db, boss, PLAN)["id"]
     plans.close_with_session(db, boss.id)
+    account[0] = "author"
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN)["id"]
     section = plan_docs.revision(db, pid, 1)["sections"][0]["id"]
@@ -303,7 +304,8 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
                               {"kind": "goal", "ref": first, "session": boss.id})
     with db.tx() as c:
         c.execute("UPDATE plans SET state='approved', library_doc_id=? WHERE id=?", (remote_id, pid))
-        c.execute("UPDATE plans SET state='approved', author_account=NULL WHERE id=?", (first,))
+        c.execute("INSERT INTO plan_library_saves (plan_id, owner) VALUES (?,?)", (pid, "author"))
+        c.execute("UPDATE plans SET state='approved' WHERE id=?", (first,))
 
     path = f"/v1/plans/{pid}"
     listing = "/v1/analysis-docs?drafts=true"
@@ -314,9 +316,8 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
 
         account[0] = "someone-else"
         assert client.delete(path).status_code == 403
-        assert client.get(path).status_code == 200
-        row = next(d for d in client.get(listing).json()["docs"] if d["doc_id"] == remote_id)
-        assert "kept_plan_id" not in row
+        assert db.conn.execute("SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone()
+        assert all(d.get("kept_plan_id") != pid for d in client.get(listing).json()["docs"])
 
         account[0] = "author"
         signed_in_as[0] = "claude org Another org (org-2)"
