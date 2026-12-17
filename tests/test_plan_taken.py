@@ -17,7 +17,7 @@ from starlette.testclient import TestClient
 from brindle import agents, git, plan_docs, plan_progress, plans, procs, spawn, visual_offers, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
-from brindle.daemon import lifecycle
+from brindle.daemon import lifecycle, routes_read
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Task
 from brindle.pro import analysis_docs as ad
@@ -72,6 +72,27 @@ def test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan(db, sessio
     with pytest.raises(ServiceError):
         plans.cancel(db, pid, plans.get(db, pid)["rev"], person=True)     # nor withdrawn
     assert started == []
+
+
+def test_library_hides_closed_drafts(db, session, monkeypatch):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    written = plans.propose(db, boss, PLAN)["id"]
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='closed' WHERE id=?", (written,))
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    empty = plans.begin(db, boss.id)
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='closed' WHERE id=?", (empty,))
+    opened = plans.begin(db, boss.id)
+    saved = {"doc_id": "saved-empty", "source": {"kind": "goal", "ref": empty, "session": boss.id}}
+    monkeypatch.setattr(routes_read, "_all_docs", lambda *a, **kw: [saved])
+
+    with TestClient(build_app(TOKEN)) as app:
+        result = app.get("/v1/analysis-docs?drafts=true", headers=AUTH)
+
+    assert result.status_code == 200
+    assert {doc["doc_id"] for doc in result.json()["docs"]} == {written, opened}
 
 
 def test_a_sync_whose_send_fails_still_learns_the_plan_changed_hands(db, session, monkeypatch):
