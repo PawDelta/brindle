@@ -44,6 +44,16 @@ def test_agent_removal_leaves_a_readable_local_plan(db, proposed, library):  # n
     assert not shared_docs.save_owed(db) and not library.docs
 
 
+@pytest.mark.variant("An approved plan awaiting its first upload can leak to a different account after cleanup")
+def test_unsaved_approved_history_stays_local_after_workspace_removal(db, proposed, library):  # noqa: F811
+    db.conn.execute("UPDATE plans SET state='approved' WHERE id=?", (proposed,))
+    db.delete_workspace("ws")
+    library.account.sub = "other"
+    assert not shared_docs.save_owed(db) and not library.docs
+    assert shared_docs.save_private(db, proposed) is None and not library.docs
+    assert reader().get(f"/v1/plans/{proposed}").status_code == 200
+
+
 def test_approved_plan_falls_back_to_local_history_only_while_library_is_unavailable(db, proposed, library):  # noqa: F811
     with db.tx() as c:
         c.execute("UPDATE plans SET state='approved' WHERE id=?", (proposed,))

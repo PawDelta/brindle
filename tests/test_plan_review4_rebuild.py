@@ -106,16 +106,22 @@ def test_library_opens_live_reimport_after_session_removal(db, board, monkeypatc
     from types import SimpleNamespace
 
     from brindle.daemon import routes_actions, routes_read
+    from brindle.pro import shared_docs
     from test_plan_retention_reader import reader
 
     monkeypatch.setattr(routes_actions, "_docs_entitlement", lambda repo: SimpleNamespace(sub=board.me))
     monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": board.me})
+    monkeypatch.setattr(shared_docs, "account", lambda: board.me)
     first = po.build_from_board(db, DOC, 3)
     db.delete_agent(first["session"])
+    assert po.card_tasks(db, DOC) is None
     path = f"/v1/library/designs/{DOC}/plan"
     with reader() as client:
         assert client.get(path).json()["id"] == first["plan_id"]
         second = po.build_from_board(db, DOC, 3)
+        assert po.card_tasks(db, DOC) is not None
+        monkeypatch.setattr(shared_docs, "account", lambda: "other")
+        assert po.card_tasks(db, DOC) is None
         assert client.get(path).json()["id"] == second["plan_id"]
         db.conn.execute("UPDATE plan_shares SET access_refused=1 WHERE plan_id=?", (second["plan_id"],))
         assert client.get(path).status_code == 404

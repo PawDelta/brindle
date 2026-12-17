@@ -907,6 +907,10 @@ def _claim_save(db: DB, plan_id: str, owner: str, now: float) -> dict | None:
     another save holds it (it is respected, never doubled), or when another account's
     Library holds the plan's document."""
     with db.tx() as c:
+        # A workspace can disappear after the sweep selected a pending save.
+        if not c.execute("SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=?",
+                         (plan_id,)).fetchone():
+            return None
         row = c.execute("SELECT * FROM plan_library_saves WHERE plan_id=?", (plan_id,)).fetchone()
         if row is None:
             c.execute("INSERT INTO plan_library_saves (plan_id, owner, claimed_at) VALUES (?,?,?)",
@@ -1088,6 +1092,7 @@ def save_owed(db: DB, *, client=None, store=None, now: float | None = None) -> i
     account = ...                   # read once, and only when an unshared plan owes an upload
     rows = db.conn.execute(
         "SELECT p.id, p.library_doc_id, s.local_rev, s.refused_at, sh.doc_id AS shared FROM plans p"
+        " JOIN agents a ON a.id=p.root_id"
         " LEFT JOIN plan_library_saves s ON s.plan_id=p.id LEFT JOIN plan_shares sh ON sh.plan_id=p.id"
         f" WHERE p.state IN ({','.join('?' * len(SAVED_STATES))})"
         # A document whose teams still read it until the pass unshares it waits: nothing goes in before.

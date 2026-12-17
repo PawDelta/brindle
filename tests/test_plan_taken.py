@@ -396,7 +396,10 @@ def test_a_release_that_stops_workers_reports_them_stopped_before_releasing(db, 
 @pytest.mark.variant("one worker merged and the other stopped: reported cancelled, the Library ships the build and "
                      "refuses its release 409 shipped; with no worker merged a cancelled report ships nothing. "
                      "Then built here again: the card reads the newest copy, not the released one")
-def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipped(db, session, library, checkout):
+def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipped(db, session, library, checkout, monkeypatch):
+    from brindle.pro import shared_docs
+
+    monkeypatch.setattr(shared_docs, "account", lambda: "me")
     boss, _ = session
     pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
     a, b = launch(db, pid, "a", checkout), launch(db, pid, "b", checkout)
@@ -417,6 +420,7 @@ def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipp
     view = {"rev": 3, "title": "Again", "markdown": PLAN, "ask": "Again.", "created_by": "u_maya",
             "decisions": [{**DECISIONS[0], "votes": {"repo": ["u_maya"]}}], "split": [{"id": w, "title": w} for w in "ab"]}
     po.import_plan(db, "doc", view, ownership("build"), root_id=boss.id)
+    monkeypatch.setattr(shared_docs, "account", lambda: "u_priya")
     assert [t["state"] for t in po.card_tasks(db, "doc")] == ["queued", "queued"]
 
 

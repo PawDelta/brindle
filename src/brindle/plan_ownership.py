@@ -919,16 +919,18 @@ def card_tasks(db, doc_id: str) -> list[dict] | None:
     or None, so the card follows the Library's ownership block, for a copy that has changed hands
     (``TAKEN``): a build released from here goes back to Approved for the person who released it,
     as for everyone else. The copy keeps its own record of what merged (its board, its reader)."""
-    from brindle import plans
+    from brindle import identity_lock, plans
+    from brindle.pro import shared_docs
     from brindle.service.dto import DesignTaskDTO
 
-    # The newest copy that is this doc: one released here before a later import of it is history.
-    row = db.conn.execute("SELECT p.id, p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id WHERE s.doc_id=?"
-                          " ORDER BY p.created_at DESC LIMIT 1", (doc_id,)).fetchone()
-    if row is None or row["state"] == TAKEN:
+    share = shared_docs.plan_share_for_doc(db.conn, doc_id, shared_docs.account())
+    if share is None:
+        return None
+    p = plans._row(db, share["plan_id"])
+    if identity_lock.locked_by(p["root_id"]):
         return None
     return [DesignTaskDTO(id=w["id"], title=w.get("title") or w["id"], state=w["state"]).to_json()
-            for w in plans._board(db, plans._row(db, row["id"]))]
+            for w in plans._board(db, p)]
 
 
 def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
