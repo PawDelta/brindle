@@ -344,8 +344,8 @@ STABLE_NAMES = {
 @pytest.mark.parametrize("rolled_back_to", [
     pytest.param("0.6.19", marks=pytest.mark.variant(
         "names on 0.6.20 under a feed on 0.6.19: restoring from the feed's release, not the saved bytes, fails it")),
-    # A normal equal-version re-run can still move names and must restore them on failure.
-    VERSION,
+    pytest.param(VERSION, marks=pytest.mark.variant(
+        "an unchanged feed already naming this version must not suppress restoration after a partial installer write")),
 ])
 def test_a_failed_stable_name_write_puts_the_names_already_moved_back_to_what_they_held(tmp_path, rolled_back_to):
     # 0.6.20 was released and rolled back: the feed names an older release, the stable names still hold
