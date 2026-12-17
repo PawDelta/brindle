@@ -119,6 +119,17 @@ def test_library_opens_live_reimport_after_session_removal(db, board, monkeypatc
     with reader() as client:
         assert client.get(path).json()["id"] == first["plan_id"]
         second = po.build_from_board(db, DOC, 3)
+        sent = []
+
+        def progress(method, path, body=None, **kw):
+            if path.endswith("/progress"):
+                sent.append(body["session"])
+                return 200, {}
+            raise AssertionError(path)
+
+        monkeypatch.setattr(ad, "_call", progress)
+        plan_progress.sweep(db, board.me)
+        assert sent == [second["session"]]
         assert po.card_tasks(db, DOC) is not None
         monkeypatch.setattr(shared_docs, "account", lambda: "other")
         assert po.card_tasks(db, DOC) is None

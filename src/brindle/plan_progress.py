@@ -53,7 +53,8 @@ def builder_of(review: Any) -> str | None:
 
 
 def _share(db: DB, plan_id: str) -> tuple[str, dict] | None:
-    row = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    row = db.conn.execute("SELECT s.doc_id, s.review FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+                          " JOIN agents a ON a.id=p.root_id WHERE s.plan_id=?", (plan_id,)).fetchone()
     if row is None or not row["doc_id"]:
         return None
     try:
@@ -227,6 +228,7 @@ def built_here(db: DB, sub: str, org_id: str | None = None) -> list[str]:
     revised by a draft while their build runs on. ``org_id``: only shares from that org (a share
     older than plan_shares.org_id is kept)."""
     rows = db.conn.execute("SELECT s.plan_id, s.review FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+                           " JOIN agents a ON a.id=p.root_id"
                            f" WHERE s.doc_id IS NOT NULL AND p.state IN ({','.join('?' * len(BUILT_STATES))})"
                            " AND (? IS NULL OR s.org_id IS NULL OR s.org_id=?)",
                            (*BUILT_STATES, org_id, org_id)).fetchall()
