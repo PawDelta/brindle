@@ -342,6 +342,7 @@ def test_author_can_ask_a_library_question_after_session_cleanup(db, parts, monk
     assert db.pending_count(helper.id) == 1
 
 
+@pytest.mark.variant("a visual answer must search the live reimport, not the cleaned-up copy of the same doc")
 def test_library_visual_answer_uses_live_reimport_after_session_cleanup(db, parts):
     from brindle import visuals
     from brindle.pro import shared_reader

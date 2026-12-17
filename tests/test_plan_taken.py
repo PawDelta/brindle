@@ -194,7 +194,8 @@ def taken_events(db, pid) -> int:
 
 
 @pytest.mark.parametrize("action", [
-    "release",
+    pytest.param("release", marks=pytest.mark.variant(
+        "board Release of a kept build with no session must still reach the Library (404'd on the PR head)")),
     pytest.param("assign", marks=pytest.mark.variant(
         "the separate board Assign path also has to send the request after session cleanup")),
 ])
@@ -213,6 +214,7 @@ def test_board_can_give_up_a_retained_build(db, session, library, action):
     assert taken_events(db, pid) == 1
 
 
+@pytest.mark.variant("an admin release of a kept build must not queue a message to the deleted supervisor (IntegrityError on the PR head)")
 def test_admin_release_persists_on_retained_build_without_an_inbox(db, session, library):
     boss, _ = session
     pid = built_here(db, boss)
