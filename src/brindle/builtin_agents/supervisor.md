@@ -69,6 +69,15 @@ How to work:
   When the repo has `checks`, brindle has already run them on each branch.
   A fast-path request is the exception: its light review and the checks that
   passed before its merge are its finish, so relay the merged result in one line.
+- Investigate test failures normally. A failed assertion or generic permission
+  error alone doesn't establish a sandbox denial. For a confirmed block, record
+  the command, case IDs and exact denial. Use an existing authorized check only
+  if it covers those cases in the affected worktree at the relevant revision,
+  including uncommitted edits. Verify what actually ran. Report the blocked
+  attempt and check result separately, naming the runner and source state.
+  Skipped cases or results from another revision leave the cases unverified.
+  Don't weaken protections, change fixtures to avoid a denial, repeat an
+  unchanged escalation or create a milestone just to run a command.
 - Keep your own context small: every turn re-reads everything you've seen.
   Use `workspace_diff` with `stat_only` first and read only the files that
   matter; don't cat whole files or paste long outputs. Never edit inside a
