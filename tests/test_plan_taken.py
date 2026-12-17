@@ -420,6 +420,33 @@ def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipp
     assert [t["state"] for t in po.card_tasks(db, "doc")] == ["queued", "queued"]
 
 
+@pytest.mark.parametrize("action", [
+    pytest.param(po.release, id="release"),
+    pytest.param(po.assign, id="hand-over", marks=pytest.mark.variant(
+        "assigning to another owner also hands on this build's direct work")),
+])
+def test_handover_checks_direct_completion_reached_the_remote(db, session, library, checkout, action):
+    from brindle.plan_completion import complete_plan_card
+
+    boss, _ = session
+    exclude = checkout / ".git/info/exclude"
+    with exclude.open("a") as rules:
+        rules.write("\n/brindle-home/\n")
+    pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
+    sh(f"{GIT} commit -q --allow-empty -m direct-work", checkout)
+    complete_plan_card(db, boss, pid, "a", 1, "Finished on the session branch.")
+    # Open a draft so the handover must still report against the built revision.
+    plans.start_draft(db, pid, author="person")
+    args = (db, "doc", "other") if action is po.assign else (db, "doc")
+
+    with pytest.raises(ServiceError) as refused:
+        action(*args)
+    assert refused.value.code == po.UNPUSHED
+
+    action(*args, push=True)
+    assert library[-1][2]["done"] == ["a"]
+
+
 @pytest.mark.variant("the worker whose own stop fails loses its mark too; the hand-back rows cover the ones stopped before it")
 def test_a_release_whose_stop_fails_leaves_a_later_cancel_reading_as_one(db, session, library, checkout,
                                                                          monkeypatch):

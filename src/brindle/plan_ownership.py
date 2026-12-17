@@ -950,12 +950,16 @@ def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
 
 
 def _work(db, p: dict) -> list[dict]:
-    """Each worker of the built split: ``{id, task, state}`` (``plans._task_state``; queued
-    while no task was assigned for it)."""
+    """Each worker of the built split, including direct completions and their commits."""
     from brindle import plan_progress, plans
 
+    built = plan_progress._built_plan(db, p)
+    completed = plans.direct_completion_records(db, built)
     out = []
-    for w in plan_progress._built_split(db, p):
+    for w in built["split"]:
+        if w["id"] in completed:
+            out.append({"id": w["id"], "task": None, "state": "merged", "landed": completed[w["id"]]["landed"]})
+            continue
         link = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
                                (p["id"], w["id"])).fetchone()
         task = db.get_task(link["task_id"]) if link else None
@@ -1171,9 +1175,10 @@ def _merges(db, p: dict, ws, work: list[dict]) -> tuple[set[str], list[tuple[dic
     for w in work:
         if w["state"] != "merged":
             continue
-        sha = (kept.get(w["id"]) or {}).get("landed")
-        if not sha:
-            agent = db.get_agent(w["task"].agent_id) if w["task"].agent_id else None
+        task = w["task"]
+        sha = w.get("landed") if task is None else (kept.get(w["id"]) or {}).get("landed")
+        if not sha and task is not None:
+            agent = db.get_agent(task.agent_id) if task.agent_id else None
             sha = db.merged_sha(agent.workspace_id) if agent else None
         if sha and _on_remote(ws, sha):
             done.add(w["id"])

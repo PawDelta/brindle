@@ -28,14 +28,11 @@ def test_direct_plan_card(db, session):
     [card] = plans._board(db, plans.get(db, pid))
     assert (card["state"], card["test_state"]) == ("merged", "not run")
     plans.start_draft(db, pid, author="supervisor")
-    assert not plans.direct_completions(db, pid)
+    assert plans.direct_completions(db, pid) == {"schema": summary}
     assert plan_progress.body(db, pid, 1)["workers"] == [{"id": "schema", "state": "merged"}]
     plans.decide(db, pid, plans.get(db, pid)["rev"], True, approval=PERSON_IN_APP, then_build=True)
     with pytest.raises(ToolError):
         complete_plan_card(pid, "schema", 1, summary)
-    assert plans._board(db, plans.get(db, pid))[0]["state"] == "queued"
+    assert plans._board(db, plans.get(db, pid))[0]["state"] == "merged"
     asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
-    assert started
-    with pytest.raises(ToolError):
-        complete_plan_card(pid, "schema", 2, summary)
-    assert not plans.direct_completions(db, pid)
+    assert not started

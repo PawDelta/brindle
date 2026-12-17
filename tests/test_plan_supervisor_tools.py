@@ -72,6 +72,82 @@ def test_plan_recovery_lifecycle(db, session, monkeypatch):
     assert [c["state"] for c in plans._board(db, plans.get(db, pid))] == ["working", "merged"]
 
 
+@pytest.mark.variant("a cancelled task link leaves the card available for direct completion")
+def test_direct_completion_recovers_a_cancelled_card(db, session):
+    import asyncio
+
+    from brindle import supervisor_recovery, visual_offers
+    from brindle.approval_sources import PERSON_IN_APP
+    from test_plans import PLAN
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    asyncio.run(mcp_server.assign("developer", "Build docs", plan_worker=f"{pid}:docs"))
+    [task] = db.list_tasks()
+    db.update_task(task.id, state="cancelled")
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+
+    supervisor_recovery.complete_plan_card(pid, "docs", 1, "Built the docs locally.")
+    assert plans._board(db, plans.get(db, pid))[0]["state"] == "merged"
+    asyncio.run(mcp_server.assign("developer", "Duplicate docs", plan_worker=f"{pid}:docs"))
+    assert [t.id for t in db.list_tasks()] == [task.id]
+
+
+@pytest.mark.variant("a credential in a supervisor's summary is masked before storage and return")
+def test_direct_completion_masks_secrets(db, session):
+    from brindle import supervisor_recovery, visual_offers
+    from brindle.approval_sources import PERSON_IN_APP
+    from test_plans import PLAN
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+
+    token = "ghp_" + "ab" * 18
+    result = supervisor_recovery.complete_plan_card(pid, "docs", 1, f"Checked with {token}")
+    stored = db.conn.execute("SELECT summary FROM plan_card_completions WHERE plan_id=?", (pid,)).fetchone()[0]
+    assert token not in stored and token not in result
+
+
+@pytest.mark.parametrize("build_next", [
+    pytest.param(False, id="paused-draft"),
+    pytest.param(True, id="next-build", marks=pytest.mark.variant(
+        "a rebuilt split carries the completion to a renamed card but leaves changed work assignable")),
+])
+def test_direct_completion_follows_unchanged_work(db, session, build_next):
+    import asyncio
+
+    from brindle import supervisor_recovery, visual_offers
+    from brindle.approval_sources import PERSON_IN_APP
+    from test_plans import PLAN
+
+    boss, started = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+    supervisor_recovery.complete_plan_card(pid, "docs", 1, "Built the docs locally.")
+    plans.start_draft(db, pid, author="supervisor")
+    plans.edit(db, boss, pid, [{"op": "lede", "markdown": "# Revised plan"}],
+               split=[{"id": "manual", "title": "Docs"}, {"id": "docs", "title": "New docs"}])
+
+    if build_next:
+        rev = plans.get(db, pid)["rev"]
+        plans.decide(db, pid, rev, True, approval=PERSON_IN_APP, then_build=True)
+        assert [c["state"] for c in plans._board(db, plans.get(db, pid))] == ["merged", "queued"]
+        asyncio.run(mcp_server.assign("developer", "Duplicate docs", plan_worker=f"{pid}:manual"))
+        assert not db.list_tasks()
+        asyncio.run(mcp_server.assign("developer", "Build new docs", plan_worker=f"{pid}:docs"))
+        assert len(started) == 1
+        with pytest.raises(ToolError):
+            supervisor_recovery.complete_plan_card(pid, "docs", 2, "Different work")
+    else:
+        # This id still names the completed card of the build while the draft is open.
+        asyncio.run(mcp_server.assign("developer", "Duplicate docs", plan_worker=f"{pid}:docs"))
+        assert not db.list_tasks()
+
+
 def test_supervisor_reads_plan_state(db, parts):
     pid, _lib, _net = parts
     first = state(pid)
