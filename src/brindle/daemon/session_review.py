@@ -211,39 +211,42 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
     merge that only joins its parents: git's own clean merge of them, the
     incoming side taken whole over a conflict, or the sync's ``-s ours``
     record of a squash (``session_squashes``, its tree the branch's own). A merge whose resolution adds
-    anything else does. A squash can leave the final head only on the forge;
-    then use a locally available PR commit or the session's recorded push.
-    Even a fetched, unmerged commit excludes its shared ancestors with the session."""
-    landed_sha = forge_head_sha or pushed_sha
-    if not landed_sha:
+    anything else does. Even a fetched, unmerged commit excludes its shared
+    ancestors with the session. A rewritten commit is covered if its patch
+    is in the final PR or if the squash verifies its history."""
+    if not (forge_head_sha or pushed_sha):
         return False
-    fallback = local_head_sha or pushed_sha
-    if forge_head_sha and fallback and fallback != forge_head_sha:
+    landed_sha = pushed_sha
+    if forge_head_sha:
         info = git.run(["cat-file", "--batch-check"], ws.path, input=f"{forge_head_sha}\n")
-        if info.stdout.strip() == f"{forge_head_sha} missing":
-            landed_sha = fallback
-    bases = [landed_sha]
-    # An amended forge head may no longer contain the original local push.
-    if pushed_sha and pushed_sha != landed_sha:
-        info = git.run(["cat-file", "--batch-check"], ws.path, input=f"{pushed_sha}\n")
-        if info.stdout.strip() != f"{pushed_sha} missing":
-            bases.append(pushed_sha)
+        landed_sha = local_head_sha if info.stdout.strip() == f"{forge_head_sha} missing" else forge_head_sha
+    bases = [landed_sha] if landed_sha else []
     if ws.base_branch:
         bases.append(git.base_ref(ws.path, ws.base_branch))
+    upstream_ref = None
     if (default := session_sync.upstream(ws)) and git.remote_branch_exists(ws.path, default):
-        bases.append(f"origin/{default}")
+        upstream_ref = f"origin/{default}"
+        bases.append(upstream_ref)
+    compare_patches = bool(forge_head_sha and landed_sha == forge_head_sha and pushed_sha
+                           and not git.is_ancestor(ws.path, pushed_sha, landed_sha))
+    if forge_head_sha and upstream_ref and (compare_patches or not landed_sha):
+        bases.extend(covers for _, covers in session_sync.verified_squashes(db, ws, upstream_ref))
     # By commit where the git files say which each name is: what git lists for the same
     # commits never changes, so a session judged on every sweep is counted once.
     shas = git.resolve(ws.path, "HEAD", *bases)
     tip, *bases = shas or ["HEAD", *bases]
     ask = git.out_once if shas else git.out
     excluded = [f"^{base}" for base in dict.fromkeys(bases)]
+    non_merges = [tip, *excluded]
+    if compare_patches:
+        non_merges = ["--cherry-pick", "--right-only", f"{landed_sha}...{tip}",
+                      *(base for base in excluded if base != f"^{landed_sha}")]
     try:
-        count = int(ask(["rev-list", "--count", "--no-merges", tip, *excluded], ws.path))
+        count = int(ask(["rev-list", "--count", "--no-merges", *non_merges], ws.path))
     except git.GitError as exc:
         # Only a failed Git command can indicate a vanished commit. Spawn failures
         # (including a busy machine) must invalidate the watch's fingerprint.
-        if isinstance(exc, git.GitBusy) or exc.__cause__ is not None:
+        if not landed_sha or isinstance(exc, git.GitBusy) or exc.__cause__ is not None:
             raise
         verify = git.run(["rev-parse", "--verify", "--quiet", f"{landed_sha}^{{commit}}"], ws.path, check=False)
         if verify.returncode == 1:
@@ -927,15 +930,18 @@ def poll_merged(db: DB) -> None:
             if not merged:
                 continue
             _, root_id, branch, url = key
-            landed_sha = None
+            local_head = None
+            on_branch = False
             if merged.head:
                 root = db.get_agent(root_id)
                 ws = db.get_workspace(root.workspace_id) if root else None
                 if ws is not None and ws.branch == branch and Path(ws.path).is_dir():
                     try:
-                        tip = git.head(ws.path)
-                        landed_sha = next((sha for sha in (merged.head, merged.local_head)
-                                           if sha and git.is_ancestor(ws.path, sha, tip)), None)
+                        on_branch = git.current_branch(ws.path) == branch
+                        if on_branch:
+                            tip = git.head(ws.path)
+                            candidates = dict.fromkeys((merged.head, *merged.local_commits))
+                            local_head = next((sha for sha in candidates if git.is_ancestor(ws.path, sha, tip)), None)
                     except git.GitError:
                         log.exception("brindle: couldn't read the landing history of %s", branch)
                         continue
@@ -945,11 +951,11 @@ def poll_merged(db: DB) -> None:
                                         " RETURNING pushed_sha",
                                         (time.time(), root_id, branch, url)).fetchone()
                 if recorded and merged.head:
-                    landed_sha = landed_sha or recorded["pushed_sha"]
+                    landed_sha = (local_head or recorded["pushed_sha"]) if on_branch else None
                     conn.execute("INSERT OR REPLACE INTO session_pr_merge_heads"
                                  " (root_id, branch, url, forge_head_sha, local_head_sha, landed_sha)"
                                  " VALUES (?, ?, ?, ?, ?, ?)",
-                                 (root_id, branch, url, merged.head, merged.local_head, landed_sha))
+                                 (root_id, branch, url, merged.head, local_head, landed_sha))
             if recorded:
                 bus.publish_agent(db, "session.pr_merged", root_id, url=url)
                 _sync_after_merge(db, root_id, branch, url)
@@ -970,6 +976,8 @@ def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str 
     if ws is None or (branch and ws.branch != branch):
         return
     try:
+        if branch and git.current_branch(ws.path) != branch:
+            return
         if url is None:
             session_sync.resume_landing(db, ws)
             return

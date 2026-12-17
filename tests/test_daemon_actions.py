@@ -2488,9 +2488,14 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     pytest.param("local", marks=pytest.mark.variant("the final head is already present in the session's checkout")),
     pytest.param("outside-push", marks=pytest.mark.variant("the session edits the same file after an outside push lands")),
     pytest.param("session-push", marks=pytest.mark.variant("a session push after adoption is already in the squash")),
+    pytest.param("session-push-fetched", marks=pytest.mark.variant(
+        "a fetched forge head can be ahead of the session's last outside push")),
     pytest.param("fetched", marks=pytest.mark.variant("a fetched PR commit need not be an ancestor of the session")),
     pytest.param("amended", marks=pytest.mark.variant("a force push can replace every locally available PR commit")),
     pytest.param("amended-fetched", marks=pytest.mark.variant("fetching a force push keeps the old commit covered")),
+    pytest.param("dropped", marks=pytest.mark.variant("only the squash is fetched after a force push drops work")),
+    pytest.param("dropped-fetched", marks=pytest.mark.variant("a force push can omit the session's changes entirely")),
+    pytest.param("switched", marks=pytest.mark.variant("the session can switch branches before its PR is polled")),
 ])
 def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_pr_forge, monkeypatch, history):
     from brindle import git, session_sync
@@ -2507,8 +2512,8 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     session_review.adopt_head_pr(db, "lead")
     assert forge.pr() == (url, first, None)
 
-    if history not in ("local", "outside-push"):
-        if history == "session-push":
+    if history not in ("local", "outside-push", "switched"):
+        if history in ("session-push", "session-push-fetched"):
             intermediate = _commit(forge.sess, "api.py", "ready\n")
             sh("git push -q origin sess:external", repo)
         sh("git clone -q -b external ../origin.git ../other", repo)
@@ -2520,7 +2525,18 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
             sh("git fetch -q origin external", repo)
             assert git.ok(["cat-file", "-e", intermediate], repo)
             assert not git.is_ancestor(forge.sess, intermediate, "HEAD")
-        if history in ("amended", "amended-fetched"):
+        if history == "session-push-fetched":
+            # The forge advances without changing the squash's tree, so sync
+            # can replay it even after the session edits the same file again.
+            sh("git commit -q --allow-empty -m 'Queue CI again'", other)
+            final = sh("git rev-parse HEAD", other)
+            forge.commits = [first, intermediate, final]
+        elif history in ("dropped", "dropped-fetched"):
+            sh("git reset -q --hard HEAD^", other)
+            final = _commit(other, "extra.py", "replacement\n")
+            sh("git push -q --force-with-lease origin external", other)
+            forge.commits = [final]
+        elif history in ("amended", "amended-fetched"):
             sh("git commit -q --amend -m 'Reword the API commit'", other)
             final = sh("git rev-parse HEAD", other)
             sh("git push -q --force-with-lease origin external", other)
@@ -2531,10 +2547,14 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
         sh("git push -q origin external && git checkout -q main && git merge --squash external", other)
         sh("git commit -qm squash && git push -q origin main", other)
         sh("git fetch -q origin main", repo)
-        if history == "amended-fetched":
+        final_fetched = history in ("amended-fetched", "dropped-fetched", "session-push-fetched")
+        if final_fetched:
             sh("git fetch -q origin external", repo)
-        assert git.ok(["cat-file", "-e", final], repo) == (history == "amended-fetched")
-        if history not in ("amended", "amended-fetched"):
+            assert not git.is_ancestor(forge.sess, final, "HEAD")
+        assert git.ok(["cat-file", "-e", final], repo) == final_fetched
+        if history == "session-push-fetched":
+            later = _commit(forge.sess, "api.py", "next\n")
+        elif history in ("session-push", "fetched"):
             sh("git merge -q --no-edit origin/main", forge.sess)
     else:
         final = _commit(forge.sess, "api.py", "ready\n")
@@ -2543,6 +2563,8 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
             sh("git push -q origin sess", repo)
         source = "origin/sess" if history == "outside-push" else "sess"
         sh(f"git merge --squash {source} && git commit -qm 'Squash the API' && git push -q origin main", repo)
+        if history == "switched":
+            sh("git checkout -qb another main", forge.sess)
         if history == "outside-push":
             later = _commit(forge.sess, "api.py", "next\n")
             settings = repo / ".brindle" / "config.json"
@@ -2557,8 +2579,20 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     monkeypatch.setattr(workspaces, "pull_request_merge_commit", lambda *a: squash)
     session_review.poll_merged(db)
     assert forge.pr()[2] is not None
+    if history == "switched":
+        assert db.conn.execute("SELECT landed_sha FROM session_pr_merge_heads").fetchone()[0] is None
+        return
     assert git.is_ancestor(forge.sess, squash, "HEAD")
     assert forge.pr()[1] == first
+    if history == "session-push-fetched":
+        assert list(session_sync.verified_squashes(db, lead, "origin/main")) == [(squash, intermediate)]
+        assert git.is_ancestor(forge.sess, later, "HEAD")
+        assert (forge.sess / "api.py").read_text() == "next\n"
+        assert session_review.current_pr(db, "lead", lead) is None
+        return
+    if history in ("dropped", "dropped-fetched"):
+        assert session_review.current_pr(db, "lead", lead) is None
+        return
     if history == "outside-push":
         assert list(session_sync.verified_squashes(db, lead, "origin/main")) == [(squash, final)]
         assert git.is_ancestor(forge.sess, later, "HEAD")

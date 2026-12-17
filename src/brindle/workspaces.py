@@ -1151,29 +1151,26 @@ def _merged_payload(url: str, cwd: str) -> dict | None:
 @dataclass(frozen=True)
 class MergedPullRequest:
     head: str | None
-    local_head: str | None = None
+    local_commits: tuple[str, ...] = ()
 
 
-def _local_pr_head(cwd: str, head: str, commits: object) -> str | None:
-    """Find the last locally available PR commit when only its squash was fetched."""
+def _local_pr_commits(cwd: str, head: str, commits: object) -> tuple[str, ...]:
+    """Return the locally available PR commits, newest first."""
     if not isinstance(commits, list):
-        return None
+        return ()
     oids = []
     for commit in commits:
         oid = commit.get("oid") if isinstance(commit, dict) else None
         if not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}", oid):
-            return None
+            return ()
         oids.append(oid)
     # A truncated history could omit a later local push. Don't guess a boundary.
-    if len(oids) < 2 or oids[-1] != head:
-        return None
+    if not oids or oids[-1] != head:
+        return ()
     info = git.run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], cwd,
                    input="\n".join(oids) + "\n")
     available = set(info.stdout.splitlines())
-    for oid in reversed(oids):
-        if f"{oid} commit" in available:
-            return oid if oid != head else None
-    return None
+    return tuple(oid for oid in reversed(oids) if f"{oid} commit" in available)
 
 
 def merged_pull_request(url: str, cwd: str) -> MergedPullRequest | None:
@@ -1185,7 +1182,7 @@ def merged_pull_request(url: str, cwd: str) -> MergedPullRequest | None:
     if isinstance(head, str) and head.strip():
         head = head.strip()
         try:
-            return MergedPullRequest(head, _local_pr_head(cwd, head, payload.get("commits")))
+            return MergedPullRequest(head, _local_pr_commits(cwd, head, payload.get("commits")))
         except git.GitError:
             # Leave the PR open for the next poll if the local probe was interrupted.
             return None
