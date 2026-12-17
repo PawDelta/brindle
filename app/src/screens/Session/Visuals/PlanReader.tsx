@@ -623,6 +623,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // The host's account calls (sign in, switch org) and "Open in brindle": through the reader's
   // client (readerClient.ts), whichever server it reaches.
   const host = useReaderClient();
+  const canAskBrindle = (host ?? client)?.canAskBrindle !== false;
   // A host with the live review but not the app's live channel can't co-edit: no Editing there.
   // That's the live text, not the review: it holds before any draft or relay state too.
   const noCoEditing = liveText && !(host ?? client)?.visualLive;
@@ -677,6 +678,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const teammate = receivedTeammate && { ...receivedTeammate, signedOff: !!pendingSignOff || (!!signedOff && !requestedChanges) };
   const reviewBlocked = useLiveReview && reviewVersion === undefined;
   const canComment = !readOnly && (!teammate || teammate.rights.comment);
+  const repliesReach = canAskBrindle && source.repliesReach === true;
+  const replyQuestions = canAskBrindle && canComment && (repliesReach || source.replyQuestions === true);
   const canResolve = (thread: PlanThreadDTO) => canComment && (!teammate ||
     teammate.author === "person" || (!!teammate.me && teammate.author === teammate.me) || thread.author === "person");
   const canSuggest = !readOnly && (!teammate || teammate.rights.suggest);
@@ -1074,9 +1077,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     };
   };
   const actions: ThreadActions = {
-    // A reply that says @brindle brings brindle into the thread: a question, sent at once (the
-    // author's own plan; a reviewer's reply has no route to a supervisor).
-    reply: (thread, text) => write(() => source.reply(plan.rev, thread, text, !teammate && mentionsBrindle(text)), threadOpen(thread)),
+    // A reply that explicitly asks @brindle goes to the person's supervisor when this reader can route it.
+    reply: (thread, text, picked) => write(() => source.reply(plan.rev, thread, text.trim(), replyQuestions && mentionsBrindle(text, picked)), threadOpen(thread)),
     resolve: (thread, resolved) => write(() => source.resolve(plan.rev, thread, resolved)),
     accept: (thread) => (client ? write(() => client.acceptPlanSuggestion(plan.id, thread, plan.rev)) : Promise.resolve(false)),
     reject: (thread) => (client ? write(() => client.rejectPlanSuggestion(plan.id, thread)) : Promise.resolve(false)),
@@ -1180,7 +1182,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       return (await reviewWrite(() => request(requestRevision, on, text))) && clearDraft();
     }
     // A comment that says @brindle is a question for the supervisor (old drafts may say "ask").
-    const question = mentionsBrindle(drafting.text, drafting.pickedMentions) || (draft.kind as string) === "ask";
+    const question = canAskBrindle && (mentionsBrindle(drafting.text, drafting.pickedMentions) || (draft.kind as string) === "ask");
     return (await write(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, question))) && clearDraft();
   };
 
@@ -1490,23 +1492,26 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const accessLine = plan.can_edit ? "You can edit" : canComment ? "You can comment" : "You can view";
   const fullAuthorName = teammate?.author ? personName(nameOf(teammate.author)) : "The author";
   // What a comment box offers after "@": brindle, then the people on the plan other than this
-  // person. A reviewer's question goes to their own supervisor (pro/doc_questions.py answers only
-  // the asker's), so that is what the tooltip says. Replies reach brindle only on the author's own
-  // plan: the Library's reply has no route to a supervisor, so a reviewer's reply box offers people.
+  // person. Library questions go to the asker's supervisor. On the owner's Library copy, a reply
+  // must ask explicitly because prior replies there do not imply the supervisor is following it.
   const mentionPeople = [...new Set([...(teammate?.author ? [teammate.author] : []), ...(gate?.reviewers ?? []).flatMap((r) => (r.sub ? [r.sub] : []))])]
     .filter((sub) => sub !== (teammate?.me ?? me))
     .map((sub) => {
       // Offered and written by name; an email (the account's id, or all the Library knows of
       // them) is kept only so a note an earlier picker wrote with it still reads as them.
       const known = personName(nameOf(sub));
-      const name = mentionName(known);
+      // Older reviews can use the email itself as the reviewer ID, with no directory row.
+      const name = mentionName(known === "A teammate" && sub.includes("@") ? sub : known);
       return { key: sub, name, aliases: [...new Set([sub, known])].filter((a) => a.includes("@") && a !== name) };
     })
     .filter((p) => p.name !== "A teammate");
   const mentionScope: MentionScope = {
     people: mentionPeople,
+    canAskBrindle,
+    askInApp: !canAskBrindle && host?.openInApp ? () => host.openInApp!() : undefined,
     hint: teammate ? "Questions go to your session" : undefined,
-    repliesReach: !teammate,
+    repliesReach,
+    replyQuestions,
   };
   const buildIntent = teammate ? `${fullAuthorName} wants to build this` : "You and brindle want to build this";
   const statusLine = inReview && (!teammate || reviewing) ? buildIntent
@@ -2001,7 +2006,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         // A teammate's suggestions are the author's to judge, and a teammate resolves only their own comments.
         node: <div onClick={() => setFollowed({ thread: String(t.id) })}>
           <MarginNote thread={t} busy={busy} canJudge={!teammate && plan.state === "open"} canAccept={!frozenText} canReply={canComment} canResolve={canResolve(t)} actions={actions} lit={activeThread === t.id}
-            request={isRequestNote(t)} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />
+            request={isRequestNote(t)} supervisorReplying={isSupervisorReplying(t, plan, mentionScope)} />
         </div>,
       })),
       // A comment being written opens in the margin at its words.
@@ -2198,7 +2203,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           <div key={t.id} data-pin-thread={t.id} onMouseEnter={() => setHoveredPin(t.id)} onMouseLeave={() => setHoveredPin(null)}>
             <Thread thread={t} where={where(t)} busy={busy} can={open} accepts={!frozenText} actions={actions} onShow={() => followPin(t.id)}
               limits={teammate ? { reply: canComment, resolve: canResolve } : undefined}
-              active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />
+              active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope)} />
           </div>
         ))}
       </>} />
@@ -2215,7 +2220,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       key: String(t.id), anchor: t.anchor.kind === "text" ? `[data-threads~="${t.id}"]` : null,
       node: <Thread thread={t} where={where(t)} busy={busy} can={open} accepts={!frozenText} actions={actions} onShow={() => showThread(t)}
         limits={teammate ? { reply: canComment, resolve: canResolve } : undefined}
-        active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope.repliesReach)} />,
+        active={activeThread === t.id} judge={teammate ? authorName : undefined} supervisorReplying={isSupervisorReplying(t, plan, mentionScope)} />,
     }));
     return <Annotated notes={notes}>{children}</Annotated>;
   }

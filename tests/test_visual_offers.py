@@ -1,4 +1,5 @@
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -604,6 +605,41 @@ def test_typed_words_reach_the_engine(db, session, monkeypatch):
     assert app_vouches(session[0], "show me again", offers.time.time() + 60, submitted_at).status_code == 409
     log = offers.debuglog.log_path().read_text()
     assert "typed words refused: this submission predates" in log and "show me again" not in log
+
+
+@pytest.mark.variant("regression: a typed ask that waits for the write lock past the app's deadline must still be kept")
+def test_typed_ask_waiting_for_write_lock_backs_queued_prompt(db, session, tmp_path, monkeypatch):
+    boss, _ = session
+    db.set_status(boss.id, "processing")
+    submitted_at = 1_000_000.0
+    clock = [submitted_at + .1]
+    monkeypatch.setattr(offers.time, "time", lambda: clock[0])
+    monkeypatch.setattr(offers, "wall_clock", lambda: clock[0])
+    tx = DB.tx
+
+    @contextmanager
+    def delayed_write(conn):
+        clock[0] = submitted_at + .6
+        with tx(conn) as c:
+            yield c
+
+    ask = "its in downloads please open it in brindle"
+    with monkeypatch.context() as patch:
+        patch.setattr(DB, "tx", delayed_write)
+        assert app_vouches(boss, ask, submitted_at + .25, submitted_at).status_code == 200
+    with pytest.raises(ServiceError):
+        visuals.publish(db, boss, "Before confirmation", "<p>no</p>", asked=ask)
+
+    # Enter was released at the app deadline. The transcript records when
+    # Claude took the message into the running turn, before the write finished.
+    transcript = tmp_path / "queued.jsonl"
+    stamp = datetime.fromtimestamp(submitted_at + .3, timezone.utc).isoformat()
+    transcript.write_text(offers.json.dumps({"type": "attachment", "timestamp": stamp, "attachment": {
+        "type": "queued_command", "prompt": ask, "commandMode": "prompt", "origin": {"kind": "human"},
+    }}) + "\n")
+    agents.handle_hook(db, boss.id, "pre-tool", {"transcript_path": str(transcript),
+                                                "tool_name": "mcp__brindle__publish_visual", "tool_input": {}})
+    assert visuals.publish(db, boss, "Downloads", "<p>yes</p>", asked=ask)["rev"] == 1
 
 
 @pytest.mark.variant("a staged message authorizes one publication in the turn that takes it in")

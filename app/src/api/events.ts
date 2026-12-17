@@ -104,6 +104,7 @@ export type StreamState = "connecting" | "open" | "closed" | "unauthorized";
 
 /* Close code for a socket whose first frame wasn't the token (auth.WS_UNAUTHORIZED). */
 export const WS_UNAUTHORIZED = 4401;
+const WS_FIRST_FRAME_TIMEOUT = 4408;
 
 /* The part of the DOM WebSocket the stream uses, so tests can pass a fake. */
 export interface WebSocketLike {
@@ -168,6 +169,7 @@ export class EventStream {
 
   private open(): void {
     const connect = this.opts.connect ?? ((url: string) => new WebSocket(url) as unknown as WebSocketLike);
+    const attempt = this.attempt;
     this.opts.onState?.("connecting");
     const socket = connect(this.opts.url(this.lastId));
     this.socket = socket;
@@ -196,6 +198,8 @@ export class EventStream {
         this.opts.onState?.("unauthorized");
         return;
       }
+      // The transport opened, but authentication missed its deadline. Keep the backoff.
+      if (ev.code === WS_FIRST_FRAME_TIMEOUT) this.attempt = attempt;
       this.opts.onState?.("closed");
       if (!this.stopped) this.reconnect();
     };

@@ -273,23 +273,60 @@ const commentOn = async (passage: string) => {
 };
 const mentionRows = () => within(screen.getByTestId("mention-list")).getAllByRole("option");
 
-it("doesn't offer brindle in a reviewer's reply, which has no route to a supervisor, nor send it as a question", async () => {
-  const plan = { ...doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "A note.",
-    kind: "comment" as const, status: "open" as const, anchor: { kind: "section" as const, section: "summary", state: "current" as const } }] }),
+it("asks brindle from a teammate's reply on a shared plan", async () => {
+  let plan = { ...doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "A note.",
+    kind: "comment", status: "open", anchor: { kind: "section", section: "summary", state: "current" },
+    replies: [{ id: 2, author: "u-alex", text: "See the diagram.", at: 2, from_supervisor: true }] }] }),
   me: "u-maya", author: "u-alex", can_comment: true, teammate_names: { "u-alex": "Alex Kim" } };
   const written: Record<string, unknown>[] = [];
   const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
-    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => { written.push(body); return plan; } };
+    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => {
+      written.push(body);
+      const [thread] = plan.threads!;
+      plan = { ...plan, threads: [{ ...thread, replies: [...thread.replies!,
+        { id: 3, author: "person", text: String(body.text), at: 3, question: body.question === true }] }] };
+      return plan;
+    } };
   render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
   const thread = await screen.findByTestId("thread-1");
   fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
   const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
   fireEvent.change(reply, { target: { value: "@" } });
-  expect(mentionRows().map((row) => row.dataset.key)).toEqual(["u-alex"]);
+  expect.soft(mentionRows().some((row) => row.dataset.mention === "brindle")).toBe(true);
   fireEvent.change(reply, { target: { value: "@brindle is this settled?" } });
   await act(async () => fireEvent.submit(reply.closest("form")!));
-  expect(written).toEqual([expect.objectContaining({ parent: 1, text: "@brindle is this settled?" })]);
-  expect(written[0]).not.toHaveProperty("question");
+  expect.soft(written).toEqual([{ rev: 1, parent: 1, text: "@brindle is this settled?", question: true }]);
+  expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
+});
+
+it("sends the Library plan owner's explicit follow-up without inferring a pending answer from an earlier reply", async () => {
+  let plan = { ...doc(1, "Read this", { gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["u-bri"],
+    reviewers: [{ sub: "u-bri", required: true, status: "waiting" }] },
+    threads: [{ id: 1, rev: 1, author: "person", at: 1, text: "A note.",
+    kind: "comment", status: "open", anchor: { kind: "section", section: "summary", state: "current" },
+    replies: [{ id: 2, author: "person", text: "See the diagram.", at: 2, from_supervisor: true },
+      { id: 3, author: "person", text: "I checked the plan.", at: 3 }] }] }),
+  me: "u-maya", author: "person", can_comment: true, teammate_names: { "u-bri": "Brindle" } };
+  const client = { sharedDesign: async () => plan, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => {
+      const [thread] = plan.threads!;
+      const id = thread.replies!.at(-1)!.id + 1;
+      plan = { ...plan, threads: [{ ...thread, replies: [...thread.replies!,
+        { id, author: "person", text: String(body.text), at: id, question: body.question === true }] }] };
+      return plan;
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const thread = await screen.findByTestId("thread-1");
+  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+  const reply = within(thread).getByRole<HTMLInputElement>("textbox", { name: "Reply" });
+  fireEvent.change(reply, { target: { value: "@" } });
+  fireEvent.click(mentionRows().find((row) => row.dataset.key === "u-bri")!);
+  await act(async () => fireEvent.submit(reply.closest("form")!));
+  expect(plan.threads![0].replies!.at(-1)).toMatchObject({ text: "@Brindle", question: false });
+  expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeNull();
+  await replyWith(thread, "@brindle I can't see this");
+  expect(plan.threads![0].replies!.at(-1)?.question).toBe(true);
+  expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
 });
 
 it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, without turning the question into a change request", async (section) => {

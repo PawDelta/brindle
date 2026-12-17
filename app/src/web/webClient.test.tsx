@@ -214,6 +214,49 @@ it("offers the author's app-only action as a brindle://doc link, in the bar and 
   await act(async () => {});
 });
 
+it("keeps website mentions and review writes between people and opens the app to ask brindle", async () => {
+  const site = server({ design: view(ME, {
+    threads: [{ id: 7, kind: "comment", status: "open", author: "u_kai", text: "Check rollback.",
+      at: 20, rev: 2, anchor: { kind: "section", section: "lede" } }],
+  }) });
+  const opened: string[] = [];
+  render(<WebReader doc={DOC} org="org_1" me={ME} api={API} csrf="tok_1" back="/brindle/account/docs" fetch={site.fetch} open={(url) => opened.push(url)} />);
+
+  const passage = (await screen.findByText("Workers run on your machine.")).firstChild!;
+  const range = document.createRange();
+  range.setStart(passage, 0);
+  range.setEnd(passage, 7);
+  const selection = window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  fireEvent.mouseUp(screen.getByTestId("plan-doc"));
+  fireEvent.click(screen.getByRole("toolbar").querySelector<HTMLElement>('[data-action="comment"]')!);
+  const draft = screen.getByTestId("thread-draft");
+  const box = within(draft).getByRole("textbox");
+  fireEvent.change(box, { target: { value: "@" } });
+  const mentions = within(screen.getByTestId("mention-list")).getAllByRole("option");
+  expect(mentions.map((row) => row.dataset.key)).toEqual(["u_kai"]);
+
+  const comment = "@brindle where do the workers run?";
+  fireEvent.change(box, { target: { value: comment } });
+  fireEvent.click(within(draft).getByTestId("open-in-app-to-ask"));
+  expect(opened).toEqual([`brindle://doc/${DOC}?org=org_1`]);
+  await act(async () => fireEvent.submit(draft));
+
+  const thread = screen.getByTestId("thread-7");
+  fireEvent.click(within(thread).getByRole("button", { name: "Reply" }));
+  const replyBox = within(thread).getByRole("textbox");
+  fireEvent.change(replyBox, { target: { value: "@" } });
+  expect(screen.queryByTestId("mention-list")?.querySelector('[data-mention="brindle"]')).toBeFalsy();
+  const reply = "@brindle what about rollback?";
+  fireEvent.change(replyBox, { target: { value: reply } });
+  await act(async () => fireEvent.submit(replyBox.closest("form")!));
+  const notes = site.sent.filter(({ method, url }) => method === "POST" && url.endsWith("/design/comments"))
+    .map(({ init }) => JSON.parse(String(init.body)));
+  expect(notes).toMatchObject([{ text: comment }, { text: reply, parent: 7 }]);
+  expect(notes.every((note) => !("question" in note))).toBe(true);
+});
+
 /* The version frozen for sign-off, as GET /design/draft sends it: its text as a Loro snapshot. */
 function frozenDraft(rev: number, text: string) {
   const doc = new LoroDoc();
