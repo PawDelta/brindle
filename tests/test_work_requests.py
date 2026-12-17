@@ -3,6 +3,7 @@ docs/design/team-chat/spec.md, sections 5.6, 5.12 and 5.19)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from brindle import agents, permissions
+from brindle import agents, permissions, plan_outbox
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
@@ -127,6 +128,121 @@ def test_inbox_supervisors_5_the_sender_of_a_supervisors_request_deletes_it_and_
 
     refused = client.post("/v1/chat/requests/req_2/act", json={"action": "delete", "expect": "submitted"})
     assert refused.status_code == 403 and len(api.acts) == 1
+
+
+@pytest.mark.parametrize("start_fails", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "Duplicate offline accepts and repeated drains must produce one server act and one restricted session")),
+    True,
+])
+def test_queued_accept_launches_once_on_delivery(accepting, monkeypatch, start_fails):
+    api, launched, client, repo = accepting
+    path = "/v1/chat/requests/req_1/act"
+    body = {"action": "accept", "expect": "submitted", "repo": repo}
+
+    def offline(*args):
+        raise chat_link.ChatError(503, "unavailable", "offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "act", offline)
+        assert client.post(path, json=body).status_code == 202
+        assert client.post(path, json=body).status_code == 202
+    assert not launched
+    link = signed_in(monkeypatch, api)
+    if start_fails:
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("provider unavailable")
+
+        # Delivery succeeds, but the link loses contact before it can verify the current request.
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "request", offline)
+            asyncio.run(link.drain_outbox())
+        assert api.requests["req_1"]["state"] == "working" and not launched
+        link = signed_in(monkeypatch, api)
+        with monkeypatch.context() as patch:
+            patch.setattr(sessions, "_launch_checks", unavailable)
+            asyncio.run(link.drain_outbox())
+        assert client.post(path, json=body).status_code == 409
+        asyncio.run(link.drain_outbox())
+        assert api.requests["req_1"]["state"] == "failed" and not launched
+        return
+    asyncio.run(link.drain_outbox())
+    asyncio.run(link.drain_outbox())
+    root = session_log.session_for_request(DB(), "req_1")
+    assert root and launched == [root]
+    assert permissions.load_store().session_presets[root] == "restricted"
+    assert client.post(path, json=body).json()["session"] == root
+    assert launched == [root] and len(api.acts) == 1
+
+
+@pytest.mark.variant("A stop after kickoff must not leave a request marker that skips the remote mail on restart")
+def test_queued_accept_resumes_both_messages_on_the_same_root_after_interruption(accepting, monkeypatch):
+    api, launched, _, repo = accepting
+    db = DB()
+    plan_outbox.queue_chat(db, api.sub, f"{api.org}/{CONV}",
+                           ("act-accept-req_1", "/requests/req_1/act", {"action": "accept", "expect": "submitted"}),
+                           kind="request", launch={"request": "req_1", "repo": repo, "provider": "claude"})
+
+    class DaemonStopped(BaseException):
+        pass
+
+    enqueue = DB.enqueue
+
+    def interrupt_after_kickoff(self, agent_id, body, sender_id, *args, **kwargs):
+        message = enqueue(self, agent_id, body, sender_id, *args, **kwargs)
+        if agent_id in launched and sender_id is None:
+            raise DaemonStopped
+        return message
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DB, "enqueue", interrupt_after_kickoff)
+        with pytest.raises(DaemonStopped):
+            asyncio.run(chat_link.active().drain_outbox())
+    root, = launched
+    link = signed_in(monkeypatch, api)
+    asyncio.run(link.drain_outbox())
+    asyncio.run(link.drain_outbox())
+    assert launched == [root] and session_log.session_for_request(db, "req_1") == root
+    mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id=? ORDER BY id", (root,)).fetchall()
+    assert [row["sender_id"] for row in mail] == [None, "remote:agent:planner-bot"]
+    assert REQUEST_TEXT not in mail[0]["body"] and REQUEST_TEXT in mail[1]["body"]
+
+
+def test_queued_accept_from_an_older_client_can_be_recovered_explicitly(accepting):
+    api, launched, client, repo = accepting
+    act = {"action": "accept", "expect": "submitted"}
+    plan_outbox.deliver_chat(DB(), api.sub, f"{api.org}/{CONV}",
+                             lambda tail, body: api.outbox_send(CONV, tail, body),
+                             item=("act-accept-req_1", "/requests/req_1/act", act), kind="request")
+    answer = client.post("/v1/chat/requests/req_1/act", json={**act, "repo": repo})
+    assert answer.status_code == 200
+    assert launched == [answer.json()["session"]] and len(api.acts) == 1
+
+
+@pytest.mark.parametrize("during_launch", [False, True])
+def test_queued_accept_waits_if_sign_in_changes_during_setup(accepting, monkeypatch, during_launch):
+    api, launched, client, repo = accepting
+    original = agents._launch if during_launch else sessions._launch_checks
+
+    def switch(*args, **kwargs):
+        monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, "usr_other"))
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if during_launch:
+            patch.setattr(agents, "_launch", switch)
+        else:
+            patch.setattr(sessions, "_launch_checks", switch)
+        answer = client.post("/v1/chat/requests/req_1/act",
+                             json={"action": "accept", "expect": "submitted", "repo": repo})
+    assert answer.status_code == 503
+    if during_launch:
+        assert not DB().conn.execute("SELECT 1 FROM inbox WHERE agent_id=?", (launched[0],)).fetchone()
+    else:
+        assert not launched
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    assert launched == [session_log.session_for_request(DB(), "req_1")]
+    assert DB().conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND sender_id IS NOT NULL", (launched[0],)).fetchone()
 
 
 def test_a3_a_second_accept_starts_nothing(accepting):

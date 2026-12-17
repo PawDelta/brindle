@@ -294,14 +294,15 @@ def chat_rows(db, owner, doc):
              "code": r["code"], "body": json.loads(r["payload"])} for r in rows]
 
 
-def queue_chat(db, owner, doc, item, *, kind="chat"):
+def queue_chat(db, owner, doc, item, *, kind="chat", launch=None):
     """``item`` (``client_id``, ``tail``, ``body``) written to the outbox and nothing sent: a local
     route answers at once and the chat link sends it (``deliver_chat``). One row per idempotency
     key, so a double click is one row. Whether a row was written."""
     client_id, tail, body = item
-    return db.conn.execute("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind) VALUES(?,?,?,?,?,?) "
+    return db.conn.execute("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind,launch) VALUES(?,?,?,?,?,?,?) "
                            "ON CONFLICT(owner,doc,client_id) DO NOTHING",
-                           (owner, doc, client_id, tail, json.dumps(mask_data(body)), kind)).rowcount > 0
+                           (owner, doc, client_id, tail, json.dumps(mask_data(body)), kind,
+                            json.dumps(launch) if launch else None)).rowcount > 0
 
 
 def chat_row(db, owner, prefix, client_id):
@@ -339,9 +340,17 @@ def resend_chat(db, owner, doc, client_id):
                            "client_id=? AND kind!='plan' AND state='refused'", (owner, doc, client_id)).rowcount > 0
 
 
+def confirmed_launches(db, owner, doc):
+    """Local choices survive acknowledgement until the session or its failure is recorded."""
+    rows = db.conn.execute("SELECT launch FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' "
+                           "AND state='sent' AND launch IS NOT NULL ORDER BY seq", (owner, doc))
+    return [json.loads(row["launch"])["request"] for row in rows]
+
+
 def chat_docs_waiting(db, owner, prefix):
     """The docs under ``prefix`` (``<org>/``) with a waiting chat row, oldest first."""
-    rows = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind!='plan' AND state='waiting' "
+    rows = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind!='plan' "
+                           "AND (state='waiting' OR (state='sent' AND launch IS NOT NULL)) "
                            "AND substr(doc, 1, ?)=? GROUP BY doc ORDER BY min(seq)",
                            (owner, len(prefix), prefix)).fetchall()
     return [r["doc"] for r in rows]
@@ -419,8 +428,17 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 kept |= {"masked": True, "name": body.get("name")}
             if row["tail"] == "/messages" and isinstance(reply.get("notices"), list) and reply["notices"]:
                 kept = {"notices": reply["notices"]}
-            conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=? WHERE seq=?",
-                         (time.time(), json.dumps(kept), row["seq"]))
+            launch = row["launch"]
+            if launch:
+                # Distinguish a consumed intent from an old receipt that never stored local choices.
+                kept = {"launch_recorded": True}
+                view = reply.get("request") or {}
+                if (view.get("state") != "working" or view.get("request") != json.loads(launch)["request"]
+                        or view.get("conv") != doc.partition("/")[2] or (view.get("to") or {}).get("sub") != owner):
+                    launch = None
+            conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=? "
+                         "WHERE seq=? AND state='waiting'",
+                         (time.time(), json.dumps(kept), launch, row["seq"]))
             if row["kind"] == "file":
                 files[row["client_id"]] = ("sent", kept.get("id"))
     return {"rows": chat_rows(db, owner, doc), "busy": busy}

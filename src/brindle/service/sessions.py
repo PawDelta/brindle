@@ -725,7 +725,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
           worktree: str | None = None, choice: str | None = None,
           session_id: str | None = None, fetched: Future[str] | None = None,
           defer: bool = False, model: str | None = None, profile: str | None = None,
-          preset: str | None = None, write_files: bool = False) -> Started | Opened | Conflict:
+          preset: str | None = None, write_files: bool = False,
+          before_launch: Callable[[], None] | None = None) -> Started | Opened | Conflict:
     """A fresh supervisor session in ``repo_root``'s checkout, or (with
     ``branch``/``worktree``) in that worktree. With a session already running
     in the repo, a Conflict until ``choice`` and ``session_id`` say what to do
@@ -782,6 +783,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
                 # After the chat's window exists and is recorded: the cull's session
                 # retention closes dropped sessions' windows by their stored pane ids,
                 # which a freshly started tmux server hands out again from %0.
+                if before_launch is not None:
+                    before_launch()
                 started = launch(db, ws, provider=provider, prompt=prompt, watch=watch, autopilot=autopilot,
                                  **({"route": route, "carried": lead["credentials"]} if route is not None else {}),
                                  **({"preset": preset, "write_files": write_files} if preset else {}),

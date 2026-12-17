@@ -1374,7 +1374,8 @@ def _provider_for(repo: str) -> str:
     return usable[0]
 
 
-def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str, act: dict) -> dict | None:
+def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str, act: dict,
+              *, launch: dict | None = None) -> dict | None:
     """The act through the outbox, waited on: the server's Request after it, or None when the server
     could not be reached (the row stays waiting and the link sends it). A refusal is raised; its row
     is discarded so the person can act again."""
@@ -1395,7 +1396,8 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
             got["reply"] = reply
         return reply
 
-    plan_outbox.deliver_chat(db, sub, doc, send, item=(client_id, f"/requests/{request}/act", act), kind="request")
+    plan_outbox.queue_chat(db, sub, doc, (client_id, f"/requests/{request}/act", act), kind="request", launch=launch)
+    plan_outbox.deliver_chat(db, sub, doc, send)
     if "reply" in got:
         return got["reply"].get("request") or view
     row = plan_outbox.chat_row(db, sub, f"{org}/", client_id) or {}
@@ -1409,25 +1411,107 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
     return None
 
 
-def _start_for_request(db: DB, sub: str, org: str, view: dict, repo: str, provider: str) -> str:
+class _AccountChanged(ServiceError):
+    """Leave the confirmed launch for the original account's next drain."""
+
+
+def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch: dict) -> str:
     """The session for an accepted request: a new worktree on its branch, the preset recorded before
     anything runs, brindle's kickoff and then the request as remote mail. Returns the root's id."""
     from brindle.pro import session_log
+    from brindle.pro.chat_link import cache_lock
     from brindle.service import sessions
+
+    def check_account() -> None:
+        try:
+            if _account(db) == (org, sub, link):
+                return
+        except ServiceError:
+            pass
+        raise _AccountChanged("chat_connecting", "Team chat account changed", 503)
 
     preset = view.get("preset") or None
     if (view.get("from") or {}).get("kind") == "agent" and preset is None:
         preset = "restricted"      # the server's Settle 6: an agent's work is never unrestricted
     branch = _branch_for(view)
-    started = sessions.start(db, repo, provider=provider, prompt=None, branch=branch, preset=preset,
-                             write_files=bool((view.get("allow") or {}).get("write_files")))
-    root = started.agent.id
-    session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset)
-    db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
-                                            repo=started.workspace.repo_root, branch=branch), None)
-    title, text = str(view.get("title") or ""), str(view.get("text") or "")
-    db.enqueue(root, f"{title}\n\n{text}".strip(), _sender_name(view.get("from") or {}))
+    root = launch.get("root")
+    if not root:
+        started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
+                                 preset=preset, before_launch=check_account,
+                                 write_files=bool((view.get("allow") or {}).get("write_files")))
+        root = started.agent.id
+        # The CLI may have started just as the account switched. Keep its id so only the
+        # original account can finish delivering the request, without starting a second CLI.
+        launch.update(root=root, workspace=started.workspace.repo_root)
+        db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
+                        "AND state='sent' AND launch IS NOT NULL",
+                        (json.dumps(launch), sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}"))
+    with cache_lock:
+        check_account()
+        # Both recovery paths treat the request mark as proof that all instructions are queued.
+        with db.tx():
+            session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset)
+            db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
+                                                    repo=launch["workspace"], branch=branch), None)
+            title, text = str(view.get("title") or ""), str(view.get("text") or "")
+            db.enqueue(root, f"{title}\n\n{text}".strip(), _sender_name(view.get("from") or {}))
     return root
+
+
+def resume_accept(db: DB, link: Any, sub: str, doc: str, request: str) -> None:
+    """A link drain may race the original route or another drain. Re-read under the route's lock."""
+    with _request_lock(request):
+        launch = _confirmed_launch(db, sub, doc, request)
+        if not launch:
+            return
+        view = link.api.request(request)["request"]
+        _finish_accept(db, link, sub, doc, launch, view)
+
+
+def _confirmed_launch(db: DB, sub: str, doc: str, request: str) -> dict | None:
+    row = db.conn.execute("SELECT launch FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? "
+                          "AND kind='request' AND state='sent' AND launch IS NOT NULL",
+                          (sub, doc, f"act-accept-{request}")).fetchone()
+    return json.loads(row["launch"]) if row else None
+
+
+def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: dict) -> tuple[str, str]:
+    """Consume only this account's confirmed intent, with the request lock held."""
+    from brindle.pro import session_log
+
+    org, conv = doc.split("/", 1)
+    request = launch["request"]
+    if (view.get("request") != request or view.get("conv") != conv
+            or (view.get("to") or {}).get("sub") != sub):
+        raise ServiceError("request_settled", "no matching accepted work request", 409)
+
+    def clear() -> None:
+        db.conn.execute("UPDATE plan_outbox SET launch=NULL WHERE owner=? AND doc=? AND client_id=? "
+                        "AND state='sent'", (sub, doc, f"act-accept-{request}"))
+
+    if _account(db) != (org, sub, link):
+        raise ServiceError("chat_connecting", "Team chat account changed", 503)
+    if view.get("state") != "working" or (view.get("about") or {}).get("plan"):
+        clear()
+        raise ServiceError("request_settled", f"the request is {view.get('state')}", 409)
+    provider = launch["provider"]
+    root = session_log.session_for_request(db, request)
+    if root is None:
+        try:
+            root = _start_for_request(db, sub, org, link, view, launch)
+        except _AccountChanged:
+            raise
+        except Exception:
+            with db.tx():
+                clear()
+                plan_outbox.queue_chat(db, sub, doc, (uuid.uuid4().hex, f"/requests/{request}/act",
+                                       {"action": "fail", "expect": "working",
+                                        "reason": "the session could not start"}), kind="request")
+            link.wake(conv)
+            raise
+    clear()
+    _publish(db, org, "request", request=request)
+    return root, provider
 
 
 def chat_act(db: DB, params: Params, body: Body) -> Any:
@@ -1463,25 +1547,34 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect})
             _publish(db, org, "request", request=request)
             return _acted(db, sub, after or view, None, None, pending=after is None)
-        repo = _repo_for(db, view, act.repo)
-        provider = _provider_for(repo)
+        doc = f"{org}/{view.get('conv') or ''}"
         if recovering:
+            # Before local launch choices were stored, the person supplied them again on Accept.
+            # Only upgrade a matching legacy receipt, never a failed or completed launch.
+            if (sent and sent["doc"] == doc and sent["kind"] == "request"
+                    and sent["tail"] == f"/requests/{request}/act" and not sent["body"]
+                    and not _confirmed_launch(db, sub, doc, request)):
+                repo = _repo_for(db, view, act.repo)
+                choices = {"request": request, "repo": repo, "provider": _provider_for(repo)}
+                db.conn.execute("UPDATE plan_outbox SET launch=?, payload=? WHERE owner=? AND doc=? "
+                                "AND client_id=? AND state='sent' AND launch IS NULL",
+                                (json.dumps(choices), json.dumps({"launch_recorded": True}), sub, doc, client_id))
             after = view
+        elif sent and sent["state"] == "waiting":
+            link.wake(view["conv"])
+            after = None
         else:
-            after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect})
+            repo = _repo_for(db, view, act.repo)
+            after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect},
+                              launch={"request": request, "repo": repo, "provider": _provider_for(repo)})
         if after is None:
             _publish(db, org, "request", request=request)
             return _acted(db, sub, view, None, None, pending=True)
-        if after.get("state") != "working":
+        launch = _confirmed_launch(db, sub, doc, request)
+        if not launch or after.get("state") != "working":
             raise ServiceError("request_settled", f"the request is {after.get('state')}", 409,
                                state=after.get("state"))
-        try:
-            root = _start_for_request(db, sub, org, after, repo, provider)
-        except Exception as e:
-            session_log._send_fail(db, {"request": request, "conv": after.get("conv"), "org": org},
-                                   f"the session could not start: {str(e)[:300]}")
-            raise
-        _publish(db, org, "request", request=request)
+        root, provider = _finish_accept(db, link, sub, doc, launch, after)
         return _acted(db, sub, after, root, provider)
 
 

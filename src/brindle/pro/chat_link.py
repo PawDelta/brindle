@@ -1240,8 +1240,17 @@ class ChatLink:
         def send(item: Any) -> dict:
             db = self._db_factory()
             try:
-                return plan_outbox.deliver_chat(db, owner, doc, lambda tail, body: self.api.outbox_send(conv, tail, body),
-                                                item=item, kind=kind)
+                result = plan_outbox.deliver_chat(db, owner, doc, lambda tail, body: self.api.outbox_send(conv, tail, body),
+                                                  item=item, kind=kind)
+                # Take request locks only after releasing the conversation's delivery lock.
+                for request in plan_outbox.confirmed_launches(db, owner, doc):
+                    from brindle.daemon.routes_chat import resume_accept
+
+                    try:
+                        resume_accept(db, self, owner, doc, request)
+                    except Exception:
+                        log.warning("brindle: could not resume accepted work request %s", request)
+                return result
             finally:
                 db.conn.close()
 
