@@ -591,7 +591,8 @@ def test_declared_wait_on_relaunch(db, tmp_path, monkeypatch, target, preserved)
 
 @pytest.mark.parametrize("provider", [
     pytest.param("claude", marks=pytest.mark.variant("An AI worker still needs its notice after a failed launch")),
-    "shell",
+    pytest.param("shell", marks=pytest.mark.variant(
+        "A shell executes every pasted line, so a relaunch notice would become an extra command")),
 ])
 def test_pane_relaunch_delivers_wait_explanation_after_failed_open(db, tmp_path, monkeypatch, provider):
     now = 1_000_000.0
