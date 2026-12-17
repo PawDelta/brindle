@@ -849,6 +849,17 @@ CREATE TABLE IF NOT EXISTS session_prs (
     merged_at REAL,                 -- when gh first reported the PR merged (session_review.poll_merged)
     PRIMARY KEY (root_id, branch)
 );
+-- The forge can change a PR's head after the session pushes. Keep its final
+-- head, any locally known fallback, and the landing boundary in the session's history.
+CREATE TABLE IF NOT EXISTS session_pr_merge_heads (
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    url TEXT NOT NULL,
+    forge_head_sha TEXT NOT NULL,
+    local_head_sha TEXT,
+    landed_sha TEXT,
+    PRIMARY KEY (root_id, branch)
+);
 -- A durable claim prevents overlapping daemons from merging the same PR twice.
 -- Keep failed attempts for the Inbox; only poll_merged records an actual merge.
 CREATE TABLE IF NOT EXISTS session_pr_merges (
@@ -2972,6 +2983,10 @@ class DB:
         merge_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merges)")}
         if "owner" not in merge_cols:
             self.conn.execute("ALTER TABLE session_pr_merges ADD COLUMN owner TEXT")
+        if "landed_sha" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merge_heads)")}:
+            with self.tx() as c:
+                if "landed_sha" not in {r["name"] for r in c.execute("PRAGMA table_info(session_pr_merge_heads)")}:
+                    c.execute("ALTER TABLE session_pr_merge_heads ADD COLUMN landed_sha TEXT")
         if "boot" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_releases)")}:
             self.conn.execute("ALTER TABLE plan_releases ADD COLUMN boot TEXT")
         input_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_input_state)")}

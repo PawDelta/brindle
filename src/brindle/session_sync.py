@@ -35,7 +35,7 @@ import re
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from brindle import agents, bus, git, paths, spawn
 from brindle.config import load_repo_config
@@ -515,7 +515,7 @@ def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False) -> O
     ``checks``, a clean merge starts the checks on the files it brought in.
     ``idle`` uses the sweep's fetched ref and rechecks quietness under the locks."""
     default = upstream(ws)
-    if default is None:
+    if default is None or git.current_branch(ws.path) != ws.branch:
         return None
     if not idle:
         fetch(ws.repo_root, default)
@@ -793,14 +793,14 @@ def pr_block(ws: Workspace) -> str | None:
 # -- events ------------------------------------------------------------------------
 
 
-def on_pr_merged(db: DB, root_id: str, ws: Workspace, url: str, pushed_sha: str | None) -> Outcome | None:
+def on_pr_merged(db: DB, root_id: str, ws: Workspace, url: str, covers_sha: str | None) -> Outcome | None:
     """Session ``root_id``'s PR from ``ws`` merged on the forge: keep that
     (``session_pr_landings``) until how it landed is known, then sync."""
-    if pushed_sha and not db.conn.execute(
+    if covers_sha and not db.conn.execute(
             f"SELECT 1 FROM session_pr_landings WHERE {paths.sql_same('repo_root')} AND branch = ? AND url = ?",
             (paths.sql_arg(ws.repo_root), ws.branch, url)).fetchone():
         db.conn.execute("INSERT INTO session_pr_landings (root_id, repo_root, branch, url, covers_sha)"
-                        " VALUES (?, ?, ?, ?, ?)", (root_id, paths.native(ws.repo_root), ws.branch, url, pushed_sha))
+                        " VALUES (?, ?, ?, ?, ?)", (root_id, paths.native(ws.repo_root), ws.branch, url, covers_sha))
     return sync(db, ws)
 
 
@@ -809,9 +809,16 @@ def unlanded(db: DB) -> list[str]:
     return [r["root_id"] for r in db.conn.execute("SELECT DISTINCT root_id FROM session_pr_landings")]
 
 
-def resume_landing(db: DB, ws: Workspace) -> Outcome | None:
-    """Look up again how ``ws``'s merged PRs landed; once one is known, sync."""
-    return sync(db, ws) if _land_merged_prs(db, ws) else None
+def resume_landing(db: DB, root_id: str, ws: Workspace) -> Outcome | None:
+    """Resume a pending landing when its recorded branch is checked out."""
+    row = db.conn.execute(f"SELECT branch FROM session_pr_landings WHERE {paths.sql_same('repo_root')}"
+                          " AND root_id = ? AND branch = ? LIMIT 1",
+                          (paths.sql_arg(ws.repo_root), root_id, git.current_branch(ws.path))).fetchone()
+    if row:
+        pr_ws = replace(ws, branch=row["branch"])
+        if _land_merged_prs(db, pr_ws):
+            return sync(db, pr_ws)
+    return None
 
 
 def _land_merged_prs(db: DB, ws: Workspace) -> bool:
