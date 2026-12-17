@@ -488,6 +488,29 @@ def test_plan_notification_clears_legacy_dismissal_on_same_title_revision(db, in
     assert cards() == []
 
 
+def test_stale_pr_prep_is_hidden_after_merge(db, repo, monkeypatch):
+    from brindle import git
+    from brindle.daemon import session_review
+
+    ws = workspaces.create(db, str(repo), "feat/next-pr").workspace
+    monkeypatch.setattr(session_review, "open_pr_for_head", lambda *args: None)
+    merged = git.head(ws.path)
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at, merged_at)"
+                    " VALUES ('r1', ?, 'https://github.com/o/r/pull/1', ?, 1, 2)", (ws.branch, merged))
+    db.conn.execute("INSERT INTO session_pr_prep (root_id, branch, sha, state, prepared_at)"
+                    " VALUES ('r1', ?, ?, 'passed', 1)", (ws.branch, merged))
+    git.run(["commit", "--allow-empty", "-m", "next change"], ws.path)
+
+    def cards():
+        return inbox._pr_items(db, "r1", ws.branch, ws, {})
+
+    assert cards() == []
+    db.conn.execute("UPDATE session_pr_prep SET state = 'failed'")
+    assert cards() == []
+    db.conn.execute("UPDATE session_pr_prep SET sha = ?", (git.head(ws.path),))
+    assert [card.kind for card in cards()] == ["pr_failed"]
+
+
 def test_pr_churn_keeps_dismissals_until_a_new_action(db, tmp_path, monkeypatch):
     from brindle import git
     from brindle.daemon import session_review

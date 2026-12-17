@@ -1138,14 +1138,63 @@ PR_CHECKS_SECONDS = 15.0
 
 def pull_request_merged(url: str, cwd: str) -> bool:
     """Whether ``gh`` reports the PR at ``url`` merged (False when it can't tell)."""
+    return _merged_payload(url, cwd, "state") is not None
+
+
+def _merged_payload(url: str, cwd: str, fields: str) -> dict | None:
     if not shutil.which("gh"):
-        return False
+        return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state", "-q", ".state"],
+        out = spawn.read(["gh", "pr", "view", url, "--json", fields],
                          cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
-    except (OSError, subprocess.SubprocessError, spawn.Busy):
-        return False
-    return out.returncode == 0 and out.stdout.strip() == "MERGED"
+        payload = json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
+        return None
+    return payload if isinstance(payload, dict) and payload.get("state") == "MERGED" else None
+
+
+@dataclass(frozen=True)
+class MergedPullRequest:
+    head: str | None
+    local_head: str | None = None
+
+
+def _local_pr_head(cwd: str, head: str, commits: object) -> str | None:
+    """Find the last locally available PR commit when only its squash was fetched."""
+    if not isinstance(commits, list):
+        return None
+    oids = []
+    for commit in commits:
+        oid = commit.get("oid") if isinstance(commit, dict) else None
+        if not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}", oid):
+            return None
+        oids.append(oid)
+    # A truncated history could omit a later local push. Don't guess a boundary.
+    if len(oids) < 2 or oids[-1] != head:
+        return None
+    info = git.run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], cwd,
+                   input="\n".join(oids) + "\n")
+    available = set(info.stdout.splitlines())
+    for oid in reversed(oids):
+        if f"{oid} commit" in available:
+            return oid if oid != head else None
+    return None
+
+
+def merged_pull_request(url: str, cwd: str) -> MergedPullRequest | None:
+    """Read the PR's final head alongside its merge state, even after branch deletion."""
+    payload = _merged_payload(url, cwd, "state,headRefOid,commits")
+    if payload is None:
+        return None
+    head = payload.get("headRefOid")
+    if isinstance(head, str) and head.strip():
+        head = head.strip()
+        try:
+            return MergedPullRequest(head, _local_pr_head(cwd, head, payload.get("commits")))
+        except git.GitError:
+            # Leave the PR open for the next poll if the local probe was interrupted.
+            return None
+    return MergedPullRequest(None)
 
 
 def pull_request_checks(url: str, cwd: str) -> dict | None:

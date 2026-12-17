@@ -211,8 +211,8 @@ def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = 
     if opened and opened["url"] == url:
         return head, opened
     if url and (number := re.search(r"/pull/(\d+)$", url)):
-        prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
-                               (root_id, branch)).fetchone()
+        prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ? AND sha = ?",
+                               (root_id, branch, head or None)).fetchone()
         return head, {"url": url, "number": number.group(1), "title": (prep["title"] if prep else "") or ""}
     return head, opened or None
 
@@ -331,13 +331,18 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
     else:
         prep = db.conn.execute(
             "SELECT sha, state, title, check_cmd, output FROM session_pr_prep WHERE root_id = ? AND branch = ?"
-            " AND state IN ('passed', 'failed')", (root_id, branch)).fetchone()
+            " AND sha = ? AND state IN ('passed', 'failed')", (root_id, branch, head or None)).fetchone()
         if not prep:
             return []
-        prior = db.conn.execute("SELECT opened_at, pushed_sha, merged_at FROM session_prs"
+        prior = db.conn.execute("SELECT opened_at, pushed_sha, merged_at, prior_pushed_sha FROM session_prs"
+                                " LEFT JOIN session_pr_prior_heads USING (root_id, branch, url)"
                                 " WHERE root_id = ? AND branch = ?", (root_id, branch)).fetchone()
-        if prior and prior["merged_at"] is not None and not session_review.new_since_merge(db, home, prior["pushed_sha"]):
-            return []
+        if prior and prior["merged_at"] is not None:
+            try:
+                if not session_review.new_since_merge(db, home, prior["pushed_sha"], prior["prior_pushed_sha"]):
+                    return []
+            except git.GitError:
+                return []  # Leave this preparation out until its checkout can be read.
         prep_sha, checks = prep["sha"], prep["state"]
         source = json.dumps([root_id, branch, prior["opened_at"] if prior else None, "prep"])
         generation = _pr_generation(db, source, checks)

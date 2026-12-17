@@ -626,7 +626,7 @@ def test_a_squashed_session_pr_syncs_back_once_its_landing_is_known(db, repo, se
                     ("lead", "sess", url, pushed, time.time()))
     # The forge doesn't say at first, past the point where the sync stops waiting on it.
     lookups = [None] * (session_sync.MAX_LANDING_LOOKUPS + 1) + [squash]
-    monkeypatch.setattr(workspaces, "pull_request_merged", lambda u, cwd: True)
+    monkeypatch.setattr(workspaces, "merged_pull_request", lambda u, cwd: workspaces.MergedPullRequest(None))
     monkeypatch.setattr(workspaces, "pull_request_merge_commit", lambda u, cwd: lookups.pop(0))
     monkeypatch.setattr(session_review, "MERGE_POLL_SECONDS", 0.0)
 

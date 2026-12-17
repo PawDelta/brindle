@@ -2367,6 +2367,7 @@ def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, l
     _fake_gh(monkeypatch, tmp_path, second)
     monkeypatch.setattr(session_review, "open_pr_for_head", lambda *a, **kw: None)    # GitHub isn't under test
     pushed = _commit(sess, "a.py", "a\n")
+    assert not session_review.new_since_merge(db, lead, "f" * len(pushed))  # pushed commit lost to a rewrite
     db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at, merged_at)"
                     " VALUES ('lead', 'sess', ?, ?, 1, 2)", (first, pushed))     # as poll_merged leaves it
 
@@ -2412,7 +2413,7 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     from brindle.config import RepoConfig
     from brindle.daemon import session_review
 
-    forge = SimpleNamespace(remote={}, opened=[], merged=[], state="OPEN", before_job=lambda: None,
+    forge = SimpleNamespace(remote={}, opened=[], merged=[], commits=[], state="OPEN", before_job=lambda: None,
                             sess=Path(lead.path))
     passing: set[str] = set()
     real_read, real_action = spawn.read, spawn.action
@@ -2424,7 +2425,10 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     def read(argv, **kwargs):
         if argv[:3] != ["gh", "pr", "view"]:
             return real_read(argv, **kwargs)
-        return SimpleNamespace(returncode=0, stdout=forge.state if argv[-1] == ".state" else json.dumps(payload()),
+        data = payload()
+        if "commits" in argv[argv.index("--json") + 1].split(","):
+            data["commits"] = [{"oid": sha} for sha in forge.commits]
+        return SimpleNamespace(returncode=0, stdout=forge.state if argv[-1] == ".state" else json.dumps(data),
                                stderr="")
 
     def action(argv, **kwargs):
@@ -2478,6 +2482,63 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     forge.pr = lambda: tuple(db.conn.execute("SELECT url, pushed_sha, merged_at FROM session_prs").fetchone())
     forge.states = lambda: [tuple(r) for r in db.conn.execute("SELECT phase, state FROM phase_prs ORDER BY rowid")]
     return forge
+
+
+@pytest.mark.parametrize("history", [
+    pytest.param("local", marks=pytest.mark.variant("a locally available final head must supersede the adopted SHA")),
+    pytest.param("session-push", marks=pytest.mark.variant("a session push after adoption is already in the squash")),
+    pytest.param("fetched", marks=pytest.mark.variant("a fetched PR commit need not be an ancestor of the session")),
+])
+def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_pr_forge, monkeypatch, history):
+    from brindle import git
+    from brindle.daemon import session_review
+
+    forge = phase_pr_forge
+    url = "https://github.com/o/r/pull/71"
+    first = _commit(forge.sess, "api.py", "draft\n")
+    sh("git push -q origin sess:external", repo)
+    monkeypatch.setattr(session_review, "open_pr_for_head", lambda *a: {"url": url, "headRefName": "external"})
+    monkeypatch.setattr(session_review, "_add_adopted_pr_footer", lambda *a: None)
+    session_review.adopt_head_pr(db, "lead")
+    assert forge.pr() == (url, first, None)
+
+    if history != "local":
+        if history == "session-push":
+            intermediate = _commit(forge.sess, "api.py", "ready\n")
+            sh("git push -q origin sess:external", repo)
+        sh("git clone -q -b external ../origin.git ../other", repo)
+        other = repo.parent / "other"
+        sh("git config user.name Test && git config user.email test@example.com", other)
+        if history == "fetched":
+            intermediate = _commit(other, "remote.py", "ready\n")
+            sh("git push -q origin external", other)
+            sh("git fetch -q origin external", repo)
+            assert git.ok(["cat-file", "-e", intermediate], repo)
+            assert not git.is_ancestor(forge.sess, intermediate, "HEAD")
+        final = _commit(other, "extra.py", "ready\n")
+        forge.commits = [first, intermediate, final]
+        sh("git push -q origin external && git checkout -q main && git merge --squash external", other)
+        sh("git commit -qm squash && git push -q origin main", other)
+        sh("git fetch -q origin main", repo)
+        assert not git.ok(["cat-file", "-e", final], repo)
+        sh("git merge -q --no-edit origin/main", forge.sess)
+    else:
+        final = _commit(forge.sess, "api.py", "ready\n")
+        forge.commits = [first, final]
+        sh("git merge --squash sess && git commit -qm 'Squash the API' && git push -q origin main", repo)
+    forge.remote["sess"] = final
+    forge.state = "MERGED"
+    monkeypatch.setattr(session_review, "_merge_polled", {})
+    monkeypatch.setattr(session_review, "_merge_checks", {})
+    monkeypatch.setattr(session_review, "_merge_pool", session_review._pr_pool)
+    monkeypatch.setattr(session_review, "_sync_after_merge", lambda *a: None)
+    session_review.poll_merged(db)
+    assert forge.pr()[2] is not None
+    assert session_review.current_pr(db, "lead", lead) is not None
+    assert forge.pr()[1] == final
+
+    _commit(forge.sess, "later.py", "next\n")
+    assert session_review.current_pr(db, "lead", lead) is None
 
 
 def test_phase_pr_lands_each_phase_at_its_passed_commit_mid_goal(db, phase_pr_forge):

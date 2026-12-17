@@ -540,7 +540,10 @@ def session_readiness(db: DB, request: Request) -> Any:
     person opened, with how many session commits aren't pushed to it yet
     (session_review.open_pr), or None."""
     root, ws = session_review.session(db, request.path_params["root"])
-    why = session_review.reasons(db, root, ws)
+    try:
+        why = session_review.reasons(db, root, ws)
+    except git.GitError:
+        why = ["Git couldn't verify whether the session is ready for a PR"]
     return {"root_id": root.id, "ready": not why, "reasons": why, "pr": session_review.open_pr(db, root, ws)}
 
 

@@ -848,6 +848,15 @@ CREATE TABLE IF NOT EXISTS session_prs (
     merged_at REAL,                 -- when gh first reported the PR merged (session_review.poll_merged)
     PRIMARY KEY (root_id, branch)
 );
+-- A squash can leave the final PR head in another clone. Keep the last local
+-- commit in the forge's PR history, scoped to that PR even if the branch is reused.
+CREATE TABLE IF NOT EXISTS session_pr_prior_heads (
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    url TEXT NOT NULL,
+    prior_pushed_sha TEXT NOT NULL,
+    PRIMARY KEY (root_id, branch)
+);
 -- A durable claim prevents overlapping daemons from merging the same PR twice.
 -- Keep failed attempts for the Inbox; only poll_merged records an actual merge.
 CREATE TABLE IF NOT EXISTS session_pr_merges (
