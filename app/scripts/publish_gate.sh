@@ -3,11 +3,12 @@
 # downloads. Only a push of an app-v* tag does, with the bucket's role and
 # name set, and on macOS only signed and notarized: a manual run (even of an
 # existing tag) or the nightly job never overwrites the Mac DMGs / latest.json.
-# On macOS it runs once, in macos-publish, for both architectures' builds:
-# SIGNED and NOTARIZED are true only if both are (each past its Gatekeeper check).
-# The Linux bundles (AppImage, .deb) have no OS signing to wait for. The Windows
-# installer publishes only once its Authenticode signature has verified
-# (SIGNED), with no notarization.
+# A tag's run asks it once, in desktop-publish (the macos platform), for both
+# Mac builds: SIGNED and NOTARIZED are true only if both are (each past its
+# Gatekeeper check); scripts/desktop_publish.py checks Windows and Linux there.
+# PLATFORM=linux and windows are the old per-platform gates: Linux bundles
+# (AppImage, .deb) have no OS signing to wait for, and a Windows installer
+# only once its Authenticode signature has verified (SIGNED).
 # CHANNEL=release (release-publish) is the staff build instead: only a push
 # of main (REF), signed and notarized, never a tag.
 #

@@ -83,6 +83,17 @@
                 "Effect": "Deny",
                 "Action": ["s3:PutObject"],
                 "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${DownloadsBucket}/brindle/downloads/desktop/release/*"}
+              },
+              {
+                "Effect": "Allow",
+                "Action": ["s3:GetObject"],
+                "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${DownloadsBucket}/brindle/downloads/desktop/*"}
+              },
+              {
+                "Effect": "Allow",
+                "Action": ["s3:ListBucket"],
+                "Resource": {"Fn::Sub": "arn:${AWS::Partition}:s3:::${DownloadsBucket}"},
+                "Condition": {"StringLike": {"s3:prefix": ["brindle/downloads/desktop/*"]}}
               }
             ]
           }

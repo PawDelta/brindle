@@ -1,0 +1,59 @@
+name: Automatic desktop RC
+
+on:
+  workflow_run:
+    workflows: [CI, App]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  tag:
+    if: >-
+      github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.head_branch == 'main'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    # Only eligible completions may replace a pending tag job.
+    concurrency:
+      group: automatic-desktop-rc-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    environment: desktop-rc-tagger
+    env:
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      # Run the default branch's script. The triggering commit is read as data.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check version change and main CI
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/auto_desktop_rc.py check
+      - uses: actions/create-github-app-token@29824e69f54612133e76f7eaac726eef6c875baf # v2.2.1
+        if: steps.gate.outputs.tag != ''
+        id: app
+        with:
+          app-id: ${{ vars.DESKTOP_RC_APP_ID }}
+          private-key: ${{ secrets.DESKTOP_RC_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Push annotated RC tag
+        if: steps.gate.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          EXPECTED_SLUG: ${{ vars.DESKTOP_RC_APP_SLUG }}
+          RC_TAG: ${{ steps.gate.outputs.tag }}
+        run: |
+          if [[ -z "$EXPECTED_SLUG" || "$APP_SLUG" != "$EXPECTED_SLUG" ]]; then
+            echo "::error::The tagger App slug must match DESKTOP_RC_APP_SLUG"
+            exit 1
+          fi
+          gh auth setup-git --hostname github.com
+          python3 scripts/auto_desktop_rc.py tag

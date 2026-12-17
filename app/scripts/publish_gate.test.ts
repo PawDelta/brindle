@@ -124,10 +124,22 @@ describe("app-release publish gate", () => {
     expect(permits("ProductionRole", "s3:PutObject", "brindle/downloads/desktop/latest.json")).toBe(true);
     expect(permits("ProductionRole", "s3:PutObject", "brindle/downloads/desktop/rc/latest.json")).toBe(true);
     expect(permits("ProductionRole", "s3:PutObject", "brindle/downloads/desktop/release/latest.json")).toBe(false);
+    // desktop_publish.py reads back every object it writes, each stable name before replacing it,
+    // and each channel's feed before moving it; a feed not yet there answers 403,
+    // which it confirms by listing that exact key, under the desktop prefix only.
+    for (const key of ["latest.json", "rc/latest.json", "0.7.0/brindle_0.7.0_x64-setup.exe"]) {
+      expect(permits("ProductionRole", "s3:GetObject", `brindle/downloads/desktop/${key}`), key).toBe(true);
+    }
+    expect(permits("ProductionRole", "s3:GetObject", "brindle/other/secret.json")).toBe(false);
+    const statements = roles.ProductionRole.Properties.Policies[0].PolicyDocument.Statement;
+    const listing = statements.filter((s: { Action: string[] }) => s.Action.includes("s3:ListBucket"));
+    expect(listing).toEqual([expect.objectContaining({
+      Effect: "Allow", Condition: { StringLike: { "s3:prefix": ["brindle/downloads/desktop/*"] } } })]);
+    expect(resolve(listing[0].Resource)).toBe("arn:aws:s3:::b");
   });
-  it("preserves each publish attempt's artifact after a later S3 failure", () => {
-    const staff = jobOf(readFileSync(workflow, "utf8"), "release-publish");
-    const artifact = staff.match(/name: (brindle-desktop-release-.*)/)?.[1] ?? "";
+  it.each(["release-publish", "desktop-publish"])("preserves each %s attempt's artifact after a later S3 failure", (jobName) => {
+    const publish = jobOf(readFileSync(workflow, "utf8"), jobName);
+    const artifact = publish.match(/name: (brindle-desktop-.*)/)?.[1] ?? "";
     const names = [1, 2].map((attempt) => artifact.replace("${{ github.run_attempt }}", String(attempt)));
     expect(new Set(names).size).toBe(2);
   });
@@ -168,9 +180,13 @@ describe("app-release publish gate", () => {
     const aws = text.split(/\n(?= {6}- )/).filter((step) => /\baws (s3|s3api|sts) /.test(step));
     expect(aws.length).toBeGreaterThan(0);
     for (const step of aws) expect(step.split("\n").slice(0, 2).join("\n"), step.split("\n")[0]).toContain(guard);
-    for (const name of ["macos-publish", "linux", "release-publish", "windows"]) {
+    for (const name of ["desktop-publish", "release-publish"]) {
       expect(jobOf(text, name), name).toContain("EVENT: ${{ github.event_name }}");
       expect(jobOf(text, name), name).toContain("run: bash app/scripts/publish_gate.sh");
+    }
+    // The builds hand over and publish nothing: a tag's one writer is desktop-publish.
+    for (const name of ["macos", "linux", "windows"]) {
+      expect(jobOf(text, name), name).not.toMatch(/run: bash app\/scripts\/publish_gate\.sh|\baws (s3|s3api|sts) |AWS_DESKTOP_RELEASE_ROLE_ARN/);
     }
   });
 
@@ -181,11 +197,11 @@ describe("app-release publish gate", () => {
     expect(text).toContain(`arch: \${{ fromJSON(needs.staff-identity.result == 'success' && '["aarch64"]' || '["aarch64","x86_64"]') }}`);
     expect(text).toContain("TARGET: ${{ matrix.arch }}-apple-darwin");
     expect(text).toMatch(/name: macos \(\$\{\{ matrix\.arch \}\}\)\n[\s\S]*?runs-on: macos-latest\n/);
-    const publish = text.slice(text.indexOf("\n  macos-publish:\n"), text.indexOf("\n  linux:\n"));
-    // The one writer of latest.json waits for windows too (scripts/desktop_manifest.py builds it).
-    expect(publish).toContain("    needs: [release-gate, staff-gate, macos, windows]\n");
+    const publish = jobOf(text, "desktop-publish");
+    // The one writer of latest.json waits for every build (scripts/desktop_manifest.py builds it).
+    expect(publish).toContain("    needs: [release-gate, staff-gate, macos, linux, windows]\n");
     expect(publish).toContain("python3 scripts/desktop_manifest.py");
-    const build = text.slice(text.indexOf("\n  macos:\n"), text.indexOf("\n  macos-publish:\n"));
+    const build = text.slice(text.indexOf("\n  macos:\n"), text.indexOf("\n  desktop-publish:\n"));
     expect(build).not.toContain("publish_gate.sh");
     expect(build).toContain('run: bash app/scripts/notarize_dmg.sh "$DMG"');
     expect(build).toContain("assess app -t exec \"$APP\"");
@@ -200,7 +216,9 @@ describe("app-release publish gate", () => {
       const start = text.indexOf(`\n  ${name}:\n`);
       return text.slice(start + 1, text.indexOf("\n  ", text.indexOf("steps:", start)));
     };
-    for (const name of ["macos-publish", "linux"]) expect(job(name), name).toContain(env);
+    expect(job("desktop-publish")).toContain(env);
+    // Linux hands over and reads no secrets: no credential environment.
+    expect(job("linux")).not.toContain("environment:");
     for (const name of ["macos", "windows"]) {
       expect(job(name), name).toContain("(github.ref_type == 'tag' && 'desktop-release' || 'desktop-staff-release')");
     }
@@ -235,14 +253,15 @@ describe("app-release publish gate", () => {
     // A release-branch push builds the Apple Silicon Mac and Windows at once, and publishes them only from release-publish, past staff-gate's go.
     // A pushed tag builds only past release-gate: its commit on main, approved in the secret-free release-gate environment.
     const release = "(github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly)";
-    for (const name of ["macos", "macos-publish", "linux", "windows"]) {
-      expect(job(name), name).toContain(release.split(" || ")[0]);
+    for (const name of ["macos", "desktop-publish", "linux", "windows"]) {
+      expect(job(name), name).toContain(release.split(" || ")[0].slice(0, -1));
       expect(job(name), name).toMatch(/\n {4}needs: (release-gate|\[.*\brelease-gate\b.*\])\n/);
     }
     expect(job("release-gate")).toContain("if: github.event_name == 'push' && github.ref_type == 'tag'\n");
-    expect(job("release-gate")).toContain("environment: release-gate\n");
+    // On a partial re-run GitHub can carry forward auto=true from the first attempt.
+    expect(job("release-gate")).toContain("environment: ${{ (github.run_attempt != '1' || needs.rc-automation.outputs.auto != 'true') && 'release-gate' || '' }}\n");
     expect(jobOf(text, "release-gate")).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
-    for (const name of ["macos-publish", "linux"]) expect(job(name), name).toContain(release);
+    expect(job("linux")).toContain(release);
     for (const name of ["macos", "windows"]) {
       expect(job(name), name).toContain("|| needs.staff-identity.result == 'success')");
       expect(job(name), name).toContain("    needs: [staff-identity, release-gate]\n");
@@ -258,20 +277,23 @@ describe("app-release publish gate", () => {
       spawnSync("bash", ["-c", `version=${version}; ${channel}; echo "$rc $path"`], { encoding: "utf8" }).stdout.trim();
     expect(pathOf("0.2.0")).toBe("false 0.2.0");
     expect(pathOf("0.2.0-rc.1")).toBe("true rc/0.2.0-rc.1");
-    // A release candidate's manifest stays in its own directory, and its publish stops before latest.json.
+    // A release candidate's manifest stays in its own directory; the publish follows the plan, whose
+    // order (rc/<version>/latest.json then rc/latest.json, never latest.json) tests/test_desktop_release_gate.py checks.
     expect(text).toContain('[ "$RC" != true ] || manifest="$dir/$VERSION/latest.json"');
     const publish = text.slice(text.indexOf("- name: Publish to getbrindle.io/downloads/desktop/"));
-    expect(publish.indexOf('if [ "$RC" = true ]; then')).toBeLessThan(publish.indexOf('"$dest/latest.json"'));
-    // The rc channel's feed: written once, inside the release candidate's branch, before it stops.
-    const rcBranch = publish.slice(publish.indexOf('if [ "$RC" = true ]; then'), publish.indexOf("exit 0"));
-    expect(rcBranch).toContain('aws s3 cp "$DIR/$VERSION/latest.json" "$dest/rc/latest.json"');
-    expect(text.split('"$dest/rc/latest.json"').length).toBe(2);
+    expect(publish).toContain('python3 scripts/desktop_publish.py publish --plan "$PLAN" --bucket "$BUCKET"');
     // A release-branch build writes its own directory, then only release/latest.json, conditionally.
     const branchPublish = jobOf(text, "release-publish");
     expect(branchPublish).not.toMatch(/\$dest|\/rc\/|brindle\.dmg/);
     expect(branchPublish).toContain('key="$S3_PREFIX/release/latest.json"');
     expect(branchPublish.indexOf("aws s3 cp --recursive")).toBeLessThan(branchPublish.indexOf("aws s3api put-object"));
     expect(branchPublish).toContain('--cache-control no-cache --content-type application/json "${condition[@]}"');
+  });
+
+  it("gates the job that can mint the RC App token", () => {
+    const tagger = jobOf(readFileSync(engineWorkflow("app-auto-rc.yml"), "utf8"), "tag");
+    expect(tagger).toMatch(/\n    environment: [^\n]+\n/);
+    expect(tagger).toContain("secrets.DESKTOP_RC_APP_PRIVATE_KEY");
   });
 
   it("keeps app tags away from the engine's PyPI release and app changes out of the engine's CI", () => {

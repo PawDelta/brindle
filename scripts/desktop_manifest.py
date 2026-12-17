@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """desktop_manifest.py: the desktop app's updater manifest (latest.json), as
-the release workflow's `macos-publish` job (a tag's) and `release-publish`
+the release workflow's `desktop-publish` job (a tag's) and `release-publish`
 job (a staff build's) write it, here so it can be built and tested off CI.
 Standard library only: the jobs run it with the runner's python3.
 
@@ -13,38 +13,38 @@ One manifest names every platform's updater bundle, under the Tauri updater's
   windows-x86_64, windows-aarch64 each Windows build's NSIS installer,
                                   brindle_<v>_x64-setup.exe and
                                   brindle_<v>_arm64-setup.exe (Tauri's names),
-                                  whose .sig its `windows` job hands over in
-                                  --windows-dir only once it has published the
-                                  installer (windows-<arch>.status.json);
-                                  each optional, and each judged alone
+                                  which its `windows` job hands over in
+                                  --windows-dir with its .sig only once its
+                                  Authenticode signature verified
+                                  (windows-<arch>.status.json, signed); the
+                                  `windows` job publishes nothing itself
 
 Every signature must be the minisign signature of the key --pubkey names (a
 tag's production key, tauri.conf.json's plugins.updater.pubkey; a staff
 build's staff key, app/src-tauri/staff-updater.pub): Tauri's .sig file is
 the base64 of a minisign signature box, its key id in bytes 2..10 of the
 signature line, as the public key box carries it. A Mac bundle that is missing
-or signed with another key is an error, and no manifest is written. Windows is
-only ever left out: a Windows build that failed, was not signed, did not
-publish, is of another version, or was signed with another key leaves a valid
-manifest without it (of the Macs and the other Windows build, if that one is
-usable), with a warning saying why.
+or signed with another key is an error, and no manifest is written.
+
+A Windows build that failed, was not signed, is of another version, or was
+signed with another key: with --require-windows (a tag's: every architecture
+publishes, or none) an error, and no manifest is written; without it (a staff
+build's) it is left out alone, with a warning saying why, leaving a valid
+manifest of the Macs and the other Windows build, if that one is usable.
 
 The files are named with --name (default: the version): a staff build's
 version carries a '+' (<v>+release.<run>.<sha12>) that its published names
 replace with '-' (release_publish.mjs identity).
 
---stage-windows is the staff build's hand-over (`release-publish`): the
-`windows` job publishes nothing itself, so --windows-dir holds the installer
-too, with a status whose Authenticode signature verified (signed). Each is
-named only then, and its installer and .sig are copied into --mac-dir,
-whose files the job uploads before the manifest, so the manifest never names
-a file that isn't there.
+--stage-windows copies each installer the manifest names, and its .sig, into
+--mac-dir, whose files the job uploads before the manifest, so the manifest
+never names a file that isn't there.
 
 Usage:
   python3 scripts/desktop_manifest.py --version V [--name N] --notes TEXT
       --pub-date DATE --base URL --pubkey KEY --mac-dir DIR
-      [--arch aarch64 --arch x86_64] [--windows-dir DIR [--stage-windows]]
-      --out FILE
+      [--arch aarch64 --arch x86_64] [--windows-dir DIR [--stage-windows]
+      [--require-windows]] --out FILE
 """
 from __future__ import annotations
 
@@ -118,10 +118,10 @@ def mac_entry(mac_dir: Path, name: str, arch: str, base: str, want: bytes) -> di
 
 
 def windows_entry(windows_dir: Path | None, version: str, name: str, base: str, want: bytes,
-                  stage: bool = False, arch: str = "x86_64") -> tuple[dict | None, str | None]:
-    """The `arch` Windows build's entry, or None and why it is left out. With
-    `stage` the installer must be handed over in `windows_dir` with a verified
-    Authenticode signature (status signed), in place of having been published."""
+                  arch: str = "x86_64") -> tuple[dict | None, str | None]:
+    """The `arch` Windows build's entry, or None and why it is left out: the
+    installer must be handed over in `windows_dir` with a verified Authenticode
+    signature (status signed) and its updater signature."""
     if windows_dir is None or not windows_dir.is_dir():
         return None, "no Windows updater bundle was handed over"
     status_name = windows_status(arch)
@@ -132,13 +132,10 @@ def windows_entry(windows_dir: Path | None, version: str, name: str, base: str, 
     if not isinstance(status, dict) or status.get("version") != version:
         return None, f"the Windows {arch} build is not {version}"
     installer = windows_installer(name, arch)
-    if stage:
-        if status.get("signed") is not True:
-            return None, f"the Windows {arch} installer's Authenticode signature did not verify"
-        if not (windows_dir / installer).is_file():
-            return None, f"no Windows installer {installer} was handed over"
-    elif status.get("published") is not True:
-        return None, f"the Windows {arch} installer was not published"
+    if status.get("signed") is not True:
+        return None, f"the Windows {arch} installer's Authenticode signature did not verify"
+    if not (windows_dir / installer).is_file():
+        return None, f"no Windows installer {installer} was handed over"
     try:
         signature = signature_of(windows_dir / f"{installer}.sig", want)
     except ValueError as e:
@@ -148,7 +145,7 @@ def windows_entry(windows_dir: Path | None, version: str, name: str, base: str, 
 
 def build(*, version: str, notes: str, pub_date: str, base: str, pubkey: str, mac_dir: Path,
           arches: list[str], windows_dir: Path | None = None, name: str | None = None,
-          stage_windows: bool = False) -> tuple[dict, list[str]]:
+          require_windows: bool = False) -> tuple[dict, list[str]]:
     """The manifest and its warnings. Raises ManifestError when it must not be written."""
     if not arches or any(arch not in MAC_ARCHES for arch in arches):
         raise ManifestError(f"Mac architectures must be among {', '.join(MAC_ARCHES)}, got {arches}")
@@ -161,7 +158,9 @@ def build(*, version: str, notes: str, pub_date: str, base: str, pubkey: str, ma
     platforms = {f"darwin-{arch}": mac_entry(mac_dir, name, arch, base, want) for arch in arches}
     warnings = []
     for arch in WINDOWS_ARCHES:
-        windows, why = windows_entry(windows_dir, version, name, base, want, stage_windows, arch)
+        windows, why = windows_entry(windows_dir, version, name, base, want, arch)
+        if windows is None and require_windows:
+            raise ManifestError(f"windows-{arch}: {why}")
         if windows is None:
             warnings.append(f"latest.json leaves out windows-{arch}: {why}")
         else:
@@ -189,7 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--arch", action="append", dest="arches")
     parser.add_argument("--windows-dir", type=Path)
     parser.add_argument("--stage-windows", action="store_true",
-                        help="the installer is in --windows-dir, unpublished: copy it into --mac-dir when named")
+                        help="copy each installer the manifest names, and its .sig, into --mac-dir")
+    parser.add_argument("--require-windows", action="store_true",
+                        help="every Windows architecture must be usable: no manifest otherwise")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
     name = args.name or args.version
@@ -197,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest, warnings = build(
             version=args.version, notes=args.notes, pub_date=args.pub_date, base=args.base,
             pubkey=args.pubkey, mac_dir=args.mac_dir, arches=args.arches or list(MAC_ARCHES),
-            windows_dir=args.windows_dir, name=name, stage_windows=args.stage_windows)
+            windows_dir=args.windows_dir, name=name, require_windows=args.require_windows)
     except ManifestError as e:
         print(f"::error::{e}: no latest.json")
         return 1
