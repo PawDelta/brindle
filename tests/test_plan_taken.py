@@ -17,11 +17,11 @@ from starlette.testclient import TestClient
 from brindle import agents, git, plan_docs, plan_progress, plans, procs, signin_pause, spawn, visual_offers, visuals, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
-from brindle.daemon import lifecycle, routes_read
+from brindle.daemon import lifecycle, routes_actions, routes_read
 from brindle.daemon.app import build_app
 from brindle.db import Agent, DB, Task
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, license, shared_docs, shared_reader
+from brindle.pro import auth, license, local_library, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from conftest import sh
 from test_identity_isolation import ACME, OTHER, who  # noqa: F401 - who is a fixture
@@ -447,6 +447,176 @@ def test_take_back_persists_on_retained_plan_without_an_inbox(db, session, libra
     assert shared_docs.link(db, pid)["review"]["owner"]["id"] == "me"
     assert plans.get(db, pid)["state"] == "closed"
     assert any(event["kind"] == po.RETURNED for event in plan_docs.timeline(db, pid)["events"])
+
+
+def test_author_deletes_kept_plan(db, session, monkeypatch):
+    boss, _ = session
+    account = [None]
+    identity = "claude org Acme (org-1)"
+    signed_in_as = [identity]
+    monkeypatch.setattr(shared_docs, "account", lambda: account[0])
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (
+        signin_pause.Check("ok", ident=signed_in_as[0]), False))
+    signin_pause._save({"identity": {boss.id: identity}})
+    monkeypatch.setattr(local_library, "entitlement", lambda store=None: SimpleNamespace(sub="author", org_id=None))
+    monkeypatch.setattr(routes_actions, "_docs_entitlement", lambda repo: local_library.entitlement())
+
+    visual_offers.person_spoke(db, boss, "Show me the sketch.", typed=True)
+    sketch = visuals.publish(db, boss, "Sketch", "<p>Sketch</p>", asked="Show me the sketch")["id"]
+    visuals.keep(db, sketch)
+    sketch_page = visuals.page(db, sketch, "1")
+    kept_sketch = visuals.kept_page(db, sketch)
+    visual_offers.person_spoke(db, boss, "Show me the diagram.", typed=True)
+    diagram = visuals.publish(db, boss, "Diagram", "<p>Diagram</p>", asked="Show me the diagram")["id"]
+    diagram_page = visuals.page(db, diagram, "1")
+
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    first = plans.propose(db, boss, f"{PLAN}\n\n[Diagram](brindle://visual/{diagram})")["id"]
+    plans.close_with_session(db, boss.id)
+    account[0] = "author"
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{sketch})"
+                        f"\n\n[Diagram](brindle://visual/{diagram})")["id"]
+    section = plan_docs.revision(db, pid, 1)["sections"][0]["id"]
+    note = plan_docs.comment(db, pid, 1, {"kind": "section", "section": section}, "Keep this in the discussion.")
+    plans.propose(db, boss, PLAN.replace("Presets per org.", "Presets per team."), plan_id=pid)
+    visuals.keep(db, pid)
+    pages = [visuals.page(db, pid, rev) for rev in ("1", "2")]
+    kept = visuals.kept_page(db, pid)
+    remote_id = "approval-record"
+    owner = {"kind": "user", "id": "author"}
+    remote = {remote_id: {"doc_id": remote_id, "scope": owner, "scopes": [owner],
+                          "source": {"kind": "goal", "ref": pid, "session": boss.id}}}
+    remote["earlier-copy"] = {**remote[remote_id], "doc_id": "earlier-copy"}
+    refuse_delete = True
+
+    def docs_api(method, path, **kwargs):
+        if method == "GET" and path == "/analysis-docs":
+            return {"docs": list(remote.values())}
+        doc_id = path.rsplit("/", 1)[1]
+        if doc_id not in remote:
+            raise ServiceError("not_found", "No such document.", 404)
+        if method == "GET":
+            return remote[doc_id]
+        if method == "DELETE":
+            if refuse_delete:
+                raise ServiceError("upstream", "The Library could not delete the document.", 502)
+            del remote[doc_id]
+            return {"deleted": doc_id}
+        raise ValueError(f"Unexpected Library method {method}")
+
+    monkeypatch.setattr(routes_actions, "docs_api", docs_api)
+    monkeypatch.setattr(routes_read, "_all_docs", lambda *args, **kwargs: [*remote.values(), *local_library.listed()])
+    local = local_library.add([{"name": "plan.md", "md": PLAN}],
+                              {"kind": "goal", "ref": first, "session": boss.id})
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='approved', library_doc_id=? WHERE id=?", (remote_id, pid))
+        c.execute("UPDATE plans SET state='approved' WHERE id=?", (first,))
+
+    path = f"/v1/plans/{pid}"
+    listing = "/v1/analysis-docs?drafts=true"
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        assert client.delete(path).status_code == 409
+        db.delete_workspace(boss.workspace_id)
+        assert all(page.is_file() for page in pages) and kept.is_file()
+        assert sketch_page.is_file() and kept_sketch.is_file() and diagram_page.is_file()
+
+        account[0] = "someone-else"
+        assert client.get(path).status_code == 404
+        assert client.delete(path).status_code == 403
+        assert db.conn.execute("SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone()
+        assert all(d.get("kept_plan_id") != pid for d in client.get(listing).json()["docs"])
+
+        account[0] = "author"
+        signed_in_as[0] = "claude org Another org (org-2)"
+        assert client.delete(path).json()["error"]["code"] == "locked"
+        assert client.delete(f"/v1/plans/{first}").json()["error"]["code"] == "locked"
+        signed_in_as[0] = identity
+        with db.tx() as c:
+            c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?,?,?)", (pid, remote_id, "author"))
+        assert client.delete(path).json()["error"]["code"] == "shared_plan"
+        assert all(d.get("kept_plan_id") != pid for d in client.get(listing).json()["docs"])
+        with db.tx() as c:
+            c.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+
+        assert any(d["doc_id"] == remote_id and d.get("kept_plan_id") == pid for d in client.get(listing).json()["docs"])
+        assert client.delete(path).status_code == 502
+        assert client.get(path).status_code == 200
+        assert all(page.is_file() for page in pages) and kept.is_file()
+        refuse_delete = False
+        assert client.delete(path).status_code == 200
+        assert client.get(path).status_code == 404
+        assert {pid, remote_id, "earlier-copy"}.isdisjoint(d["doc_id"] for d in client.get(listing).json()["docs"])
+        assert not any(page.exists() for page in pages) and not kept.exists()
+        assert client.get(f"/v1/kept-visuals/{pid}").status_code == 404
+        assert not sketch_page.exists() and not kept_sketch.exists()
+        assert client.get(f"/v1/kept-visuals/{sketch}").status_code == 404
+        assert not db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (sketch,)).fetchone()
+        assert diagram_page.is_file()
+        assert not db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=?", (pid,)).fetchone()
+        assert not db.conn.execute("SELECT 1 FROM plan_threads WHERE id=?", (note,)).fetchone()
+        assert signin_pause.recorded_identity(boss.id) == identity
+
+        assert any(d.get("kept_plan_id") == first for d in client.get(listing).json()["docs"])
+        assert client.delete(f"/v1/plans/{first}").status_code == 200
+        assert not diagram_page.exists()
+        assert not db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (diagram,)).fetchone()
+        assert local_library.get(local["doc_id"]) is None
+        assert client.get(listing).json()["docs"] == []
+        assert signin_pause.recorded_identity(boss.id) is None
+
+
+@pytest.mark.parametrize("copy", [
+    pytest.param("mac", marks=pytest.mark.variant("a Mac-only approval record is deletable without a Library entitlement")),
+    "none",
+    "missing_server",
+    pytest.param("unlinked_server", marks=pytest.mark.variant("an unanswered first save can leave an unlinked server copy")),
+])
+def test_author_deletes_kept_plan_with_an_unlinked_or_missing_copy(db, session, monkeypatch, copy):
+    boss, _ = session
+    account = SimpleNamespace(sub="author", org_id=None, in_grace=False,
+                              features=[] if copy in ("mac", "none") else [ad.FEATURE])
+    monkeypatch.setattr(license, "current", lambda **kwargs: account)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    local = None
+    source = {"kind": "goal", "ref": pid, "session": boss.id}
+    if copy in ("mac", "missing_server"):
+        local = local_library.add([{"name": "plan.md", "md": PLAN}], source)
+        if copy == "missing_server":
+            local_library.update(local["doc_id"], server_id="removed")
+    remote = {"unlinked": {"doc_id": "unlinked", "source": source}} if copy == "unlinked_server" else {}
+
+    def server(method, path, body=None):
+        if not account.features:
+            raise AssertionError("An unentitled account can't call the Library server")
+        path = path.split("?", 1)[0]
+        if path == "/analysis-docs":
+            return {"docs": list(remote.values())}
+        doc_id = path.rsplit("/", 1)[1]
+        if doc_id not in remote:
+            raise ad.Refused("No such document.", status=404, code="not_found")
+        if method == "DELETE":
+            return remote.pop(doc_id)
+        return remote[doc_id]
+
+    monkeypatch.setattr(ad, "api", server)
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state=?, library_doc_id=? WHERE id=?",
+                  ("closed" if copy == "unlinked_server" else "approved",
+                   "removed" if copy == "missing_server" else None, pid))
+        c.execute("INSERT INTO plan_library_saves (plan_id, owner, claimed_at) VALUES (?,?,?)",
+                  (pid, account.sub, 1.0 if copy == "unlinked_server" else None))
+    db.delete_workspace(boss.workspace_id)
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        reply = client.delete(f"/v1/plans/{pid}")
+        assert reply.status_code == 200, reply.json()
+
+    assert not db.conn.execute("SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone()
+    assert remote == {}
+    if local:
+        assert local_library.get(local["doc_id"]) is None
 
 
 @pytest.mark.variant("released on the server, never marked here (the recovery table's middle step): releasing "
