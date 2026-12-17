@@ -1308,7 +1308,7 @@ CREATE TABLE IF NOT EXISTS kept_visuals (
 );
 -- Planning docs (brindle.plans): a plan is a visuals row of kind 'plan' with
 -- this row beside it. While one is open or redirected, the session's queued
--- tasks wait; the person's approval releases them. Deleted with the session.
+-- tasks wait; the person's approval releases them. Written plans survive workspace removal.
 CREATE TABLE IF NOT EXISTS plans (
     id TEXT PRIMARY KEY,           -- the plan's visual id
     root_id TEXT NOT NULL,         -- the session (its root agent)
@@ -3392,20 +3392,29 @@ class DB:
         ).fetchone()
         return _load(Workspace, row) if row else None
 
+    @staticmethod
+    def _close_root_plans(c: sqlite3.Connection, root_id: str) -> None:
+        """Close locally before removing the root so sync never sees an orphaned open plan."""
+        c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
+                  " AND state IN ('open','redirected','writing')", (time.time(), root_id))
+
     def delete_workspace(self, ws_id: str) -> None:
-        ws = self.get_workspace(ws_id)
-        # The sessions this workspace is home to go with it, and their visuals.
-        roots = [r[0] for r in self.conn.execute(
-            "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
         with self.tx() as c:
+            ws = self.get_workspace(ws_id)
+            # Capture the roots under the same write lock as the cascade. Their
+            # written plans survive, but no longer have a session to act on them.
+            roots = [r[0] for r in c.execute(
+                "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
+            for root_id in roots:
+                self._close_root_plans(c, root_id)
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
             c.execute("DELETE FROM workspaces WHERE id=?", (ws_id,))
         if ws:
             if roots:
                 from brindle import visuals
 
-                visuals.forget_sessions(self, ws.repo_root, roots)
+                visuals.forget_sessions(self, ws.repo_root, roots, keep_plans=True)
             bus.publish_ws(self, "workspace.removed", ws, branch=ws.branch)
 
     # -- attached repos (brindle.repos) ---------------------------------------
@@ -4313,6 +4322,8 @@ class DB:
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
         with self.tx() as c:
             self._archive_goals(kept)   # before the cascade from agents takes the goal
+            # Session retention may drop just the supervisor, keeping its workspace.
+            self._close_root_plans(c, agent_id)
             c.execute("DELETE FROM agents WHERE id=?", (agent_id,))
             c.execute("DELETE FROM agent_marks WHERE agent_id=?", (agent_id,))
             c.execute("DELETE FROM report_outbox WHERE agent_id=?", (agent_id,))

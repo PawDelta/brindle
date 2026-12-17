@@ -318,6 +318,12 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
     return _reply(block, pid, root)
 
 
+_LIVE_AUTHORED = (
+    " WHERE p.library_doc_id=? AND p.origin IS NULL AND p.state IN ('open','redirected','approved')"
+    " AND EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id AND a.dismissed_at IS NULL AND a.status!='done')"
+)
+
+
 def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
     """The board's Build of the live plan written here that links ``doc_id``: its own Build
     (``plans.build``, whose ``claim_at_build`` claims it on the Library) of its version frozen at
@@ -330,8 +336,7 @@ def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
     row = db.conn.execute(
         "SELECT p.id, p.root_id, v.version FROM plans p"
         " LEFT JOIN plan_versions v ON v.plan_id=p.id AND v.library_rev=?"
-        " WHERE p.library_doc_id=? AND p.origin IS NULL AND p.state IN ('open','redirected','approved')"
-        " ORDER BY p.created_at DESC, v.version DESC LIMIT 1", (rev, doc_id)).fetchone()
+        + _LIVE_AUTHORED + " ORDER BY p.created_at DESC, p.rowid DESC, v.version DESC LIMIT 1", (rev, doc_id)).fetchone()
     if row is None or row["version"] is None:
         raise ServiceError(CONFLICT, "This plan was written on this machine and the Library's revision isn't one "
                            "of its versions: build it from its own page.", 409)
@@ -559,9 +564,7 @@ def _imported(conn, doc_id: str, owner: str | None, rev: int) -> str | None:
 def _written_here(db, doc_id: str) -> bool:
     """Whether a live plan written on this machine (no ``origin``) links ``doc_id``: its own
     Build builds it (use case 19, w7), never a second, imported copy."""
-    return db.conn.execute(
-        "SELECT 1 FROM plans WHERE library_doc_id=? AND origin IS NULL AND state IN ('open','redirected','approved')",
-        (doc_id,)).fetchone() is not None
+    return db.conn.execute("SELECT 1 FROM plans p" + _LIVE_AUTHORED, (doc_id,)).fetchone() is not None
 
 
 def _content(view: dict) -> dict:
@@ -813,14 +816,16 @@ def _holds_build(db, plan_id: str) -> bool:
 
 
 def _synced_first(db, doc_id: str, *, client=None, store=None) -> str | None:
-    """The local copy linking ``doc_id``, synced by its owner first (``sync_owner``) while the
+    """The local shared copy, synced by its owner first (``sync_owner``) while the
     stored block says it awaits that sync and this account owns it."""
     pid = _local(db, doc_id)
     if pid is None:
         return None
     row = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()
-    review = _loads(row["review"]) if row else {}
-    if row is not None and review.get("awaiting_owner_sync") is True and _owner_id(review) == row["owner"]:
+    if row is None:
+        return None
+    review = _loads(row["review"])
+    if review.get("awaiting_owner_sync") is True and _owner_id(review) == row["owner"]:
         sync_owner(db, pid, client=client, store=store)
     return pid
 
@@ -916,16 +921,18 @@ def card_tasks(db, doc_id: str) -> list[dict] | None:
     or None, so the card follows the Library's ownership block, for a copy that has changed hands
     (``TAKEN``): a build released from here goes back to Approved for the person who released it,
     as for everyone else. The copy keeps its own record of what merged (its board, its reader)."""
-    from brindle import plans
+    from brindle import identity_lock, plans
+    from brindle.pro import shared_docs
     from brindle.service.dto import DesignTaskDTO
 
-    # The newest copy that is this doc: one released here before a later import of it is history.
-    row = db.conn.execute("SELECT p.id, p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id WHERE s.doc_id=?"
-                          " ORDER BY p.created_at DESC LIMIT 1", (doc_id,)).fetchone()
-    if row is None or row["state"] == TAKEN:
+    share = shared_docs.plan_share_for_doc(db.conn, doc_id, shared_docs.account())
+    if share is None:
+        return None
+    p = plans._row(db, share["plan_id"])
+    if identity_lock.locked_by(p["root_id"]):
         return None
     return [DesignTaskDTO(id=w["id"], title=w.get("title") or w["id"], state=w["state"]).to_json()
-            for w in plans._board(db, plans._row(db, row["id"]))]
+            for w in plans._board(db, p)]
 
 
 def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
@@ -1064,14 +1071,6 @@ def _stop(db, task, left: list[str]) -> tuple[str, str | None] | None:
     return outcome, removed.trash_entry
 
 
-def _session_ws(db, p: dict):
-    root = db.get_agent(p["root_id"])
-    ws = db.get_workspace(root.workspace_id) if root else None
-    if ws is None:
-        raise ServiceError("not_found", "the session building this plan is gone", 404)
-    return ws
-
-
 def _where(ws) -> str:
     from pathlib import Path
 
@@ -1089,16 +1088,14 @@ def _git_says(ask, *args) -> bool:
         return False
 
 
-def _on_remote(ws, sha: str) -> bool:
+def _on_remote(where: str, branches: tuple[str | None, ...], sha: str) -> bool:
     """Whether commit ``sha`` has reached the remote: on the pushed session branch, or on its
     base there (its PR landed), as the remote-tracking refs say (F4)."""
     from brindle import git
 
-    where = _where(ws)
-    base = ws.base_branch or ("" if not _git_says(git.has_remote, where) else git.default_branch(ws.repo_root))
     return any(_git_says(git.remote_branch_exists, where, b)
                and _git_says(git.is_ancestor, where, sha, f"refs/remotes/origin/{b}")
-               for b in dict.fromkeys((ws.branch, base)) if b)
+               for b in dict.fromkeys(branches) if b)
 
 
 def _branch_of(db, task, kept: str | None = None) -> str | None:
@@ -1150,18 +1147,18 @@ def keep_work(db, ws, landed: str | None = None) -> None:
         log.warning("brindle: couldn't keep what %s leaves for its plan", ws.branch, exc_info=True)
 
 
-def _pushed(ws, branch: str) -> bool:
+def _pushed(where: str, branch: str) -> bool:
     """Whether ``branch`` is on the remote with its local tip, if it has one here."""
     from brindle import git
 
-    where = _where(ws)
     if not _git_says(git.remote_branch_exists, where, branch):
         return False
     return not _git_says(git.branch_exists, where, branch) or _git_says(
         git.is_ancestor, where, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
 
 
-def _merges(db, p: dict, ws, work: list[dict]) -> tuple[set[str], list[tuple[dict, str | None]]]:
+def _merges(db, p: dict, where: str | None, remote_branches: tuple[str | None, ...],
+            work: list[dict]) -> tuple[set[str], list[tuple[dict, str | None]]]:
     """Of the merged workers: ``(done, unpushed)``. Done: its merge's commit on the session
     branch (``plan_task_work.landed``, kept past its workspace; the merged tip for a merge
     recorded before that was kept) has reached the remote (``_on_remote``). Unpushed: the
@@ -1175,21 +1172,21 @@ def _merges(db, p: dict, ws, work: list[dict]) -> tuple[set[str], list[tuple[dic
         if not sha:
             agent = db.get_agent(w["task"].agent_id) if w["task"].agent_id else None
             sha = db.merged_sha(agent.workspace_id) if agent else None
-        if sha and _on_remote(ws, sha):
+        if sha and where and _on_remote(where, remote_branches, sha):
             done.add(w["id"])
         else:
             unpushed.append((w, sha))
     return done, unpushed
 
 
-def _branches(db, p: dict, ws, work: list[dict], unfinished: set[str]) -> list[dict]:
+def _branches(db, p: dict, where: str | None, work: list[dict], unfinished: set[str]) -> list[dict]:
     """``{worker, name, pushed}`` of each worker left unfinished with a branch: started and not
     merged (its branch still here or on the remote), or merged but not on the remote
     (``unfinished``). Each name found is kept (``plan_task_work``) for a Release repeated after
     its workspace is gone."""
     from brindle import git
 
-    where, kept, out = _where(ws), _kept(db, p["id"]), []
+    kept, out = _kept(db, p["id"]), []
     for w in work:
         task = w["task"]
         if task is None or task.state == "pending" or (w["state"] == "merged" and w["id"] not in unfinished):
@@ -1198,9 +1195,9 @@ def _branches(db, p: dict, ws, work: list[dict], unfinished: set[str]) -> list[d
         if not name:
             continue
         _keep(db, p["id"], w["id"], branch=name)
-        if w["state"] == "merged" or _git_says(git.branch_exists, where, name) or _git_says(
-                git.remote_branch_exists, where, name):
-            out.append({"worker": w["id"], "name": name, "pushed": _pushed(ws, name)})
+        if w["state"] == "merged" or (where and (_git_says(git.branch_exists, where, name) or _git_says(
+                git.remote_branch_exists, where, name))):
+            out.append({"worker": w["id"], "name": name, "pushed": bool(where and _pushed(where, name))})
     return out
 
 
@@ -1315,7 +1312,7 @@ def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused:
         cleared = [w for w in stopped if c.execute(
             "UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND handed_on=?",
             (p["id"], w["id"], w["task"].id)).rowcount]
-        if cleared:
+        if cleared and db.get_agent(p["root_id"]) is not None:
             code = getattr(refused, "code", None) or type(refused).__name__
             what = "release" if action == RELEASE else "assignment"
             text = (f"Plan {p['id']}'s {what} didn't go through ({code}), and brindle couldn't check whether an "
@@ -1523,7 +1520,7 @@ def _went_through(db, p: dict, action: str, how: str = "before brindle stopped")
             f"{how}, so the build is no longer yours. These workers were stopped for it and go on "
             f"with the next builder: {_named(db, p, on)}. What they committed is on their branches.")
     with db.tx() as c:
-        queued = plans._queue_message(c, p["root_id"], text)
+        queued = plans._queue_message(c, p["root_id"], text) if db.get_agent(p["root_id"]) is not None else None
     _told(db, p, queued)
 
 
@@ -1624,7 +1621,7 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
 def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, stop_workers: bool,
                    push: bool | None, members: Collection[str] | None, client=None, store=None) -> dict:
     """``_give_up``'s steps, under its record ``token``."""
-    from brindle import git, plan_progress, plans
+    from brindle import git, plan_progress, plans, visuals
 
     p = plans._row(db, plan_id)
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
@@ -1647,15 +1644,23 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
     running = [w for w in work if w["state"] in RUNNING]
     if running and not stop_workers:
         raise _still_running()
-    ws = _session_ws(db, p)
-    where = _where(ws)
-    if _git_says(git.has_remote, where):
+    root = db.get_agent(p["root_id"])
+    ws = db.get_workspace(root.workspace_id) if root else None
+    repo_root = ws.repo_root if ws else visuals.get(db, plan_id)["repo_root"]
+    where = _where(ws) if ws else repo_root
+    base = ws.base_branch if ws else None
+    if where and _git_says(git.has_remote, where):
         git.background_fetch(where, ["--prune", "origin"], git.QUICK_FETCH_SECONDS)
-    done, unpushed = _merges(db, p, ws, work)
+        base = base or git.default_branch(repo_root)
+    remote_branches = (ws.branch if ws else None, base)
+    done, unpushed = _merges(db, p, where, remote_branches, work)
     if unpushed and push is None:
         raise ServiceError(UNPUSHED, "Some merged work hasn't been pushed, so the next builder can't see it: push "
                            "the session branch first, or release it as unfinished.", 409,
                            workers=[w["id"] for w, _ in unpushed])
+    if unpushed and push and ws is None:
+        raise ServiceError(UNPUSHED, "The session branch is unavailable. Push the merged work from Git, "
+                           "or release it as unfinished.", 409, workers=[w["id"] for w, _ in unpushed])
     edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
     trashed_entries: list[dict] = []    # each trashed worker's trash entry, where one was made
     left: list[str] = []
@@ -1686,7 +1691,7 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
             except git.GitError as e:
                 raise ServiceError(UNPUSHED, f"The session branch couldn't be pushed: {e}", 409,
                                    workers=[w["id"] for w, _ in unpushed]) from e
-            done |= {w["id"] for w, sha in unpushed if sha and _on_remote(ws, sha)}
+            done |= {w["id"] for w, sha in unpushed if sha and _on_remote(where, remote_branches, sha)}
         review = _loads(row["review"])
         last = review["last_release"] if isinstance(review.get("last_release"), dict) else {}
         before = [w for w in last.get("done") or [] if isinstance(w, str)]
@@ -1695,7 +1700,7 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
         # A release from here names this machine's own workers; another builder's, the imported split's.
         done |= set(before) if by.get("id") == row["owner"] else follow_work(db, plan_id, before, built)
         done |= inherited_done(db, plan_id, built) - {w["id"] for w in work if w["task"] is not None}
-        branches = _branches(db, p, ws, work, {w["id"] for w, _ in unpushed} - done)
+        branches = _branches(db, p, where, work, {w["id"] for w, _ in unpushed} - done)
         if any(w["state"] in RUNNING for w in _work(db, p)):
             raise _still_running()      # a held task let go meanwhile: what was gathered is out of date
     except Exception as e:
@@ -1806,7 +1811,8 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
     (``plans._hold_for_supervisor``), its share kept. A ``taken`` copy comes back, in the state it
     left, once its account owns the plan again, unless another copy builds or holds it
     (``_superseded``). One transaction; applying the same block again
-    changes nothing. A copy with no share is left as it is."""
+    changes nothing. A copy with no share is left as it is. A retained copy
+    updates its state and history without queuing an inbox message."""
     from brindle import agents, bus, plan_docs, plans
 
     if not isinstance(block, dict):
@@ -1823,7 +1829,8 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
         held = dict(review)
         review.update({k: block[k] for k in OWNERSHIP_KEYS if k in block})
         c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
-        p = c.execute("SELECT state, root_id, rev FROM plans WHERE id=?", (plan_id,)).fetchone()
+        p = c.execute("SELECT p.state, p.root_id, p.rev, a.id AS supervisor"
+                      " FROM plans p LEFT JOIN agents a ON a.id=p.root_id WHERE p.id=?", (plan_id,)).fetchone()
         if "owner" not in block or p is None:
             return
         owner, root = _owner_id(block), p["root_id"]
@@ -1836,7 +1843,8 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
             c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=?", (TAKEN, at, plan_id))
             plan_docs.record_event(c, plan_id, f"{TAKEN_KEY}{since if since is not None else int(at)}:{p['state']}",
                                    PASSED if owner else RELEASED, actor, at, rev=p["rev"])
-            queued = plans._queue_message(c, root, _taken_text(plan_id, block, held))
+            if p["supervisor"] is not None:
+                queued = plans._queue_message(c, root, _taken_text(plan_id, block, held))
         elif owner == share["owner"] and p["state"] == TAKEN and not _superseded(c, plan_id, share, held, block):
             left = c.execute("SELECT event_key FROM plan_history_events WHERE plan_id=? AND event_key LIKE ?"
                              " ORDER BY at DESC, rowid DESC LIMIT 1", (plan_id, TAKEN_KEY + "%")).fetchone()
@@ -1846,8 +1854,9 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
             since = (block["owner"] or {}).get("since")
             plan_docs.record_event(c, plan_id, f"{RETURNED}:{since if since is not None else int(at)}", RETURNED,
                                    plan_docs.PERSON, at, rev=p["rev"])
-            queued = plans._queue_message(c, root, f"Plan {plan_id} is yours again on the Library board: you can "
-                                          "build, revise or withdraw it here.")
+            if p["supervisor"] is not None:
+                queued = plans._queue_message(c, root, f"Plan {plan_id} is yours again on the Library board: you can "
+                                              "build, revise or withdraw it here.")
     if queued is None:
         return
     bus.publish_agent(db, "visual.plan_changed", root, visual=plan_id, rev=p["rev"])

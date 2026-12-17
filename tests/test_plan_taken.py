@@ -155,6 +155,7 @@ def library(monkeypatch):
     assigned = {**assigned, "owner": {**assigned["owner"], "since": 1796000500},
                 "assigned": {**assigned["assigned"], "at": 1796000500}}
     replies = {"release": ownership("release"), "assign": assigned, "build": mine(ownership("build")),
+               "admin-release": ownership("admin-release"), "take": mine(ownership("take")),
                "sync": mine(ownership("sync")), "progress": mine(ownership("progress"))}
 
     def call(method, path, body=None, keys=None, **kw):
@@ -190,6 +191,68 @@ def library(monkeypatch):
 def taken_events(db, pid) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM plan_history_events WHERE plan_id=? AND event_key LIKE 'taken:%'",
                            (pid,)).fetchone()[0]
+
+
+@pytest.mark.variant("retained builds still check local work and send progress and handover details")
+@pytest.mark.parametrize("action", ["release", "assign"])
+def test_board_can_give_up_a_retained_build(db, session, library, checkout, action):
+    boss, _ = session
+    pid = built_here(db, boss, [{"id": w, "title": w} for w in "abcd"])
+    a, b, c = (launch(db, pid, w, checkout) for w in "abc")
+    merge_and_clean_up(db, a, "a")
+    sh(f"git push -q origin main && git push -q origin {c.branch}", checkout)
+    merge_and_clean_up(db, b, "b")
+    assert plan_progress.publish_progress(db, pid)
+    db.delete_agent(boss.id)
+
+    give_up = po.assign if action == "assign" else po.release
+    args = ("doc", "u_jon") if action == "assign" else ("doc",)
+    with pytest.raises(ServiceError) as refused:
+        give_up(db, *args, expected_owner="me")
+    assert refused.value.code == po.TASK_RUNNING
+    assert [call[:2] for call in library] == [("PUT", "progress")]
+    workspaces.remove(db, db.get_workspace(c.id))
+    with pytest.raises(ServiceError) as refused:
+        give_up(db, *args, expected_owner="me")
+    assert refused.value.code == po.UNPUSHED
+    assert refused.value.to_json()["error"]["workers"] == ["b"]
+    owner = give_up(db, *args, expected_owner="me", push=False)["ownership"]["owner"]
+    assert (owner and owner["id"]) == ("u_jon" if action == "assign" else None)
+
+    assert [call[:2] for call in library] == [("PUT", "progress"), ("PUT", "progress"), ("POST", action)]
+    assert library[-1][2] == {**({"to": "u_jon"} if action == "assign" else {}), "expected_owner": "me",
+                              "done": ["a"], "branches": [{"worker": "b", "name": b.branch, "pushed": False},
+                                                          {"worker": "c", "name": c.branch, "pushed": True}]}
+    assert plans.get(db, pid)["state"] == po.TAKEN
+    assert taken_events(db, pid) == 1
+
+
+@pytest.mark.variant("an admin release of a kept build must not queue a message to the deleted supervisor (IntegrityError on the PR head)")
+def test_admin_release_persists_on_retained_build_without_an_inbox(db, session, library):
+    boss, _ = session
+    pid = built_here(db, boss)
+    db.delete_agent(boss.id)
+
+    po.admin_release(db, "doc", "Previous builder left", expected_owner="me")
+
+    review = shared_docs.link(db, pid)["review"]
+    assert review["owner"] is None and review["build"] is None
+    assert plans.get(db, pid)["state"] == po.TAKEN
+    assert taken_events(db, pid) == 1
+
+
+@pytest.mark.variant("returning a taken plan has its own inbox write to the removed session")
+def test_take_back_persists_on_retained_plan_without_an_inbox(db, session, library):
+    boss, _ = session
+    pid = approved_shared_plan(db, boss)
+    po.apply_ownership(db, pid, ownership("take"))
+    db.delete_agent(boss.id)
+
+    po.take(db, "doc")
+
+    assert shared_docs.link(db, pid)["review"]["owner"]["id"] == "me"
+    assert plans.get(db, pid)["state"] == "closed"
+    assert any(event["kind"] == po.RETURNED for event in plan_docs.timeline(db, pid)["events"])
 
 
 @pytest.mark.variant("released on the server, never marked here (the recovery table's middle step): releasing "
@@ -396,7 +459,10 @@ def test_a_release_that_stops_workers_reports_them_stopped_before_releasing(db, 
 @pytest.mark.variant("one worker merged and the other stopped: reported cancelled, the Library ships the build and "
                      "refuses its release 409 shipped; with no worker merged a cancelled report ships nothing. "
                      "Then built here again: the card reads the newest copy, not the released one")
-def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipped(db, session, library, checkout):
+def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipped(db, session, library, checkout, monkeypatch):
+    from brindle.pro import shared_docs
+
+    monkeypatch.setattr(shared_docs, "account", lambda: "me")
     boss, _ = session
     pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
     a, b = launch(db, pid, "a", checkout), launch(db, pid, "b", checkout)
@@ -417,6 +483,7 @@ def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipp
     view = {"rev": 3, "title": "Again", "markdown": PLAN, "ask": "Again.", "created_by": "u_maya",
             "decisions": [{**DECISIONS[0], "votes": {"repo": ["u_maya"]}}], "split": [{"id": w, "title": w} for w in "ab"]}
     po.import_plan(db, "doc", view, ownership("build"), root_id=boss.id)
+    monkeypatch.setattr(shared_docs, "account", lambda: "u_priya")
     assert [t["state"] for t in po.card_tasks(db, "doc")] == ["queued", "queued"]
 
 
@@ -599,17 +666,23 @@ def background_pass(db, monkeypatch, now: float | None = None) -> None:
 
 @pytest.mark.parametrize("crash", [pytest.param("before sending", marks=pytest.mark.variant(
     "a crash before anything was sent, settled at daemon start with no network: the only row through the "
-    "startup sweep; the others go through the background pass")), "never landed", "accepted", pytest.param(
-    "sent just now", marks=pytest.mark.variant(
+    "startup sweep; the others go through the background pass")), "never landed", "accepted",
+    pytest.param("retained and refused", marks=pytest.mark.variant(
+        "recovery clears the stopped workers without an inbox")),
+    pytest.param("retained and accepted", marks=pytest.mark.variant(
+        "recovery records acceptance without an inbox")),
+    pytest.param("sent just now", marks=pytest.mark.variant(
         "a request sent less than its time ago may still land: the pass must wait, not read 'still ours' as refused; "
         "on base nothing is ever recovered, so this row's waiting looks the same there"))])
 def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db, session, library, checkout,
-                                                                             monkeypatch, crash):
+                                                                             monkeypatch, crash, caplog):
     boss, _ = session
     pid = built_here(db, boss)
     ws = launch(db, pid, "schema", checkout)
     replay, real_server, asked = ad._call, po._server, []
-    holds = ownership("release") if crash == "accepted" else mine(ownership("build"))   # the server's block after
+    accepted = crash in ("accepted", "retained and accepted")
+    retained = crash.startswith("retained")
+    holds = ownership("release") if accepted else mine(ownership("build"))   # the server's block after
 
     def design_holds(method, path, body=None, **kw):
         if path.endswith("/design"):
@@ -619,7 +692,7 @@ def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db
     monkeypatch.setattr(ad, "_call", design_holds)
 
     def dies(*a, **kw):             # brindle ends here: no error handling of its own runs
-        if crash == "accepted":
+        if accepted:
             real_server(*a, **kw)   # the server took the release; its answer never came back
         raise Crash
     monkeypatch.setattr(po, "_report_first" if crash == "before sending" else "_server", dies)
@@ -627,11 +700,14 @@ def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db
     before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
     with pytest.raises(Crash):
         po.release(db, "doc", stop_workers=True)
+    if retained:
+        db.delete_agent(boss.id)
     # What the crash left: the stopped task handed on (queued), nothing told, the release recorded unfinished.
     if crash == "before sending":   # the daemon starts again: nothing was sent, so the Library isn't asked
         lifecycle._recover_jobs()
     else:                           # the background pass, once the request's time is up (or, just sent, before)
-        background_pass(db, monkeypatch, now=None if crash == "sent just now" else time.time() + auth.TIMEOUT)
+        with caplog.at_level("INFO", logger=po.__name__):
+            background_pass(db, monkeypatch, now=None if crash == "sent just now" else time.time() + auth.TIMEOUT)
     p = plans._row(db, pid)
     states = [w["state"] for w in po.with_handover(db, p, plans._board(db, p))]
     told = [r["body"] for r in db.conn.execute(inbox, (boss.id,)).fetchall()][before:]
@@ -640,11 +716,12 @@ def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db
         assert (states, told) == (["queued"], [])
         assert len(db.conn.execute(left, (pid,)).fetchall()) == 1   # kept for a later pass
         return
-    if crash == "accepted":         # taken by the server: the work goes on with the next builder, not back here
+    if accepted:                    # taken by the server: the work goes on with the next builder, not back here
         assert p["state"] == po.TAKEN and states == ["queued"]
+        assert not any(record.exc_info for record in caplog.records if record.name == po.__name__)
     else:
         assert p["state"] != po.TAKEN and states == ["cancelled"]
-    assert len([t for t in told if "schema" in t and ws.branch in t]) == 1   # which worker, on which branch
+    assert len([t for t in told if "schema" in t and ws.branch in t]) == (0 if retained else 1)
     assert crash != "before sending" or asked == []      # nothing was sent: the Library isn't asked
     assert db.conn.execute(left, (pid,)).fetchall() == []
 
@@ -854,13 +931,33 @@ def test_a_sync_read_before_a_release_landed_leaves_the_build_released(db, sessi
     assert library[-1][1] == "release"                             # and nothing was sent after it
 
 
-def test_release_of_a_plan_awaiting_its_owners_sync_claims_the_build_here_first(db, session, library, monkeypatch):
+@pytest.mark.parametrize("sync_from", ["release", pytest.param("retained release", marks=pytest.mark.variant(
+    "a release must still send the owner's first sync after the supervisor is deleted")),
+    pytest.param("retained background", marks=pytest.mark.variant(
+        "the background pass must also send the owner's first sync for a retained copy"))])
+def test_release_of_a_plan_awaiting_its_owners_sync_claims_the_build_here_first(db, session, library,
+                                                                              monkeypatch, sync_from):
     boss, _ = session
     pid = approved_shared_plan(db, boss)
     plans.build(db, pid, 1, approval=PERSON_IN_APP)      # built here before the release of ownership
     db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
-    po.apply_ownership(db, pid, {**mine(ownership("take")), "awaiting_owner_sync": True})
+    waiting = {**mine(ownership("take")), "awaiting_owner_sync": True}
+    po.apply_ownership(db, pid, waiting)
+    if sync_from.startswith("retained"):
+        db.delete_agent(boss.id)
     monkeypatch.setattr(po, "share_repo_key", lambda p, **kw: "a" * 64)
+    if sync_from == "retained background":
+        replay = ad._call
+
+        def with_ownership(method, path, body=None, **kw):
+            status, view = replay(method, path, body, **kw)
+            return status, {**view, "ownership": waiting} if path.endswith("/design") else view
+
+        monkeypatch.setattr(ad, "_call", with_ownership)
+        monkeypatch.setattr(shared_docs, "member_names", lambda *a, **kw: {})
+        monkeypatch.setattr(shared_docs, "_send", lambda *a, **kw: (False, False))
+        background_pass(db, monkeypatch)
+        assert shared_docs.link(db, pid)["review"]["awaiting_owner_sync"] is False
     po.release(db, "doc")
     # The approval's sign-off, the claim and its progress, the sync, and only then the build given up.
     sent = [c for c in library if c[1] != "design"]
