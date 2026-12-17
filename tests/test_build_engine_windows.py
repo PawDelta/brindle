@@ -437,13 +437,15 @@ def test_windows_release_builds_signs_and_smoke_tests_the_bundled_engine_before_
                   "native_engine::tests::native_engine_installed_app_finds_its_bundled_engine"):
         assert check in smoke, check
     assert "engine" in steps["Verify signatures"]["run"]
-    # The update check, on both architectures, before signatures are verified or anything is published.
+    # The update check, on both architectures, before signatures are verified or anything is handed
+    # over to be published (desktop-publish publishes; this job has no bucket role).
     update = steps["Smoke test an update"]
     assert "scripts/windows/release_update_check.py" in update["run"] and "if" not in update
     assert (names.index("Build (NSIS installer)") < names.index("Smoke test the installer")
             < names.index("Smoke test an update")
             < names.index("Verify signatures") < names.index("Smoke test the uninstaller")
-            < names.index("Publish?"))
+            < names.index("Updater entry (for latest.json)"))
+    assert "steps.verify.outputs.verified == 'true'" in steps["Updater entry (for latest.json)"]["if"]
 
 
 class _FakeWindows:

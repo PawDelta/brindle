@@ -122,6 +122,8 @@ jobs:
           # build serves neither file (the bucket answers 403 or 404 for one
           # it doesn't have). Any other answer fails the run, so a failed
           # download never drops a Windows entry from the feed.
+          # (A release desktop_publish.py wrote must have both: its records,
+          # read from the bucket below, say whether it is one.)
           for arch in x64 arm64; do
             for file in "brindle_${VERSION}_${arch}-setup.exe" "brindle_${VERSION}_${arch}-setup.exe.sig"; do
               code="$(curl -sSL -o "$dir/$file" -w '%{http_code}' "$SITE_DOWNLOADS/$VERSION/$file")" \
@@ -135,12 +137,6 @@ jobs:
           done
           was="$(curl -fsSL "$SITE_DOWNLOADS/latest.json" | jq -r '.version // "none"' || echo unknown)"
           { echo "dir=$dir"; echo "was=$was"; } >> "$GITHUB_OUTPUT"
-
-      - name: Rollback manifest (latest.json)
-        env:
-          VERSION: ${{ inputs.version }}
-          DIR: ${{ steps.fetch.outputs.dir }}
-        run: node app/scripts/feed_rollback.mjs "$VERSION" "$SITE_DOWNLOADS" "$DIR"
 
       - name: Publish?
         env:
@@ -157,7 +153,7 @@ jobs:
           ROLE_ARN: ${{ secrets.AWS_DESKTOP_RELEASE_ROLE_ARN }}
           REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
         # GitHub's OIDC token exchanged for the release role's session (no
-        # third-party credentials action), as app-release.yml's macos-publish
+        # third-party credentials action), as app-release.yml's desktop-publish
         # does. The token is never printed.
         run: |
           set -euo pipefail
@@ -189,6 +185,26 @@ jobs:
             echo "AWS_REGION=$REGION"
             echo "AWS_DEFAULT_REGION=$REGION"
           } >> "$GITHUB_ENV"
+
+      # The release and promoted records scripts/desktop_publish.py writes,
+      # read from the bucket with the release role (never through the site,
+      # where a 403 or a cached 404 would pass for "none"; a denied read
+      # counts as missing only when listing that exact key shows none).
+      # Unknown or inconsistent records fail the run; feed_rollback.mjs then
+      # refuses a version with release.json and no promoted.json (staged,
+      # never live). A release from before that writer has neither.
+      - name: Release records
+        env:
+          VERSION: ${{ inputs.version }}
+          DIR: ${{ steps.fetch.outputs.dir }}
+          BUCKET: ${{ vars.DESKTOP_DOWNLOADS_BUCKET }}
+        run: python3 scripts/desktop_publish.py markers --version "$VERSION" --bucket "$BUCKET" --prefix "$S3_PREFIX" --out "$DIR"
+
+      - name: Rollback manifest (latest.json)
+        env:
+          VERSION: ${{ inputs.version }}
+          DIR: ${{ steps.fetch.outputs.dir }}
+        run: node app/scripts/feed_rollback.mjs "$VERSION" "$SITE_DOWNLOADS" "$DIR"
 
       - name: Publish latest.json to getbrindle.io/downloads/desktop/
         env:

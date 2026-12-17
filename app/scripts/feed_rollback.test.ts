@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -75,7 +75,36 @@ describe("rollbackManifest", () => {
     expect(() => rollbackManifest({ version: "0.2.9", site: SITE, dir, pubkey: production.pubkey })).toThrow(/does not match/);
   });
 
+  /* Release 0.2.9 as scripts/desktop_publish.py writes it: its release record, and its promoted record if `promoted`. */
+  function writer(dir: string, promoted: boolean): string {
+    writeFileSync(join(dir, "release.json"), JSON.stringify({ version: "0.2.9", record: "release.json" }));
+    if (promoted) writeFileSync(join(dir, "promoted.json"), JSON.stringify({ version: "0.2.9", record: "promoted.json" }));
+    return dir;
+  }
+
+  function windows(dir: string): string {
+    for (const arch of ["x64", "arm64"]) {
+      const installer = Buffer.from(`installer ${arch}`);
+      writeFileSync(join(dir, `brindle_0.2.9_${arch}-setup.exe`), installer);
+      writeFileSync(join(dir, `brindle_0.2.9_${arch}-setup.exe.sig`), minisignSig(production, installer));
+    }
+    return dir;
+  }
+
+  it("rolls back to a whole release the writer promoted", () => {
+    const manifest = rollbackManifest({ version: "0.2.9", site: SITE, dir: writer(windows(published("0.2.9", production)), true), pubkey: production.pubkey });
+    expect(Object.keys(manifest.platforms).sort()).toEqual(["darwin-aarch64", "darwin-x86_64", "windows-aarch64", "windows-x86_64"]);
+  });
+
   it.each([
+    // The regression: a publish that stopped after the Mac uploads leaves both Mac bundles public.
+    ["a release the writer staged and never promoted", "0.2.9", () => writer(published("0.2.9", production), false), /never live/],
+    ["a promoted writer release missing a Windows build", "0.2.9", () => writer(published("0.2.9", production), true), /every Windows build/],
+    ["a promoted record without its release record", "0.2.9", () => {
+      const dir = windows(writer(published("0.2.9", production), true));
+      rmSync(join(dir, "release.json"));
+      return dir;
+    }, /no release\.json/],
     ["a bundle that doesn't match its signature", "0.2.9", () => published("0.2.9", production, true), /does not match/],
     ["a bundle signed with another key", "0.2.9", () => published("0.2.9", minisignKey(2)), /another key/],
     ["a release not published", "0.2.9", () => published("0.2.8", production), /no brindle_0\.2\.9_aarch64/],
