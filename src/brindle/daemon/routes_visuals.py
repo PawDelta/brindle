@@ -435,10 +435,10 @@ def _plan_write(fn):
     return write
 
 
-@_plan_read
+@_json
 def plan(db: DB, request: Request) -> Any:
     visuals.require_enabled()
-    p = plans.get(db, request.path_params["id"])
+    p = plans.get(db, request.path_params["id"], check_kept_owner=True)
     visuals._unlocked(p["root_id"])
     return plans.to_dto(db, p)
 

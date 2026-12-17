@@ -261,7 +261,7 @@ def _split(raw: Any) -> list[dict]:
 # -- rows --------------------------------------------------------------------------------
 
 
-def _row(db: DB, plan_id: str) -> dict:
+def _row(db: DB, plan_id: str, *, check_kept_owner: bool = False) -> dict:
     row = None
     if isinstance(plan_id, str) and visuals.ID.fullmatch(plan_id):
         row = db.conn.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
@@ -271,20 +271,29 @@ def _row(db: DB, plan_id: str) -> dict:
     # Older sessions may have closed before plans were closed with them. Present those
     # documents as closed too, without rewriting their contents or shared copies.
     root = db.get_agent(p["root_id"])
-    if p["state"] in HOLDING and (root is None or root.dismissed_at is not None or root.status == "done"):
-        p["state"] = CLOSED
+    if root is None or root.dismissed_at is not None or root.status == "done":
+        if check_kept_owner and p["rev"] > 0:
+            from brindle.pro import shared_docs
+
+            account = shared_docs.account()
+            current_identity = partial(_kept_identity, cached=True)
+            if not kept_owner_ok(p["root_id"], p["owner"], account, current_identity):
+                raise ServiceError("not_found", "no such plan", 404)
+        if p["state"] in HOLDING:
+            p["state"] = CLOSED
     p["decisions"] = json.loads(p["decisions"])
     p["split"] = json.loads(p["split"])
     p["decision"] = json.loads(p["decision"]) if p["decision"] else None
     return p
 
 
-def get(db: DB, plan_id: str) -> dict:
+def get(db: DB, plan_id: str, *, check_kept_owner: bool = False) -> dict:
     """The plan and its visual's row, as ``{**plan, "visual": {...}}``, with
-    the current revision's ``lede`` and ``sections`` (brindle.plan_docs)."""
+    the current revision's ``lede`` and ``sections`` (brindle.plan_docs).
+    Set ``check_kept_owner`` when serving the local reader."""
     from brindle import plan_docs
 
-    p = _row(db, plan_id)
+    p = _row(db, plan_id, check_kept_owner=check_kept_owner)
     p["visual"] = visuals.get(db, p["id"])
     cur = plan_docs.revision(db, p["id"])
     p["lede"], p["sections"] = cur["lede"], cur["sections"]
