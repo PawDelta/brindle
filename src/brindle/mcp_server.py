@@ -21,6 +21,7 @@ from mcp.types import TextContent
 from pydantic import BaseModel, Field
 
 from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
+from brindle import supervisor_recovery
 from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
@@ -144,6 +145,7 @@ mcp = _Server(
     # leaves it serving the version it started with (see upgrade.py).
     lifespan=upgrade.preloaded,
 )
+supervisor_recovery.register(mcp)
 
 
 def _caller(db: DB) -> tuple[Agent | None, Workspace]:
