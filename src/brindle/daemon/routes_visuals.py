@@ -292,10 +292,18 @@ def _page(fn: Callable[[DB, Request], Path]) -> Callable[[Request], Response]:
 def session_visuals(db: DB, request: Request) -> Any:
     visuals.require_enabled()
     root = request.path_params["id"]
-    if db.get_agent(root) is None:
-        raise ServiceError("not_found", f"no session {root}", 404)
     visuals._unlocked(root)
-    return [visuals.to_dto(db, v) for v in visuals.for_session(db, root)]
+    items = visuals.for_session(db, root)
+    if db.get_agent(root) is None:
+        # The Library reader locates a retained plan by its original session.
+        # Nothing else from a removed session should become visible here.
+        retained = {r[0] for r in db.conn.execute(
+            "SELECT id FROM plans WHERE root_id=? AND rev>0 AND state IN ('closed','approved','open','redirected')",
+            (root,))}
+        items = [v for v in items if v["kind"] == "plan" and v["id"] in retained]
+        if not items:
+            raise ServiceError("not_found", f"no session {root}", 404)
+    return [visuals.to_dto(db, v) for v in items]
 
 
 @_json

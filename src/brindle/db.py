@@ -4311,6 +4311,9 @@ class DB:
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
         with self.tx() as c:
             self._archive_goals(kept)   # before the cascade from agents takes the goal
+            # Session retention may drop just the supervisor, keeping its workspace.
+            c.execute("UPDATE plans SET state='closed' WHERE root_id=? AND state IN ('writing','open','redirected')",
+                      (agent_id,))
             c.execute("DELETE FROM agents WHERE id=?", (agent_id,))
             c.execute("DELETE FROM agent_marks WHERE agent_id=?", (agent_id,))
             c.execute("DELETE FROM report_outbox WHERE agent_id=?", (agent_id,))

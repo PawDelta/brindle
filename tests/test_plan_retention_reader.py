@@ -1,0 +1,57 @@
+"""The Library can open written plans even after the session is gone."""
+
+from starlette.testclient import TestClient
+
+from brindle.daemon.app import build_app
+from brindle.pro import shared_docs
+from brindle.service import sessions
+from test_plan_library_save import library  # noqa: F401
+from test_plan_session_closed import proposed  # noqa: F401
+
+
+def reader():
+    token = "t" * 43
+    return TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"})
+
+
+def test_closed_plan_survives_cleanup_in_library(db, proposed, library):  # noqa: F811
+    app = reader()
+    expected = app.get(f"/v1/plans/{proposed}").json()["markdown"]
+    sessions.close_session(db, "boss")
+
+    def assert_readable():
+        docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
+        assert [d["doc_id"] for d in docs] == [proposed]
+        root = docs[0]["draft"]["session"]
+        items = app.get(f"/v1/sessions/{root}/visuals").json()
+        assert [v["id"] for v in items] == [proposed]
+        plan = app.get(f"/v1/plans/{proposed}").json()
+        assert plan["state"] == "closed" and plan["markdown"] == expected
+
+    assert_readable()
+    db.delete_workspace("ws")
+    assert_readable()
+
+
+def test_agent_removal_leaves_a_readable_local_plan(db, proposed, library):  # noqa: F811
+    db.delete_agent("boss")
+    app = reader()
+    got = app.get("/v1/sessions/boss/visuals")
+    assert got.status_code == 200 and [v["id"] for v in got.json()] == [proposed]
+    assert not shared_docs.save_owed(db) and not library.docs
+
+
+def test_approved_plan_falls_back_to_local_history_only_while_library_is_unavailable(db, proposed, library):  # noqa: F811
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='approved' WHERE id=?", (proposed,))
+    saved = shared_docs.save_private(db, proposed)
+    db.delete_agent("boss")
+    app = reader()
+
+    def listed():
+        docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
+        return [d["doc_id"] for d in docs]
+
+    assert listed() == [saved]
+    library.lookup_status = 503
+    assert listed() == [proposed]

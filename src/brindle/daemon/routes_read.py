@@ -1341,8 +1341,8 @@ def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
 
 
 def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
-    """This Mac's plans still being written or reviewed, opened from the
-    session they belong to. A plan shared from here is the Library's doc
+    """This Mac's drafts, including written plans retained after their
+    session ended. A plan shared from here is the Library's doc
     ``listed`` there; one the Library didn't list (the org signed in now has
     no Library, or isn't the one it was shared from) stays listed from here,
     ``draft.shared``, with the org it was shared under (``draft.org``) to
@@ -1353,10 +1353,12 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
         return []
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id,"
-        " p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version"
+        " p.state, p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version"
         " FROM plans p JOIN visuals v ON v.id=p.id"
         " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
-        " WHERE p.state IN ('writing', 'open', 'redirected')"
+        " WHERE (p.state IN ('writing', 'open', 'redirected')"
+        " OR (p.state='closed' AND p.rev>0)"
+        " OR (p.state='approved' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)))"
         + (" AND p.root_id=?" if session else ""), (session,) if session else (),
     ).fetchall()
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
@@ -1366,7 +1368,9 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
              **({"private_copy": r["library_doc_id"]} if r["library_doc_id"] and not r["shared"] else {}),
              "draft": {"repo": r["repo_root"], "session": r["root_id"],
                        **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
-            for r in rows if (not r["shared"] or r["shared"] not in listed) and not identity_lock.locked_by(r["root_id"])]
+            for r in rows if (not r["shared"] or r["shared"] not in listed)
+            and not (r["state"] == "approved" and r["library_doc_id"] in listed)
+            and not identity_lock.locked_by(r["root_id"])]
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
