@@ -888,7 +888,7 @@ def direct_completion_records(db: DB, p: dict) -> dict[str, Row]:
     from brindle import plan_ownership
 
     rows = db.conn.execute(
-        "SELECT d.worker_id, d.summary, d.landed, v.rev, r.split FROM plan_card_completions d "
+        "SELECT d.worker_id, d.version, d.summary, d.landed, v.rev, r.split FROM plan_card_completions d "
         "JOIN plan_versions v USING (plan_id, version) "
         "LEFT JOIN plan_revisions r ON r.plan_id=v.plan_id AND r.rev=v.rev "
         "WHERE d.plan_id=? AND v.rev<=? ORDER BY d.version DESC, d.worker_id",

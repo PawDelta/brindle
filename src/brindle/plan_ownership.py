@@ -950,7 +950,7 @@ def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
 
 
 def _work(db, p: dict) -> list[dict]:
-    """Each worker of the built split, including direct completions and their commits."""
+    """Each worker of the built split, including direct completion records."""
     from brindle import plan_progress, plans
 
     built = plan_progress._built_plan(db, p)
@@ -958,7 +958,7 @@ def _work(db, p: dict) -> list[dict]:
     out = []
     for w in built["split"]:
         if w["id"] in completed:
-            out.append({"id": w["id"], "task": None, "state": "merged", "landed": completed[w["id"]]["landed"]})
+            out.append({"id": w["id"], "task": None, "state": "merged", "completion": completed[w["id"]]})
             continue
         link = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
                                (p["id"], w["id"])).fetchone()
@@ -1170,13 +1170,17 @@ def _merges(db, p: dict, ws, work: list[dict]) -> tuple[set[str], list[tuple[dic
     branch (``plan_task_work.landed``, kept past its workspace; the merged tip for a merge
     recorded before that was kept) has reached the remote (``_on_remote``). Unpushed: the
     others, each with that commit (None when none is known: it stays unfinished)."""
+    from brindle import plan_completion
+
+    direct = plan_completion.resolve_landed(
+        db, ws, p["id"], {w["id"]: w["completion"] for w in work if "completion" in w})
     kept = _kept(db, p["id"])
     done, unpushed = set(), []
     for w in work:
         if w["state"] != "merged":
             continue
         task = w["task"]
-        sha = w.get("landed") if task is None else (kept.get(w["id"]) or {}).get("landed")
+        sha = direct.get(w["id"]) if task is None else (kept.get(w["id"]) or {}).get("landed")
         if not sha and task is not None:
             agent = db.get_agent(task.agent_id) if task.agent_id else None
             sha = db.merged_sha(agent.workspace_id) if agent else None
