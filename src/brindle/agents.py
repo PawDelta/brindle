@@ -2345,8 +2345,12 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             if reason:
                 notice = f"Your declared wait on {wait.description} was cleared on relaunch because {reason}."
                 db.clear_agent_wait(agent.id, kind="declared", record_spell=False, since=wait.since,
-                                    relaunch_notice=notice)
+                                    relaunch_notice=None if provider.name == "shell" else notice)
         wait_notice = db.mark(agent.id, RELAUNCH_WAIT_NOTICE)
+        if wait_notice and provider.name == "shell":
+            # Discard notices saved before a provider change or upgrade.
+            db.clear_mark_if(agent.id, RELAUNCH_WAIT_NOTICE, wait_notice)
+            wait_notice = None
         if wait_notice:
             prompt = f"{prompt}\n\n{wait_notice}" if prompt else f"{wait_notice} Continue with the next step."
     if agent.headless:
@@ -2448,7 +2452,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             agent.__dict__.pop("_opening_pane", None)
         agent.__dict__.pop("_review_launch", None)
     # The saved notice stays available if opening the pane fails.
-    if wait_notice is not None and provider.name != "shell":
+    if wait_notice is not None:
         db.clear_mark_if(agent.id, RELAUNCH_WAIT_NOTICE, wait_notice)
     if (spent := _window_seconds.get()) is not None:
         spent.append(time.monotonic() - opening)
@@ -2467,8 +2471,6 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
 
     if provider.name == "shell" and prompt:
         tmux.paste(target, prompt)
-        if wait_notice is not None:
-            db.clear_mark_if(agent.id, RELAUNCH_WAIT_NOTICE, wait_notice)
         from brindle import launch_health
         launch_health.delivered(db, agent)
     if background_setup:
@@ -7830,7 +7832,7 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     if waiting_state_enabled(db, agent) and isinstance(raw_bg, list):
         if running_bg:
             _record_background_wait_from_stop(db, agent, running_bg)
-        elif all(isinstance(t, dict) and t.get("status") in ("completed", "failed", "stopped", "killed")
+        elif all(isinstance(t, dict) and isinstance(t.get("status"), str) and t["status"].strip()
                  for t in raw_bg):
             cleared = db.clear_agent_wait(agent.id, kind="background")
             if cleared is not None:
@@ -8231,6 +8233,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             log.exception("brindle: couldn't record Codex permission status")
         return answer
     sid = payload.get("session_id")
+    if event == "subagent-stop" and (sub_id := payload.get("agent_id")):
+        db.stop_native_subagent(str(sub_id))
     if event == "subagent-stop" and agent.provider == "claude" and sid and agent.session_ref and sid != agent.session_ref:
         return None  # a subagent from a previous session can finish after relaunch
     if sid and sid != agent.session_ref:
@@ -8607,9 +8611,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         if sub_id:
             db.start_native_subagent(str(sub_id), agent_id, payload.get("agent_type"))
     elif event == "subagent-stop":
-        sub_id = payload.get("agent_id")
-        if sub_id:
-            db.stop_native_subagent(str(sub_id))
+        # https://code.claude.com/docs/en/hooks#subagentstop
         # Claude supplies the parent session's in-flight registry here. The
         # subagent ID alone is insufficient: another hook can extend its turn.
         if (agent.provider == "claude" and sid and sid == agent.session_ref

@@ -1599,6 +1599,8 @@ def _jobs_sweep(now: float) -> None:
 def _rearm_waits_on_reboot(db) -> None:
     boot = spawn.boot_id()
     if not boot or boot.endswith("-boot"):  # spawn.boot_id's fallback is not an identity
+        # Without a reliable identity (including Windows), assume a reboot.
+        db.rearm_agent_waits()
         return
     marker = brindle_home() / "agent-waits-boot"
     try:

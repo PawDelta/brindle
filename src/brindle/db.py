@@ -5621,12 +5621,13 @@ class DB:
                 c.execute("UPDATE autopilot SET external_wait=NULL WHERE root_id=?", (agent_id,))
             elif kind in ("background", "job"):
                 self._restore_declared_wait_tx(c, agent_id)
+            moved = 0
             if background_session_ref is not None:
-                c.execute(
+                moved = c.execute(
                     "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
                     "AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id)",
                     (now, agent_id),
-                )
+                ).rowcount
             if record_spell:
                 for w in cleared:
                     self._record_wait_spell_tx(c, agent_id, now - w.since, now)
@@ -5634,7 +5635,9 @@ class DB:
                 c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
                           "ON CONFLICT(agent_id, kind) DO UPDATE SET value=agent_marks.value || ? || excluded.value",
                           (agent_id, RELAUNCH_WAIT_NOTICE, mask(relaunch_notice), "\n\n"))
-            return cleared[0]
+        if moved:
+            bus.publish_agent(self, "agent.status", agent_id, status="idle")
+        return cleared[0]
 
     def finish_agent_wait(self, agent_id: str, since: float, now: float, message: str) -> bool:
         """Atomically finish a declared wait on ``agent_id`` and enqueue its wake-up."""
