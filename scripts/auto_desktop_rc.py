@@ -9,8 +9,9 @@ import subprocess
 import sys
 from urllib.parse import urlencode
 
+from desktop_release_gate import CANONICAL_RC
+
 REQUIRED_WORKFLOWS = ("ci.yml", "app.yml")
-RC_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}-rc\.(?:0|[1-9][0-9]*)")
 
 
 def git(*args: str) -> str:
@@ -25,13 +26,14 @@ def candidate_tag(sha: str) -> str | None:
         return None
     ancestor.check_returncode()
     version = json.loads(git("show", f"{sha}:app/package.json"))["version"]
-    if not RC_VERSION.fullmatch(version):
+    tag = f"app-v{version}"
+    if not CANONICAL_RC.fullmatch(tag):
         return None
     parents = git("show", "-s", "--format=%P", sha).split()
     if not parents:
         return None
     previous = json.loads(git("show", f"{parents[0]}:app/package.json"))["version"]
-    return f"app-v{version}" if version != previous else None
+    return tag if version != previous else None
 
 
 def workflow_runs(repo: str, workflow: str, sha: str):

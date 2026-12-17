@@ -24,8 +24,8 @@
 # with no Windows build rolls back to a Mac-only feed. The staff feed
 # (release/latest.json) has no rollback. Only latest.json changes: the per-version
 # files are immutable, and the stable DMG, AppImage, .deb and installer names
-# keep pointing at the latest release. The next stable release's publish
-# overwrites latest.json as ever, which ends the rollback. app/README.md,
+# keep pointing at the latest release. Only a stable release above the
+# recorded rollback_floor ends the rollback. app/README.md,
 # "Rolling back a release", has the procedure.
 name: App feed rollback
 
@@ -48,10 +48,7 @@ concurrency:
 env:
   SITE_DOWNLOADS: https://getbrindle.io/downloads/desktop
   S3_PREFIX: brindle/downloads/desktop
-  # The AWS CLI's own attempts (sts, s3 cp), with backoff, for the publish
-  # step. Nothing else is repeated in place: every step only reads or
-  # overwrites latest.json with the same content, so a failed run is safe to
-  # run again.
+  # The AWS CLI's own attempts (sts, s3api), with backoff.
   AWS_MAX_ATTEMPTS: "8"
 
 jobs:
@@ -104,7 +101,7 @@ jobs:
 
       # The release's updater bundles (both Macs', and Windows' installers
       # where it has them) and signatures, as installed apps will
-      # download them, and the feed as it is now (for the summary).
+      # download them.
       - name: Fetch the release's updater bundles
         id: fetch
         env:
@@ -135,8 +132,7 @@ jobs:
               esac
             done
           done
-          was="$(curl -fsSL "$SITE_DOWNLOADS/latest.json" | jq -r '.version // "none"' || echo unknown)"
-          { echo "dir=$dir"; echo "was=$was"; } >> "$GITHUB_OUTPUT"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
       - name: Publish?
         env:
@@ -186,7 +182,8 @@ jobs:
             echo "AWS_DEFAULT_REGION=$REGION"
           } >> "$GITHUB_ENV"
 
-      # The release and promoted records scripts/desktop_publish.py writes,
+      # Save the live feed and its ETag and repair any missing promotion
+      # before checking the target's release and promoted records,
       # read from the bucket with the release role (never through the site,
       # where a 403 or a cached 404 would pass for "none"; a denied read
       # counts as missing only when listing that exact key shows none).
@@ -200,19 +197,20 @@ jobs:
           BUCKET: ${{ vars.DESKTOP_DOWNLOADS_BUCKET }}
         run: python3 scripts/desktop_publish.py markers --version "$VERSION" --bucket "$BUCKET" --prefix "$S3_PREFIX" --out "$DIR"
 
-      - name: Rollback manifest (latest.json)
+      # Keep the ETag from the same read that supplies the floor. If a
+      # publish moves the feed in between, leave its new version intact.
+      - name: Build and conditionally publish the rollback manifest
         env:
           VERSION: ${{ inputs.version }}
           DIR: ${{ steps.fetch.outputs.dir }}
-        run: node app/scripts/feed_rollback.mjs "$VERSION" "$SITE_DOWNLOADS" "$DIR"
-
-      - name: Publish latest.json to getbrindle.io/downloads/desktop/
-        env:
-          VERSION: ${{ inputs.version }}
-          DIR: ${{ steps.fetch.outputs.dir }}
-          WAS: ${{ steps.fetch.outputs.was }}
           BUCKET: ${{ vars.DESKTOP_DOWNLOADS_BUCKET }}
         run: |
-          aws s3 cp "$DIR/latest.json" "s3://$BUCKET/$S3_PREFIX/latest.json" \
+          set -euo pipefail
+          etag="$(cat "$DIR/current.etag")"
+          test -n "$etag"
+          node app/scripts/feed_rollback.mjs "$VERSION" "$SITE_DOWNLOADS" "$DIR"
+          WAS="$(jq -er '.version' "$DIR/current.json")"
+          aws s3api put-object --bucket "$BUCKET" --key "$S3_PREFIX/latest.json" \
+            --body "$DIR/latest.json" --if-match "$etag" \
             --cache-control no-cache --content-type application/json
           echo "Rolled the stable feed back to brindle desktop $VERSION (it named $WAS): $SITE_DOWNLOADS/latest.json" >> "$GITHUB_STEP_SUMMARY"

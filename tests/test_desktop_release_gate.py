@@ -217,6 +217,78 @@ def test_an_older_release_publishing_after_a_newer_one_leaves_the_channel_on_the
     assert f"{PREFIX}/{path}/promoted.json" not in bucket.objects
 
 
+@pytest.mark.parametrize("recover", [
+    "readback",
+    pytest.param("publish", marks=pytest.mark.variant(
+        "a newer publish must repair the previous promotion before overwriting the only feed that proves it")),
+    pytest.param("rollback", marks=pytest.mark.variant(
+        "rollback must repair the live version from its ETag snapshot while leaving the staged target unmarked")),
+])
+def test_recover_promotion(tmp_path, recover):
+    pointer = f"{PREFIX}/latest.json"
+    promoted = f"{PREFIX}/{VERSION}/promoted.json"
+
+    class Interrupted(Bucket):
+        failing = True
+
+        def read(self, key, dest):
+            if recover == "readback" and self.failing and key == pointer and key in self.objects:
+                self.failing = False
+                raise dp.PublishError(key)
+            return super().read(key, dest)
+
+        def create(self, upload):
+            if self.failing and upload.key == promoted:
+                raise dp.PublishError(promoted)
+            return super().create(upload)
+
+    bucket = Interrupted()
+    with pytest.raises(dp.PublishError):
+        publish(hand_over(tmp_path), bucket)
+    live = bucket.objects[pointer]
+    assert json.loads(live[0])["version"] == VERSION
+    if recover != "readback":
+        assert promoted not in bucket.objects
+        bucket.failing = False
+        if recover == "publish":
+            bucket.order.clear()
+            assert publish(hand_over(tmp_path / "next", "0.7.1"), bucket)
+            assert bucket.order.index(promoted) < bucket.order.index(pointer)
+        else:
+            assert not publish(hand_over(tmp_path / "older", "0.6.9"), bucket)
+            out = tmp_path / "rollback"
+            dp.rollback_markers(bucket, PREFIX, "0.6.9", out)
+            assert promoted in bucket.objects
+            assert f"{PREFIX}/0.6.9/promoted.json" not in bucket.objects
+            assert not (out / "promoted.json").exists()
+            assert (out / "current.json").read_bytes() == live[0]
+            assert (out / "current.etag").read_text() == live[1]
+    assert bucket.objects[promoted][0] == (tmp_path / "records" / "promoted.json").read_bytes()
+
+
+def test_rollback_floor_only_allows_a_newer_stable_release(tmp_path):
+    bucket = Bucket()
+    key = f"{PREFIX}/latest.json"
+    assert publish(hand_over(tmp_path / "original", "0.10.0"), bucket)
+    bucket.seed(key, json.dumps({"version": "0.6.19", "rollback": True, "rollback_floor": "0.10.0"}).encode())
+    before = dict(bucket.objects)
+    assert publish(hand_over(tmp_path / "late"), bucket) is False
+    assert publish(hand_over(tmp_path / "rerun", "0.10.0"), bucket) is False
+    assert publish(hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False), bucket) is False
+    assert {k: bucket.objects[k] for k in before} == before
+    assert publish(hand_over(tmp_path / "next", "0.10.1"), bucket) is True
+    assert json.loads(bucket.objects[key][0])["version"] == "0.10.1"
+
+
+def test_rollback_floor_unknown_blocks_promotion(tmp_path):
+    bucket = Bucket()
+    key = f"{PREFIX}/latest.json"
+    bucket.seed(key, json.dumps({"version": "0.6.19", "rollback": True}).encode())
+    with pytest.raises(dp.PublishError):
+        publish(hand_over(tmp_path), bucket)
+    assert all(k.startswith(f"{PREFIX}/{VERSION}/") for k in bucket.order)
+
+
 def test_a_rerun_on_the_same_builds_rewrites_no_versioned_file_and_restores_the_channel(tmp_path):
     h = hand_over(tmp_path, version="0.7.0-rc.3", rc=True)
     bucket = Bucket()
@@ -272,7 +344,7 @@ STABLE_NAMES = {
 @pytest.mark.parametrize("rolled_back_to", [
     pytest.param("0.6.19", marks=pytest.mark.variant(
         "names on 0.6.20 under a feed on 0.6.19: restoring from the feed's release, not the saved bytes, fails it")),
-    # The feed was rolled back to this very version: its re-run never reaches the feed, so the names still go back.
+    # A normal equal-version re-run can still move names and must restore them on failure.
     VERSION,
 ])
 def test_a_failed_stable_name_write_puts_the_names_already_moved_back_to_what_they_held(tmp_path, rolled_back_to):
@@ -291,7 +363,10 @@ def test_a_failed_stable_name_write_puts_the_names_already_moved_back_to_what_th
     bucket = Failing()
     for name in STABLE_NAMES:
         bucket.seed(f"{PREFIX}/{name}", f"0.6.20's {name}".encode())
-    bucket.seed(f"{PREFIX}/latest.json", json.dumps({"version": rolled_back_to, "rollback": True, "platforms": {}}).encode())
+    current = {"version": rolled_back_to, "platforms": {}}
+    if rolled_back_to != VERSION:
+        current.update(rollback=True, rollback_floor="0.6.20")
+    bucket.seed(f"{PREFIX}/latest.json", json.dumps(current).encode())
     before = dict(bucket.objects)
     with pytest.raises(dp.PublishError):
         publish(hand_over(tmp_path), bucket)
@@ -312,7 +387,7 @@ def test_a_version_published_before_this_writer_is_never_written_into_and_stays_
     assert bucket.objects == before and bucket.order == []
     out = tmp_path / "rollback"
     dp.rollback_markers(bucket, PREFIX, VERSION, out)
-    assert sorted(p.name for p in out.iterdir()) == []
+    assert not (out / "release.json").exists() and not (out / "promoted.json").exists()
 
 
 def test_a_versioned_file_not_hosted_as_uploaded_stops_the_publish_and_rollback_sees_it_never_went_live(tmp_path):

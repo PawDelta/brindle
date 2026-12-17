@@ -198,6 +198,7 @@ def test_feed_rollback_keeps_the_releases_windows_installers_beside_the_macs(tmp
     (tmp_path / "src-tauri" / "tauri.conf.json").write_text(json.dumps({"plugins": {"updater": {"pubkey": key}}}))
     published = tmp_path / "published"
     published.mkdir()
+    (published / "current.json").write_text(json.dumps({"version": "0.4.1"}))
     names = {f"darwin-{arch}": dm.mac_bundle(VERSION, arch) for arch in dm.MAC_ARCHES}
     names |= {f"windows-{arch}": dm.windows_installer(VERSION, arch) for arch in dm.WINDOWS_ARCHES}
     for name in names.values():

@@ -105,7 +105,7 @@ def decide(push: Push) -> tuple[bool, str]:
         problems.append(f"this run was started by {push.triggering_actor or 'nobody recorded'}, not {bot}")
     if not push.created or push.forced:
         problems.append("the push did not create the tag (it existed, or was moved)")
-    match = CANONICAL_RC.match(push.ref_name)
+    match = CANONICAL_RC.fullmatch(push.ref_name)
     if not match:
         problems.append(f"{push.ref_name} is not a release candidate tag app-v<X.Y.Z>-rc.<N>")
     elif match.group(1) != push.package_version:

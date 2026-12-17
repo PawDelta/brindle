@@ -513,7 +513,11 @@ once the cause is fixed, which finishes the promotion. If the release must
 not go out, ask someone with delete rights on the downloads bucket to remove
 that one key (`aws s3 rm s3://<bucket>/brindle/downloads/desktop/<name>`).
 Last it writes
-`<version>/promoted.json`, which rollback requires
+`<version>/promoted.json`, which rollback requires. If feed verification
+fails but a second read confirms the write, the job still records the
+promotion and reports the failure. If the marker is missing, the next
+stable publish or rollback repairs it from the live bucket feed before
+replacing that feed. A staged version alone never qualifies
 (`tests/test_desktop_release_gate.py`). A version directory that already
 holds files but no `release.json` was published before this job: the publish
 stops without writing into it, and it stays a rollback target. A version's files never
@@ -609,8 +613,8 @@ it takes a few minutes, most of them the approval.
    "Use workflow from", pick a release tag (`app-v*`, usually the bad
    release's own): the job runs in `desktop-release`, which admits only
    `app-v*` tags, and the tag's commit must be on `main`. The tag must
-   carry this workflow's `release-gate` job; use a release made after the
-   approval split landed.
+   carry both the `release-gate` job and the rollback workflow that records
+   `rollback_floor`.
 2. Enter the version to go back to (`X.Y.Z`, a stable release published under
    `<X.Y.Z>/`, normally the one before the bad release) and run it.
 3. Approve the run in the `release-gate` environment, as for a stable
@@ -633,8 +637,12 @@ releases must have both Windows installers. A release from before
 installer for is left out with a warning, and the Macs still roll back. It then writes `latest.json` with the same role and
 credentials as the stable publish (`AWS_DESKTOP_RELEASE_ROLE_ARN`,
 `DESKTOP_DOWNLOADS_BUCKET`): those bundles, `"rollback": true` and the notes
-"Rolled back to X.Y.Z". The run's summary names the version the feed named
-before. A failed run can be run again: it only ever writes that one file.
+"Rolled back to X.Y.Z". The job reads the current feed from the bucket and
+writes only if its ETag still matches. If the feed changed, check the new
+version before running again. Each rollback preserves the highest stable
+version in `rollback_floor`. Only a release above that version can end the
+rollback. If an earlier rollback lacks a valid floor, both rollback and
+stable promotion stop until the highest live version is established.
 
 Installed apps newer than X.Y.Z then see "brindle X.Y.Z is available
 (rollback)" at their next look (at launch, every 6 hours, or About's Check

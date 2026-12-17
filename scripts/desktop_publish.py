@@ -58,7 +58,8 @@ signatures.
 
 The channel only moves forward. Before the aliases, `publish` reads the
 pointer and goes on only if this release's version is not older (semver
-precedence: an equal version is a re-run, which restores it); otherwise the
+precedence, allowing equal re-runs except during rollback, when only a
+release above the recorded high-water mark can advance); otherwise the
 versioned files stay published and the stable names and the feed are left
 alone. The pointer is then written conditionally on what was read (its ETag,
 or absent), so a publish that moved it meanwhile stops this one. app-release.yml
@@ -114,8 +115,8 @@ PHASES = ("versioned", "alias", "feed", "record")
 MODES = {"versioned": ("create", "manifest"), "alias": ("alias",), "feed": ("pointer",), "record": ("create",)}
 # Each version this writer publishes carries these, read by app-feed-rollback.yml (feed_rollback.mjs):
 # the release record, written before any of the version's files, and the promoted record, written
-# only once the channel's feed names the version. A version with the first and not the second was
-# never live: a publish that stopped part-way, or an older release the channel had passed.
+# only once the channel's feed names the version. Repair a missing second record while the
+# stable feed still proves the promotion, before replacing that evidence.
 RELEASE_RECORD = "release.json"
 PROMOTED_RECORD = "promoted.json"
 WRITER = "scripts/desktop_publish.py"
@@ -254,6 +255,10 @@ def check_feed(feed: Path, version: str, base: str, versioned: dict[str, Path]) 
             raise PublishError(f"{feed.name}'s {platform} signature is not {name}.sig")
 
 
+def _record(version: str, name: str) -> dict:
+    return {"version": version, "record": name, "writer": WRITER}
+
+
 def plan(*, version: str, rc: bool, path: str, directory: Path, status_dir: Path, windows_dir: Path,
          feed: Path, site: str, prefix: str, work: Path) -> list[Upload]:
     """The uploads, in order. Raises PublishError when the release must not be published.
@@ -267,8 +272,7 @@ def plan(*, version: str, rc: bool, path: str, directory: Path, status_dir: Path
     for name in (RELEASE_RECORD, PROMOTED_RECORD):
         records[name] = work / name
         # The same bytes on every run of this version, so a re-run's create finds them already there.
-        records[name].write_text(json.dumps({"version": version, "record": name, "writer": WRITER}) + "\n",
-                                 encoding="utf-8")
+        records[name].write_text(json.dumps(_record(version, name)) + "\n", encoding="utf-8")
 
     def upload(file: Path, key: str, cache_control: str, phase: str, mode: str, public: bool = False) -> Upload:
         return Upload(str(file), f"{prefix}/{key}", sha256(file), file.stat().st_size, cache_control,
@@ -448,6 +452,33 @@ def _restore_aliases(tried: list[tuple[Upload, Path | None]], bucket, scratch: P
     return summary + (f"; left on this release: {'; '.join(left)}" if left else "")
 
 
+def _recover_promotion(bucket, prefix: str, manifest: dict, scratch: Path) -> None:
+    """Only the stable pointer itself proves which staged release went live."""
+    version = manifest.get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise PublishError("the stable feed names no stable version")
+    directory = f"{prefix}/{version}"
+    release = scratch / "live-release"
+    if bucket.read(f"{directory}/{RELEASE_RECORD}", release) is None:
+        return  # Legacy release, never write into it.
+    if _manifest(release) != _record(version, RELEASE_RECORD):
+        raise PublishError(f"invalid release record for {directory}")
+    marker = scratch / "live-promoted"
+    key = f"{directory}/{PROMOTED_RECORD}"
+    expected = _record(version, PROMOTED_RECORD)
+    if bucket.read(key, marker) is not None:
+        if _manifest(marker) != expected:
+            raise PublishError(f"invalid promotion record for {directory}")
+        return
+    marker.write_text(json.dumps(expected) + "\n", encoding="utf-8")
+    upload = Upload(str(marker), key, sha256(marker), marker.stat().st_size,
+                    NO_CACHE, JSON, "record", "create")
+    created = bucket.create(upload)
+    _hosted(upload, bucket, scratch / "verified", created=created)
+    if created:
+        print(f"Recovered {upload.key}")
+
+
 def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
     """Each upload in phase order, each read back and checked before the next is written.
     True when the channel moved to this release; False when it already holds a newer one.
@@ -495,20 +526,36 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
                 raise PublishError(f"{upload.url} does not download as {upload.key} was tested: stopping before the feed")
             print(f"public: {upload.url}")
         # Move the channel only forward.
+        aliases = [u for u in uploads if u.phase == "alias"]
         etag = bucket.read(pointer.key, current)
         live = None
         if etag is not None:
-            live = _manifest(current).get("version")
+            manifest = _manifest(current)
+            live = manifest.get("version")
             theirs = parse_version(live)
             if theirs is None:
                 raise PublishError(f"the published {pointer.key} names no version ({live!r})")
-            if precedence(ours, theirs) < 0:
+            rollback = manifest.get("rollback", False)
+            if not isinstance(rollback, bool):
+                raise PublishError(f"invalid rollback flag in {pointer.key}")
+            if rollback:
+                floor = manifest.get("rollback_floor")
+                parsed = parse_version(floor)
+                stable = r"[0-9]+\.[0-9]+\.[0-9]+"
+                if (parsed is None or not re.fullmatch(stable, floor) or not re.fullmatch(stable, live)
+                        or precedence(parsed, theirs) < 0):
+                    raise PublishError(f"unknown rollback floor in {pointer.key}")
+                if not re.fullmatch(stable, pointer_version) or precedence(ours, parsed) <= 0:
+                    print(f"{pointer.key} is rolled back to {live}: only a stable release newer than {floor} may replace it")
+                    return False
+            elif precedence(ours, theirs) < 0:
                 print(f"{pointer.key} already holds {live}, newer: the stable names and the feed are left as they are")
                 return False
+            if aliases:
+                _recover_promotion(bucket, pointer.key.rsplit("/", 1)[0], manifest, Path(scratch))
         # The stable names and then the feed. S3 can't swap them together: each stable name's bytes are
         # kept first, each is written only if unchanged since, and if any write fails the ones this
         # publish moved go back to exactly what they held (whatever release that was).
-        aliases = [u for u in uploads if u.phase == "alias"]
         tried: list[tuple[Upload, Path | None]] = []
         before = Path(scratch) / "before"
         before.mkdir()
@@ -524,6 +571,7 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
             # The feed was never written: whatever it names (this version too, after a rollback to
             # it), the stable names go back to what they held with it.
             raise PublishError(f"{failure}; {_restore_aliases(tried, bucket, Path(scratch))}") from None
+        verification_error = None
         try:
             write(pointer, etag)
         except PublishError as failure:
@@ -535,20 +583,33 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
             except PublishError as e:
                 raise PublishError(f"{failure}; could not read {pointer.key}, so the stable names were not put"
                                    f" back: {e}") from None
-            if ours_now:
-                raise PublishError(f"{failure}; the feed holds this publish's {pointer_version}: its stable names"
-                                   " stay") from None
-            raise PublishError(f"{failure}; {_restore_aliases(tried, bucket, Path(scratch))}") from None
+            if not ours_now:
+                raise PublishError(f"{failure}; {_restore_aliases(tried, bucket, Path(scratch))}") from None
+            verification_error = failure
         for upload in (u for u in uploads if u.phase == "record"):
             write(upload)
+        if verification_error:
+            raise PublishError(f"{verification_error}; the feed holds this publish's {pointer_version}:"
+                               " its stable names stay")
     return True
 
 
 def rollback_markers(bucket, prefix: str, version: str, out: Path) -> str:
-    """Version's release and promoted records, read from the bucket itself (never through the site,
+    """Save the feed and its ETag together, repairing its promotion before checking the target.
+    Read records from the bucket itself (never through the site,
     where a 403 or a cached 404 would pass for "none") into out, for feed_rollback.mjs; a record the
     bucket has not is left out of out. Raises when the records are unknown or disagree. What was found."""
     out.mkdir(parents=True, exist_ok=True)
+    current, condition = out / "current.json", out / "current.etag"
+    current.unlink(missing_ok=True)
+    condition.unlink(missing_ok=True)
+    etag = bucket.read(f"{prefix}/latest.json", current)
+    if etag is not None:
+        if not isinstance(etag, str) or not etag:
+            raise PublishError("missing stable feed ETag")
+        with tempfile.TemporaryDirectory() as scratch:
+            _recover_promotion(bucket, prefix, _manifest(current), Path(scratch))
+        condition.write_text(etag, encoding="utf-8")
     found = {}
     for name in (RELEASE_RECORD, PROMOTED_RECORD):
         dest = out / name

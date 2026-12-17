@@ -8,7 +8,8 @@
    publishes them under SITE/<VERSION>/), checks each one's minisign signature
    against the production updater key (tauri.conf.json
    `plugins.updater.pubkey`, the one installed apps check with), and writes
-   DIR/latest.json: Tauri's manifest naming those same bundles, marked
+   DIR/latest.json: Tauri's manifest naming those same bundles, preserving
+   the highest stable version from the bucket snapshot DIR/current.json, marked
    `"rollback": true` with the notes "Rolled back to VERSION". Nothing is
    rebuilt or re-signed. The app offers an older release only from a manifest
    so marked (src-tauri/src/updates.rs `update_wanted`). It refuses a VERSION
@@ -30,6 +31,27 @@ const WINDOWS_ARCHES = { x86_64: "x64", aarch64: "arm64" };
 const STABLE = /^\d+\.\d+\.\d+$/;
 
 class OtherKey extends Error {}
+
+/** @param {string} a @param {string} b */
+function newer(a, b) {
+  const right = b.split(".").map(BigInt);
+  for (const [i, part] of a.split(".").map(BigInt).entries()) {
+    if (part !== right[i]) return part > right[i];
+  }
+  return false;
+}
+
+/** @param {string} dir @param {string} version */
+function rollbackFloor(dir, version) {
+  const current = JSON.parse(readFileSync(join(dir, "current.json"), "utf8"));
+  const live = current?.version;
+  const floor = current?.rollback === true ? current.rollback_floor : live;
+  if (typeof live !== "string" || !STABLE.test(live) || typeof floor !== "string" || !STABLE.test(floor)
+      || (current.rollback !== undefined && typeof current.rollback !== "boolean") || newer(live, floor)) {
+    throw new Error("Cannot determine the highest stable release from the current feed");
+  }
+  return newer(version, floor) ? version : floor;
+}
 
 /**
  * A minisign file's base64 line (the first not a comment) decoded.
@@ -148,6 +170,7 @@ export function rollbackManifest({ version, site, dir, pubkey, date = new Date()
     notes: `Rolled back to ${version}`,
     pub_date: date.toISOString().replace(/\.\d+Z$/, "Z"),
     rollback: true,
+    rollback_floor: rollbackFloor(dir, version),
     platforms,
   };
 }

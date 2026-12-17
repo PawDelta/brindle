@@ -31,6 +31,7 @@ const SITE = "https://getbrindle.io/downloads/desktop";
 /* Release `version` as published: both updater bundles and their .sig, signed by `signer`. */
 function published(version: string, signer: ReturnType<typeof minisignKey>, tamper = false): string {
   const dir = mkdtempSync(join(tmpdir(), "feed-rollback-"));
+  writeFileSync(join(dir, "current.json"), JSON.stringify({ version: "0.2.11" }));
   for (const arch of ["aarch64", "x86_64"]) {
     const bundle = Buffer.from(`bundle ${arch}`);
     writeFileSync(join(dir, `brindle_${version}_${arch}.app.tar.gz`), tamper ? Buffer.from("tampered") : bundle);
@@ -50,6 +51,7 @@ describe("rollbackManifest", () => {
       notes: "Rolled back to 0.2.9",
       pub_date: "2026-11-02T10:00:00Z",
       rollback: true,
+      rollback_floor: "0.2.11",
       platforms: Object.fromEntries(
         ["aarch64", "x86_64"].map((arch) => [
           `darwin-${arch}`,
@@ -57,6 +59,10 @@ describe("rollbackManifest", () => {
         ]),
       ),
     });
+    const older = published("0.2.8", production);
+    writeFileSync(join(older, "current.json"), JSON.stringify(manifest));
+    const next = rollbackManifest({ version: "0.2.8", site: SITE, dir: older, pubkey: production.pubkey });
+    expect(next.rollback_floor).toBe("0.2.11");
   });
 
   it("leaves out a Windows installer signed with another key, which the release's feed never named", () => {
@@ -97,6 +103,11 @@ describe("rollbackManifest", () => {
   });
 
   it.each([
+    ["an earlier rollback with an unknown floor", "0.2.9", () => {
+      const dir = published("0.2.9", production);
+      writeFileSync(join(dir, "current.json"), JSON.stringify({ version: "0.2.10", rollback: true }));
+      return dir;
+    }, /highest stable/],
     // The regression: a publish that stopped after the Mac uploads leaves both Mac bundles public.
     ["a release the writer staged and never promoted", "0.2.9", () => writer(published("0.2.9", production), false), /never live/],
     ["a promoted writer release missing a Windows build", "0.2.9", () => writer(published("0.2.9", production), true), /every Windows build/],

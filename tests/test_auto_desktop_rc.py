@@ -1,13 +1,12 @@
-import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "auto_desktop_rc.py"
-spec = importlib.util.spec_from_file_location("auto_desktop_rc", SCRIPT)
-rc = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(rc)
+# Match the workflow's `python3 scripts/auto_desktop_rc.py` import path.
+with pytest.MonkeyPatch.context() as patch:
+    patch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import auto_desktop_rc as rc
 
 
 @pytest.fixture
@@ -81,6 +80,13 @@ def test_only_rc_version_changes_on_main_are_eligible(history):
     assert rc.candidate_tag(unchanged) is None
     assert rc.candidate_tag(off_main) is None
     assert rc.candidate_tag(bump) == "app-v1.2.4-rc.1"
+
+
+@pytest.mark.variant("The tagger accepted rc.0 even though the release gate requires a positive RC number")
+def test_rc_zero_is_ineligible_on_main(history):
+    sha = history("1.2.3-rc.0")
+    rc.git("update-ref", "refs/remotes/origin/main", sha)
+    assert rc.candidate_tag(sha) is None
 
 
 def test_gate_requires_same_sha_and_latest_success(history, monkeypatch):
