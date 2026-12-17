@@ -53,8 +53,7 @@ def builder_of(review: Any) -> str | None:
 
 
 def _share(db: DB, plan_id: str) -> tuple[str, dict] | None:
-    row = db.conn.execute("SELECT s.doc_id, s.review FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-                          " JOIN agents a ON a.id=p.root_id WHERE s.plan_id=?", (plan_id,)).fetchone()
+    row = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
     if row is None or not row["doc_id"]:
         return None
     try:

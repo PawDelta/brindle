@@ -816,13 +816,12 @@ def _holds_build(db, plan_id: str) -> bool:
 
 
 def _synced_first(db, doc_id: str, *, client=None, store=None) -> str | None:
-    """The local copy with a session, synced by its owner first (``sync_owner``) while the
+    """The local shared copy, synced by its owner first (``sync_owner``) while the
     stored block says it awaits that sync and this account owns it."""
     pid = _local(db, doc_id)
     if pid is None:
         return None
-    row = db.conn.execute("SELECT s.owner, s.review FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-                          " JOIN agents a ON a.id=p.root_id WHERE s.plan_id=?", (pid,)).fetchone()
+    row = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()
     if row is None:
         return None
     review = _loads(row["review"])
@@ -1072,14 +1071,6 @@ def _stop(db, task, left: list[str]) -> tuple[str, str | None] | None:
     return outcome, removed.trash_entry
 
 
-def _session_ws(db, p: dict):
-    root = db.get_agent(p["root_id"])
-    ws = db.get_workspace(root.workspace_id) if root else None
-    if ws is None:
-        raise ServiceError("not_found", "the session building this plan is gone", 404)
-    return ws
-
-
 def _where(ws) -> str:
     from pathlib import Path
 
@@ -1097,16 +1088,14 @@ def _git_says(ask, *args) -> bool:
         return False
 
 
-def _on_remote(ws, sha: str) -> bool:
+def _on_remote(where: str, branches: tuple[str | None, ...], sha: str) -> bool:
     """Whether commit ``sha`` has reached the remote: on the pushed session branch, or on its
     base there (its PR landed), as the remote-tracking refs say (F4)."""
     from brindle import git
 
-    where = _where(ws)
-    base = ws.base_branch or ("" if not _git_says(git.has_remote, where) else git.default_branch(ws.repo_root))
     return any(_git_says(git.remote_branch_exists, where, b)
                and _git_says(git.is_ancestor, where, sha, f"refs/remotes/origin/{b}")
-               for b in dict.fromkeys((ws.branch, base)) if b)
+               for b in dict.fromkeys(branches) if b)
 
 
 def _branch_of(db, task, kept: str | None = None) -> str | None:
@@ -1158,18 +1147,18 @@ def keep_work(db, ws, landed: str | None = None) -> None:
         log.warning("brindle: couldn't keep what %s leaves for its plan", ws.branch, exc_info=True)
 
 
-def _pushed(ws, branch: str) -> bool:
+def _pushed(where: str, branch: str) -> bool:
     """Whether ``branch`` is on the remote with its local tip, if it has one here."""
     from brindle import git
 
-    where = _where(ws)
     if not _git_says(git.remote_branch_exists, where, branch):
         return False
     return not _git_says(git.branch_exists, where, branch) or _git_says(
         git.is_ancestor, where, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
 
 
-def _merges(db, p: dict, ws, work: list[dict]) -> tuple[set[str], list[tuple[dict, str | None]]]:
+def _merges(db, p: dict, where: str | None, remote_branches: tuple[str | None, ...],
+            work: list[dict]) -> tuple[set[str], list[tuple[dict, str | None]]]:
     """Of the merged workers: ``(done, unpushed)``. Done: its merge's commit on the session
     branch (``plan_task_work.landed``, kept past its workspace; the merged tip for a merge
     recorded before that was kept) has reached the remote (``_on_remote``). Unpushed: the
@@ -1183,21 +1172,21 @@ def _merges(db, p: dict, ws, work: list[dict]) -> tuple[set[str], list[tuple[dic
         if not sha:
             agent = db.get_agent(w["task"].agent_id) if w["task"].agent_id else None
             sha = db.merged_sha(agent.workspace_id) if agent else None
-        if sha and _on_remote(ws, sha):
+        if sha and where and _on_remote(where, remote_branches, sha):
             done.add(w["id"])
         else:
             unpushed.append((w, sha))
     return done, unpushed
 
 
-def _branches(db, p: dict, ws, work: list[dict], unfinished: set[str]) -> list[dict]:
+def _branches(db, p: dict, where: str | None, work: list[dict], unfinished: set[str]) -> list[dict]:
     """``{worker, name, pushed}`` of each worker left unfinished with a branch: started and not
     merged (its branch still here or on the remote), or merged but not on the remote
     (``unfinished``). Each name found is kept (``plan_task_work``) for a Release repeated after
     its workspace is gone."""
     from brindle import git
 
-    where, kept, out = _where(ws), _kept(db, p["id"]), []
+    kept, out = _kept(db, p["id"]), []
     for w in work:
         task = w["task"]
         if task is None or task.state == "pending" or (w["state"] == "merged" and w["id"] not in unfinished):
@@ -1206,9 +1195,9 @@ def _branches(db, p: dict, ws, work: list[dict], unfinished: set[str]) -> list[d
         if not name:
             continue
         _keep(db, p["id"], w["id"], branch=name)
-        if w["state"] == "merged" or _git_says(git.branch_exists, where, name) or _git_says(
-                git.remote_branch_exists, where, name):
-            out.append({"worker": w["id"], "name": name, "pushed": _pushed(ws, name)})
+        if w["state"] == "merged" or (where and (_git_says(git.branch_exists, where, name) or _git_says(
+                git.remote_branch_exists, where, name))):
+            out.append({"worker": w["id"], "name": name, "pushed": bool(where and _pushed(where, name))})
     return out
 
 
@@ -1323,7 +1312,7 @@ def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused:
         cleared = [w for w in stopped if c.execute(
             "UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND handed_on=?",
             (p["id"], w["id"], w["task"].id)).rowcount]
-        if cleared:
+        if cleared and db.get_agent(p["root_id"]) is not None:
             code = getattr(refused, "code", None) or type(refused).__name__
             what = "release" if action == RELEASE else "assignment"
             text = (f"Plan {p['id']}'s {what} didn't go through ({code}), and brindle couldn't check whether an "
@@ -1531,7 +1520,7 @@ def _went_through(db, p: dict, action: str, how: str = "before brindle stopped")
             f"{how}, so the build is no longer yours. These workers were stopped for it and go on "
             f"with the next builder: {_named(db, p, on)}. What they committed is on their branches.")
     with db.tx() as c:
-        queued = plans._queue_message(c, p["root_id"], text)
+        queued = plans._queue_message(c, p["root_id"], text) if db.get_agent(p["root_id"]) is not None else None
     _told(db, p, queued)
 
 
@@ -1632,7 +1621,7 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
 def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, stop_workers: bool,
                    push: bool | None, members: Collection[str] | None, client=None, store=None) -> dict:
     """``_give_up``'s steps, under its record ``token``."""
-    from brindle import git, plan_progress, plans
+    from brindle import git, plan_progress, plans, visuals
 
     p = plans._row(db, plan_id)
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
@@ -1655,15 +1644,23 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
     running = [w for w in work if w["state"] in RUNNING]
     if running and not stop_workers:
         raise _still_running()
-    ws = _session_ws(db, p)
-    where = _where(ws)
-    if _git_says(git.has_remote, where):
+    root = db.get_agent(p["root_id"])
+    ws = db.get_workspace(root.workspace_id) if root else None
+    repo_root = ws.repo_root if ws else visuals.get(db, plan_id)["repo_root"]
+    where = _where(ws) if ws else repo_root
+    base = ws.base_branch if ws else None
+    if where and _git_says(git.has_remote, where):
         git.background_fetch(where, ["--prune", "origin"], git.QUICK_FETCH_SECONDS)
-    done, unpushed = _merges(db, p, ws, work)
+        base = base or git.default_branch(repo_root)
+    remote_branches = (ws.branch if ws else None, base)
+    done, unpushed = _merges(db, p, where, remote_branches, work)
     if unpushed and push is None:
         raise ServiceError(UNPUSHED, "Some merged work hasn't been pushed, so the next builder can't see it: push "
                            "the session branch first, or release it as unfinished.", 409,
                            workers=[w["id"] for w, _ in unpushed])
+    if unpushed and push and ws is None:
+        raise ServiceError(UNPUSHED, "The session branch is unavailable. Push the merged work from Git, "
+                           "or release it as unfinished.", 409, workers=[w["id"] for w, _ in unpushed])
     edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
     trashed_entries: list[dict] = []    # each trashed worker's trash entry, where one was made
     left: list[str] = []
@@ -1694,7 +1691,7 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
             except git.GitError as e:
                 raise ServiceError(UNPUSHED, f"The session branch couldn't be pushed: {e}", 409,
                                    workers=[w["id"] for w, _ in unpushed]) from e
-            done |= {w["id"] for w, sha in unpushed if sha and _on_remote(ws, sha)}
+            done |= {w["id"] for w, sha in unpushed if sha and _on_remote(where, remote_branches, sha)}
         review = _loads(row["review"])
         last = review["last_release"] if isinstance(review.get("last_release"), dict) else {}
         before = [w for w in last.get("done") or [] if isinstance(w, str)]
@@ -1703,7 +1700,7 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
         # A release from here names this machine's own workers; another builder's, the imported split's.
         done |= set(before) if by.get("id") == row["owner"] else follow_work(db, plan_id, before, built)
         done |= inherited_done(db, plan_id, built) - {w["id"] for w in work if w["task"] is not None}
-        branches = _branches(db, p, ws, work, {w["id"] for w, _ in unpushed} - done)
+        branches = _branches(db, p, where, work, {w["id"] for w, _ in unpushed} - done)
         if any(w["state"] in RUNNING for w in _work(db, p)):
             raise _still_running()      # a held task let go meanwhile: what was gathered is out of date
     except Exception as e:

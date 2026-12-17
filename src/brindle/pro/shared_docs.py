@@ -2837,11 +2837,16 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
     done = 0
     # An approved plan's comments keep coming back while this account owns or builds it (finding F3,
     # docs/design/plan-ownership/spec.md): the ownership block a sync stored with the share says so.
+    # A copy closed with its session can still owe the Library its owner's first sync.
     for row in db.conn.execute("SELECT s.plan_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-                               " JOIN agents a ON a.id=p.root_id"
-                               " WHERE s.doc_id IS NOT NULL AND (p.state IN ('open','redirected')"
+                               " LEFT JOIN agents a ON a.id=p.root_id"
+                               " WHERE s.doc_id IS NOT NULL AND ((a.id IS NOT NULL AND (p.state IN ('open','redirected')"
                                " OR (p.state='approved' AND ? IN (json_extract(s.review, '$.owner.id'),"
-                               " json_extract(s.review, '$.build.by.id'))))", (ent.sub,)).fetchall():
+                               " json_extract(s.review, '$.build.by.id')))))"
+                               " OR (a.id IS NULL AND p.state<>'taken' AND s.owner=?"
+                               " AND json_extract(s.review, '$.owner.id')=s.owner"
+                               " AND json_extract(s.review, '$.awaiting_owner_sync')=1))",
+                               (ent.sub, ent.sub)).fetchall():
         try_send_wanted_reviewers(db, row["plan_id"], client=client, store=store)    # still owed: the next pass asks again
         try:
             sync(db, row["plan_id"], client=client, store=store, now=now, background=True)
