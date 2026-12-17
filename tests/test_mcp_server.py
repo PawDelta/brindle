@@ -145,6 +145,7 @@ def test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_lis
     link = chat_link.ChatLink(FakeApi(convs={conv: []}), FakeTransport())
     asyncio.run(link.refresh())                                  # signed in, the channel cached
     monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (ORG, "usr_me"))
     session_log.note_offered(db, "boss", ORG, conv)              # the uploader found the session offered
 
     def listed(agent_id: str) -> set[str]:

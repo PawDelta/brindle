@@ -84,24 +84,41 @@ PAGE_MAX = 200
 THREAD_PAGES = 10   # pages of a thread read from the server when it is opened, at most
 
 
-def _link():
-    from brindle.pro import chat_link
+def _link(db: DB) -> tuple[Any, dict | None]:
+    """Return the current link and its verified cache owner, absent until the first bootstrap."""
+    from brindle.pro import analysis_docs, chat_link
 
-    return chat_link.active()
+    link = chat_link.active()
+    if link is None:
+        return None, None
+    # The account monitor polls. A request can arrive after credentials changed but
+    # before the old link stopped, or while the new link is still bootstrapping.
+    try:
+        account = chat_link.signed_in_account()
+    except analysis_docs.SignInBusy:
+        raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
+    if not account or account[0] != link.org:
+        return None, None
+    sub = account[1]
+    if link.expected_sub not in (None, sub) or (link.me and link.me.get("sub") != sub):
+        return None, None
+    cached = chat_cache.person(db, link.org, "me")
+    if link is not chat_link.active() or (cached is not None and cached.get("sub") != sub):
+        return None, None
+    return link, cached
 
 
 def _account(db: DB) -> tuple[str, str, Any]:
     """The organization, the signed-in person's sub and the running link, or a refusal: Team chat is
     off (signed out, or the server says so) or the link has not yet read who is signed in."""
-    link = _link()
+    link, me = _link(db)
     if link is None:
         raise ServiceError("chat_off", "Team chat needs a brindle Pro account signed in", 403)
     if link.off:
         raise ServiceError("chat_off", "Team chat is off for this organization", 403)
-    sub = (link.me or {}).get("sub") or (chat_cache.person(db, link.org, "me") or {}).get("sub")
-    if not sub:
+    if not me:
         raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
-    return link.org, str(sub), link
+    return link.org, me["sub"], link
 
 
 def _conv(db: DB, org: str, params: Params) -> dict:
@@ -243,19 +260,20 @@ def _queue(db: DB, org: str, sub: str, link: Any, conv: str, client_id: str, tai
 
 
 def chat_state(db: DB, params: Params, body: Body) -> dict:
-    link = _link()
+    link, me = _link(db)
     if link is None:
         return ChatStateDTO(on=False, why_off="signed_out").to_json()
     org = link.org
     if link.off:
         return ChatStateDTO(on=False, why_off=link.off, org=org).to_json()
+    if not me:
+        return ChatStateDTO(on=True, org=org, link="connecting").to_json()
     rows = [r for r in chat_cache.convs(db, org) if not r.get("ended_at") and r.get("row") not in (None, "", "{}")]
     addresses = sorted({a for r in rows for a in (json.loads(r["row"]).get("links") or []) if isinstance(a, str)})
     roots = _repo_roots(db, addresses)
     running = link._task is not None and not link._task.done()
-    me = chat_cache.person(db, org, "me") or link.me or None
     return ChatStateDTO(on=True, org=org, link="live" if link.live else ("connecting" if running else "offline"),
-                        me=ChatMeDTO.model_validate(me) if isinstance(me, dict) else None,
+                        me=ChatMeDTO.model_validate(me),
                         settings=chat_cache.person(db, org, "settings"),
                         conversations=[_conv_dto(r, roots=roots) for r in rows]).to_json()
 
@@ -675,7 +693,7 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     root_id = _session_root(db, params)
     private = ChatPrivateDTO.model_validate(body).private
     done = session_log.set_private(db, root_id, private)
-    link = _link()
+    link, _ = _link(db)
     if done["delete_log"] and link is not None and not link.off:
         link.wake_session(root_id)
         _server(link.api.log_delete, root_id)
