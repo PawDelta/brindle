@@ -6,10 +6,13 @@ import os
 import shutil
 import subprocess
 
+import pytest
+
 from brindle import config, doctor, local_setup, pidctl
 from brindle.daemon import winproc
 
 
+@pytest.mark.variant("gh prints a release URL after its version line; doctor must show the version")
 def test_gh_version_ignores_release_url(monkeypatch):
     from brindle import providers
 
