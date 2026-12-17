@@ -130,7 +130,11 @@ def test_inbox_supervisors_5_the_sender_of_a_supervisors_request_deletes_it_and_
     assert refused.status_code == 403 and len(api.acts) == 1
 
 
-@pytest.mark.parametrize("start_fails", [False, True])
+@pytest.mark.parametrize("start_fails", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "Duplicate offline accepts and repeated drains must produce one server act and one restricted session")),
+    True,
+])
 def test_queued_accept_launches_once_on_delivery(accepting, monkeypatch, start_fails):
     api, launched, client, repo = accepting
     path = "/v1/chat/requests/req_1/act"
