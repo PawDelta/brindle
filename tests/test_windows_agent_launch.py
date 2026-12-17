@@ -351,8 +351,8 @@ def test_a_limits_reset_time_is_told_without_glibcs_strftime(monkeypatch):
 
     nine = time.mktime((2030, 1, 2, 9, 5, 0, 0, 0, -1))
     monkeypatch.setattr(time, "strftime", strftime)
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
-    monkeypatch.setattr(quota, "_non_subscription_route", lambda provider, repo_root=None: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
+    monkeypatch.setattr(quota, "_non_subscription_route", lambda provider, **kw: False)
     monkeypatch.setattr(quota, "get", lambda provider, **kw: quota.Quota(provider, [quota.Window(95.0, nine, 300)]))
     # Every assign ends with these notes.
     assert "9:05am" in quota.note("claude")

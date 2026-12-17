@@ -56,9 +56,9 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
         calls["model"] += 1
         return "sonnet"
 
-    def load_env(provider, repo_root, profile=None):
-        calls["env"] += 1
-        return None
+    def load_route(provider, repo_root, profile=None):
+        calls["route"] += 1
+        return None, None
 
     def targets(*args, **kwargs):
         calls["targets"] += 1
@@ -72,7 +72,7 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
 
     monkeypatch.setattr(config, "user_settings", load_settings)
     monkeypatch.setattr(provider_switch, "_supervisor_model", load_model)
-    monkeypatch.setattr(provider_switch, "_supervisor_env", load_env)
+    monkeypatch.setattr(provider_switch, "_supervisor_route", load_route)
     monkeypatch.setattr(provider_switch, "_targets", targets)
 
     def get_quota(provider, **kwargs):
@@ -93,11 +93,11 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
     calls.clear()
     assert provider_switch.sweep(db, now) == []
     assert calls == {}
-    assert first == {"model": 1, "env": 1, "settings": 1}
+    assert first == {"model": 1, "route": 1, "settings": 1}
 
     quota.path().touch()
     assert {offer.root_id for offer in provider_switch.sweep(db, now)} == {"root", "peer"}
-    assert calls["model"] == calls["env"] == calls["targets"] == 1
+    assert calls["model"] == calls["route"] == calls["targets"] == 1
 
     calls.clear()
     now += 30
@@ -105,25 +105,25 @@ def test_sweep_skips_unchanged_inputs(db, monkeypatch, source):
     assert calls == {}
     add_root("new")
     assert [offer.root_id for offer in provider_switch.sweep(db, now)] == ["new"]
-    assert calls["model"] == calls["env"] == 1
+    assert calls["model"] == calls["route"] == 1
 
     calls.clear()
     provider_health.path().touch()
     provider_switch.sweep(db, now)
-    assert calls["model"] == calls["env"] == 1
+    assert calls["model"] == calls["route"] == 1
 
     calls.clear()
     peer = provider_switch.open_offer(db, "peer")
     provider_switch.dismiss(db, peer.id, now)
     provider_switch.sweep(db, now)
-    assert calls["model"] == calls["env"] == 1
+    assert calls["model"] == calls["route"] == 1
     assert provider_switch.open_offer(db, "peer") is None
 
     calls.clear()
     next_check = until if source == "recorded_limit" else updated_at + quota.CLAUDE_FRESH_SECONDS + 1
     provider_switch.sweep(db, next_check)
     assert provider_switch.open_offer(db, "root") is None
-    assert calls["model"] == calls["env"] == 1
+    assert calls["model"] == calls["route"] == 1
 
 
 @pytest.mark.variant("install, sign-in and repository policy changes must refresh offers without a quota change")
