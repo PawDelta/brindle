@@ -200,7 +200,8 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
 
 
 @pytest.mark.parametrize("claude_method,codex_method,codex_auth", [
-    ("api_key", "sign_in", "subscription"),
+    pytest.param("api_key", "sign_in", "subscription", marks=pytest.mark.variant(
+        "a source key must not deny a sign-in destination its subscription")),
     pytest.param("sign_in", "api_key", "api_key", marks=pytest.mark.variant(
         "a source subscription must not strip the key of a manually selected key route")),
 ])

@@ -8,9 +8,10 @@ import json
 import shutil
 import subprocess
 import time
-from datetime import datetime, timezone
 
 import pytest
+from datetime import datetime, timezone
+
 
 from brindle import agents, autopilot, policy, providers, quota, workspaces
 from brindle.config import RepoConfig
@@ -77,6 +78,7 @@ def test_claude_api_key_profile_has_its_own_quota_with_sign_in_saved(db, repo, c
     assert limit_report.health_of(db, db.get_agent("key-worker")).ok
 
 
+@pytest.mark.variant("explicit auth must win over a saved cloud connection for the quota route")
 def test_supervisor_quota_ignores_saved_cloud_env_with_explicit_auth(db, repo, monkeypatch):
     from brindle import config, connections, provider_switch
 
