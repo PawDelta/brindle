@@ -2443,7 +2443,7 @@ def _library_ask(db: DB, p: dict, rev: int, at: float) -> tuple[int, int | None]
         # An earlier version's freeze is not this draft's: its sign-offs must not count for a new version.
         held = f" It still has version {earlier['version']} frozen." if earlier else ""
         raise ServiceError("library_refused", f"The Library didn't freeze this draft.{held}", 409)
-    shared_docs.record_freeze(db, row["doc_id"], frozen, False, at)
+    shared_docs.record_freeze(db, row["doc_id"], frozen, False, at, plan_id=p["id"])
     try:
         shared_docs.sync(db, p["id"])
     except Exception:  # noqa: BLE001 - the freeze stands: a later sync brings the text in

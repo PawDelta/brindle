@@ -1,11 +1,18 @@
 """Document history keeps actions after mutable review state moves on."""
 
+import pytest
 from starlette.testclient import TestClient
 
 from brindle import plan_docs, plans, visual_offers
 from brindle.daemon.app import build_app
 from brindle.pro import live_docs, shared_docs
 from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def signed_in(monkeypatch):
+    """The account that shared these plans is the one signed in."""
+    monkeypatch.setattr(shared_docs, "account", lambda store=None: "owner")
 
 
 def test_timeline_and_revision_changes_through_daemon(db, session):
@@ -108,6 +115,50 @@ def test_relay_records_confirmed_actions_and_not_refusals(db, session, monkeypat
     actions = [e for e in plan_docs.timeline(db, pid)["events"] if e["kind"] != "revision"]
     assert sorted(e["kind"] for e in actions) == ["freeze", "reopen"]
     assert all(e["at"] == 30 and not e["observed"] for e in actions)
+
+
+def test_relay_updates_reach_the_live_reimport_not_an_older_retained_share(db, session, monkeypatch):
+    """A document reimported after its session was removed has two local plans: the
+    relay's freeze, sign-offs and offline edits belong to the live one, and only for
+    the account that shared it."""
+    import time
+
+    from brindle.db import Agent
+
+    boss, _ = session
+    sections = [{"id": "body", "title": "Body", "markdown": "World"}]
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    retained = plans.propose(db, boss, "# Design", sections=sections)["id"]
+    db.delete_agent(boss.id)                                  # the session goes; its plan is retained
+    again = Agent("boss2", boss.workspace_id, "supervisor", "claude", None, "interactive", "idle", "%2", None,
+                  time.time(), headless=1)
+    db.add_agent(again)
+    visual_offers.person_spoke(db, again, "Make a planning doc.")
+    live = plans.propose(db, again, "# Design", sections=sections)["id"]
+    with db.tx() as c:
+        for pid in (retained, live):
+            c.execute("INSERT INTO plan_shares (plan_id, owner, doc_id, remote_rev, local_rev) VALUES (?,?,?,?,?)",
+                      (pid, "owner", "shared-doc", 5, 1))
+            c.execute("INSERT INTO live_doc_offline (doc_id, section, base, start, before, after, key)"
+                      " VALUES ('shared-doc', 'body', 'World', 0, 'World', 'Earth', ?)", (pid,))
+    signed_in = {"sub": None}
+    monkeypatch.setattr(shared_docs, "account", lambda store=None: signed_in["sub"])
+
+    def actions(pid):
+        return [(e["kind"], e["actor"]) for e in plan_docs.timeline(db, pid)["events"] if e["kind"] != "revision"]
+
+    shared_docs.remember_live_state(db, "shared-doc", 5, "dana", 40)       # nobody verified: nothing is kept
+    assert actions(live) == actions(retained) == []
+    signed_in["sub"] = "owner"
+    shared_docs.remember_live_state(db, "shared-doc", 5, "dana", 40)
+    shared_docs.remember_live_review(db, "shared-doc", {"sign_offs": [{"sub": "lee", "rev": 5, "at": 41}]})
+    shared_docs.record_freeze(db, "shared-doc", 5, True, 42)
+    assert live_docs._file_offline(db, "shared-doc") == 0
+    assert actions(retained) == []
+    assert actions(live) == [("reopen", "person"), ("sign_off", "teammate:lee"), ("freeze", "teammate:dana")]
+    filed = {pid: db.conn.execute("SELECT COUNT(*) FROM plan_threads WHERE plan_id=? AND kind='suggestion'",
+                                  (pid,)).fetchone()[0] for pid in (retained, live)}
+    assert filed == {retained: 0, live: 2}
 
 
 def test_live_join_and_reconcile_archive_remote_freeze_and_reopen_without_sync(db, session):

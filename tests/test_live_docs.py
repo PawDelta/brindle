@@ -515,7 +515,10 @@ def test_edits_made_while_disconnected_are_sent_from_the_outbox_on_reconnect_aft
 
 
 @pytest.fixture
-def shared_plan(db, session):
+def shared_plan(db, session, monkeypatch):
+    from brindle.pro import shared_docs
+
+    monkeypatch.setattr(shared_docs, "account", lambda store=None: "alice")   # signed in as who shared it
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, REVISION["lede"], sections=[{"id": "body", "title": "Body", "markdown": "World"}])["id"]
