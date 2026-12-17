@@ -281,9 +281,10 @@ def limit(provider: str, model: str | None = None, *, now: float | None = None,
 
 def limited_until(provider: str, model: str | None = None, *, now: float | None = None,
                   repo_root: str | None = None, env: dict[str, str] | None = None,
+                  auth: str | None = None,
                   observe_quota: Callable[[quota.Quota], None] | None = None) -> float | None:
     """When ``provider``'s (or ``model``'s) limit lifts, or None while in quota."""
-    h = limit(provider, model, now=now, repo_root=repo_root, env=env, observe_quota=observe_quota)
+    h = limit(provider, model, now=now, repo_root=repo_root, env=env, auth=auth, observe_quota=observe_quota)
     return h.until if h.state == LIMITED else None
 
 

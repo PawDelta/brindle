@@ -41,17 +41,19 @@ def _profile(repo, name, text):
 
 
 def test_claude_api_key_profile_has_its_own_quota_with_sign_in_saved(db, repo, clock, available, monkeypatch):
-    from brindle import config, connections, limit_report, provider_health, provider_switch, subscription_usage
+    from brindle import config, connections, limit_report, preflight, provider_health, provider_switch, subscription_usage
 
     config.user_config_path().write_text(json.dumps({connections.KEY: {"claude": {"method": "sign_in"}}}))
     monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
     monkeypatch.setattr(subscription_usage, "identity", lambda: "subscriber")
-    monkeypatch.setattr(provider_switch, "sweep", lambda *args: None)
+    monkeypatch.setattr(preflight, "check", lambda provider, repo_root: [] if provider == "codex" else ["unavailable"])
     monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
     _profile(repo, "claude-key", "---\nprovider: claude\nauth: api_key\n---\n")
     ws = workspaces.adopt_root(db, str(repo))
     db.add_agent(Agent("key-worker", ws.id, "claude-key", "claude", None,
                        "assign", "processing", "@1", None, NOW))
+    db.add_agent(Agent("key-supervisor", ws.id, "claude-key", "claude", None,
+                       "interactive", "running", "@2", None, NOW))
 
     quota.record("claude", [quota.Window(100, NOW + HOUR, 300)], source="status line")
     assert provider_health.limit("claude").state == provider_health.LIMITED
@@ -65,6 +67,9 @@ def test_claude_api_key_profile_has_its_own_quota_with_sign_in_saved(db, repo, c
     })
     assert limit_report.health_of(db, db.get_agent("key-worker")).state == provider_health.LIMITED
     assert provider_health.limit("claude").ok
+    offer = provider_switch.open_offer(db, "key-supervisor")
+    assert offer is not None and offer.to_provider == "codex"
+    assert provider_switch.out_of_quota(db, "key-supervisor", NOW) == offer.limited_until
 
     monkeypatch.setattr(time, "time", lambda: NOW + 2)
     db.update_agent("key-worker", status="processing", status_since=NOW + 1)

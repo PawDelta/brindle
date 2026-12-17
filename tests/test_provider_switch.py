@@ -150,7 +150,6 @@ def test_auto_sweep_switches_posts_notice_and_returns_when_quota_recovers(db, re
 ])
 def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, monkeypatch, billing):
     _session(db, repo, provider="codex")
-    config.set_user("quota_switch", "auto")
     world["installed"] = {"claude", "codex"}
     world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
     if billing == "quota":
@@ -158,8 +157,9 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
     elif billing == "profile":
         from dataclasses import replace
 
-        from brindle import profiles
+        from brindle import connections, profiles
 
+        config.user_config_path().write_text(json.dumps({connections.KEY: {"claude": {"method": "sign_in"}}}))
         load = profiles.load_profile
         monkeypatch.setattr(profiles, "load_profile", lambda *a, **kw: replace(load(*a, **kw), auth="api_key"))
     elif billing == "environment":
@@ -184,6 +184,7 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
             pytest.fail("billing classification must not retrieve credentials")
 
         monkeypatch.setattr(managed_models, "org_key_env", unexpected_credentials)
+    config.set_user("quota_switch", "auto")
     provider_switch.sweep(db, NOW)
     assert spawned == [] and provider_switch.open_offer(db, "root") is None
 
