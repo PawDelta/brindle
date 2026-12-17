@@ -426,7 +426,7 @@ def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipp
     pytest.param(po.assign, False, id="hand-over", marks=pytest.mark.variant(
         "assigning to another owner also hands on this build's direct work")),
     pytest.param(po.release, True, id="dirty-at-completion", marks=pytest.mark.variant(
-        "a card completed before its work was committed must count after the session branch is pushed")),
+        "direct completion refuses uncommitted work so its commit can be recorded after it is made")),
 ])
 def test_handover_checks_direct_completion_reached_the_remote(db, session, library, checkout, action, dirty):
     from brindle.plan_completion import complete_plan_card
@@ -438,6 +438,11 @@ def test_handover_checks_direct_completion_reached_the_remote(db, session, libra
     pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
     if dirty:
         (checkout / "direct.txt").write_text("Direct work\n")
+        with pytest.raises(ServiceError) as refused:
+            complete_plan_card(db, boss, pid, "a", 1, "Finished on the session branch.")
+        assert refused.value.code == "dirty_checkout"
+        assert not plans.direct_completions(db, pid)
+        sh(f"git add direct.txt && {GIT} commit -qm direct-work", checkout)
     else:
         sh(f"{GIT} commit -q --allow-empty -m direct-work", checkout)
     complete_plan_card(db, boss, pid, "a", 1, "Finished on the session branch.")
@@ -449,14 +454,30 @@ def test_handover_checks_direct_completion_reached_the_remote(db, session, libra
         action(*args)
     assert refused.value.code == po.UNPUSHED
 
-    if dirty:
-        sh(f"git add direct.txt && {GIT} commit -qm direct-work && git push -q origin main", checkout)
-        action(*args)
-    else:
-        action(*args, push=True)
+    action(*args, push=True)
     assert library[-1][2]["done"] == ["a"]
     landed = db.conn.execute("SELECT landed FROM plan_card_completions WHERE plan_id=?", (pid,)).fetchone()[0]
     assert landed == git.head(checkout)
+
+
+@pytest.mark.variant("stashing legacy direct work leaves a clean remote HEAD that must not count as done")
+def test_release_keeps_stashed_direct_work_unfinished(db, session, library, checkout):
+    boss, _ = session
+    with (checkout / ".git/info/exclude").open("a") as rules:
+        rules.write("\n/brindle-home/\n")
+    pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
+    (checkout / "direct.txt").write_text("Direct work\n")
+    # Older versions accepted this completion while the work was still uncommitted.
+    db.conn.execute("INSERT INTO plan_card_completions (plan_id, version, worker_id, summary, completed_at) "
+                    "VALUES (?, 1, 'a', 'Finished locally', ?)", (pid, time.time()))
+    sh(f"{GIT} stash push -qu", checkout)
+    assert not git.dirty_files(checkout)
+    assert git.head(checkout) == sh("git rev-parse origin/main", checkout)
+
+    po.release(db, "doc")
+
+    assert library[-1][1] == "release" and library[-1][2]["done"] == []
+    assert db.conn.execute("SELECT landed FROM plan_card_completions WHERE plan_id=?", (pid,)).fetchone()[0] is None
 
 
 @pytest.mark.variant("the worker whose own stop fails loses its mark too; the hand-back rows cover the ones stopped before it")

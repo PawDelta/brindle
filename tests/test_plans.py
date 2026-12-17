@@ -57,6 +57,14 @@ def session(db, tmp_path, monkeypatch):
     return boss, started
 
 
+@pytest.fixture
+def git_session(db, session, repo):
+    boss, _ = session
+    db.conn.execute("UPDATE workspaces SET path=?, repo_root=? WHERE id=?",
+                    (str(repo), str(repo), boss.workspace_id))
+    return session
+
+
 def work(db) -> dict:
     """assign's arguments for the plan's own work, a milestone of the session's goal: an open plan holds only that."""
     db.add_autopilot("boss", enabled=False)

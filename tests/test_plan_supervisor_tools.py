@@ -13,7 +13,7 @@ from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs as sd
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
-from test_plans import session  # noqa: F401 - fixture
+from test_plans import git_session, session  # noqa: F401 - fixtures
 from test_shared_plan_docs import BASE, DESIGN, TEAM, parts, sent  # noqa: F401 - parts is a fixture
 
 
@@ -21,7 +21,7 @@ def state(pid: str) -> dict:
     return json.loads(mcp_server.read_plan_state(pid))
 
 
-def test_plan_recovery_lifecycle(db, session, monkeypatch):
+def test_plan_recovery_lifecycle(db, git_session, monkeypatch):
     """Release an abandoned wait without crossing the human gate, then finish the other card locally."""
     import asyncio
     from dataclasses import replace
@@ -30,7 +30,7 @@ def test_plan_recovery_lifecycle(db, session, monkeypatch):
     from brindle.approval_sources import PERSON_IN_APP
     from test_plans import PLAN
 
-    boss, started = session
+    boss, started = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = mcp_server.propose_plan(PLAN, split=[
         {"id": "api", "title": "API", "test": "pytest tests/test_api.py"},
@@ -73,14 +73,14 @@ def test_plan_recovery_lifecycle(db, session, monkeypatch):
 
 
 @pytest.mark.variant("a cancelled task link leaves the card available for direct completion")
-def test_direct_completion_recovers_a_cancelled_card(db, session):
+def test_direct_completion_recovers_a_cancelled_card(db, git_session):
     import asyncio
 
     from brindle import supervisor_recovery, visual_offers
     from brindle.approval_sources import PERSON_IN_APP
     from test_plans import PLAN
 
-    boss, _ = session
+    boss, _ = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
     asyncio.run(mcp_server.assign("developer", "Build docs", plan_worker=f"{pid}:docs"))
@@ -95,12 +95,12 @@ def test_direct_completion_recovers_a_cancelled_card(db, session):
 
 
 @pytest.mark.variant("a credential in a supervisor's summary is masked before storage and return")
-def test_direct_completion_masks_secrets(db, session):
+def test_direct_completion_masks_secrets(db, git_session):
     from brindle import supervisor_recovery, visual_offers
     from brindle.approval_sources import PERSON_IN_APP
     from test_plans import PLAN
 
-    boss, _ = session
+    boss, _ = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
@@ -117,14 +117,14 @@ def test_direct_completion_masks_secrets(db, session):
     pytest.param(True, id="next-build", marks=pytest.mark.variant(
         "a rebuilt split carries the completion to a renamed card but leaves changed work assignable")),
 ])
-def test_direct_completion_follows_unchanged_work(db, session, build_next):
+def test_direct_completion_follows_unchanged_work(db, git_session, build_next):
     import asyncio
 
     from brindle import supervisor_recovery, visual_offers
     from brindle.approval_sources import PERSON_IN_APP
     from test_plans import PLAN
 
-    boss, started = session
+    boss, started = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)

@@ -19,7 +19,7 @@ def _supervisor(db: DB) -> Agent:
 
 
 def complete_plan_card(plan_id: str, worker_id: str, version: int, summary: str) -> str:
-    """Supervisors: record work you completed directly on a card of your building plan version."""
+    """Record work you completed directly on a card of your building plan version. Commit your changes first."""
     from brindle.mcp_server import _own_plan
 
     db = DB()

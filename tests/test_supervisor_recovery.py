@@ -3,15 +3,15 @@ import pytest
 from brindle import mcp_server, plan_progress, plans, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.supervisor_recovery import complete_plan_card
-from test_plans import PLAN, session  # noqa: F401 - fixture
+from test_plans import PLAN, git_session, session  # noqa: F401 - fixtures
 
 
-def test_direct_plan_card(db, session):
+def test_direct_plan_card(db, git_session):
     import asyncio
 
     from mcp.server.mcpserver.exceptions import ToolError
 
-    boss, started = session
+    boss, started = git_session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = mcp_server.propose_plan(PLAN, split=[
         {"id": "schema", "title": "Schema", "test": "python -m pytest tests/test_schema.py"},

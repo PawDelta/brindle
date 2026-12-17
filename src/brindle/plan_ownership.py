@@ -1166,24 +1166,24 @@ def _pushed(ws, branch: str) -> bool:
 
 
 def _merges(db, p: dict, ws, work: list[dict]) -> tuple[set[str], list[tuple[dict, str | None]]]:
-    """Of the merged workers: ``(done, unpushed)``. Done: its merge's commit on the session
-    branch (``plan_task_work.landed``, kept past its workspace; the merged tip for a merge
-    recorded before that was kept) has reached the remote (``_on_remote``). Unpushed: the
-    others, each with that commit (None when none is known: it stays unfinished)."""
-    from brindle import plan_completion
-
-    direct = plan_completion.resolve_landed(
-        db, ws, p["id"], {w["id"]: w["completion"] for w in work if "completion" in w})
+    """Return ``(done, unpushed)`` for merged work based on whether its commit reached
+    the remote. Direct completions without a recorded commit are handed on unfinished.
+    Worker merges use the saved merge commit or the merged tip for older records."""
     kept = _kept(db, p["id"])
     done, unpushed = set(), []
     for w in work:
         if w["state"] != "merged":
             continue
         task = w["task"]
-        sha = direct.get(w["id"]) if task is None else (kept.get(w["id"]) or {}).get("landed")
-        if not sha and task is not None:
-            agent = db.get_agent(task.agent_id) if task.agent_id else None
-            sha = db.merged_sha(agent.workspace_id) if agent else None
+        if task is None:
+            sha = w["completion"]["landed"]
+            if not sha:
+                continue
+        else:
+            sha = (kept.get(w["id"]) or {}).get("landed")
+            if not sha:
+                agent = db.get_agent(task.agent_id) if task.agent_id else None
+                sha = db.merged_sha(agent.workspace_id) if agent else None
         if sha and _on_remote(ws, sha):
             done.add(w["id"])
         else:

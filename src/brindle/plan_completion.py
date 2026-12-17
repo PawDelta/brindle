@@ -1,39 +1,22 @@
 """Record work a supervisor did directly on a building plan."""
 
 import time
-from sqlite3 import Row
 
 from brindle import git, plan_docs, plan_ownership, plans, redact
 from brindle.db import DB, Agent, Workspace
 from brindle.service.errors import ServiceError
 
 
-def _landed_commit(ws: Workspace | None) -> str | None:
-    """Use a clean session checkout as evidence of the work available to push."""
+def _completion_head(ws: Workspace | None) -> str:
     if ws is None:
-        return None
+        raise ServiceError("not_found", "The session checkout is unavailable.", 404)
     try:
-        return None if git.dirty_files(ws.path) else git.head(ws.path)
-    except git.GitError:
-        return None
-
-
-def resolve_landed(db: DB, ws: Workspace, plan_id: str,
-                   completions: dict[str, Row]) -> dict[str, str | None]:
-    """Fill missing commits for the direct completions being handed over."""
-    landed = {wid: row["landed"] for wid, row in completions.items()}
-    pending = [wid for wid, sha in landed.items() if sha is None]
-    if pending and (head := _landed_commit(ws)):
-        with db.tx() as c:
-            for wid in pending:
-                source = completions[wid]
-                row = c.execute(
-                    "UPDATE plan_card_completions SET landed=COALESCE(landed, ?) "
-                    "WHERE plan_id=? AND version=? AND worker_id=? RETURNING landed",
-                    (head, plan_id, source["version"], source["worker_id"])).fetchone()
-                if row is not None:
-                    landed[wid] = row["landed"]
-    return landed
+        if git.dirty_files(ws.path):
+            raise ServiceError("dirty_checkout", "Commit your changes in the session checkout before "
+                               "completing this card.", 409)
+        return git.head(ws.path)
+    except git.GitError as e:
+        raise ServiceError("checkout_unavailable", "Could not verify the session checkout's commit.", 409) from e
 
 
 def complete_plan_card(db: DB, caller: Agent, plan_id: str, worker_id: str, version: int,
@@ -43,7 +26,7 @@ def complete_plan_card(db: DB, caller: Agent, plan_id: str, worker_id: str, vers
         raise ServiceError("invalid", "Describe the work you completed on this card.", 400)
     summary = redact.mask(summary.strip())
     result = {"plan_id": plan_id, "version": version, "worker_id": worker_id, "summary": summary}
-    landed = _landed_commit(db.get_workspace(caller.workspace_id))
+    landed = _completion_head(db.get_workspace(caller.workspace_id))
 
     # Serialize with assignment's plan_tasks insert, including the checks on both sides.
     with db.tx() as c:
