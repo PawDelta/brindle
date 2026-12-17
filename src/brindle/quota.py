@@ -295,10 +295,10 @@ def _record_entry(provider: str, key: str, windows: list[Window] | None, now: fl
 
 
 def _limit_store_key(provider: str, *, repo_root: str | None = None,
-                     env: dict[str, str] | None = None) -> tuple[str, bool]:
+                     env: dict[str, str] | None = None, auth: str | None = None) -> tuple[str, bool]:
     """The quota.json key a limit error on this route is stored under, and
     whether that route is a subscription (so its readings share the entry)."""
-    scope = _route_scope(provider, repo_root=repo_root, env=env)
+    scope = _route_scope(provider, repo_root=repo_root, env=env, auth=auth)
     if scope is not None:
         return subscription_usage.route_limit_key(provider, scope), False
     return subscription_usage.limit_key(provider), True
@@ -330,7 +330,7 @@ def _reading_overrules(provider: str, windows: list[Window], unlimited: bool, ol
 
 def record_limit(provider: str, cfg: RepoConfig | None = None, *, now: float | None = None,
                  until: float | None = None, repo_root: str | None = None,
-                 env: dict[str, str] | None = None, model: str | None = None) -> float:
+                 env: dict[str, str] | None = None, model: str | None = None, auth: str | None = None) -> float:
     """The provider just refused work on its limit: it's unavailable until
     ``until`` (when the error gave a future reset time) or for the repo's
     ``limit_cooldown_minutes`` (default 300 for Antigravity). Stored with it,
@@ -342,7 +342,7 @@ def record_limit(provider: str, cfg: RepoConfig | None = None, *, now: float | N
         provider, FALLBACK_COOLDOWN_MINUTES)
     parsed_until = _number(until)
     target = parsed_until if parsed_until is not None and parsed_until > cur else cur + minutes * 60
-    key, _ = _limit_store_key(provider, repo_root=repo_root, env=env)
+    key, _ = _limit_store_key(provider, repo_root=repo_root, env=env, auth=auth)
     meta = {_LIMIT_AT: cur, _LIMIT_MODEL: model or None, _LIMIT_SOURCE: _REFUSAL}
     record(provider, None, limited_until=target, source=_REFUSAL, identity_key=key, limit_meta=meta)
     return target
@@ -397,7 +397,7 @@ def _limit_identity(e: dict) -> tuple:
 
 def note_success(provider: str, *, began_at: float | None, model: str | None = None,
                  now: float | None = None, repo_root: str | None = None,
-                 env: dict[str, str] | None = None) -> bool:
+                 env: dict[str, str] | None = None, auth: str | None = None) -> bool:
     """A turn on ``provider`` that began at ``began_at`` completed without a
     provider error: positive evidence for the limit stored on the same route
     (account or route key), if the turn began after that limit was recorded.
@@ -418,7 +418,7 @@ def note_success(provider: str, *, began_at: float | None, model: str | None = N
     if began_at is None:
         return False
     cur = time.time() if now is None else now
-    key, _ = _limit_store_key(provider, repo_root=repo_root, env=env)
+    key, _ = _limit_store_key(provider, repo_root=repo_root, env=env, auth=auth)
     e = _load().get(key)
     if not isinstance(e, dict):
         return False
@@ -520,14 +520,14 @@ def _live(provider: str, q: Quota, now: float) -> Quota:
 
 
 def get(provider: str, *, identity_key: str | None = None, now: float | None = None,
-        repo_root: str | None = None, env: dict[str, str] | None = None) -> Quota | None:
+        repo_root: str | None = None, env: dict[str, str] | None = None, auth: str | None = None) -> Quota | None:
     """What's known about ``provider`` at ``now`` (default the clock):
     windows past their reset dropped, an expired limit cleared. None when
     nothing current is known. ``identity_key`` keeps a read/modify/write on
     its captured subscription."""
     now = time.time() if now is None else now
     if identity_key is None:
-        scope = _route_scope(provider, repo_root=repo_root, env=env)
+        scope = _route_scope(provider, repo_root=repo_root, env=env, auth=auth)
         if scope is not None:
             return _route_limit_only(provider, _load(), now, route=scope)
     if provider == "codex":
@@ -552,14 +552,14 @@ def _native_down(repo_root: str | None) -> bool:
     return any(not serve.reachable(s) for s in serve.local_servers(repo_root))
 
 
-def _key_billed(provider: str) -> bool:
+def _key_billed(provider: str, *, auth: str | None = None) -> bool:
     """Claude runs on an API key (per token), so a subscription window the
     status line once recorded doesn't apply."""
     if provider != "claude":
         return False
     from brindle import providers
 
-    return providers.claude_credential().keyed
+    return providers.claude_credential(auth=auth).keyed
 
 
 def _managed_for(repo_root: str | None):
@@ -653,12 +653,12 @@ def _effective_route_env(provider: str, repo_root: str | None = None,
 
 
 def _route_scope(provider: str, *, repo_root: str | None = None,
-                 env: dict[str, str] | None = None) -> str | None:
+                 env: dict[str, str] | None = None, auth: str | None = None) -> str | None:
     """Secret-free fingerprint for a non-subscription corporate route (API key,
     cloud, org-managed, gateway), or None when ``provider`` uses a subscription
     route. Never reads Codex auth/token files."""
     parts: list[str] = []
-    if _key_billed(provider):
+    if _key_billed(provider, auth=auth):
         parts.append("key")
     route = _effective_route_env(provider, repo_root, env)
     if provider == "claude":
@@ -687,11 +687,11 @@ def _route_scope(provider: str, *, repo_root: str | None = None,
 
 
 def _non_subscription_route(provider: str, *, repo_root: str | None = None,
-                            env: dict[str, str] | None = None) -> bool:
+                            env: dict[str, str] | None = None, auth: str | None = None) -> bool:
     """Whether ``provider`` runs on a route without personal subscription
     windows (API key, token, Bedrock/Vertex/Foundry, corporate gateway, or
     org-managed settings). Never reads Codex auth/token files."""
-    return _route_scope(provider, repo_root=repo_root, env=env) is not None
+    return _route_scope(provider, repo_root=repo_root, env=env, auth=auth) is not None
 
 
 def claude_usage_scope() -> str | None:

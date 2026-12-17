@@ -8,9 +8,10 @@ import json
 import shutil
 import subprocess
 import time
-from datetime import datetime, timezone
 
 import pytest
+from datetime import datetime, timezone
+
 
 from brindle import agents, autopilot, policy, providers, quota, workspaces
 from brindle.config import RepoConfig
@@ -38,6 +39,60 @@ def available(monkeypatch):
 def _profile(repo, name, text):
     (repo / ".brindle" / "agents").mkdir(parents=True, exist_ok=True)
     (repo / ".brindle" / "agents" / f"{name}.md").write_text(text)
+
+
+def test_claude_api_key_profile_has_its_own_quota_with_sign_in_saved(db, repo, clock, available, monkeypatch):
+    from brindle import config, connections, limit_report, preflight, provider_health, provider_switch, subscription_usage
+
+    config.user_config_path().write_text(json.dumps({connections.KEY: {"claude": {"method": "sign_in"}}}))
+    monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
+    monkeypatch.setattr(subscription_usage, "identity", lambda: "subscriber")
+    monkeypatch.setattr(preflight, "check", lambda provider, repo_root: [] if provider == "codex" else ["unavailable"])
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    _profile(repo, "claude-key", "---\nprovider: claude\nauth: api_key\n---\n")
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("key-worker", ws.id, "claude-key", "claude", None,
+                       "assign", "processing", "@1", None, NOW))
+    db.add_agent(Agent("key-supervisor", ws.id, "claude-key", "claude", None,
+                       "interactive", "running", "@2", None, NOW))
+
+    quota.record("claude", [quota.Window(100, NOW + HOUR, 300)], source="status line")
+    assert provider_health.limit("claude").state == provider_health.LIMITED
+    assert limit_report.health_of(db, db.get_agent("key-worker")).ok
+    assert autopilot._unavailable("claude-key", RepoConfig(), ws.repo_root) is None
+
+    assert quota.record_claude({"rate_limits": {"five_hour": {"used_percentage": 20}}})
+    agents.handle_hook(db, "key-worker", "stop-failure", {
+        "error": "rate_limit_error",
+        "error_details": "You've hit your organization usage limit",
+    })
+    assert limit_report.health_of(db, db.get_agent("key-worker")).state == provider_health.LIMITED
+    assert provider_health.limit("claude").ok
+    offer = provider_switch.open_offer(db, "key-supervisor")
+    assert offer is not None and offer.to_provider == "codex"
+    assert provider_switch.out_of_quota(db, "key-supervisor", NOW) == offer.limited_until
+
+    monkeypatch.setattr(time, "time", lambda: NOW + 2)
+    db.update_agent("key-worker", status="processing", status_since=NOW + 1)
+    agents.handle_hook(db, "key-worker", "stop", {})
+    assert limit_report.health_of(db, db.get_agent("key-worker")).ok
+
+
+@pytest.mark.variant("explicit auth must win over a saved cloud connection for the quota route")
+def test_supervisor_quota_ignores_saved_cloud_env_with_explicit_auth(db, repo, monkeypatch):
+    from brindle import config, connections, provider_switch
+
+    config.set_user(connections.KEY, {"claude": {
+        "method": "cloud", "cloud": "bedrock", "env": {"AWS_REGION": "us-east-1"},
+    }})
+    monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
+    _profile(repo, "claude-key", "---\nprovider: claude\nauth: api_key\n---\n")
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("key-supervisor", ws.id, "claude-key", "claude", None,
+                       "interactive", "running", "@1", None, NOW))
+    until = quota.record_limit("claude", now=NOW, until=NOW + HOUR, repo_root=ws.repo_root, auth="api_key")
+
+    assert provider_switch.out_of_quota(db, "key-supervisor", NOW) == until
 
 
 def test_review_choice_passes_over_a_limited_providers_reviewer(db, repo, clock, available):
@@ -103,7 +158,7 @@ def test_routing_staffs_claude_at_half_its_week_despite_status_line_jitter(repo,
     _profile(repo, "dev-claude", "---\nextends: developer\nprovider: claude\n---\n")
     monkeypatch.setattr(agents, "model_problem", lambda *a, **k: None)
     monkeypatch.setattr(subscription_usage, "identity", lambda: "someone")
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(time, "time", lambda: NOW - 1)
     quota.record("claude", [quota.Window(49, NOW + 4 * DAY, 10080)])
     monkeypatch.setattr(time, "time", lambda: NOW)

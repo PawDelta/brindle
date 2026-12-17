@@ -119,15 +119,17 @@ def _target(db: DB, doc_id: str, owner: str, view: dict, repo_root: str | None) 
     # A shared plan is also a trusted, pre-existing binding of its author to
     # this exact root. Never use that binding for a teammate or another login.
     if view.get("author") == owner:
-        row = db.conn.execute("SELECT p.root_id FROM plans p JOIN plan_shares s ON s.plan_id=p.id"
-                              " LEFT JOIN supervisor_accounts a ON a.agent_id=p.root_id"
-                              " WHERE s.doc_id=? AND s.owner=? AND (a.owner IS NULL OR a.owner=s.owner)",
-                              (doc_id, owner)).fetchone()
-        if row:
-            root = db.get_agent(row["root_id"])
-            if not _live(root):
-                raise ServiceError("unavailable", "the plan's supervisor is not running", 409)
-            return root
+        share = sd.plan_share_for_doc(db.conn, doc_id, owner, allow_retained=True)
+        if share is not None:
+            row = db.conn.execute("SELECT p.root_id FROM plans p"
+                                  " LEFT JOIN supervisor_accounts a ON a.agent_id=p.root_id"
+                                  " WHERE p.id=? AND (a.owner IS NULL OR a.owner=?)",
+                                  (share["plan_id"], owner)).fetchone()
+            root = db.get_agent(row["root_id"]) if row else None
+            if root is not None:
+                if not _live(root):
+                    raise ServiceError("unavailable", "the plan's supervisor is not running", 409)
+                return root
     if repo_root and owner:
         for row in db.conn.execute("SELECT a.id FROM agents a JOIN supervisor_accounts s ON s.agent_id=a.id"
                                " JOIN workspaces w ON w.id=a.workspace_id"

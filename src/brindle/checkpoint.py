@@ -70,9 +70,12 @@ def _claim(db: DB, agent: Agent, now: float, pending: bool) -> tuple[provider_he
         return None
     from brindle import limit_report
 
-    health = provider_health.closing(agent.provider,
-                                     limit_report.model_of(agent, db.get_workspace(agent.workspace_id)) or None,
-                                     now=now)
+    ws = db.get_workspace(agent.workspace_id)
+    profile = limit_report._agent_route_profile(agent, ws)
+    health = provider_health.closing(agent.provider, limit_report.model_of(agent, ws) or None, now=now,
+                                     repo_root=ws.repo_root if ws else None,
+                                     env=profile.env or None if profile else None,
+                                     auth=profile.auth if profile else None)
     if health is None:
         return None
     old = db.mark(agent.id, MARK)

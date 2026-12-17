@@ -23,7 +23,7 @@ def world(monkeypatch):
     ``installed`` per test. Unknown quota reads as in quota, as quota.headroom does."""
     state = {"quotas": {}, "installed": {"claude", "codex", "antigravity"}}
     monkeypatch.setattr(quota, "get", lambda provider, **kw: state["quotas"].get(provider))
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(preflight, "check", lambda provider, repo_root=None, **kw:
                         [] if provider in state["installed"] else [f"{provider} not installed"])
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot())
@@ -147,27 +147,33 @@ def test_auto_sweep_switches_posts_notice_and_returns_when_quota_recovers(db, re
     pytest.param("environment", marks=pytest.mark.variant("an API key in the environment means per-token billing")),
     pytest.param("org_key_env", marks=pytest.mark.variant("org key metadata overrides a subscription-auth profile")),
     pytest.param("org_key_helper", marks=pytest.mark.variant("org helper metadata must block switching without running the helper")),
+    pytest.param("codex_key", marks=pytest.mark.variant("Claude sign-in must not make a Codex key route eligible")),
+    pytest.param("codex_sign_in", marks=pytest.mark.variant("a Claude key must not disqualify a Codex sign-in route")),
 ])
 def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, monkeypatch, billing):
-    _session(db, repo, provider="codex")
-    config.set_user("quota_switch", "auto")
+    cross_provider = billing in ("codex_key", "codex_sign_in")
+    source = "claude" if cross_provider else "codex"
+    _session(db, repo, provider=source)
     world["installed"] = {"claude", "codex"}
-    world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
-    if billing == "quota":
-        monkeypatch.setattr(quota, "_key_billed", lambda provider: provider == "claude")
+    world["quotas"][source] = _limited(source, NOW + HOUR)
+    auth = None
+    if cross_provider:
+        from brindle import connections
+
+        config.set_user(connections.KEY, {
+            "claude": {"method": "sign_in" if billing == "codex_key" else "api_key"},
+            "codex": {"method": "api_key" if billing == "codex_key" else "sign_in"},
+        })
+    elif billing == "quota":
+        monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: provider == "claude")
     elif billing == "profile":
-        from dataclasses import replace
+        from brindle import connections
 
-        from brindle import profiles
-
-        load = profiles.load_profile
-        monkeypatch.setattr(profiles, "load_profile", lambda *a, **kw: replace(load(*a, **kw), auth="api_key"))
+        config.set_user(connections.KEY, {"claude": {"method": "sign_in"}})
+        auth = "api_key"
     elif billing == "environment":
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     else:
-        from dataclasses import replace
-
-        from brindle import profiles
         from brindle.pro import managed_models, team_policy
         from brindle.service.routing import RoutingPolicy
 
@@ -177,15 +183,62 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
         managed = managed_models.Managed("org", route, False)
         monkeypatch.setattr(RoutingPolicy, "load", lambda *a, **kw:
                             RoutingPolicy(team_policy.Access(org_id="org"), managed, str(repo)))
-        load = profiles.load_profile
-        monkeypatch.setattr(profiles, "load_profile", lambda *a, **kw: replace(load(*a, **kw), auth="subscription"))
+        auth = "subscription"
 
         def unexpected_credentials(*args, **kwargs):
             pytest.fail("billing classification must not retrieve credentials")
 
         monkeypatch.setattr(managed_models, "org_key_env", unexpected_credentials)
+    if auth is not None:
+        profiles = repo / ".brindle" / "agents"
+        profiles.mkdir(parents=True, exist_ok=True)
+        (profiles / "supervisor.md").write_text(f"---\nauth: {auth}\n---\n")
+    config.set_user("quota_switch", "auto")
     provider_switch.sweep(db, NOW)
-    assert spawned == [] and provider_switch.open_offer(db, "root") is None
+    assert [call["provider_name"] for call in spawned] == (["codex"] if billing == "codex_sign_in" else [])
+    assert provider_switch.open_offer(db, "root") is None
+
+
+@pytest.mark.parametrize("claude_method,codex_method,codex_auth", [
+    pytest.param("api_key", "sign_in", "subscription", marks=pytest.mark.variant(
+        "a source key must not deny a sign-in destination its subscription")),
+    pytest.param("sign_in", "api_key", "api_key", marks=pytest.mark.variant(
+        "a source subscription must not strip the key of a manually selected key route")),
+])
+def test_switched_supervisor_launch_uses_destination_connection(db, repo, world, monkeypatch,
+                                                               claude_method, codex_method, codex_auth):
+    from brindle import connections, prompt_answer, providers
+
+    ws = _session(db, repo)
+    config.set_user(connections.KEY, {"claude": {"method": claude_method},
+                                     "codex": {"method": codex_method}})
+    key = {"OPENAI_API_KEY": "test-codex-key"}
+    monkeypatch.setenv("OPENAI_API_KEY", key["OPENAI_API_KEY"])
+    monkeypatch.setattr(agents, "_inherited_environment", lambda session: key)
+    monkeypatch.setattr(providers, "codex_chatgpt_login", lambda: False)
+    monkeypatch.setattr(prompt_answer, "finish_launch", lambda *a: None)
+    monkeypatch.setattr(tmux, "mark_launched", lambda *a: None)
+    profiles, panes = [], []
+    command = providers.Codex.command
+
+    def build_command(provider, ctx):
+        profiles.append(ctx.profile)
+        return command(provider, ctx)
+
+    def open_window(db, agent, ws, *args, **kwargs):
+        panes.append(agents._effective_window_env(agent, ws))
+        return "%codex"
+
+    monkeypatch.setattr(providers.Codex, "command", build_command)
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    agents.spawn(db, ws, agents.SUPERVISOR, provider_name="codex", claim_goals=False)
+
+    [profile], [pane] = profiles, panes
+    assert profile.provider == "codex"
+    assert profile.auth == codex_auth
+    assert "CLAUDE_CODE_USE_BEDROCK" not in profile.env
+    assert "CLAUDE_CODE_USE_BEDROCK" not in pane
+    assert pane.get("OPENAI_API_KEY") == (key["OPENAI_API_KEY"] if codex_method == "api_key" else None)
 
 
 @pytest.mark.parametrize("change", [
@@ -355,7 +408,7 @@ def test_offer_plan_windows_and_headroom_use_the_supplied_clock(world, monkeypat
     assert provider_switch.limited_until("claude", NOW + HOUR) is None
     # Expired windows cannot reduce a target's headroom.
     assert provider_switch.pick_target("claude", None, NOW + HOUR) == "codex"
-    monkeypatch.setattr(quota, "_key_billed", lambda p: p == "claude")
+    monkeypatch.setattr(quota, "_key_billed", lambda p, *, auth=None: p == "claude")
     assert provider_switch.limited_until("claude", NOW) is None
     assert provider_switch.limited_until("native", NOW) is None
     assert provider_switch.pick_target("native", None, NOW) is None

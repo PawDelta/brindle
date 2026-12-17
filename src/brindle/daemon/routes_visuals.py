@@ -292,10 +292,18 @@ def _page(fn: Callable[[DB, Request], Path]) -> Callable[[Request], Response]:
 def session_visuals(db: DB, request: Request) -> Any:
     visuals.require_enabled()
     root = request.path_params["id"]
-    if db.get_agent(root) is None:
-        raise ServiceError("not_found", f"no session {root}", 404)
     visuals._unlocked(root)
-    return [visuals.to_dto(db, v) for v in visuals.for_session(db, root)]
+    items = visuals.for_session(db, root)
+    if db.get_agent(root) is None:
+        # The Library reader locates a retained plan by its original session.
+        # Nothing else from a removed session should become visible here.
+        retained = {r[0] for r in db.conn.execute(
+            "SELECT id FROM plans WHERE root_id=? AND rev>0 AND state IN ('closed','approved','open','redirected')",
+            (root,))}
+        items = [v for v in items if v["kind"] == "plan" and v["id"] in retained]
+        if not items:
+            raise ServiceError("not_found", f"no session {root}", 404)
+    return [visuals.to_dto(db, v) for v in items]
 
 
 @_json
@@ -1279,15 +1287,15 @@ def library_design_plan(db: DB, request: Request) -> Any:
     refused this account, and when no account can be verified: those open in
     the teammate's reader, with what the Library lets this account do."""
     from brindle.daemon import routes_actions as actions
+    from brindle.pro import shared_docs
 
     visuals.require_enabled()
-    row = db.conn.execute("SELECT plan_id, owner, access_refused FROM plan_shares WHERE doc_id=?",
-                          (request.path_params["id"],)).fetchone()
     try:
         me = actions._docs_entitlement(None).sub
     except ServiceError:
         me = None
-    if row is None or row["access_refused"] or me is None or row["owner"] != me:
+    row = shared_docs.plan_share_for_doc(db.conn, request.path_params["id"], me, allow_retained=True)
+    if row is None:
         raise ServiceError("not_found", "this plan wasn't shared from here by this account", 404)
     v = visuals.get(db, row["plan_id"])
     visuals._unlocked(v["root_id"])

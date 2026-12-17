@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -31,6 +31,7 @@ const SITE = "https://getbrindle.io/downloads/desktop";
 /* Release `version` as published: both updater bundles and their .sig, signed by `signer`. */
 function published(version: string, signer: ReturnType<typeof minisignKey>, tamper = false): string {
   const dir = mkdtempSync(join(tmpdir(), "feed-rollback-"));
+  writeFileSync(join(dir, "current.json"), JSON.stringify({ version: "0.2.11" }));
   for (const arch of ["aarch64", "x86_64"]) {
     const bundle = Buffer.from(`bundle ${arch}`);
     writeFileSync(join(dir, `brindle_${version}_${arch}.app.tar.gz`), tamper ? Buffer.from("tampered") : bundle);
@@ -50,6 +51,7 @@ describe("rollbackManifest", () => {
       notes: "Rolled back to 0.2.9",
       pub_date: "2026-11-02T10:00:00Z",
       rollback: true,
+      rollback_floor: "0.2.11",
       platforms: Object.fromEntries(
         ["aarch64", "x86_64"].map((arch) => [
           `darwin-${arch}`,
@@ -57,6 +59,10 @@ describe("rollbackManifest", () => {
         ]),
       ),
     });
+    const older = published("0.2.8", production);
+    writeFileSync(join(older, "current.json"), JSON.stringify(manifest));
+    const next = rollbackManifest({ version: "0.2.8", site: SITE, dir: older, pubkey: production.pubkey });
+    expect(next.rollback_floor).toBe("0.2.11");
   });
 
   it("leaves out a Windows installer signed with another key, which the release's feed never named", () => {
@@ -75,7 +81,41 @@ describe("rollbackManifest", () => {
     expect(() => rollbackManifest({ version: "0.2.9", site: SITE, dir, pubkey: production.pubkey })).toThrow(/does not match/);
   });
 
+  /* Release 0.2.9 as scripts/desktop_publish.py writes it: its release record, and its promoted record if `promoted`. */
+  function writer(dir: string, promoted: boolean): string {
+    writeFileSync(join(dir, "release.json"), JSON.stringify({ version: "0.2.9", record: "release.json" }));
+    if (promoted) writeFileSync(join(dir, "promoted.json"), JSON.stringify({ version: "0.2.9", record: "promoted.json" }));
+    return dir;
+  }
+
+  function windows(dir: string): string {
+    for (const arch of ["x64", "arm64"]) {
+      const installer = Buffer.from(`installer ${arch}`);
+      writeFileSync(join(dir, `brindle_0.2.9_${arch}-setup.exe`), installer);
+      writeFileSync(join(dir, `brindle_0.2.9_${arch}-setup.exe.sig`), minisignSig(production, installer));
+    }
+    return dir;
+  }
+
+  it("rolls back to a whole release the writer promoted", () => {
+    const manifest = rollbackManifest({ version: "0.2.9", site: SITE, dir: writer(windows(published("0.2.9", production)), true), pubkey: production.pubkey });
+    expect(Object.keys(manifest.platforms).sort()).toEqual(["darwin-aarch64", "darwin-x86_64", "windows-aarch64", "windows-x86_64"]);
+  });
+
   it.each([
+    ["an earlier rollback with an unknown floor", "0.2.9", () => {
+      const dir = published("0.2.9", production);
+      writeFileSync(join(dir, "current.json"), JSON.stringify({ version: "0.2.10", rollback: true }));
+      return dir;
+    }, /highest stable/],
+    // The regression: a publish that stopped after the Mac uploads leaves both Mac bundles public.
+    ["a release the writer staged and never promoted", "0.2.9", () => writer(published("0.2.9", production), false), /never live/],
+    ["a promoted writer release missing a Windows build", "0.2.9", () => writer(published("0.2.9", production), true), /every Windows build/],
+    ["a promoted record without its release record", "0.2.9", () => {
+      const dir = windows(writer(published("0.2.9", production), true));
+      rmSync(join(dir, "release.json"));
+      return dir;
+    }, /no release\.json/],
     ["a bundle that doesn't match its signature", "0.2.9", () => published("0.2.9", production, true), /does not match/],
     ["a bundle signed with another key", "0.2.9", () => published("0.2.9", minisignKey(2)), /another key/],
     ["a release not published", "0.2.9", () => published("0.2.8", production), /no brindle_0\.2\.9_aarch64/],

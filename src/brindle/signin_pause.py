@@ -347,7 +347,10 @@ def run(db) -> list[str]:
             state["paused"].pop(aid)
             state["different"].pop(aid, None)
     for aid in list(state["identity"]):
-        if db.get_agent(aid) is None:
+        # Written plans outlive their session. Library and the reader still
+        # check the original root's identity until its last plan is gone.
+        if db.get_agent(aid) is None and not db.conn.execute(
+                "SELECT 1 FROM plans WHERE root_id=? AND rev>0 LIMIT 1", (aid,)).fetchone():
             state["identity"].pop(aid)
     state["unowned"] = [aid for aid in state["unowned"] if aid in state["identity"]]
     running = _running(db)

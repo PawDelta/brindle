@@ -25,11 +25,27 @@ from conftest import sh
 def test_single_release_approval_precedes_credentials(workflow, gate_condition):
     root = Path(__file__).resolve().parents[1]
     jobs = yaml.safe_load((root / ".github/workflows" / workflow).read_text())["jobs"]
-    approval_jobs = [name for name, job in jobs.items() if job.get("environment") == "release-gate"]
+    approval_jobs = [name for name, job in jobs.items() if "release-gate" in job.get("environment", "")]
     assert approval_jobs == ["release-gate"]
     gate = jobs["release-gate"]
     assert gate["if"] == gate_condition
     assert "secrets." not in yaml.safe_dump(gate)
+    if workflow == "app-release.yml":
+        # Only rc-automation's exact auto=true on the first attempt drops the approval; any re-run
+        # asks again, and its failure skips the gate (no !cancelled()/always()):
+        # scripts/desktop_release_gate.py, tests/test_desktop_release_gate.py.
+        assert gate["needs"] == "rc-automation"
+        assert gate["environment"] == (
+            "${{ (github.run_attempt != '1' || needs.rc-automation.outputs.auto != 'true') && 'release-gate' || '' }}")
+        automation = jobs["rc-automation"]
+        assert automation["if"] == gate_condition and "environment" not in automation
+        assert "secrets." not in yaml.safe_dump(automation)
+        assert automation["steps"][-1]["run"] == "python3 scripts/desktop_release_gate.py"
+        # One writer of a tag's objects: no build job holds the production bucket's role,
+        # and two tags' publishes of one channel never run at once.
+        assert [name for name, job in jobs.items() if "AWS_DESKTOP_RELEASE_ROLE_ARN" in yaml.safe_dump(job)] == ["desktop-publish"]
+        serial = jobs["desktop-publish"]["concurrency"]
+        assert serial["cancel-in-progress"] is False and "github.ref_name" not in serial["group"].replace("contains(github.ref_name, '-rc')", "")
 
     def ancestors(name):
         needs = jobs[name].get("needs", [])
@@ -107,15 +123,20 @@ def test_windows_builds_x64_and_arm64_natively_and_a_failed_arm64_leg_drops_only
     uploads = [s["with"]["name"] for s in win["steps"] if s.get("uses", "").startswith("actions/upload-artifact")]
     assert uploads and all(name.startswith("brindle-desktop-windows-${{ matrix.arch }}-") for name in uploads)
     assert "windows-$ARCH.status.json" in steps["Updater entry (for latest.json)"]["run"]
-    # The manifest writers take each leg's hand-over, never gated on the matrix's overall result.
-    for name in ("macos-publish", "release-publish"):
+    # The manifest writers take each leg's hand-over. The staff feed is never gated on the
+    # matrix's overall result (a failed leg drops only itself); a tag publishes only when
+    # every leg, and every other build, succeeded.
+    for name in ("desktop-publish", "release-publish"):
         fetch = [s for s in jobs[name]["steps"]
                  if s.get("uses", "").startswith("actions/download-artifact")
                  and "windows" in s["with"].get("pattern", s["with"].get("name", ""))]
         assert len(fetch) == 1, name
         assert fetch[0]["with"]["pattern"].startswith("brindle-desktop-windows-*-updater-"), name
         assert fetch[0]["with"]["merge-multiple"] is True and fetch[0]["continue-on-error"] is True, name
-        assert "needs.windows" not in yaml.safe_dump(jobs[name]), name
+    assert "needs.windows" not in yaml.safe_dump(jobs["release-publish"])
+    tag = jobs["desktop-publish"]["if"].split("||")[0]
+    for build in ("macos", "linux", "windows"):
+        assert build in jobs["desktop-publish"]["needs"] and f"needs.{build}.result == 'success'" in tag, build
 
 
 @pytest.mark.variant("release workflow and shell build assets are outside Python coverage")
@@ -126,7 +147,7 @@ def test_intel_builds_on_apple_silicon():
     matrix = job["strategy"]["matrix"]["arch"]
     assert matrix == "${{ fromJSON(needs.staff-identity.result == 'success' && '[\"aarch64\"]' || '[\"aarch64\",\"x86_64\"]') }}"
     assert 'TARGET: ${{ matrix.arch }}-apple-darwin' in yaml.safe_dump(job)
-    publish = workflow["jobs"]["macos-publish"]
+    publish = workflow["jobs"]["desktop-publish"]
     combine = next(step for step in publish["steps"] if step.get("name") == "Combine (latest.json)")["run"]
     assert 'arches=(aarch64)' in combine and 'arch_args+=(--arch "$arch")' in combine
     release_publish = (root / "app/scripts/release_publish.mjs").read_text()

@@ -1381,6 +1381,31 @@ def test_a_branch_that_moved_on_after_its_merge_is_not_swept(db, repo, shipped):
     assert [t.state for t in disk.trees(db, str(repo), later, sizes=False)] == [disk.ACTIVE]
 
 
+@pytest.mark.parametrize("history", [
+    pytest.param("forge-update", marks=pytest.mark.variant("the forge head is outside the local branch")),
+    pytest.param("outside-push", marks=pytest.mark.variant("the landed local tip is newer than the recorded push")),
+])
+def test_merged_pr_recognizes_local_branch_after_forge_update(db, shipped, monkeypatch, history):
+    from brindle.daemon import session_review
+
+    ws = shipped
+    pushed = sh("git rev-parse HEAD", ws.path)
+    db.add_agent(Agent("holder", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                    " VALUES ('holder', ?, 'https://github.com/o/r/pull/7', ?, 0)", (ws.branch, pushed))
+    forge_head = "forge-head"
+    if history == "outside-push":
+        sh("git commit -q --allow-empty -m 'Outside push'", ws.path)
+        forge_head = sh("git rev-parse HEAD", ws.path)
+    monkeypatch.setattr(workspaces, "merged_pull_request", lambda *a: workspaces.MergedPullRequest(forge_head))
+    monkeypatch.setattr(session_review, "_sync_after_merge", lambda *a: None)
+    session_review.poll_merged(db)
+
+    assert disk.merged_pr(db, ws)
+    sh("git commit -q --allow-empty -m newer", ws.path)
+    assert not disk.merged_pr(db, ws)
+
+
 def test_pushed_branch_is_deleted_on_origin_once_its_pr_merged(repo, monkeypatch):
     sh("git checkout -q -b brindle/session-1 && git commit -q --allow-empty -m s"
        " && git push -q origin brindle/session-1 && git commit -q --allow-empty -m newer"

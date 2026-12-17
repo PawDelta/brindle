@@ -938,8 +938,8 @@ def _cross_wait_over(db: DB, t: Task, caller_ws: Workspace, dep: str, since: flo
     "expired" after CROSS_SESSION_WAIT_LIMIT, "landed" once that session's
     PR from the holding branch merged after the wait began, "synced" once
     that branch no longer holds the task's files. With it, for a landing,
-    the commit that landed (the PR's pushed head; "" when unknown, which
-    excuses nothing later). "stalled", with why, once that work can't make
+    the commit that landed ("" when unknown, which excuses nothing later).
+    "stalled", with why, once that work can't make
     progress (``stalled_holder``). A worker or task holder otherwise ends
     its wait by merging, as any dependency does."""
     if now - since >= CROSS_SESSION_WAIT_LIMIT:
@@ -951,12 +951,15 @@ def _cross_wait_over(db: DB, t: Task, caller_ws: Workspace, dep: str, since: flo
     if not roots or not branch:
         return None
     marks = ",".join("?" * len(roots))
-    landing = db.conn.execute(f"SELECT pushed_sha FROM session_prs WHERE root_id IN ({marks}) AND branch = ?"
+    landing = db.conn.execute("SELECT CASE WHEN forge_head_sha IS NULL THEN pushed_sha ELSE landed_sha END AS landed"
+                              " FROM session_prs"
+                              " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
+                              f" WHERE root_id IN ({marks}) AND branch = ?"
                               " AND merged_at >= ? ORDER BY merged_at DESC LIMIT 1",
                               (*roots, branch, since)).fetchone()
     if landing:
         # Never the branch's head now: work committed after the landing is still unlanded.
-        return "landed", landing["pushed_sha"] or ""
+        return "landed", landing["landed"] or ""
     files = _loads(t.files)
     deps = _loads(t.depends_on)
     isolate = bool(t.isolate)
