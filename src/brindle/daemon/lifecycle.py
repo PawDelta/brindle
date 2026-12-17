@@ -1596,6 +1596,28 @@ def _jobs_sweep(now: float) -> None:
         log.debug("brindle: couldn't run the jobs sweep", exc_info=True)
 
 
+def _rearm_waits_on_reboot(db) -> None:
+    boot = spawn.boot_id()
+    if not boot or boot.endswith("-boot"):  # spawn.boot_id's fallback is not an identity
+        # Without a reliable identity (including Windows), assume a reboot.
+        db.rearm_agent_waits()
+        return
+    marker = brindle_home() / "agent-waits-boot"
+    try:
+        try:
+            with private_file.open_shared(marker) as stream:
+                previous_boot = stream.read().strip()
+        except FileNotFoundError:
+            previous_boot = ""
+        if previous_boot == boot:
+            return
+        if previous_boot:
+            db.rearm_agent_waits()
+        _write_private(marker, boot + "\n")
+    except OSError:
+        log.warning("brindle: couldn't update the wait clock boot marker", exc_info=True)
+
+
 def _recover_jobs() -> None:
     from brindle import jobs, plan_ownership
     from brindle.db import DB
@@ -1603,7 +1625,7 @@ def _recover_jobs() -> None:
     try:
         db = DB()
         try:
-            db.rearm_agent_waits()   # no wait counts the time no daemon ran (a reboot, say)
+            _rearm_waits_on_reboot(db)
             # A plan release a crash cut short before it was sent; one that may have been sent waits for the
             # background pass, which asks the Library. Never raises.
             plan_ownership.recover_releases(db, network=False)

@@ -206,7 +206,12 @@ def _setup_workspace(db, tmp_path, now: float) -> tuple[Workspace, Agent, Agent]
     return ws, boss, worker
 
 
-def test_stop_hook_background_tasks_lifecycle_and_config_flag(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("finished", [
+    pytest.param([], id="empty", marks=pytest.mark.variant("An empty registry clears the last active wait")),
+    pytest.param([{"status": "cancelled"}, {"status": "error"}, {"status": "timeout"}],
+                 id="terminal", marks=pytest.mark.variant("Terminal entries release a wait before the registry empties")),
+])
+def test_stop_hook_background_tasks_lifecycle_and_config_flag(db, tmp_path, monkeypatch, finished):
     now = [time.time()]
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
     ws, _boss, worker = _setup_workspace(db, tmp_path, now[0])
@@ -259,21 +264,81 @@ def test_stop_hook_background_tasks_lifecycle_and_config_flag(db, tmp_path, monk
     assert "full test suite" in wait.description and wait.command == "pytest -q"
     assert wait.job_id == "job-42"
 
-    # 3. Next Stop with an empty background_tasks list clears the wait and blocks with reminder.
+    # 3. Next Stop without active tasks clears the wait and blocks with reminder.
     now[0] += 120.0
-    out2 = agents.handle_hook(db, worker.id, "stop", {"background_tasks": []})
+    out2 = agents.handle_hook(db, worker.id, "stop", {"background_tasks": finished})
     assert out2 is not None and out2["decision"] == "block" and "report_result" in out2["reason"]
     assert db.get_agent_wait(worker.id) is None
     metrics = db.get_wait_metrics(worker.id)
     assert metrics.wait_spells == 1 and metrics.wait_seconds == 120.0
-    assert metrics.reminders_bg_empty == 2 and metrics.reminders_bg_nonempty == 0
+    assert (metrics.reminders_bg_empty, metrics.reminders_bg_nonempty) == ((1, 1) if finished else (2, 0))
 
     # 4. With waiting_state=False, Stop with running background_tasks blocks as before.
     config.set_local(ws.repo_root, "waiting_state", False)
     out3 = agents.handle_hook(db, worker.id, "stop", bg_payload)
     assert out3 is not None and out3["decision"] == "block" and "report_result" in out3["reason"]
     assert db.get_agent_wait(worker.id) is None
-    assert db.get_wait_metrics(worker.id).reminders_bg_nonempty == 1
+    assert db.get_wait_metrics(worker.id).reminders_bg_nonempty == metrics.reminders_bg_nonempty + 1
+
+
+@pytest.mark.variant("Only a late stop must close its child while leaving the relaunched parent untouched")
+def test_old_subagent_finishes_without_changing_current_session(db, tmp_path):
+    _, _, worker = _setup_workspace(db, tmp_path, time.time())
+    db.start_native_subagent("old-child", worker.id, "Explore")
+    db.update_agent(worker.id, session_ref="current")
+    db.set_background_wait(worker.id, "new work")
+    agents.handle_hook(db, worker.id, "subagent-stop", {
+        "agent_id": "old-child", "session_id": "old", "background_tasks": [],
+    })
+    assert db.native_subagents(worker.id)[0].ended_at is not None
+    assert db.get_agent(worker.id).session_ref == "current"
+    assert db.get_agent_wait(worker.id) is not None
+
+
+@pytest.mark.parametrize("channel", [
+    pytest.param(None, marks=pytest.mark.variant("Without an approval the final task must publish idle")),
+    pytest.param("hook", marks=pytest.mark.variant("A pending tool hook still blocks idle delivery")),
+    pytest.param("supervisor", marks=pytest.mark.variant("A supervisor approval also holds the worker")),
+])
+def test_pidless_background_tasks_lifecycle_uses_parent_registry(db, tmp_path, monkeypatch, channel):
+    from brindle import bus
+
+    now = time.time()
+    _, boss, worker = _setup_workspace(db, tmp_path, now)
+    monkeypatch.setattr(agents, "snapshot_turn", lambda *a, **k: None)
+    monkeypatch.setattr(tasks, "warn_predicted_conflicts", lambda *a, **k: None)
+    shell = {"id": "task-001", "type": "shell", "status": "running",
+             "description": "Run tests", "command": "pytest -q"}
+    common = {"session_id": "abc123", "cwd": str(tmp_path), "permission_mode": "default",
+              "transcript_path": str(tmp_path / "abc123.jsonl"), "stop_hook_active": False}
+    agents.handle_hook(db, worker.id, "stop", {
+        **common, "hook_event_name": "Stop", "last_assistant_message": "Waiting for tests",
+        "background_tasks": [shell], "session_crons": [],
+    })
+    assert db.get_agent_wait(worker.id).pid is None
+    subagent_stop = {**common, "hook_event_name": "SubagentStop", "agent_id": "def456",
+                     "agent_type": "Explore", "last_assistant_message": "Done",
+                     "agent_transcript_path": str(tmp_path / "agent-def456.jsonl")}
+    agents.handle_hook(db, worker.id, "subagent-stop", subagent_stop)
+    agents.handle_hook(db, worker.id, "subagent-stop", {
+        **subagent_stop, "session_id": "older-session", "background_tasks": [], "session_crons": [],
+    })
+    agents.handle_hook(db, worker.id, "subagent-stop", {
+        **subagent_stop, "background_tasks": [shell], "session_crons": [],
+    })
+    assert db.get_agent_wait(worker.id).task_ids == [shell["id"]]
+    if channel:
+        db.add_permission_request(worker.id, "call", "{}", "Ask first", channel=channel)
+    agents.handle_hook(db, worker.id, "subagent-stop", {
+        **subagent_stop, "background_tasks": [], "session_crons": [],
+    })
+    assert db.get_agent_wait(worker.id) is None
+    expected = "waiting" if channel else "idle"
+    assert db.get_agent(worker.id).status == expected
+    assert [e["payload"]["status"] for e in bus.tail(db, kinds=("agent.status",))
+            if e["agent_id"] == worker.id][-1:] == [expected]
+    assert agents.check_wait_ceilings(db, now=now + 61 * 60) == []
+    assert db.pending_count(boss.id) == 0
 
 
 def test_agent_state_transitions_and_stall_safety_net(db, tmp_path, monkeypatch):
@@ -379,6 +444,26 @@ def test_stale_wait_exited_background_pid_is_cleared(db, tmp_path, monkeypatch):
     assert db.pending_count(boss.id) == 0
 
 
+@pytest.mark.variant("A PID from an earlier Stop must not clear a different live task")
+def test_replaced_background_pid_does_not_clear_new_wait(db, tmp_path, monkeypatch):
+    now = 1_000_000.0
+    monkeypatch.setattr(agents.time, "time", lambda: now)
+    _, _, worker = _setup_workspace(db, tmp_path, now)
+    monkeypatch.setattr(agents, "snapshot_turn", lambda *a, **k: None)
+    monkeypatch.setattr(tasks, "warn_predicted_conflicts", lambda *a, **k: None)
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: False)
+
+    agents.handle_hook(db, worker.id, "stop", {
+        "background_tasks": [{"id": "old", "type": "shell", "pid": 4242}],
+    })
+    agents.handle_hook(db, worker.id, "stop", {
+        "background_tasks": [{"id": "new", "type": "shell", "status": "running"}],
+    })
+    agents.check_wait_ceilings(db, now=now + 61 * 60)
+    wait = db.get_agent_wait(worker.id)
+    assert wait is not None and wait.task_ids == ["new"] and wait.pid is None
+
+
 @pytest.mark.parametrize("event, payload, ends", [
     pytest.param("prompt-submit", {"prompt": "stop that run"}, True, marks=pytest.mark.variant(
         "bug report: a worker told to stop its run kept alerting; its next prompt must end the wait")),
@@ -432,35 +517,162 @@ def test_stale_wait_of_paused_worker_is_not_alerted(db, tmp_path):
     assert db.pending_count(boss.id) == 0
 
 
-def test_stale_wait_from_before_daemon_restart_counts_from_restart(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("restart_boot", [
+    pytest.param("local-boot", marks=pytest.mark.variant(
+        "Windows cannot distinguish a reboot from a daemon restart")),
+    pytest.param("first-boot-id", id="same-boot", marks=pytest.mark.variant(
+        "A same-boot daemon restart must preserve elapsed wait time and allow an overdue alert")),
+    pytest.param("second-boot-id", id="changed-boot",
+                 marks=pytest.mark.variant("a confirmed reboot still resets the wait clock")),
+])
+def test_stale_wait_clock_after_daemon_restart(db, tmp_path, monkeypatch, restart_boot):
     from brindle.daemon import lifecycle
 
     now = [1_000_000.0]
+    boot = ["first-boot-id"]
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    monkeypatch.setattr(lifecycle.spawn, "boot_id", lambda: boot[0])
     monkeypatch.setattr(agents, "command_running", lambda *a, **k: False)
     _, _, worker = _setup_workspace(db, tmp_path, now[0])
-    autopilot.wait_on(db, worker.id, note="suite", path=str(tmp_path / "done"))
-    db.set_background_wait(worker.id, "run", now=now[0])
-    now[0] += 500 * 60
     lifecycle._recover_jobs()
-    db.clear_agent_wait(worker.id, kind="background")   # the declared wait under it is back
-    assert agents.check_wait_ceilings(db, now=now[0] + 59 * 60) == []
-    assert agents.check_wait_ceilings(db, now=now[0] + 61 * 60) == [
-        f"worker {worker.id}: still waiting on suite for 61 min (target unknown)"]
+    started = now[0]
+    autopilot.wait_on(db, worker.id, note="suite", path=str(tmp_path / "done"))
+    db.set_background_wait(worker.id, "run", now=started)
+
+    now[0] += 500 * 60
+    boot[0] = restart_boot
+    lifecycle._recover_jobs()
+    expected_since = started if restart_boot == "first-boot-id" else now[0]
+    assert db.get_agent_wait(worker.id).since == expected_since
+    db.clear_agent_wait(worker.id, kind="background")
+    assert db.get_agent_wait(worker.id).since == expected_since
+    assert bool(agents.check_wait_ceilings(db, now=now[0] + 59 * 60)) == (
+        restart_boot == "first-boot-id"
+    )
 
 
-def test_stale_wait_is_dropped_for_a_new_worker_process(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("target, preserved", [
+    pytest.param("missing_file", True, marks=pytest.mark.variant(
+        "A pending file condition must survive relaunch without a deadline or PID")),
+    pytest.param("future_time", True, marks=pytest.mark.variant(
+        "A future deadline must survive even when no file condition was declared")),
+    ("elapsed_time", False),
+    pytest.param("pid", False, marks=pytest.mark.variant(
+        "An apparently live PID must produce a notice even without a caller prompt")),
+])
+def test_declared_wait_on_relaunch(db, tmp_path, monkeypatch, target, preserved):
     now = [1_000_000.0]
+    relaunched_at = now[0] + 500 * 60
     monkeypatch.setattr(agents.time, "time", lambda: now[0])
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: True)
     ws, _, worker = _setup_workspace(db, tmp_path, now[0])
     monkeypatch.setattr(agents, "_open_window", lambda *a, **k: "@9")
-    # A declared wait, with a background run of the old process over it.
-    autopilot.wait_on(db, worker.id, note="artifact", path=str(tmp_path / "done"))
+    artifact = tmp_path / "done"
+    conditions = {
+        "missing_file": {"path": str(artifact)},
+        "future_time": {"until": relaunched_at + 60},
+        "elapsed_time": {"until": relaunched_at},
+        "pid": {"pid": 4242},
+    }
+    autopilot.wait_on(db, worker.id, note="artifact", **conditions[target])
     db.set_background_wait(worker.id, "suite", now=now[0])
     db.update_agent(worker.id, headless=1, status="paused", tmux_window="")
-    now[0] += 500 * 60
-    agents._launch(db, db.get_agent(worker.id), ws, prompt=None, resume="sid-1", watch_pane=False)
-    assert db.get_agent_wait(worker.id) is None
+    now[0] = relaunched_at
+    prompt = None if target == "pid" else "Continue the task."
+    agents._launch(db, db.get_agent(worker.id), ws, prompt=prompt, resume="sid-1", watch_pane=False)
+
+    assert db.get_agent_wait(worker.id, kind="background") is None
+    wait = db.get_agent_wait(worker.id)
+    delivered = db.pop_pending(worker.id).body
+    if prompt is not None:
+        assert prompt in delivered
+    if preserved:
+        assert wait is not None and wait.kind == "declared" and wait.since == relaunched_at
+        for field, value in conditions[target].items():
+            assert getattr(wait, field) == value
+        assert delivered == prompt
+    else:
+        assert wait is None
+        assert "artifact" in delivered
+        assert str(next(iter(conditions[target].values()))) in delivered
+
+
+@pytest.mark.parametrize("provider", [
+    pytest.param("claude", marks=pytest.mark.variant("An AI worker still needs its notice after a failed launch")),
+    pytest.param("shell", marks=pytest.mark.variant(
+        "A shell executes every pasted line, so a relaunch notice would become an extra command")),
+])
+def test_pane_relaunch_delivers_wait_explanation_after_failed_open(db, tmp_path, monkeypatch, provider):
+    now = 1_000_000.0
+    monkeypatch.setattr(agents.time, "time", lambda: now)
+    ws, _, worker = _setup_workspace(db, tmp_path, now)
+    artifact = tmp_path / "done"
+    autopilot.wait_on(db, worker.id, note="artifact", path=str(artifact))
+    artifact.touch()
+    db.update_agent(worker.id, status="paused", tmux_window="", provider=provider)
+    commands = []
+    monkeypatch.setattr(agents.tmux, "paste", lambda target, text: commands.extend(text.splitlines()))
+    monkeypatch.setattr("brindle.prompt_answer.finish_launch", lambda *a: True)
+    monkeypatch.setattr(agents, "_detach", lambda *a: None)
+    monkeypatch.setattr(agents, "is_alive", lambda agent: False)
+
+    def fail_open(*args, **kwargs):
+        autopilot.usage_sweep(db, now=now)
+        raise agents.tmux.TmuxError("pane could not open")
+
+    def launch():
+        agents._launch(db, db.get_agent(worker.id), ws, prompt="make check",
+                       resume="sid-1", watch_pane=False)
+
+    monkeypatch.setattr(agents, "_open_window", fail_open)
+    with pytest.raises(agents.tmux.TmuxError):
+        launch()
+    assert db.pending_count(worker.id) == 0
+
+    opened = []
+
+    def open_window(db, agent, workspace, label, argv, watch_pane, **kwargs):
+        opened.extend(argv)
+        return "@9"
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    launch()
+    if provider == "shell":
+        assert commands == ["make check"]
+        assert db.mark(worker.id, agents.RELAUNCH_WAIT_NOTICE) is None
+    else:
+        assert any(str(artifact) in arg and "artifact" in arg for arg in opened)
+    assert db.get_agent_wait(worker.id, kind="declared") is None
+
+
+@pytest.mark.variant("An interrupted notice handoff must roll back the queued prompt")
+def test_headless_relaunch_queues_wait_notice_once_after_interrupted_handoff(db, tmp_path, monkeypatch):
+    import sqlite3
+
+    now = 1_000_000.0
+    monkeypatch.setattr(agents.time, "time", lambda: now)
+    ws, _, worker = _setup_workspace(db, tmp_path, now)
+    autopilot.wait_on(db, worker.id, note="build", pid=4242)
+    db.update_agent(worker.id, headless=1, status="paused", tmux_window="")
+    monkeypatch.setattr(agents, "_open_window", lambda *a, **k: "@9")
+
+    def launch():
+        agents._launch(db, db.get_agent(worker.id), ws, prompt="Continue the task.",
+                       resume="sid-1", watch_pane=False)
+
+    db.conn.execute("""
+        CREATE TEMP TRIGGER interrupt_notice_handoff BEFORE DELETE ON agent_marks
+        WHEN OLD.kind = 'relaunch-wait-notice'
+        BEGIN SELECT RAISE(ABORT, 'interrupted handoff'); END
+    """)
+    with pytest.raises(sqlite3.IntegrityError):
+        launch()
+    assert db.pending_count(worker.id) == 0
+    db.conn.execute("DROP TRIGGER interrupt_notice_handoff")
+
+    launch()
+    assert db.pending_count(worker.id) == 1
+    assert "4242" in db.pop_pending(worker.id).body
 
 
 def test_scheduler_load_distinguishes_background_pid_and_time_file_waits(db, tmp_path, monkeypatch):
