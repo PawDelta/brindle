@@ -45,6 +45,7 @@ MAX_NOTE = 2000
 
 ID = re.compile(r"v_[0-9a-f]{12}")
 _REFERENCE = re.compile(rf"(?<![\w-]){ID.pattern}(?![\w-])")
+_PLAN_VISUAL_LINK = re.compile(rf"brindle://visual/({ID.pattern})(?![A-Za-z0-9_-])")
 OPTION_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 _SEGMENT = re.compile(r"[A-Za-z0-9_.:-]+")
 
@@ -912,9 +913,19 @@ def remove_plan_files(visual: dict, kept_repo: str | None) -> None:
         kept_path(kept_repo, visual["id"]).unlink(missing_ok=True)
 
 
+def _plan_visual_links(c) -> set[str]:
+    # Include written plans from other sessions, which can link to this one's
+    # visuals. The plans row also covers older plans with no revision history.
+    rows = c.execute(
+        "SELECT markdown, decisions, split, ask, NULL, NULL, NULL FROM plans WHERE rev>0"
+        " UNION ALL SELECT r.markdown, r.decisions, r.split, r.ask, r.title, r.lede, r.sections"
+        " FROM plan_revisions r JOIN plans p ON p.id=r.plan_id WHERE p.rev>0")
+    return {vid for row in rows for text in row if text for vid in _PLAN_VISUAL_LINK.findall(text)}
+
+
 def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: bool = False) -> None:
     """Remove session visuals and files, leaving kept copies alone. Workspace
-    cleanup also keeps written plans and their visuals under their original ids."""
+    cleanup also keeps written plans and the visuals they link to under their original ids."""
     from brindle import plan_docs
 
     for root_id in root_ids:
@@ -925,10 +936,14 @@ def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: 
             # plan would cascade to its revision history and discussion.
             plan_ids = [r["id"] for r in c.execute(
                 "DELETE FROM plans WHERE root_id=? AND (NOT ? OR rev=0) RETURNING id", (root_id, keep_plans))]
-            retained = c.execute("SELECT 1 FROM plans WHERE root_id=?", (root_id,)).fetchone()
+            linked = _plan_visual_links(c) if keep_plans else set()
             gone = [r["id"] for r in c.execute(
                 "DELETE FROM visuals WHERE root_id=? AND id NOT IN (SELECT id FROM plans WHERE root_id=?)"
-                " RETURNING id", (root_id, root_id))]
+                " AND id NOT IN (SELECT value FROM json_each(?)) RETURNING id",
+                (root_id, root_id, json.dumps(list(linked))))]
+            retained = c.execute(
+                "SELECT 1 FROM visuals WHERE root_id=? UNION ALL SELECT 1 FROM plans WHERE root_id=? LIMIT 1",
+                (root_id, root_id)).fetchone()
 
         plan_docs.forget_guards(db, plan_ids)
         directory = store_root(repo_root) / root_id

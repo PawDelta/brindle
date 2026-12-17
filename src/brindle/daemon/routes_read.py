@@ -1390,7 +1390,7 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set, shared_copies: 
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Keep a local plan's repo and any delete action for its Library approval record."""
+    """Place saved plans in the Library, carrying their repo and any delete action."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
@@ -1400,7 +1400,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.state, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
+        "SELECT p.id, p.root_id, p.state, p.rev, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
         " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p"
@@ -1409,12 +1409,14 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         " WHERE s.doc_id IN (SELECT value FROM json_each(:docs))"
         " OR (p.state='approved' AND (p.library_doc_id IN (SELECT value FROM json_each(:docs))"
         " OR p.id IN (SELECT value FROM json_each(:refs))))"
+        " OR (p.state='closed' AND p.rev=0 AND p.id IN (SELECT value FROM json_each(:refs)))"
         f" ORDER BY {shared_docs.PLAN_SHARE_ORDER}",
         {"docs": json.dumps([d["doc_id"] for d in docs]), "refs": json.dumps(list({ref for ref, _ in sources.values()}))},
     ).fetchall()
     approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
     filed = {r["library_doc_id"]: r for r in approved.values() if r["library_doc_id"]}
     account = shared_docs.account() if any(r["retained"] for r in approved.values()) else None
+    empty_closed = {(r["id"], r["root_id"]) for r in rows if r["state"] == "closed" and r["rev"] == 0}
     links = [r for r in rows if r["shared_id"]]
     owner = None
     if links:
@@ -1429,6 +1431,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     placed = []
     for d in docs:
         doc_id = d["doc_id"]
+        if sources.get(doc_id) in empty_closed:
+            continue
         row = filed.get(doc_id) or approved.get(sources.get(doc_id))
         if row and row["shared_id"] == doc_id:
             row = None

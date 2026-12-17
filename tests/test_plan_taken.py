@@ -45,6 +45,35 @@ def approved_shared_plan(db, boss, split=SCHEMA) -> str:
     return pid
 
 
+def test_kept_plan_keeps_linked_visuals(db, session):
+    boss, _ = session
+    html = "<p>Design sketch</p>"
+    visual_offers.person_spoke(db, boss, "Show me the sketch.", typed=True)
+    sketch = visuals.publish(db, boss, "Sketch", html, asked="Show me the sketch")["id"]
+    visual_offers.person_spoke(db, boss, "Show me the draft.", typed=True)
+    draft = visuals.publish(db, boss, "Draft", "<p>Draft</p>", asked="Show me the draft")["id"]
+    visual_offers.person_spoke(db, boss, "Show me the notes.", typed=True)
+    notes = visuals.publish(db, boss, "Notes", "<p>Notes</p>", asked="Show me the notes")["id"]
+
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{sketch})")["id"]
+    plans.propose(db, boss, f"# Plan\n\nNotes ID: {notes}", plan_id=pid, sections=[
+        {"title": "Draft", "kind": "mermaid", "markdown": "graph TD; A --> B",
+         "caption": f"See brindle://visual/{draft}."},
+    ])
+    notes_page = visuals.page(db, notes, "1")
+
+    db.delete_workspace(boss.workspace_id)
+
+    assert plans.get(db, pid)["rev"] == 2
+    assert visuals.page(db, sketch, "1").read_text() == html
+    assert visuals.page(db, draft, "1").is_file()
+    with pytest.raises(ServiceError) as exc:
+        visuals.get(db, notes)
+    assert exc.value.code == "not_found"
+    assert not notes_page.exists()
+
+
 def mine(block: dict) -> dict:
     """``block`` with this machine's account (the share's, ``me``) as its owner and builder."""
     me = {"id": "me", "name": "Me"}
@@ -72,6 +101,27 @@ def test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan(db, sessio
     with pytest.raises(ServiceError):
         plans.cancel(db, pid, plans.get(db, pid)["rev"], person=True)     # nor withdrawn
     assert started == []
+
+
+def test_library_hides_closed_drafts(db, session, monkeypatch):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    written = plans.propose(db, boss, PLAN)["id"]
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='closed' WHERE id=?", (written,))
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    empty = plans.begin(db, boss.id)
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='closed' WHERE id=?", (empty,))
+    opened = plans.begin(db, boss.id)
+    saved = {"doc_id": "saved-empty", "source": {"kind": "goal", "ref": empty, "session": boss.id}}
+    monkeypatch.setattr(routes_read, "_all_docs", lambda *a, **kw: [saved])
+
+    with TestClient(build_app(TOKEN)) as app:
+        result = app.get("/v1/analysis-docs?drafts=true", headers=AUTH)
+
+    assert result.status_code == 200
+    assert {doc["doc_id"] for doc in result.json()["docs"]} == {written, opened}
 
 
 def test_a_sync_whose_send_fails_still_learns_the_plan_changed_hands(db, session, monkeypatch):
