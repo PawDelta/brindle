@@ -538,6 +538,16 @@ def _agent_stalled(a: Agent, probe: bool, now: float) -> str | None:
     return None
 
 
+ORPHAN_REASON = "its caller and workspace are gone"
+
+
+def orphan_assignment(db: DB, task: Task, repo_root: str) -> bool:
+    """A queued reservation whose assigning session has disappeared entirely."""
+    return (task.state == "pending" and task.agent_id is None and paths.same(task.repo_root, repo_root)
+            and task.caller_id is not None and db.get_agent(task.caller_id) is None
+            and db.get_workspace(task.caller_ws_id) is None)
+
+
 def stalled_holder(db: DB, holder: str, repo_root: str, *, probe: bool = True) -> str | None:
     """Why another session's ``holder`` in ``repo_root`` can't make progress,
     or None. The holder is a worker id or ``task:<id>`` (stalled when its own
@@ -552,6 +562,8 @@ def stalled_holder(db: DB, holder: str, repo_root: str, *, probe: bool = True) -
     worker: Agent | None = None
     if holder.startswith("task:"):
         t = db.get_task(holder.removeprefix("task:"))
+        if t and orphan_assignment(db, t, repo_root):
+            return ORPHAN_REASON
         worker = db.get_agent(t.agent_id) if t and t.agent_id else None
         root_ids = [autopilot.root_of(db, t.caller_id)] if t and t.caller_id else []
     elif not holder.startswith("workspace:") and (agent := db.get_agent(holder)) is not None:
@@ -986,9 +998,23 @@ def _release_cross_waits(db: DB, t: Task, caller_ws: Workspace) -> Task:
         return t
     now = time.time()
     over = {d: why for d, since in waits.items() if (why := _cross_wait_over(db, t, caller_ws, d, since, now))}
-    if not over or not set_dependencies(db, t.id, [d for d in deps if d not in over], deps):
+    if not over:
         return db.get_task(t.id) or t
     with db.tx() as c:
+        current = db.get_task(t.id)
+        if (not current or current.state != "pending" or current.depends_on != t.depends_on
+                or current.caller_id != t.caller_id or current.agent_id is not None):
+            return current or t
+        # A session may have returned while other holders were being probed.
+        for dep, reason in over.items():
+            if (_cross_note(db, t.id, f"cross-wait:{dep}") != waits[dep]
+                    or _cross_release(db, t.id, dep) is not None):
+                return current
+            if reason == ("stalled", ORPHAN_REASON):
+                blocker = db.get_task(dep.removeprefix("task:"))
+                if not blocker or not orphan_assignment(db, blocker, current.repo_root):
+                    return current
+        c.execute("UPDATE tasks SET depends_on=? WHERE id=?", (_dumps([d for d in deps if d not in over]), t.id))
         for dep, (why, landed) in over.items():
             prefix = _released_prefix(dep)
             c.execute("DELETE FROM task_notes WHERE task_id=? AND substr(kind, 1, ?) = ?",
