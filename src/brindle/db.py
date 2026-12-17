@@ -1307,7 +1307,7 @@ CREATE TABLE IF NOT EXISTS kept_visuals (
 );
 -- Planning docs (brindle.plans): a plan is a visuals row of kind 'plan' with
 -- this row beside it. While one is open or redirected, the session's queued
--- tasks wait; the person's approval releases them. Deleted with the session.
+-- tasks wait; the person's approval releases them. Written plans survive workspace removal.
 CREATE TABLE IF NOT EXISTS plans (
     id TEXT PRIMARY KEY,           -- the plan's visual id
     root_id TEXT NOT NULL,         -- the session (its root agent)
@@ -3392,7 +3392,7 @@ class DB:
 
     def delete_workspace(self, ws_id: str) -> None:
         ws = self.get_workspace(ws_id)
-        # The sessions this workspace is home to go with it, and their visuals.
+        # The workspace's sessions go with it, but their written plans survive.
         roots = [r[0] for r in self.conn.execute(
             "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
@@ -3403,7 +3403,7 @@ class DB:
             if roots:
                 from brindle import visuals
 
-                visuals.forget_sessions(self, ws.repo_root, roots)
+                visuals.forget_sessions(self, ws.repo_root, roots, keep_plans=True)
             bus.publish_ws(self, "workspace.removed", ws, branch=ws.branch)
 
     # -- attached repos (brindle.repos) ---------------------------------------
