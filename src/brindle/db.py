@@ -1958,6 +1958,7 @@ CREATE TABLE IF NOT EXISTS chat_files (
     org TEXT NOT NULL,
     conv TEXT NOT NULL,
     file TEXT NOT NULL,
+    thread INTEGER,
     seq INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL DEFAULT '',
     type TEXT NOT NULL DEFAULT '',
@@ -3086,6 +3087,11 @@ class DB:
                           "(prior_match IS NOT NULL OR tail NOT IN ('/comments','/suggestions'))")
         self._migrate_team_chat_f3()        # after the attempted migration: every row before it is a plan's
         self._migrate_team_chat_c1()
+        # NULL until a send is acknowledged, or for files cached before thread tracking.
+        if not any(r["name"] == "thread" for r in self.conn.execute("PRAGMA table_info(chat_files)")):
+            with self.tx() as c:
+                if not any(r["name"] == "thread" for r in c.execute("PRAGMA table_info(chat_files)")):
+                    c.execute("ALTER TABLE chat_files ADD COLUMN thread INTEGER")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_share_threads)")}
         if "delivered_at" not in share_cols:
             self.conn.execute("ALTER TABLE plan_share_threads ADD COLUMN delivered_at REAL")

@@ -86,11 +86,29 @@ def _unlink(paths: list[str]) -> None:
 
 
 def keep_file(db: DB, org: str, conv: str, file: str, path: str, *, seq: int = 0, name: str = "",
-              type: str = "", size: int = 0, sha256: str = "") -> None:
+              type: str = "", size: int = 0, sha256: str = "", thread: int | None = None) -> None:
     """A file whose bytes are in the conversation's folder at ``path``, under its server id."""
-    db.conn.execute("INSERT INTO chat_files(org, conv, file, seq, name, type, size, sha256, path) "
-                    "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(org, file) DO UPDATE SET path=excluded.path, "
-                    "seq=MAX(seq, excluded.seq)", (org, conv, file, int(seq), name, type, int(size), sha256, path))
+    db.conn.execute("INSERT INTO chat_files(org, conv, file, seq, name, type, size, sha256, path, thread) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(org, file) DO UPDATE SET path=excluded.path, "
+                    "thread=COALESCE(excluded.thread, thread), seq=CASE WHEN excluded.thread IS NULL THEN seq "
+                    "ELSE excluded.seq END", (org, conv, file, int(seq), name, type, int(size), sha256, path, thread))
+
+
+def bind_uploads(db: DB, org: str, conv: str, thread: int, seq: int, files: list[str]) -> None:
+    """A sender may never open the thread. Keep the acknowledged identity even without a page."""
+    paths = []
+    with db.tx() as c:
+        c.executemany("UPDATE chat_files SET thread=?, seq=? WHERE org=? AND conv=? AND file=? AND thread IS NULL",
+                      [(thread, seq, org, conv, file) for file in files])
+        # A delayed acknowledgment can arrive after the deletion or the retention floor.
+        gone = c.execute("SELECT 1 FROM chat_messages WHERE org=? AND conv=? AND "
+                         "((thread=? AND seq=? AND deleted=1) OR (kind='delete' AND COALESCE(root,0)=? "
+                         "AND json_extract(NULLIF(message,''), '$.target')=?))",
+                         (org, conv, thread, seq, thread, seq)).fetchone()
+        row = conv_row(db, org, conv)
+        if gone or (row and row["floor"] > (thread or seq)):
+            paths = _drop_message_files(c, org, conv, thread, seq)
+    _unlink(paths)
 
 
 def cached_file(db: DB, org: str, file: str) -> dict[str, Any] | None:
@@ -100,9 +118,10 @@ def cached_file(db: DB, org: str, file: str) -> dict[str, Any] | None:
 
 
 def file_message(db: DB, org: str, file: str) -> dict[str, Any] | None:
-    """The cached message that carries the file with this server id: its ``conv``, ``seq`` and the
+    """The cached message that carries the file with this server id: its ``conv``, ``thread``, ``seq`` and the
     file's own entry (``{"id", "name", "size", "type"}``), or None."""
-    rows = db.conn.execute("SELECT conv, seq, message FROM chat_messages WHERE org=? AND deleted=0 AND instr(message, ?)>0",
+    rows = db.conn.execute("SELECT conv, thread, seq, message FROM chat_messages "
+                           "WHERE org=? AND deleted=0 AND instr(message, ?)>0",
                            (org, file)).fetchall()
     for row in rows:
         try:
@@ -111,7 +130,7 @@ def file_message(db: DB, org: str, file: str) -> dict[str, Any] | None:
             continue
         for f in message.get("files") or []:
             if isinstance(f, dict) and file in (f.get("id"), f.get("file")):
-                return {"conv": row["conv"], "seq": int(row["seq"]), "file": f}
+                return {"conv": row["conv"], "thread": row["thread"], "seq": int(row["seq"]), "file": f}
     return None
 
 
@@ -144,6 +163,18 @@ def note_head(db: DB, org: str, conv: str, seq: int) -> int:
         return int(c.execute("SELECT head FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone()[0])
 
 
+def _drop_files(c: sqlite3.Connection, org: str, where: str, args: tuple) -> list[str]:
+    """Use the selected messages' server file ids. A seq is local to one log, and uploads
+    can already be cached before the message has a sequence."""
+    rows = c.execute(
+        "DELETE FROM chat_files WHERE org=? AND (conv, file) IN ("
+        "SELECT m.conv, COALESCE(json_extract(f.value, '$.id'), json_extract(f.value, '$.file')) "
+        "FROM chat_messages m, json_each(NULLIF(m.message, ''), '$.files') f "
+        f"WHERE m.org=? AND ({where}) AND f.type='object') RETURNING path",
+        (org, org, *args))
+    return [r[0] for r in rows]
+
+
 def _floor(c: sqlite3.Connection, org: str, conv: str, floor: int) -> list[str]:
     """Rows below ``floor`` deleted (and the replies of a root below it), ``have`` at least
     ``floor - 1``. The file paths to unlink."""
@@ -151,23 +182,27 @@ def _floor(c: sqlite3.Connection, org: str, conv: str, floor: int) -> list[str]:
     row = c.execute("SELECT floor FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone()
     if row is None or floor <= int(row[0]):
         return []
-    paths = [r[0] for r in c.execute("SELECT path FROM chat_files WHERE org=? AND conv=? AND seq<?",
-                                     (org, conv, floor))]
-    c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND seq<?", (org, conv, floor))
-    c.execute("DELETE FROM chat_messages WHERE org=? AND conv=? AND ((thread=0 AND seq<?) OR (thread>0 AND thread<?))",
-              (org, conv, floor, floor))
+    below = "conv=? AND ((thread=0 AND seq<?) OR (thread>0 AND thread<?))"
+    paths = _drop_files(c, org, below, (conv, floor, floor))
+    paths.extend(r[0] for r in c.execute(f"DELETE FROM chat_files WHERE org=? AND {below} RETURNING path",
+                                         (org, conv, floor, floor)))
+    c.execute(f"DELETE FROM chat_messages WHERE org=? AND {below}", (org, conv, floor, floor))
     c.execute("UPDATE chat_convs SET floor=?, have=MAX(have, ?), head=MAX(head, ?) WHERE org=? AND conv=?",
               (floor, floor - 1, floor - 1, org, conv))
     return paths
 
 
+def _drop_message_files(c: sqlite3.Connection, org: str, conv: str, thread: int, seq: int) -> list[str]:
+    args = (conv, thread, seq)
+    paths = _drop_files(c, org, "conv=? AND thread=? AND seq=? AND kind='message'", args)
+    paths.extend(r[0] for r in c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND thread=? AND seq=? "
+                                         "RETURNING path", (org, *args)))
+    return paths
+
+
 def _delete(c: sqlite3.Connection, org: str, conv: str, seq: int, thread: int = 0) -> list[str]:
     """A deleted message keeps its row, empty, so the sequence has no hole. The file paths to unlink."""
-    paths = []
-    if not thread:
-        paths = [r[0] for r in c.execute("SELECT path FROM chat_files WHERE org=? AND conv=? AND seq=?",
-                                         (org, conv, int(seq)))]
-        c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND seq=?", (org, conv, int(seq)))
+    paths = _drop_message_files(c, org, conv, thread, seq)
     c.execute("UPDATE chat_messages SET message='', deleted=1 WHERE org=? AND conv=? AND thread=? AND seq=?",
               (org, conv, int(thread), int(seq)))
     return paths
@@ -293,9 +328,12 @@ def replace_message(db: DB, org: str, conv: str, message: dict) -> bool:
         return False
     with db.tx() as c:
         message = _kept(c, org, conv, 0, message)
-        return c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
-                         "WHERE org=? AND conv=? AND thread=0 AND seq=? AND kind='message'",
-                         (*_row_values(message), org, conv, message["seq"])).rowcount > 0
+        paths = _drop_message_files(c, org, conv, 0, message["seq"]) if message.get("deleted") else []
+        changed = c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
+                            "WHERE org=? AND conv=? AND thread=0 AND seq=? AND kind='message'",
+                            (*_row_values(message), org, conv, message["seq"])).rowcount > 0
+    _unlink(paths)
+    return changed
 
 
 def apply_thread(db: DB, org: str, conv: str, root: int, page: dict) -> int:
@@ -304,10 +342,13 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict) -> int:
     reply count). Returns how many replies were new to the cache."""
     replies = [m for m in page.get("replies") or [] if isinstance(m, dict) and isinstance(m.get("seq"), int)]
     new = 0
+    paths = []
     with db.tx() as c:
         if c.execute("SELECT 1 FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone() is None:
             return 0        # the conversation was removed while the thread was being read
         for reply in replies:
+            if reply.get("deleted"):
+                paths += _drop_message_files(c, org, conv, root, reply["seq"])
             reply = _kept(c, org, conv, root, {**reply, "root": int(root)})
             values = _row_values(reply)
             if c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
@@ -318,6 +359,7 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict) -> int:
                       "kind, message, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'message', ?, ?)",
                       (org, conv, int(root), reply["seq"], int(root), reply["seq"], *values))
             new += 1
+    _unlink(paths)
     head = page.get("root")
     if isinstance(head, dict) and head.get("seq") == int(root):
         replace_message(db, org, conv, head)
@@ -502,9 +544,9 @@ def apply_floor(db: DB, org: str, conv: str, floor: int) -> None:
     _unlink(paths)
 
 
-def apply_delete(db: DB, org: str, conv: str, seq: int) -> None:
+def apply_delete(db: DB, org: str, conv: str, seq: int, thread: int = 0) -> None:
     with db.tx() as c:
-        paths = _delete(c, org, conv, seq)
+        paths = _delete(c, org, conv, seq, thread)
     _unlink(paths)
 
 
@@ -515,10 +557,7 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
         return 0
     before = int(now - float(days) * DAY)
     with db.tx() as c:
-        old = "SELECT conv, seq FROM chat_messages WHERE org=? AND at>0 AND at<?"
-        paths = [r[0] for r in c.execute(f"SELECT path FROM chat_files WHERE org=? AND (conv, seq) IN ({old})",
-                                         (org, org, before))]
-        c.execute(f"DELETE FROM chat_files WHERE org=? AND (conv, seq) IN ({old})", (org, org, before))
+        paths = _drop_files(c, org, "at>0 AND at<?", (before,))
         gone = c.execute("DELETE FROM chat_messages WHERE org=? AND at>0 AND at<?", (org, before)).rowcount
     _unlink(paths)
     return gone
