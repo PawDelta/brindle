@@ -117,6 +117,7 @@ def test_relay_records_confirmed_actions_and_not_refusals(db, session, monkeypat
     assert all(e["at"] == 30 and not e["observed"] for e in actions)
 
 
+@pytest.mark.variant("A retained share of the same Library document can take the relay's updates from the live reimport")
 def test_relay_updates_reach_the_live_reimport_not_an_older_retained_share(db, session, monkeypatch):
     """A document reimported after its session was removed has two local plans: the
     relay's freeze, sign-offs and offline edits belong to the live one, and only for
