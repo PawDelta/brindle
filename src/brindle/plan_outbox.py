@@ -430,6 +430,8 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 kept = {"notices": reply["notices"]}
             launch = row["launch"]
             if launch:
+                # Distinguish a consumed intent from an old receipt that never stored local choices.
+                kept = {"launch_recorded": True}
                 view = reply.get("request") or {}
                 if (view.get("state") != "working" or view.get("request") != json.loads(launch)["request"]
                         or view.get("conv") != doc.partition("/")[2] or (view.get("to") or {}).get("sub") != owner):

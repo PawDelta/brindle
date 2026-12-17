@@ -1411,24 +1411,48 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
     return None
 
 
-def _start_for_request(db: DB, sub: str, org: str, view: dict, repo: str, provider: str) -> str:
+class _AccountChanged(ServiceError):
+    """Leave the confirmed launch for the original account's next drain."""
+
+
+def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch: dict) -> str:
     """The session for an accepted request: a new worktree on its branch, the preset recorded before
     anything runs, brindle's kickoff and then the request as remote mail. Returns the root's id."""
     from brindle.pro import session_log
+    from brindle.pro.chat_link import cache_lock
     from brindle.service import sessions
+
+    def check_account() -> None:
+        try:
+            if _account(db) == (org, sub, link):
+                return
+        except ServiceError:
+            pass
+        raise _AccountChanged("chat_connecting", "Team chat account changed", 503)
 
     preset = view.get("preset") or None
     if (view.get("from") or {}).get("kind") == "agent" and preset is None:
         preset = "restricted"      # the server's Settle 6: an agent's work is never unrestricted
     branch = _branch_for(view)
-    started = sessions.start(db, repo, provider=provider, prompt=None, branch=branch, preset=preset,
-                             write_files=bool((view.get("allow") or {}).get("write_files")))
-    root = started.agent.id
-    session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset)
-    db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
-                                            repo=started.workspace.repo_root, branch=branch), None)
-    title, text = str(view.get("title") or ""), str(view.get("text") or "")
-    db.enqueue(root, f"{title}\n\n{text}".strip(), _sender_name(view.get("from") or {}))
+    root = launch.get("root")
+    if not root:
+        started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
+                                 preset=preset, before_launch=check_account,
+                                 write_files=bool((view.get("allow") or {}).get("write_files")))
+        root = started.agent.id
+        # The CLI may have started just as the account switched. Keep its id so only the
+        # original account can finish delivering the request, without starting a second CLI.
+        launch.update(root=root, workspace=started.workspace.repo_root)
+        db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
+                        "AND state='sent' AND launch IS NOT NULL",
+                        (json.dumps(launch), sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}"))
+    with cache_lock:
+        check_account()
+        session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset)
+        db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
+                                                repo=launch["workspace"], branch=branch), None)
+        title, text = str(view.get("title") or ""), str(view.get("text") or "")
+        db.enqueue(root, f"{title}\n\n{text}".strip(), _sender_name(view.get("from") or {}))
     return root
 
 
@@ -1472,7 +1496,9 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
     root = session_log.session_for_request(db, request)
     if root is None:
         try:
-            root = _start_for_request(db, sub, org, view, launch["repo"], provider)
+            root = _start_for_request(db, sub, org, link, view, launch)
+        except _AccountChanged:
+            raise
         except Exception:
             with db.tx():
                 clear()
@@ -1521,6 +1547,16 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             return _acted(db, sub, after or view, None, None, pending=after is None)
         doc = f"{org}/{view.get('conv') or ''}"
         if recovering:
+            # Before local launch choices were stored, the person supplied them again on Accept.
+            # Only upgrade a matching legacy receipt, never a failed or completed launch.
+            if (sent and sent["doc"] == doc and sent["kind"] == "request"
+                    and sent["tail"] == f"/requests/{request}/act" and not sent["body"]
+                    and not _confirmed_launch(db, sub, doc, request)):
+                repo = _repo_for(db, view, act.repo)
+                choices = {"request": request, "repo": repo, "provider": _provider_for(repo)}
+                db.conn.execute("UPDATE plan_outbox SET launch=?, payload=? WHERE owner=? AND doc=? "
+                                "AND client_id=? AND state='sent' AND launch IS NULL",
+                                (json.dumps(choices), json.dumps({"launch_recorded": True}), sub, doc, client_id))
             after = view
         elif sent and sent["state"] == "waiting":
             link.wake(view["conv"])

@@ -11,7 +11,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from brindle import agents, permissions
+from brindle import agents, permissions, plan_outbox
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
@@ -169,6 +169,43 @@ def test_queued_accept_launches_once_on_delivery(accepting, monkeypatch, start_f
     assert permissions.load_store().session_presets[root] == "restricted"
     assert client.post(path, json=body).json()["session"] == root
     assert launched == [root] and len(api.acts) == 1
+
+
+def test_queued_accept_from_an_older_client_can_be_recovered_explicitly(accepting):
+    api, launched, client, repo = accepting
+    act = {"action": "accept", "expect": "submitted"}
+    plan_outbox.deliver_chat(DB(), api.sub, f"{api.org}/{CONV}",
+                             lambda tail, body: api.outbox_send(CONV, tail, body),
+                             item=("act-accept-req_1", "/requests/req_1/act", act), kind="request")
+    answer = client.post("/v1/chat/requests/req_1/act", json={**act, "repo": repo})
+    assert answer.status_code == 200
+    assert launched == [answer.json()["session"]] and len(api.acts) == 1
+
+
+@pytest.mark.parametrize("during_launch", [False, True])
+def test_queued_accept_waits_if_sign_in_changes_during_setup(accepting, monkeypatch, during_launch):
+    api, launched, client, repo = accepting
+    original = agents._launch if during_launch else sessions._launch_checks
+
+    def switch(*args, **kwargs):
+        monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, "usr_other"))
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if during_launch:
+            patch.setattr(agents, "_launch", switch)
+        else:
+            patch.setattr(sessions, "_launch_checks", switch)
+        answer = client.post("/v1/chat/requests/req_1/act",
+                             json={"action": "accept", "expect": "submitted", "repo": repo})
+    assert answer.status_code == 503
+    if during_launch:
+        assert not DB().conn.execute("SELECT 1 FROM inbox WHERE agent_id=?", (launched[0],)).fetchone()
+    else:
+        assert not launched
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    assert launched == [session_log.session_for_request(DB(), "req_1")]
+    assert DB().conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND sender_id IS NOT NULL", (launched[0],)).fetchone()
 
 
 def test_a3_a_second_accept_starts_nothing(accepting):
