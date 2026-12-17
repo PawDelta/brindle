@@ -77,6 +77,22 @@ def test_claude_api_key_profile_has_its_own_quota_with_sign_in_saved(db, repo, c
     assert limit_report.health_of(db, db.get_agent("key-worker")).ok
 
 
+def test_supervisor_quota_ignores_saved_cloud_env_with_explicit_auth(db, repo, monkeypatch):
+    from brindle import config, connections, provider_switch
+
+    config.set_user(connections.KEY, {"claude": {
+        "method": "cloud", "cloud": "bedrock", "env": {"AWS_REGION": "us-east-1"},
+    }})
+    monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
+    _profile(repo, "claude-key", "---\nprovider: claude\nauth: api_key\n---\n")
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("key-supervisor", ws.id, "claude-key", "claude", None,
+                       "interactive", "running", "@1", None, NOW))
+    until = quota.record_limit("claude", now=NOW, until=NOW + HOUR, repo_root=ws.repo_root, auth="api_key")
+
+    assert provider_switch.out_of_quota(db, "key-supervisor", NOW) == until
+
+
 def test_review_choice_passes_over_a_limited_providers_reviewer(db, repo, clock, available):
     _profile(repo, "review.claude-sonnet.high", "---\nextends: reviewer\nprovider: codex\n---\n")
     ws = workspaces.adopt_root(db, str(repo))

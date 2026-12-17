@@ -147,27 +147,33 @@ def test_auto_sweep_switches_posts_notice_and_returns_when_quota_recovers(db, re
     pytest.param("environment", marks=pytest.mark.variant("an API key in the environment means per-token billing")),
     pytest.param("org_key_env", marks=pytest.mark.variant("org key metadata overrides a subscription-auth profile")),
     pytest.param("org_key_helper", marks=pytest.mark.variant("org helper metadata must block switching without running the helper")),
+    pytest.param("codex_key", marks=pytest.mark.variant("Claude sign-in must not make a Codex key route eligible")),
+    pytest.param("codex_sign_in", marks=pytest.mark.variant("a Claude key must not disqualify a Codex sign-in route")),
 ])
 def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, monkeypatch, billing):
-    _session(db, repo, provider="codex")
+    cross_provider = billing in ("codex_key", "codex_sign_in")
+    source = "claude" if cross_provider else "codex"
+    _session(db, repo, provider=source)
     world["installed"] = {"claude", "codex"}
-    world["quotas"]["codex"] = _limited("codex", NOW + HOUR)
-    if billing == "quota":
+    world["quotas"][source] = _limited(source, NOW + HOUR)
+    auth = None
+    if cross_provider:
+        from brindle import connections
+
+        config.set_user(connections.KEY, {
+            "claude": {"method": "sign_in" if billing == "codex_key" else "api_key"},
+            "codex": {"method": "api_key" if billing == "codex_key" else "sign_in"},
+        })
+    elif billing == "quota":
         monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: provider == "claude")
     elif billing == "profile":
-        from dataclasses import replace
+        from brindle import connections
 
-        from brindle import connections, profiles
-
-        config.user_config_path().write_text(json.dumps({connections.KEY: {"claude": {"method": "sign_in"}}}))
-        load = profiles.load_profile
-        monkeypatch.setattr(profiles, "load_profile", lambda *a, **kw: replace(load(*a, **kw), auth="api_key"))
+        config.set_user(connections.KEY, {"claude": {"method": "sign_in"}})
+        auth = "api_key"
     elif billing == "environment":
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     else:
-        from dataclasses import replace
-
-        from brindle import profiles
         from brindle.pro import managed_models, team_policy
         from brindle.service.routing import RoutingPolicy
 
@@ -177,16 +183,20 @@ def test_auto_never_switches_to_key_billed_provider(db, repo, world, spawned, mo
         managed = managed_models.Managed("org", route, False)
         monkeypatch.setattr(RoutingPolicy, "load", lambda *a, **kw:
                             RoutingPolicy(team_policy.Access(org_id="org"), managed, str(repo)))
-        load = profiles.load_profile
-        monkeypatch.setattr(profiles, "load_profile", lambda *a, **kw: replace(load(*a, **kw), auth="subscription"))
+        auth = "subscription"
 
         def unexpected_credentials(*args, **kwargs):
             pytest.fail("billing classification must not retrieve credentials")
 
         monkeypatch.setattr(managed_models, "org_key_env", unexpected_credentials)
+    if auth is not None:
+        profiles = repo / ".brindle" / "agents"
+        profiles.mkdir(parents=True, exist_ok=True)
+        (profiles / "supervisor.md").write_text(f"---\nauth: {auth}\n---\n")
     config.set_user("quota_switch", "auto")
     provider_switch.sweep(db, NOW)
-    assert spawned == [] and provider_switch.open_offer(db, "root") is None
+    assert [call["provider_name"] for call in spawned] == (["codex"] if billing == "codex_sign_in" else [])
+    assert provider_switch.open_offer(db, "root") is None
 
 
 @pytest.mark.parametrize("change", [

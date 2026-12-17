@@ -84,16 +84,15 @@ def quota_switch() -> str:
     return "auto" if config.user_settings().get("quota_switch") == "auto" else "ask"
 
 
-def _key_billed(profile, *, auth: str | None = None) -> bool:
+def _key_billed(profile) -> bool:
     """Conservatively exclude per-token routes from unattended switches."""
     from brindle import connections, pane_auth
 
     # OpenCode's stored model credentials may bill without an environment
     # key; there is no subscription billing signal for it here.
-    auth = auth if auth is not None else profile.auth
-    if auth == "api_key" or profile.api_key_env or profile.provider == "opencode":
+    if profile.auth == "api_key" or profile.api_key_env or profile.provider == "opencode":
         return True
-    if auth == "subscription":
+    if profile.auth == "subscription":
         return False
     return (quota._key_billed(profile.provider)
             or any(profile.env.get(name) or os.environ.get(name)
@@ -127,27 +126,22 @@ def _supervisor_profile(provider: str, repo_root: str | None, name: str | None =
     """The profile a supervisor launched on ``provider`` would use: the
     configured supervisor choice, on that provider."""
     from brindle import agents
-    from brindle.profiles import load_profile
+    from brindle.profiles import launch_profile, load_sources
 
-    profile = load_profile(name or agents.SUPERVISOR, repo_root)
+    profile, explicit_auth = load_sources(name or agents.SUPERVISOR, repo_root)
     if repo_root:
         profile = agents._with_supervisor_choice(profile, provider, repo_root)
-    return replace(profile, provider=provider)
+    return launch_profile((replace(profile, provider=provider), explicit_auth), repo_root)
 
 
 def _supervisor_route(provider: str, repo_root: str | None,
                       name: str | None = None) -> tuple[dict[str, str] | None, str | None]:
     """The supervisor's connection environment and auth from its profile."""
-    from brindle import connections
-
-    auth = None
     try:
         profile = _supervisor_profile(provider, repo_root, name)
-        auth = profile.auth
-        env = connections.apply(profile, repo_root).env
     except Exception:  # noqa: BLE001 - never fail switch checks over a missing profile
-        return None, auth
-    return dict(env) if env else None, auth
+        return None, None
+    return dict(profile.env) if profile.env else None, profile.auth
 
 
 def _supervisor_model(provider: str, repo_root: str | None, name: str | None = None) -> str | None:
@@ -172,7 +166,7 @@ def usable(provider: str, repo_root: str | None) -> bool:
 
 def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
     """Eligible targets, ordered by headroom with a stable provider tie break."""
-    from brindle import airgap, autopilot, connections, policy
+    from brindle import airgap, autopilot, policy
     from brindle.config import load_repo_config
     from brindle.pro import managed_models
     from brindle.service.routing import RoutingPolicy
@@ -194,14 +188,12 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
             if managed_models.refusal(gate.managed, profile):
                 continue
             profile = managed_models.apply_profile(gate.managed, profile)
-        auth = profile.auth
-        profile = connections.apply(profile, repo_root)
         route_env = dict(profile.env) if profile.env else None
-        route = {"repo_root": repo_root, "env": route_env, "auth": auth}
+        route = {"repo_root": repo_root, "env": route_env, "auth": profile.auth}
         if not allow_limited and limited_until(provider, now, **route) is not None:
             continue
         if quota_switch() == "auto" and (managed_models.has_org_key(gate.managed, provider)
-                                          or _key_billed(profile, auth=auth)):
+                                          or _key_billed(profile)):
             continue
         model = autopilot.effective_profile_model(profile, repo_root) or None
         if not gate.access.allows_profile(profile.name, provider, model):
