@@ -403,6 +403,14 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 if row["kind"] == "file":
                     files[row["client_id"]] = ("refused", None)
                 continue
+            if row["tail"] == "/messages" and named:
+                from brindle import chat_cache
+
+                org, _, conv = doc.partition("/")
+                root = int(body.get("root") or 0)
+                seq = (reply.get("thread_seq") if root else None) or reply.get("seq")
+                if conv and isinstance(seq, int) and seq > 0:
+                    chat_cache.bind_uploads(db, org, conv, root, seq, body["files"])
             # The text now lives in the cache; a file row keeps the id the server gave it (and, masked, its
             # name, for the message that names it to say so), and a message the notices the server
             # answered (a mentioned person who is not in the conversation: card c2).

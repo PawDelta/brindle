@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import pytest
 from starlette.applications import Starlette
@@ -78,6 +79,49 @@ def test_deleted_reply_evicts_only_its_attachment_at_the_same_seq(db, monkeypatc
     assert (folder / other).read_bytes() == other.encode()
     chat_cache.apply_thread(db, ORG, CONV, 2, {"replies": [{"seq": 1, "deleted": True}]})
     assert not (folder / other).exists()
+
+
+def test_deleted_reply_during_download_cannot_repopulate_cache(db, monkeypatch):
+    file = "4" * 32
+    api = LibraryApi(convs={CONV: [{"t": "message", "seq": 1}]})
+    signed_in(monkeypatch, api)
+    synced(db, CONV, api.log[CONV])
+    chat_cache.apply_thread(db, ORG, CONV, 1, {"replies": [{"seq": 1, "files": [{"id": file}]}]})
+
+    def fetch(conv, file):
+        link_db = DB()
+        try:
+            synced(link_db, conv, [{"t": "delete", "seq": 2, "root": 1, "target": 1}])
+        finally:
+            link_db.conn.close()
+        return b"stale"
+
+    monkeypatch.setattr(api, "file", fetch)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    first = client.get(f"/v1/chat/files/{file}")
+    assert client.get(f"/v1/chat/files/{file}").status_code == 404
+    assert first.status_code == 404
+    assert not (chat_cache.files_dir(ORG, CONV) / file).exists()
+
+
+def test_deleted_reply_before_first_thread_fetch_evicts_sent_upload(db, monkeypatch):
+    api = LibraryApi(convs={CONV: [{"t": "message", "seq": 1}]})
+    signed_in(monkeypatch, api)
+    synced(db, CONV, api.log[CONV])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    upload = client.post(f"/v1/chat/conversations/{CONV}/files",
+                         json={"name": "notes.txt", "data_base64": base64.b64encode(b"notes").decode()})
+    client.post(f"/v1/chat/conversations/{CONV}/messages",
+                json={"root": 1, "text": "notes", "client_id": "5" * 32, "files": [upload.json()["file"]]})
+    plan_outbox.deliver_chat(db, "usr_me", f"{ORG}/{CONV}", lambda tail, body: api.outbox_send(CONV, tail, body))
+    (file,) = api.sent[0]["files"]
+    path = chat_cache.cached_file(db, ORG, file)["path"]
+    synced(db, CONV, [{"t": "thread", "seq": 2, "root": 1, "thread_seq": 1},
+                      {"t": "delete", "seq": 3, "target": 1}])
+    assert Path(path).is_file()
+    synced(db, CONV, [{"t": "delete", "seq": 4, "root": 1, "target": 1}])
+    assert client.get(f"/v1/chat/files/{file}").status_code == 404
+    assert not Path(path).exists()
 
 
 def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_file_is_uploaded(monkeypatch):
