@@ -291,6 +291,9 @@ def get(db: DB, plan_id: str) -> dict:
     return p
 
 
+ENDED_SESSION_SQL = "(a.id IS NULL OR a.dismissed_at IS NOT NULL OR a.status='done')"
+
+
 def kept_owner_ok(root_id: str, owner: str | None, account: str | None,
                   current_identity: Callable[[], str | None]) -> bool:
     """Check a kept plan against its account or the session's Claude identity."""
@@ -314,7 +317,7 @@ def hidden_kept_plans(db: DB, plan_ids: list[str], *, account: str | None = None
         "SELECT p.id, p.root_id, p.owner FROM plans p"
         " LEFT JOIN agents a ON a.id=p.root_id"
         " WHERE p.id IN (SELECT value FROM json_each(?)) AND p.rev>0"
-        " AND (a.id IS NULL OR a.dismissed_at IS NOT NULL OR a.status='done')",
+        f" AND {ENDED_SESSION_SQL}",
         (json.dumps(plan_ids),)).fetchall()
     if not rows:
         return set()

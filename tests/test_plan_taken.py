@@ -98,15 +98,18 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
     monkeypatch.setattr(license, "current", lambda **kwargs: account)
     monkeypatch.setattr(routes_read, "_own_docs", lambda *args, **kwargs: [])
     doc_questions.remember_session(db, boss)
+    visual_offers.person_spoke(db, boss, "Show me the sketch.", typed=True)
+    linked = visuals.publish(db, boss, "Sketch", "<p>Design sketch</p>", asked="Show me the sketch")["id"]
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{linked})")["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
 
     plan_path = f"/v1/plans/{pid}"
     kept_path = f"/v1/kept-visuals/{pid}"
     reads = [plan_path, f"{plan_path}/history", f"{plan_path}/versions/1",
              f"{plan_path}/revisions/1", f"{plan_path}/revisions/1/changes",
-             f"/v1/sessions/{boss.id}/visuals", f"/v1/visuals/{pid}/r/1", kept_path, f"{kept_path}/html"]
+             f"/v1/sessions/{boss.id}/visuals", f"/v1/visuals/{pid}/r/1", kept_path, f"{kept_path}/html",
+             f"/v1/visuals/{linked}/r/1", f"/v1/kept-visuals/{linked}", f"/v1/kept-visuals/{linked}/html"]
     question = {"rev": 1, "anchor": {"kind": "section", "section": "lede"},
                 "text": "What led to this choice?", "question": True}
 
@@ -116,9 +119,11 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
             return [doc["doc_id"] for doc in response.json()["docs"]]
 
         assert app.post(f"/v1/visuals/{pid}/keep", json={}).status_code == 200
+        assert app.post(f"/v1/visuals/{linked}/keep", json={}).status_code == 200
         account.sub = "other"
         assert app.get(plan_path).status_code == 200  # live session rules
-        db.delete_agent(boss.id)
+        assert app.get(f"/v1/visuals/{linked}/r/1").status_code == 200
+        db.delete_workspace(boss.workspace_id)
 
         account.sub = "author"
         assert listed() == [pid]
@@ -126,7 +131,7 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
         asked = app.post(f"{plan_path}/comments", json=question)
         assert asked.status_code == 200
         thread_id = asked.json()["threads"][0]["id"]
-        assert [visual["id"] for visual in app.get("/v1/kept-visuals").json()] == [pid]
+        assert {visual["id"] for visual in app.get("/v1/kept-visuals").json()} == {pid, linked}
 
         account.sub = "other"
         leaked = listed()

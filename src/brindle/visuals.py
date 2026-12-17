@@ -901,14 +901,53 @@ def kept_page(db: DB, kept_id: str) -> Path:
 # -- a session going -------------------------------------------------------------------
 
 
-def _plan_visual_links(c) -> set[str]:
+def _plan_visual_links(c, *, kept_only: bool = False, wanted: set[str] | None = None) -> dict[str, set[str]]:
+    from brindle.plans import ENDED_SESSION_SQL
+
     # Include written plans from other sessions, which can link to this one's
     # visuals. The plans row also covers older plans with no revision history.
+    session = f" LEFT JOIN agents a ON a.id=p.root_id WHERE {ENDED_SESSION_SQL}" if kept_only else ""
     rows = c.execute(
-        "SELECT markdown, decisions, split, ask, NULL, NULL, NULL FROM plans WHERE rev>0"
-        " UNION ALL SELECT r.markdown, r.decisions, r.split, r.ask, r.title, r.lede, r.sections"
-        " FROM plan_revisions r JOIN plans p ON p.id=r.plan_id WHERE p.rev>0")
-    return {vid for row in rows for text in row if text for vid in _PLAN_VISUAL_LINK.findall(text)}
+        f"WITH written AS (SELECT p.* FROM plans p{session})"
+        " SELECT id, markdown, decisions, split, ask, NULL, NULL, NULL FROM written WHERE rev>0"
+        " UNION ALL SELECT r.plan_id, r.markdown, r.decisions, r.split, r.ask, r.title, r.lede, r.sections"
+        " FROM plan_revisions r JOIN written p ON p.id=r.plan_id WHERE p.rev>0")
+    links: dict[str, set[str]] = {}
+    for plan_id, *fields in rows:
+        for text in fields:
+            for vid in _PLAN_VISUAL_LINK.findall(text or ""):
+                if wanted is None or vid in wanted:
+                    links.setdefault(vid, set()).add(plan_id)
+    return links
+
+
+def hidden_kept_visuals(db: DB, visual_ids: list[str]) -> set[str]:
+    """Apply kept-plan visibility to plans and linked visuals from ended sessions."""
+    from brindle import plans
+
+    if not visual_ids:
+        return set()
+    rows = db.conn.execute(
+        "SELECT ids.value AS id, p.id IS NOT NULL AS is_plan FROM json_each(?) ids"
+        " LEFT JOIN plans p ON p.id=ids.value LEFT JOIN visuals v ON v.id=ids.value"
+        " LEFT JOIN agents a ON a.id=COALESCE(p.root_id, v.root_id)"
+        f" WHERE (p.id IS NOT NULL OR v.kind<>'plan') AND {plans.ENDED_SESSION_SQL}",
+        (json.dumps(visual_ids),)).fetchall()
+    ended_visuals = {r["id"] for r in rows if not r["is_plan"]}
+    links = _plan_visual_links(db.conn, kept_only=True, wanted=ended_visuals) if ended_visuals else {}
+    plan_ids = {r["id"] for r in rows if r["is_plan"]}
+    for sources in links.values():
+        plan_ids.update(sources)
+    if not plan_ids:
+        return set()
+    hidden = plans.hidden_kept_plans(db, list(plan_ids))
+    # A linked page can be opened from any kept plan the caller can read.
+    return hidden.intersection(visual_ids) | {vid for vid, sources in links.items() if sources <= hidden}
+
+
+def require_kept_visual_owner(db: DB, visual_id: str) -> None:
+    if visual_id in hidden_kept_visuals(db, [visual_id]):
+        raise ServiceError("not_found", "no such visual", 404)
 
 
 def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: bool = False) -> None:
@@ -924,7 +963,7 @@ def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: 
             # plan would cascade to its revision history and discussion.
             plan_ids = [r["id"] for r in c.execute(
                 "DELETE FROM plans WHERE root_id=? AND (NOT ? OR rev=0) RETURNING id", (root_id, keep_plans))]
-            linked = _plan_visual_links(c) if keep_plans else set()
+            linked = _plan_visual_links(c) if keep_plans else {}
             gone = [r["id"] for r in c.execute(
                 "DELETE FROM visuals WHERE root_id=? AND id NOT IN (SELECT id FROM plans WHERE root_id=?)"
                 " AND id NOT IN (SELECT value FROM json_each(?)) RETURNING id",

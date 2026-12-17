@@ -305,7 +305,7 @@ def session_visuals(db: DB, request: Request) -> Any:
             "SELECT id FROM plans WHERE root_id=? AND rev>0 AND state IN ('closed','approved','open','redirected')",
             (root,))}
         items = [v for v in items if v["kind"] == "plan" and v["id"] in retained]
-    hidden = plans.hidden_kept_plans(db, [v["id"] for v in items if v["kind"] == "plan"])
+    hidden = visuals.hidden_kept_visuals(db, [v["id"] for v in items])
     items = [v for v in items if v["id"] not in hidden]
     if not items and (missing_root or hidden):
         raise ServiceError("not_found", f"no session {root}", 404)
@@ -369,13 +369,13 @@ def visual_input(db: DB, params: dict, body: dict) -> Any:
 
 @_page
 def visual_page(db: DB, request: Request) -> Path:
-    plans.require_kept_owner(db, request.path_params["id"])
+    visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.page(db, request.path_params["id"], request.path_params["n"])
 
 
 def answer(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
-    plans.require_kept_owner(db, params["id"])
+    visuals.require_kept_visual_owner(db, params["id"])
     rev = body.get("rev")
     return visuals.to_dto(db, visuals.answer(db, params["id"], rev, _get(body, "option"),
                                              _get(body, "note"), _get(body, "attachments", list), body.get("picks")))
@@ -383,32 +383,32 @@ def answer(db: DB, params: dict, body: dict) -> Any:
 
 def dismiss(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
-    plans.require_kept_owner(db, params["id"])
+    visuals.require_kept_visual_owner(db, params["id"])
     return visuals.to_dto(db, visuals.dismiss(db, params["id"], body.get("rev")))
 
 
 def keep(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
-    plans.require_kept_owner(db, params["id"])
+    visuals.require_kept_visual_owner(db, params["id"])
     return visuals.to_dto(db, visuals.keep(db, params["id"]))
 
 
 def unkeep(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
-    plans.require_kept_owner(db, params["id"])
+    visuals.require_kept_visual_owner(db, params["id"])
     return visuals.to_dto(db, visuals.unkeep(db, params["id"]))
 
 
 def mark_read(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
-    plans.require_kept_owner(db, params["id"])
+    visuals.require_kept_visual_owner(db, params["id"])
     return visuals.to_dto(db, visuals.mark_read(db, params["id"], _get(body, "rev", int)))
 
 
 def snapshot(db: DB, params: dict, body: dict) -> Any:
     from brindle import visual_export
 
-    plans.require_kept_owner(db, params["id"])
+    visuals.require_kept_visual_owner(db, params["id"])
     return visual_export.snapshot(db, params["id"], body.get("rev"),
                                   _get(body, "html", default=""),
                                   _get(body, "destination", default="download"),
@@ -1553,20 +1553,20 @@ def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
 def kept_list(db: DB, request: Request) -> Any:
     visuals.require_enabled()
     items = visuals.kept(db, request.query_params.get("repo") or None)
-    hidden = plans.hidden_kept_plans(db, [v["id"] for v in items])
+    hidden = visuals.hidden_kept_visuals(db, [v["id"] for v in items])
     return [visuals.kept_to_dto(v) for v in items if v["id"] not in hidden]
 
 
 @_json
 def kept_one(db: DB, request: Request) -> Any:
     visuals.require_enabled()
-    plans.require_kept_owner(db, request.path_params["id"])
+    visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.kept_to_dto(visuals.get_kept(db, request.path_params["id"]))
 
 
 @_page
 def kept_page(db: DB, request: Request) -> Path:
-    plans.require_kept_owner(db, request.path_params["id"])
+    visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.kept_page(db, request.path_params["id"])
 
 
