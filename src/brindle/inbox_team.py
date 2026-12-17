@@ -3,9 +3,8 @@ feed (``GET /me/inbox``, docs/shared-designs-api.md in the web repo) reports
 for the signed-in person, with read state kept per person on the server.
 
 The daemon's watch polls the feed next to the review queue (``poll``); the
-Inbox shows sign-off progress, change requests, comment threads and unread
-review notices from it (``items``). Review requests in the queue take their
-sender and read state from the feed (``review_row``).
+Inbox shows sign-off progress, change requests and comment threads from it (``items``) and
+takes each review request's sender and read state from it (``review_row``).
 A row is marked read with ``POST /me/inbox/read`` (``mark_read``): the server
 keeps that per account, so a row read on one machine is read on every other.
 Nothing is stored here but the last feed read for each account (the pattern
@@ -107,9 +106,7 @@ def _rows(raw: object) -> list[dict]:
             row["sender"] = person(r.get("sender"))
             count = r.get("decision_count")
             row["decision_count"] = count if type(count) is int and count >= 0 else None
-            if r["kind"] == REVIEW:
-                row["rev"] = _int(r.get("rev"))
-            else:
+            if r["kind"] == SHARED:
                 role = r.get("role")
                 row["share_role"] = role if role in ("view", "comment", "edit", "reviewer") else None
         elif r["kind"] == SIGNED:
@@ -286,17 +283,14 @@ def _release_reason(db: DB | None, sub: str, row: dict) -> str | None:
 
 
 def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
-    """Sign-off progress, change requests, comments and notices for
+    """Sign-off progress, change requests, comments and plan-ownership notices for
     ``sub``'s Inbox, from the last feed read, newest first. Nothing for no account,
     or one never read. With ``db``, an admin release carries its reason when the
     plan's ownership has synced here."""
-    from brindle.pro import review_queue
-
     if not sub:
         return []
     with _lock:
         rows = [dict(r) for r in _seen.get(sub, [])]
-    queued = {r["doc_id"] for r in review_queue.waiting(sub)}
     out: list[tuple[int, InboxItemDTO]] = []
     for doc, found in _signoffs(rows).items():
         newest = found[0]
@@ -307,17 +301,6 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
             signoff=SignoffDTO(rev=newest["rev"], signed=newest["signed"], required=newest["required"],
                                waiting=newest["waiting"]))))
     for r in rows:
-        if r["kind"] == REVIEW:
-            # The Library writes revision-specific notices independently of the waiting queue.
-            # Queue cards keep their links and persist until acted on. A notice on its own
-            # stays until read or until it leaves the feed.
-            if r["rev"] > 0 and not r["read"] and r["doc_id"] not in queued:
-                out.append((r["created_at"], InboxItemDTO(
-                    kind=REVIEW, reason="Review requested", inbox_group=NEEDS_YOU,
-                    doc=r["doc_id"], detail=r["title"], decision_count=r["decision_count"],
-                    from_person=r["sender"], item_key=r["key"], read=r["read"],
-                    request_id=f"{r['rev']}:{r['created_at']}")))
-            continue
         if r["kind"] in (SHARED, ACCESS):
             access = r["kind"] == ACCESS
             share_role = r.get("share_role")
