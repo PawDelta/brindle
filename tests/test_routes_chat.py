@@ -152,6 +152,49 @@ class CreateApi(FakeApi):
         return {"conversation": {"conv": conv, "links": addresses, "version": version + 1}}
 
 
+def test_bootstrap_channel_edit_keeps_rename_and_repo_link_while_refreshing_counts(monkeypatch):
+    class ChannelApi(VersionedApi):
+        def set_links(self, conv, addresses, version):
+            return self.patch_conv(conv, {"links": addresses, "if_version": version})
+
+    api = ChannelApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    address = "github.com/acme/search"
+    monkeypatch.setattr(chat_cache, "repo_address", lambda root: address)
+    path = "/v1/chat/conversations/c_general"
+    boot = api.bootstrap()
+    snapshot = boot["conversations"][0]
+    snapshot.update(name="general", links=[], head=8)
+
+    def bootstrap():
+        # The server has taken its snapshot, but the two writes finish before it answers.
+        renamed = client.patch(path, json={"name": "search", "if_version": 3})
+        assert renamed.status_code == 200
+        linked = client.put(f"{path}/links", json={"repos": ["/search"], "if_version": renamed.json()["version"]})
+        assert linked.status_code == 200
+        return boot
+
+    monkeypatch.setattr(api, "bootstrap", bootstrap)
+    asyncio.run(link.refresh())
+    row = client.get("/v1/chat").json()["conversations"][0]
+    assert (row["name"], [item["address"] for item in row["links"]], row["version"], row["head"]) == (
+        "search", [address], 5, 8)
+
+    # An explicitly older version is stale even on a subsequent refresh.
+    monkeypatch.setattr(api, "bootstrap", lambda: boot)
+    snapshot.update(version=3)
+    asyncio.run(link.refresh())
+    row = client.get("/v1/chat").json()["conversations"][0]
+    assert (row["name"], row["version"]) == ("search", 5)
+
+    del snapshot["version"]
+    snapshot.update(name="remote")
+    asyncio.run(link.refresh())
+    row = client.get("/v1/chat").json()["conversations"][0]
+    assert (row["name"], row["version"]) == ("remote", 5)
+
+
 def test_c1_the_creator_sees_the_new_channels_repo_link_before_the_member_event(monkeypatch):
     signed_in(monkeypatch, CreateApi(convs={"c_general": []}))
     address = "github.com/acme/search"

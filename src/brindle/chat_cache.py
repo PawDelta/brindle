@@ -384,6 +384,13 @@ def removals(db: DB, org: str) -> int:
     return int((person(db, org, "removed") or {}).get("gen") or 0)
 
 
+def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int]]:
+    """Removal count and known conversation versions before requesting a bootstrap."""
+    read_at = removals(db, org)
+    rows = db.conn.execute("SELECT conv, json_extract(row, '$.version') FROM chat_convs WHERE org=?", (org,))
+    return read_at, {conv: version for conv, version in rows if version is not None}
+
+
 def _removed(c: sqlite3.Connection, org: str) -> dict[str, Any]:
     row = c.execute("SELECT value FROM chat_person WHERE org=? AND name='removed'", (org,)).fetchone()
     marks = json.loads(row[0]) if row and row[0] else None
@@ -399,7 +406,8 @@ def _mark_removed(c: sqlite3.Connection, org: str, conv: str) -> None:
     _set(c, org, "removed", {"gen": gen, "convs": {**convs, conv: gen}})
 
 
-def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None) -> list[str]:
+def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
+                   versions: dict[str, int] | None = None) -> list[str]:
     """The bootstrap's settings, person, delivery and every ``ConvRow``, in one transaction that first
     deletes each cached conversation the bootstrap no longer lists, or lists as ended. Returns the
     conversations it deleted, and those it lists but that were removed after it was read.
@@ -419,18 +427,26 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None) 
                 gone.append(conv)
             # A marker this bootstrap was read after has done its work: the bootstrap is the newer word.
             _set(c, org, "removed", {"gen": int(marks.get("gen") or 0), "convs": later})
-        for (conv,) in c.execute("SELECT conv FROM chat_convs WHERE org=?", (org,)).fetchall():
+        cached = dict(c.execute("SELECT conv, row FROM chat_convs WHERE org=?", (org,)))
+        for conv in cached:
             if conv not in live:
                 _forget(c, org, conv)
                 gone.append(conv)
         for conv, r in live.items():
+            current = json.loads(cached[conv]) if conv in cached else {}
+            version, incoming = current.get("version"), r.get("version")
+            if version is not None:
+                # A versionless ConvRow is authoritative only if no edit landed during this read.
+                # Keep the person's fresh counts even when the channel fields are stale.
+                changed = versions is not None and versions.get(conv) != version
+                if (incoming is None and changed) or (incoming is not None and incoming < version):
+                    r = {k: v for k, v in r.items() if k not in CONV_FIELDS}
+                    r.update({k: current[k] for k in CONV_FIELDS if k in current})
+                elif incoming is None:
+                    r = {**r, "version": version}
             c.execute("INSERT INTO chat_convs (org, conv, type, row, head, read_seq, mentions, muted) "
                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org, conv) DO UPDATE SET type=excluded.type, "
-                      # A ConvRow has no version: the one a Conv reply gave (set_conv_version) is kept.
-                      "row=CASE WHEN json_extract(chat_convs.row, '$.version') IS NULL "
-                      "OR json_extract(excluded.row, '$.version') IS NOT NULL THEN excluded.row "
-                      "ELSE json_set(excluded.row, '$.version', json_extract(chat_convs.row, '$.version')) END, "
-                      "head=MAX(head, excluded.head), read_seq=MAX(read_seq, excluded.read_seq), "
+                      "row=excluded.row, head=MAX(head, excluded.head), read_seq=MAX(read_seq, excluded.read_seq), "
                       "mentions=excluded.mentions, muted=excluded.muted, ended_at=NULL",
                       (org, conv, str(r.get("type") or ""), json.dumps(r), int(r.get("head") or 0),
                        int(r.get("read_seq") or 0), int(r.get("mentions") or 0), 1 if r.get("muted") else 0))
@@ -448,9 +464,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None) 
 def set_conv_version(db: DB, org: str, conv: str, version: int) -> None:
     """The ``version`` of a ``Conv`` the server answered, kept on the cached row (a ``ConvRow`` has none),
     so the app can name the version it was showing when it changes the conversation."""
-    with db.tx() as c:
-        c.execute("UPDATE chat_convs SET row=json_set(CASE WHEN json_valid(row) THEN row ELSE '{}' END, "
-                  "'$.version', ?) WHERE org=? AND conv=?", (int(version), org, conv))
+    keep_conv(db, org, conv, {"version": int(version)})
 
 
 # What a ``Conv`` the server answered says of the conversation itself (never the person's side of it).
