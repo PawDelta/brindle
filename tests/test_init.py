@@ -85,7 +85,7 @@ def test_detect_go_and_make_fallback(tmp_path):
 
 def test_init_fails_on_doctor_failure(repo, monkeypatch):
     monkeypatch.chdir(repo)
-    monkeypatch.setattr(doctor, "checks", lambda root: [doctor.Check(doctor.FAIL, "tmux", "not found")])
+    monkeypatch.setattr(doctor, "stream", lambda root: [[doctor.Check(doctor.FAIL, "tmux", "not found")]])
     res = CliRunner().invoke(app, ["init"])
     assert res.exit_code == 1
     assert "tmux" in res.output
@@ -94,7 +94,7 @@ def test_init_fails_on_doctor_failure(repo, monkeypatch):
 def test_init_with_committed_config_says_nothing_about_committing(repo, monkeypatch):
     monkeypatch.chdir(repo)
     dirty = doctor.Check(doctor.WARN, "working tree", "uncommitted changes: workers branch from committed work only")
-    monkeypatch.setattr(doctor, "checks", lambda root: [dirty])
+    monkeypatch.setattr(doctor, "stream", lambda root: [[dirty]])
     res = CliRunner().invoke(app, ["init"])
     # Its own .brindle/ output is a step to take, not an uncommitted-changes warning.
     assert res.exit_code == 0 and "Ready" in res.output, res.output
