@@ -1376,6 +1376,7 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     """Keep a local plan's repo after approval or a share from this Mac."""
     from brindle import identity_lock
+    from brindle.pro import shared_docs
 
     if not docs:
         return docs
@@ -1385,19 +1386,24 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.state, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
+        " LEFT JOIN agents a ON a.id=p.root_id"
         " WHERE s.doc_id IN (SELECT value FROM json_each(?))"
-        " OR (p.state='approved' AND p.id IN (SELECT value FROM json_each(?)))",
+        " OR (p.state='approved' AND p.id IN (SELECT value FROM json_each(?)))"
+        f" ORDER BY {shared_docs.PLAN_SHARE_ORDER}",
         (json.dumps([d["doc_id"] for d in docs]), json.dumps(list({ref for ref, _ in sources.values()}))),
     ).fetchall()
     approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
-    links = [r for r in rows if r["shared_id"] and not r["access_refused"]]
+    links = [r for r in rows if r["shared_id"]]
     owner = None
     if links:
         try:
             owner = own_scope(repo)["id"]
         except ServiceError:
             pass
-    shared = {r["shared_id"]: r for r in links if r["owner"] == owner}
+    shared = {}
+    for r in links:
+        if owner and r["owner"] == owner:
+            shared.setdefault(r["shared_id"], r)
     placed = []
     for d in docs:
         doc_id = d["doc_id"]
@@ -1405,7 +1411,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         if row and row["shared_id"] == doc_id:
             row = None
         origin = shared.get(doc_id)
-        if origin:
+        if origin and not origin["access_refused"]:
             row = origin
         placed.append(dict(d, plan_repo=row["repo_root"]) if row and not identity_lock.locked_by(row["root_id"]) else d)
     return placed

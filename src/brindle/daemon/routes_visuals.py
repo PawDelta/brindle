@@ -1287,21 +1287,15 @@ def library_design_plan(db: DB, request: Request) -> Any:
     refused this account, and when no account can be verified: those open in
     the teammate's reader, with what the Library lets this account do."""
     from brindle.daemon import routes_actions as actions
+    from brindle.pro import shared_docs
 
     visuals.require_enabled()
     try:
         me = actions._docs_entitlement(None).sub
     except ServiceError:
         me = None
-    # Rebuilding a retained import gives the same document a new local plan.
-    # Check refusal after selection so it cannot uncover an older copy.
-    row = db.conn.execute(
-        "SELECT s.plan_id, s.access_refused FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-        " LEFT JOIN agents a ON a.id=p.root_id WHERE s.doc_id=? AND s.owner=?"
-        " ORDER BY CASE WHEN a.id IS NOT NULL AND a.dismissed_at IS NULL AND a.status!='done'"
-        " AND p.state IN ('approved','open','redirected','writing') THEN 0 ELSE 1 END,"
-        " p.created_at DESC, p.rowid DESC LIMIT 1", (request.path_params["id"], me or None)).fetchone()
-    if row is None or row["access_refused"]:
+    row = shared_docs.plan_share_for_doc(db.conn, request.path_params["id"], me, allow_retained=True)
+    if row is None:
         raise ServiceError("not_found", "this plan wasn't shared from here by this account", 404)
     v = visuals.get(db, row["plan_id"])
     visuals._unlocked(v["root_id"])

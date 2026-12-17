@@ -105,10 +105,11 @@ def test_a_release_after_a_running_report_whose_reply_was_lost_hands_its_workers
 def test_library_opens_live_reimport_after_session_removal(db, board, monkeypatch):
     from types import SimpleNamespace
 
-    from brindle.daemon import routes_actions
+    from brindle.daemon import routes_actions, routes_read
     from test_plan_retention_reader import reader
 
     monkeypatch.setattr(routes_actions, "_docs_entitlement", lambda repo: SimpleNamespace(sub=board.me))
+    monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": board.me})
     first = po.build_from_board(db, DOC, 3)
     db.delete_agent(first["session"])
     path = f"/v1/library/designs/{DOC}/plan"
@@ -118,3 +119,5 @@ def test_library_opens_live_reimport_after_session_removal(db, board, monkeypatc
         assert client.get(path).json()["id"] == second["plan_id"]
         db.conn.execute("UPDATE plan_shares SET access_refused=1 WHERE plan_id=?", (second["plan_id"],))
         assert client.get(path).status_code == 404
+        docs = [{"doc_id": DOC}]
+        assert routes_read._with_plan_repos(db, docs, None) == docs
