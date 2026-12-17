@@ -291,6 +291,76 @@ def get(db: DB, plan_id: str) -> dict:
     return p
 
 
+def owns_kept_plan(db: DB, plan_id: str, account: str | None) -> bool:
+    """Check the existing Library binding or the recorded session identity."""
+    from brindle import signin_pause
+
+    row = db.conn.execute(
+        "SELECT p.root_id, COALESCE(json_extract(p.origin, '$.author'), s.owner) AS owner"
+        " FROM plans p LEFT JOIN plan_library_saves s ON s.plan_id=p.id WHERE p.id=?", (plan_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    if row["owner"] is not None:
+        return account == row["owner"]
+    # The caller checks the lock independently, freshly for a delete.
+    return signin_pause.recorded_identity(row["root_id"]) is not None or account is None
+
+
+def _kept_for_delete(db: DB, plan_id: str) -> dict:
+    from brindle.pro import shared_docs
+
+    p = _row(db, plan_id)
+    if db.get_agent(p["root_id"]) is not None:
+        raise ServiceError("session_exists", "This plan still belongs to a session.", 409)
+    if p["rev"] == 0:
+        raise ServiceError("not_found", "no such kept plan", 404)
+    if db.conn.execute(
+            "SELECT 1 FROM plan_shares WHERE plan_id=? UNION ALL SELECT 1 FROM plan_unshares WHERE doc_id=?",
+            (plan_id, p["library_doc_id"]),
+    ).fetchone():
+        raise ServiceError("shared_plan", "This plan is shared. Unshare it first.", 409)
+    if db.conn.execute("SELECT 1 FROM plan_library_saves WHERE plan_id=? AND claimed_at>=?",
+                       (plan_id, time.time() - shared_docs.CLAIM_FOR)).fetchone():
+        raise ServiceError("plan_busy", "This plan is being saved to the Library. Try again in a moment.", 409)
+    return p
+
+
+def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, str | None], None]) -> dict:
+    """Delete a written plan and its Library copy after the session has been removed."""
+    from brindle import identity_lock, plan_docs, signin_pause
+    from brindle.pro import shared_docs
+
+    p = _row(db, plan_id)
+    root_id = p["root_id"]
+    account = shared_docs.account()
+    if who := identity_lock.locked_by(root_id, fresh=True):
+        raise ServiceError("locked", identity_lock.message(who), 403)
+    if not owns_kept_plan(db, plan_id, account):
+        raise ServiceError("forbidden", "Only the author can delete this plan.", 403)
+    with plan_docs.revision_guard(db, plan_id, deleting=True):
+        if _kept_for_delete(db, plan_id) != p:
+            raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
+        visual = visuals.get(db, plan_id)
+        delete_library_copy(p, visual["repo_root"], account)
+        with db.tx() as c:
+            if _kept_for_delete(db, plan_id) != p:
+                raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
+            links = visuals.plan_visual_links(c, plan_id)
+            c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
+            removed = visuals.delete_kept_plan_visuals(c, p, links)
+    try:
+        for removed_visual, kept_repo in removed:
+            visuals.remove_visual_files(removed_visual, kept_repo)
+    finally:
+        plan_docs.forget_guards(db, [plan_id])
+        signin_pause.forget_removed_session(db, root_id)
+        for removed_visual, _ in removed:
+            bus.publish(db, "visual.removed", repo_root=removed_visual["repo_root"],
+                        root_id=removed_visual["root_id"], visual=removed_visual["id"])
+    return {"deleted": plan_id}
+
+
 def open_offer_id(offer: str | None) -> str | None:
     """The id of an unanswered offer to plan first, from its stored value; None otherwise."""
     return offer[len(OFFER_OPEN):] if offer and offer.startswith(OFFER_OPEN) else None

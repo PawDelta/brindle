@@ -901,14 +901,45 @@ def kept_page(db: DB, kept_id: str) -> Path:
 # -- a session going -------------------------------------------------------------------
 
 
-def _plan_visual_links(c) -> set[str]:
+def remove_visual_files(visual: dict, kept_repo: str | None) -> None:
+    """Remove a visual's revision pages and any bookmark being deleted with it."""
+    directory = page_path(visual["repo_root"], visual["root_id"], visual["id"], 1).parent
+    if not directory.parent.is_symlink():
+        if directory.is_symlink():
+            directory.unlink()
+        elif directory.exists():
+            shutil.rmtree(directory)
+    if kept_repo is not None:
+        kept_path(kept_repo, visual["id"]).unlink(missing_ok=True)
+
+
+def plan_visual_links(c, plan_id: str | None = None) -> set[str]:
     # Include written plans from other sessions, which can link to this one's
     # visuals. The plans row also covers older plans with no revision history.
     rows = c.execute(
-        "SELECT markdown, decisions, split, ask, NULL, NULL, NULL FROM plans WHERE rev>0"
+        "SELECT markdown, decisions, split, ask, NULL, NULL, NULL FROM plans"
+        " WHERE rev>0 AND (:plan_id IS NULL OR id=:plan_id)"
         " UNION ALL SELECT r.markdown, r.decisions, r.split, r.ask, r.title, r.lede, r.sections"
-        " FROM plan_revisions r JOIN plans p ON p.id=r.plan_id WHERE p.rev>0")
+        " FROM plan_revisions r JOIN plans p ON p.id=r.plan_id"
+        " WHERE p.rev>0 AND (:plan_id IS NULL OR p.id=:plan_id)", {"plan_id": plan_id})
     return {vid for row in rows for text in row if text for vid in _PLAN_VISUAL_LINK.findall(text)}
+
+
+def delete_kept_plan_visuals(c, plan: dict, links: set[str]) -> list[tuple[dict, str | None]]:
+    """Remove the deleted plan's visual and any visuals retained only by it."""
+    unused = links - plan_visual_links(c) if links else set()
+    rows = c.execute(
+        "DELETE FROM visuals WHERE id=? OR (id IN (SELECT value FROM json_each(?))"
+        " AND kind<>'plan' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=visuals.root_id))"
+        " RETURNING id, root_id, repo_root", (plan["id"], json.dumps(list(unused))),
+    ).fetchall()
+    removed = []
+    for row in rows:
+        # A bookmark from another session is independent of this plan's archive.
+        kept = c.execute("DELETE FROM kept_visuals WHERE id=? AND from_session=? RETURNING repo",
+                         (row["id"], plan["root_id"])).fetchone()
+        removed.append((dict(row), kept["repo"] if kept else None))
+    return removed
 
 
 def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: bool = False) -> None:
@@ -924,7 +955,7 @@ def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: 
             # plan would cascade to its revision history and discussion.
             plan_ids = [r["id"] for r in c.execute(
                 "DELETE FROM plans WHERE root_id=? AND (NOT ? OR rev=0) RETURNING id", (root_id, keep_plans))]
-            linked = _plan_visual_links(c) if keep_plans else set()
+            linked = plan_visual_links(c) if keep_plans else set()
             gone = [r["id"] for r in c.execute(
                 "DELETE FROM visuals WHERE root_id=? AND id NOT IN (SELECT id FROM plans WHERE root_id=?)"
                 " AND id NOT IN (SELECT value FROM json_each(?)) RETURNING id",
