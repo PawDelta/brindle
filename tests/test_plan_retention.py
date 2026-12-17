@@ -1,10 +1,13 @@
 from dataclasses import replace
 
-from brindle import plan_docs, plans, visual_offers, visuals
+from brindle import plan_docs, plans, signin_pause, visual_offers, visuals
+from test_identity_isolation import ACME, OTHER, who  # noqa: F401 - fixture
+from test_plan_library_save import library  # noqa: F401 - fixture
+from test_plan_retention_reader import reader
 from test_plans import session  # noqa: F401 - fixture
 
 
-def test_workspace_deletion_keeps_written_plans(db, session, tmp_path):
+def test_workspace_deletion_keeps_written_plans(db, session, tmp_path, who, library, monkeypatch):
     boss, _ = session
     with db.tx() as c:
         visual_offers._grant(c, boss.id)
@@ -20,6 +23,9 @@ def test_workspace_deletion_keeps_written_plans(db, session, tmp_path):
     db.add_agent(second)
     visual_offers.person_spoke(db, second, "Make a planning doc.")
     assert plans.begin(db, second.id)
+    monkeypatch.setattr(signin_pause, "_brindle_signed_in", lambda: True)
+    signin_pause.record_launch(boss)
+    signin_pause.record_launch(second)
 
     # A sync sweep must never see an unfinished written plan without its root.
     db.conn.execute("""
@@ -37,3 +43,22 @@ def test_workspace_deletion_keeps_written_plans(db, session, tmp_path):
     assert [plan_docs.revision(db, pid, rev) for rev in (1, 2)] == history
     assert db.conn.execute("SELECT id FROM plan_threads WHERE plan_id=?", (pid,)).fetchone()[0] == thread
     assert not page.exists()
+
+    signin_pause.run(db)
+    assert signin_pause.recorded_identity(second.id) is None
+    app = reader()
+
+    def listed():
+        docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
+        return [d["doc_id"] for d in docs]
+
+    who.ident = OTHER
+    assert listed() == []
+    assert app.get(f"/v1/plans/{pid}").status_code == 403
+    who.ident = ACME
+    assert listed() == [pid]
+    assert app.get(f"/v1/plans/{pid}").json()["markdown"] == plans.get(db, pid)["markdown"]
+
+    visuals.forget_sessions(db, str(tmp_path), [boss.id])
+    signin_pause.run(db)
+    assert signin_pause.recorded_identity(boss.id) is None
