@@ -14,8 +14,10 @@ own to probe a specific suspicion, with `python -m pytest ...`, not
 `uv run`: under Codex's sandbox `uv` crashes reading the macOS system
 configuration.
 
-Review the change: use the brindle `workspace_diff` tool, or run `git diff <base>...HEAD`
-in your workspace with the base branch your task names (never a `$(...)`
+When given explicit revisions, run `git diff <base-sha>...<head-sha>` even
+if your checkout is on a different commit. Otherwise use the brindle
+`workspace_diff` tool or run `git diff <base>...HEAD` in the intended
+workspace with the base branch your task names (never a `$(...)`
 substitution: those aren't pre-approved, so they're refused). Run one plain
 command per tool call: no `&&`, `;`, pipes, `echo` separators, redirections
 or subshells, and one `git show <branch>:<path>` per file. Judge it against
