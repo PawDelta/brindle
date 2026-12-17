@@ -22,6 +22,7 @@ jobs:
       group: automatic-desktop-rc-${{ github.event.workflow_run.head_sha }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
+    environment: desktop-rc-tagger
     env:
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:

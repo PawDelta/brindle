@@ -52,8 +52,10 @@ def test_the_rc_apps_canonical_release_candidate_on_main_skips_the_reviewer():
     # No App configured: even a [bot] sender waits for a reviewer.
     pytest.param({"app_slug": ""}, marks=pytest.mark.variant("an unset DESKTOP_RC_APP_SLUG must never match a bot")),
     {"app_slug": "Not A Slug"},
+    # The original push is still valid when a person re-runs the bot's workflow.
+    {"triggering_actor": "maintainer"},
 ])
-def test_a_tag_anyone_else_pushed_waits_for_the_reviewer(change):
+def test_non_automated_attempts_wait_for_the_reviewer(change):
     auto, _ = gate.decide(dataclasses.replace(RC_PUSH, **change))
     assert auto is False
 
@@ -61,8 +63,6 @@ def test_a_tag_anyone_else_pushed_waits_for_the_reviewer(change):
 @pytest.mark.parametrize("change", [
     {"sender_type": "User"},
     {"actor": "maintainer"},
-    # A person re-running the bot's run: the event's sender is still the bot.
-    {"triggering_actor": "maintainer"},
     pytest.param({"created": False}, marks=pytest.mark.variant("an existing tag pushed again is not one the bot just created")),
     pytest.param({"forced": True}, marks=pytest.mark.variant("a tag moved by a forced push is not the one the bot created")),
     # The bot can never publish a stable release without a reviewer.
@@ -70,6 +70,8 @@ def test_a_tag_anyone_else_pushed_waits_for_the_reviewer(change):
     {"package_version": "0.7.0-rc.4"},
     {"tag_sha": "f" * 40},
     {"on_main": False},
+    pytest.param({"on_main": False, "triggering_actor": "maintainer"}, marks=pytest.mark.variant(
+        "a human re-run of an invalid bot push must still fail closed")),
 ])
 def test_a_tag_the_rc_bot_pushed_that_fails_a_check_fails_closed(change):
     with pytest.raises(gate.GateError):
@@ -284,9 +286,13 @@ def test_rollback_floor_unknown_blocks_promotion(tmp_path):
     bucket = Bucket()
     key = f"{PREFIX}/latest.json"
     bucket.seed(key, json.dumps({"version": "0.6.19", "rollback": True}).encode())
+    plan = hand_over(tmp_path)
     with pytest.raises(dp.PublishError):
-        publish(hand_over(tmp_path), bucket)
+        publish(plan, bucket)
     assert all(k.startswith(f"{PREFIX}/{VERSION}/") for k in bucket.order)
+    # An operator restores the verified floor and the original builds can publish.
+    bucket.seed(key, json.dumps({"version": "0.6.19", "rollback": True, "rollback_floor": "0.6.20"}).encode())
+    assert publish(plan, bucket) is True
 
 
 def test_a_rerun_on_the_same_builds_rewrites_no_versioned_file_and_restores_the_channel(tmp_path):

@@ -141,9 +141,9 @@
 # Apple; the .app's staple and Gatekeeper's checks retry in place.
 # app/docs/release-failures.md has every failed run and what fixed it.
 #
-# A tag's run that fails is not re-run: rc.7's re-run never started
-# (startup_failure, no jobs), and a re-run would publish its Linux bundles
-# again. Fix the cause and push the next release candidate's tag.
+# If all three OS builds succeeded and desktop-publish failed, re-run only
+# desktop-publish with those same build artifacts. For other tag failures
+# (including startup), fix the cause and push a new version's tag.
 #
 # Every night (schedule), or by hand with nightly: true, the `nightly` job
 # instead builds the unsigned bundle and runs it against the real engine:
@@ -229,15 +229,15 @@ jobs:
   # One approval for the whole tag release, before any production credentials.
   # Configure release-gate with required reviewers and app-v* tags only;
   # desktop-release retains secrets and OIDC trust but has no reviewers.
-  # Only rc-automation's exact auto=true runs it outside that environment;
-  # anything else (auto=false, or no answer) keeps the approval. rc-automation
-  # failing skips this job, and so every job after it.
+  # Only an initial attempt with rc-automation's exact auto=true skips the
+  # environment. A re-run of this job can inherit that output, so it must use
+  # the current attempt too. rc-automation failing skips every dependent job.
   release-gate:
     needs: rc-automation
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     # (Not `== 'true' && '' || ...`: '' is falsy, so that always gives the || side.)
-    environment: ${{ needs.rc-automation.outputs.auto != 'true' && 'release-gate' || '' }}
+    environment: ${{ (github.run_attempt != '1' || needs.rc-automation.outputs.auto != 'true') && 'release-gate' || '' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -256,7 +256,7 @@ jobs:
             echo "::error::$GITHUB_SHA ($GITHUB_REF_NAME) is not on main: land it there (the staff channel) first"
             exit 1
           fi
-          if [ "$AUTO" = true ]; then
+          if [ "$AUTO" = true ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
             echo "Release gate: $GITHUB_REF_NAME at $GITHUB_SHA is on main; an automated release candidate, no approval needed" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -784,9 +784,8 @@ jobs:
     # never interleave their stable names and feed. A manual run publishes
     # nothing and waits for nobody. desktop_publish.py's forward-only,
     # conditional feed write still stops an older release, and GitHub keeps
-    # only one waiting run per group: a third that arrives cancels the waiting
-    # one, which a re-run of this job publishes (its versioned files are
-    # create-only, so a re-run changes none).
+    # only one waiting run per group. If a later arrival cancels a waiting
+    # publish, re-run only this job with the original builds.
     concurrency:
       group: desktop-publish-${{ github.event_name == 'push' && github.ref_type == 'tag' && (contains(github.ref_name, '-rc') && 'rc' || 'stable') || github.run_id }}
       cancel-in-progress: false
@@ -928,7 +927,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: brindle-desktop-${{ steps.version.outputs.version }}
+          name: brindle-desktop-${{ steps.version.outputs.version }}-${{ github.run_attempt }}
           path: ${{ steps.collect.outputs.dir }}
           if-no-files-found: error
 

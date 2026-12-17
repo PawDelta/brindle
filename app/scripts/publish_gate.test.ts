@@ -137,9 +137,9 @@ describe("app-release publish gate", () => {
       Effect: "Allow", Condition: { StringLike: { "s3:prefix": ["brindle/downloads/desktop/*"] } } })]);
     expect(resolve(listing[0].Resource)).toBe("arn:aws:s3:::b");
   });
-  it("preserves each publish attempt's artifact after a later S3 failure", () => {
-    const staff = jobOf(readFileSync(workflow, "utf8"), "release-publish");
-    const artifact = staff.match(/name: (brindle-desktop-release-.*)/)?.[1] ?? "";
+  it.each(["release-publish", "desktop-publish"])("preserves each %s attempt's artifact after a later S3 failure", (jobName) => {
+    const publish = jobOf(readFileSync(workflow, "utf8"), jobName);
+    const artifact = publish.match(/name: (brindle-desktop-.*)/)?.[1] ?? "";
     const names = [1, 2].map((attempt) => artifact.replace("${{ github.run_attempt }}", String(attempt)));
     expect(new Set(names).size).toBe(2);
   });
@@ -258,8 +258,8 @@ describe("app-release publish gate", () => {
       expect(job(name), name).toMatch(/\n {4}needs: (release-gate|\[.*\brelease-gate\b.*\])\n/);
     }
     expect(job("release-gate")).toContain("if: github.event_name == 'push' && github.ref_type == 'tag'\n");
-    // The approval, unless rc-automation (scripts/desktop_release_gate.py) said exactly auto=true.
-    expect(job("release-gate")).toContain("environment: ${{ needs.rc-automation.outputs.auto != 'true' && 'release-gate' || '' }}\n");
+    // On a partial re-run GitHub can carry forward auto=true from the first attempt.
+    expect(job("release-gate")).toContain("environment: ${{ (github.run_attempt != '1' || needs.rc-automation.outputs.auto != 'true') && 'release-gate' || '' }}\n");
     expect(jobOf(text, "release-gate")).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
     expect(job("linux")).toContain(release);
     for (const name of ["macos", "windows"]) {
@@ -288,6 +288,12 @@ describe("app-release publish gate", () => {
     expect(branchPublish).toContain('key="$S3_PREFIX/release/latest.json"');
     expect(branchPublish.indexOf("aws s3 cp --recursive")).toBeLessThan(branchPublish.indexOf("aws s3api put-object"));
     expect(branchPublish).toContain('--cache-control no-cache --content-type application/json "${condition[@]}"');
+  });
+
+  it("gates the job that can mint the RC App token", () => {
+    const tagger = jobOf(readFileSync(engineWorkflow("app-auto-rc.yml"), "utf8"), "tag");
+    expect(tagger).toMatch(/\n    environment: [^\n]+\n/);
+    expect(tagger).toContain("secrets.DESKTOP_RC_APP_PRIVATE_KEY");
   });
 
   it("keeps app tags away from the engine's PyPI release and app changes out of the engine's CI", () => {

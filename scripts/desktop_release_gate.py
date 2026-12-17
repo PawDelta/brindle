@@ -22,9 +22,9 @@ auto=true only when all of these hold; nothing else bypasses the approval:
     origin/main
 
 A tag pushed by anyone but the bot (DESKTOP_RC_APP_SLUG unset or not a
-GitHub App slug included) is auto=false: it waits for a reviewer, as every
-release did before. A tag the bot pushed that fails any check fails closed:
-this exits 1 and nothing is built or published.
+GitHub App slug included) is auto=false, as is a valid bot push re-run by a
+person. Both wait for a reviewer. An invalid tag pushed by the bot fails
+closed: this exits 1 and nothing is built or published.
 
 Who pushed: GitHub sets the push event's sender from the credential that
 authorized the push (an App installation token's is `<slug>[bot]`, type Bot;
@@ -101,8 +101,6 @@ def decide(push: Push) -> tuple[bool, str]:
         problems.append(f"the sender is a {push.sender_type or 'nothing'}, not a Bot")
     if push.actor != bot:
         problems.append(f"GITHUB_ACTOR is {push.actor or 'unset'}, not the sender {bot}")
-    if push.triggering_actor != bot:
-        problems.append(f"this run was started by {push.triggering_actor or 'nobody recorded'}, not {bot}")
     if not push.created or push.forced:
         problems.append("the push did not create the tag (it existed, or was moved)")
     match = CANONICAL_RC.fullmatch(push.ref_name)
@@ -118,6 +116,8 @@ def decide(push: Push) -> tuple[bool, str]:
         problems.append(f"{push.sha} is not on main")
     if problems:
         raise GateError(f"{bot} pushed {push.ref_name}, refused: " + "; ".join(problems))
+    if push.triggering_actor != bot:
+        return False, f"this run was started by {push.triggering_actor or 'nobody recorded'}: a reviewer approves"
     return True, f"{bot} pushed release candidate {push.ref_name} at {push.sha} on main: no approval needed"
 
 

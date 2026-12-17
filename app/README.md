@@ -521,10 +521,17 @@ replacing that feed. A staged version alone never qualifies
 (`tests/test_desktop_release_gate.py`). A version directory that already
 holds files but no `release.json` was published before this job: the publish
 stops without writing into it, and it stays a rollback target. A version's files never
-change once published: each is written only if absent, and one already there
-must be the same bytes, so re-running `desktop-publish` on the same builds is
-safe, while a full re-run that rebuilt them stops (a rebuild is a new
-version). The channel only moves forward: an older release publishing after a
+change once published. Each is written only if absent, and one already there
+must be the same bytes.
+
+If all three OS builds succeeded and `desktop-publish` failed or was
+cancelled, fix the cause and re-run only that job. It reuses the original
+build artifacts and saves the combined artifact with the attempt number in
+its name. For other tag failures, including a run that failed to start, fix
+the cause and push a new version's tag. A full re-run can rebuild different
+bytes for an immutable version.
+
+The channel only moves forward. An older release publishing after a
 newer one keeps its versioned files but leaves the stable names and the feed
 (`latest.json`, or `rc/latest.json`) on the newer one, and the feed is written
 conditionally on what was read, so a publish that moved it meanwhile stops
@@ -573,18 +580,18 @@ stable apps read, nor the stable `brindle*.dmg`, `brindle_*-setup.exe`,
 automation's GitHub App pushes skips the `release-gate` reviewer; nothing
 else does. The workflow's `rc-automation` job (`scripts/desktop_release_gate.py`,
 no secrets, no environment) runs first on every pushed `app-v*` tag and lets
-`release-gate` run outside its protected environment only when all of these
-hold: the push's sender is exactly `<DESKTOP_RC_APP_SLUG>[bot]` (a Bot), that
-same bot started the run (a person re-running it gets no bypass), the push
-created the tag and did not move it, the tag is canonical
+`release-gate` run outside its protected environment on the first attempt
+if the push's sender is exactly `<DESKTOP_RC_APP_SLUG>[bot]` (a Bot), that
+same bot started the run, the push created the tag and did not move it, the
+tag is canonical
 `app-v<X.Y.Z>-rc.<N>` (no leading zeros, `N` from 1) and equals `package.json`'s
 version, and the tagged commit is the tag's and on `main`. A tag anyone else
-pushes waits for a reviewer as before, and a stable tag always does. A tag the
-bot pushed that fails any check fails `rc-automation`: nothing builds or
-publishes, and the run shows why. With `DESKTOP_RC_APP_SLUG` unset every tag
-needs a reviewer. The App itself (`DESKTOP_RC_APP_SLUG`, `DESKTOP_RC_APP_ID`,
-`DESKTOP_RC_APP_PRIVATE_KEY`) and the trigger that pushes its tags are set up
-separately from this workflow.
+pushes waits for a reviewer, as does a stable tag or any re-run of the
+`release-gate` job. Re-running only `desktop-publish` uses the completed gate
+and builds. An invalid tag pushed by the bot fails `rc-automation` before
+anything builds or publishes. With `DESKTOP_RC_APP_SLUG` unset every tag
+needs a reviewer. [Automatic desktop release candidate setup](docs/automatic-desktop-rc.md)
+covers the App and its protected environment.
 
 **The rc channel.** An rc build (its version has an `-rc` pre-release tag)
 never updates by itself (owner decision): it makes no check at launch.
@@ -641,8 +648,36 @@ credentials as the stable publish (`AWS_DESKTOP_RELEASE_ROLE_ARN`,
 writes only if its ETag still matches. If the feed changed, check the new
 version before running again. Each rollback preserves the highest stable
 version in `rollback_floor`. Only a release above that version can end the
-rollback. If an earlier rollback lacks a valid floor, both rollback and
-stable promotion stop until the highest live version is established.
+rollback. If a legacy rollback has no floor, both rollback and stable
+promotion stop until the feed is repaired.
+
+For that one-time repair, have an operator with read and write access to the
+stable feed recover the highest **previously live stable** version from
+archived feed versions or release records that prove what went live before
+the rollback. If that history is unavailable, leave the feed in place.
+Set `BUCKET` to `DESKTOP_DOWNLOADS_BUCKET` and `FLOOR` to the verified version.
+Run the following in a clean working directory. The conditional write
+preserves the rollback and its bundle entries. If S3 reports that the ETag
+changed, inspect the current feed before trying again.
+
+```bash
+(
+  set -euo pipefail
+  key=brindle/downloads/desktop/latest.json
+  etag="$(aws s3api get-object --bucket "$BUCKET" --key "$key" \
+    --query ETag --output text current.json)"
+  jq -e --arg floor "$FLOOR" '
+    def stable: type == "string" and test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$");
+    def parts: split(".") | map(tonumber);
+    select(.rollback == true and .rollback_floor == null
+      and (.version | stable) and ($floor | stable)
+      and ((.version | parts) <= ($floor | parts)))
+    | .rollback_floor = $floor
+  ' current.json > repaired.json
+  aws s3api put-object --bucket "$BUCKET" --key "$key" --body repaired.json \
+    --if-match "$etag" --cache-control no-cache --content-type application/json
+)
+```
 
 Installed apps newer than X.Y.Z then see "brindle X.Y.Z is available
 (rollback)" at their next look (at launch, every 6 hours, or About's Check

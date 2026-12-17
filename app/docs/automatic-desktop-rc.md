@@ -4,8 +4,11 @@
    Install it on this repository only.
 2. Set the Actions variables `DESKTOP_RC_APP_ID` to the numeric App ID and
    `DESKTOP_RC_APP_SLUG` to its slug. The App release workflow identifies the
-   tag push sender as `${slug}[bot]`. Store the App's private key in the Actions
-   secret `DESKTOP_RC_APP_PRIVATE_KEY`.
+   tag push sender as `${slug}[bot]`. In **Settings › Environments**, create
+   `desktop-rc-tagger`. Under **Deployment branches and tags**, allow only
+   the branch `main`. Store the private key as the environment secret
+   `DESKTOP_RC_APP_PRIVATE_KEY`. If the key was stored as a repository secret,
+   remove that copy when moving it into the environment.
 3. If tag creation is restricted, allow this App to create `app-v*-rc.*` tags
    in the tag ruleset. Keep stable tags under the existing release controls.
 4. Update the existing desktop release AWS stack with
