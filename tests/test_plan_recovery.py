@@ -8,6 +8,8 @@ from test_plans import session  # noqa: F401 - fixture
 
 
 def test_recover_plan_delivery(db, session, monkeypatch):
+    from dataclasses import replace
+
     boss, _ = session
     db.add_autopilot(boss.id)
     db.update_autopilot(boss.id, goal="Org presets")
@@ -31,17 +33,10 @@ def test_recover_plan_delivery(db, session, monkeypatch):
     assert sent == [decision["body"]]
     assert db.message_delivered(decision["id"]) and not db.message_delivered(unrelated)
 
-
-def test_recover_plan_delivery_rechecks_recipient_at_claim(db, session, monkeypatch):
-    from dataclasses import replace
-
-    boss, _ = session
+    # The next decision changes hands after selection, before the inbox claim.
     db.add_agent(replace(boss, id="successor"))
     with db.tx() as c:
         mid = plans._queue_message(c, boss.id, plans.OFFER_NO, plan_id=None)
-    db.update_agent(boss.id, headless=0)
-    monkeypatch.setattr(wake, "enabled", lambda agent: False)
-    monkeypatch.setattr(wake, "pokeable", lambda agent: False)
 
     def transfer(agent):
         db.conn.execute("UPDATE inbox SET agent_id='successor' WHERE id=?", (mid,))
@@ -53,11 +48,8 @@ def test_recover_plan_delivery_rechecks_recipient_at_claim(db, session, monkeypa
     assert db.pending_count("successor") == 1
 
 
-@pytest.mark.parametrize("provider", [
-    "codex",
-    pytest.param("claude", marks=pytest.mark.variant("a pane-only session has neither a waiter nor a native inbox")),
-])
-def test_recover_plan_delivery_pulls_only_unclaimed_messages(db, session, monkeypatch, provider):
+@pytest.mark.variant("a partial pane delivery owns the draft while the separate plan-first decision stays pending")
+def test_recover_plan_delivery_pulls_only_unclaimed_messages(db, session, monkeypatch):
     boss, _ = session
     db.add_autopilot(boss.id)
     db.update_autopilot(boss.id, goal="Org presets")
@@ -66,7 +58,7 @@ def test_recover_plan_delivery_pulls_only_unclaimed_messages(db, session, monkey
     plan_id = plans.holding(db, boss.id)["id"]
     offer, draft = db.conn.execute("SELECT id, body FROM inbox WHERE agent_id=? ORDER BY id", (boss.id,))
     decision = draft["id"]
-    db.update_agent(boss.id, provider=provider, headless=0)
+    db.update_agent(boss.id, provider="codex", headless=0)
     monkeypatch.setattr(wake, "enabled", lambda agent: False)
     monkeypatch.setattr(wake, "pokeable", lambda agent: False)
     monkeypatch.setattr(inbox, "usable", lambda agent: False)
@@ -79,3 +71,7 @@ def test_recover_plan_delivery_pulls_only_unclaimed_messages(db, session, monkey
     assert json.loads(recover_plan_delivery(plan_id))["messages"] == [draft["body"]]
     assert not json.loads(recover_plan_delivery(plan_id))["messages"]
     assert db.message_delivered(decision) and not db.message_delivered(offer["id"])
+    # A pane-only supervisor can still recover the unclaimed offer without a native inbox.
+    db.update_agent(boss.id, provider="claude")
+    assert json.loads(recover_plan_delivery())["messages"] == [offer["body"]]
+    assert db.message_delivered(offer["id"])
