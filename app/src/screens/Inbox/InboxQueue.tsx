@@ -33,6 +33,7 @@ import {
   LONG_WAIT_MS, TABS, TABS_FROM, activeRows, ageOf, clearRow, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
+import { MediaBatch } from "./MediaBatch";
 import { OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
 
@@ -111,6 +112,9 @@ function titleOf(row: Row): string {
       return n > 1 ? `${n} plans from ${personName(item.from_person)}` : item.detail || "Plan";
     case "org_notice":
       return n > 1 ? `${n} notices from your ${item.detail || "admin"}` : item.reason;
+    case "media_batch":
+    case "media_digest":
+      return item.reason;
     case "signoff_progress":
     case "shared_with_you":
     case "access_requested":
@@ -226,6 +230,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
       return row.items.length > 1 ? row.items.map((i) => <>{i.reason}{i.from_name && <span data-notice-sender> · {i.from_name}</span>}</>) : [<>From <b>your {item.detail || "admin"}</b></>, item.from_name && <span data-notice-sender>{item.from_name}</span>];
     case "provider_update":
       return [item.detail];
+    case "media_digest":
+      return [];
     case "pr_ready":
       return [item.checks_state === "running" ? <b>Preparing PR</b> : <><b>PR ready</b> to open</>, ctx.repoName(item), ...prFacts(item), branch && <span className="mono">{branch}</span>];
     case "pr_opened":
@@ -284,8 +290,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     return () => observer.disconnect();
   }, [synced]);
   const total = items.length + waitingExtraCount;
-  const tabs = total > TABS_FROM;
-  const kinds = tabs && tab !== "all" ? TABS.find((t) => t.key === tab)?.kinds ?? null : null;
+  const hasMedia = items.some((item) => item.product === "media");
+  const tabs = total > TABS_FROM || hasMedia;
+  const activeTab = tab === "media" && !hasMedia ? "all" : tab;
+  const kinds = tabs && activeTab !== "all" ? TABS.find((t) => t.key === activeTab)?.kinds ?? null : null;
   /* A grey line stands in for its row only while the row reads as it did when acted on: a new question from the
      same agent, a thread with new comments, is a row again (a line set aside defers to Later's own clock). */
   const settledRows = useMemo(() => new Map(lines.filter((l) => l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
@@ -470,10 +478,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     <>
       {tabs && (
         <div className="iq-tabs" role="tablist" aria-label="Kinds" data-testid="inbox-tabs">
-          <button type="button" role="tab" aria-selected={tab === "all"} onClick={() => setTab("all")}>All <i>{total}</i></button>
+          <button type="button" role="tab" aria-selected={activeTab === "all"} onClick={() => setTab("all")}>All <i>{total}</i></button>
           {TABS.map((t) => {
             const n = items.filter((i) => t.kinds.includes(i.kind)).length + (t.key === "permissions" ? waitingExtraCount : 0);
-            return n > 0 && <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}>{t.label} <i>{n}</i></button>;
+            return n > 0 && <button key={t.key} type="button" role="tab" aria-selected={activeTab === t.key} onClick={() => setTab(t.key)}>{t.label} <i>{n}</i></button>;
           })}
         </div>
       )}
@@ -532,7 +540,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   );
 }
 
-const canDone = (row: Row) => row.kind !== "org_notice"
+const canDone = (row: Row) => row.kind !== "org_notice" && row.kind !== "media_batch"
   && !row.items.some((item) => item.preflight?.kind === "consent");
 
 const quoted = (d: DoneEntry) => d.what === "Answered" || d.what === "Replied";
@@ -761,6 +769,14 @@ function RowBody(props: RowProps & { title: string }) {
   // A draft belongs to this question's request ID.
   if (row.kind === "question") return <div className="iq-body" data-testid="row-body"><AnswerBox key={item.request_id ?? "question"} {...props} openSession={openSession} triage={triage} /></div>;
   if (row.kind === "shared_doc_comment") return <div className="iq-body" data-testid="row-body"><Threads {...props} triage={triage} /></div>;
+  if (row.kind === "media_batch") return <div className="iq-body" data-testid="row-body">
+    <MediaBatch item={item} client={props.client} refresh={refresh} />
+    <div className="iq-acts">{triage}</div>
+  </div>;
+  if (row.kind === "media_digest") return <div className="iq-body" data-testid="row-body">
+    <p className="whitespace-pre-wrap break-words">{item.detail}</p>
+    <div className="iq-acts">{triage}</div>
+  </div>;
 
   if (row.kind === "review_requested") {
     const open = (i: InboxItemDTO) => () => {

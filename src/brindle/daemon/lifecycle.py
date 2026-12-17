@@ -60,6 +60,7 @@ IDLE_SECONDS = 600.0
 WATCH_INTERVAL = 5.0     # seconds between the idle / upgrade checks
 CODEX_HOOK_EVERY = 60.0  # seconds between looks at the Codex hook's trust (codex_hook.keep_trusted)
 SHARED_DOCS_EVERY = 30.0  # seconds between bringing back what teammates wrote on shared plans
+MEDIA_EVERY = 5 * 60    # seconds between local Media passes
 CULL_EVERY = 60.0       # seconds between cull sweeps when no sidebar has run one (cull.claim)
 PROVIDER_SWITCH_EVERY = 30.0  # seconds between provider switch sweeps (offers, and automatic switches)
 CODEX_HOOK_SETTLE = 120.0    # and how long another install's fresh trust is left alone
@@ -1495,6 +1496,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     monitor = health.Monitor(clock)
     hook_due = clock() + CODEX_HOOK_EVERY
     shared_due = clock()
+    media_due = shared_due
     cull_due = clock() + CULL_EVERY
     jobs_started = clock()
     jobs_due = jobs_started + JOB_MONITOR_INTERVAL
@@ -1503,6 +1505,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
+    media: asyncio.Task | None = None
     refreshing_folders: asyncio.Task | None = None
     kept_folders = getattr(getattr(activity, "state", None), "kept_folders", None)
     inviting: asyncio.Task | None = None
@@ -1547,6 +1550,9 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= shared_due and (sharing is None or sharing.done()):
             shared_due = clock() + SHARED_DOCS_EVERY
             sharing = asyncio.create_task(asyncio.to_thread(_sync_shared_docs))
+        if clock() >= media_due and (media is None or media.done()):
+            media_due = clock() + MEDIA_EVERY
+            media = asyncio.create_task(asyncio.to_thread(_media_sweep))
         if (kept_folders is not None and (refreshing_folders is None or refreshing_folders.done())
                 and sweep_timing.run("kept_folders_pending", kept_folders.pending)):
             refreshing_folders = asyncio.create_task(
@@ -1560,9 +1566,28 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
             _restart_on_update(server, clock())
         elif (idle_exit and activity.open == 0
               and (updating is None or updating.done())
+              and (media is None or media.done())
               and time.monotonic() - activity.last >= IDLE_SECONDS
               and not await asyncio.to_thread(sweep_timing.run, "idle_exit_check", _agents_running)):
             server.should_exit = True
+
+
+@sweep_timing.timed("media")
+def _media_sweep() -> None:
+    from contextlib import closing
+
+    from brindle.media.store import MediaStore
+
+    try:
+        with closing(MediaStore()) as store:
+            if store.switched_on():
+                from brindle.media import entry
+                from brindle.media.clock import SystemClock
+
+                with spawn.waits_for_room():
+                    entry.tick(store, SystemClock())
+    except Exception as exc:  # noqa: BLE001 - background failures must not stop the watch
+        log.warning("Media pass failed (%s)", type(exc).__name__)
 
 
 @sweep_timing.timed("jobs")

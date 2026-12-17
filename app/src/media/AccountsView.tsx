@@ -1,0 +1,209 @@
+import { useEffect, useRef, useState } from "react";
+import { PageHeader } from "../components/PageHeader";
+import { ChevronDownIcon, PlusIcon } from "../components/icons";
+import { button } from "../components/ui";
+import { ArrowUpRightIcon, DialIcon, FilterIcon, ListeningIcon, MessageIcon, MoreIcon, PeopleIcon, PostIcon, ReplyIcon, SearchGlyph, StatsIcon, VoiceIcon } from "./icons";
+import type { MediaAccount, Platform } from "./types";
+import { PLATFORM_NAMES } from "./types";
+import { PAGE_HEAD, PersonFace, PlatformMark, SectionHead, WorkspaceLogo } from "./parts";
+import type { ComponentType } from "react";
+
+/* Accounts: every account brindle may post from, grouped by platform, with a search, a platform filter,
+   and a pane for the selected one. */
+
+const ALL = "all";
+/* The search and the filter: outlined fields, as the mockup draws them. */
+const FIELD = "min-h-[38px] w-full rounded-[8px] border border-line-strong bg-transparent px-3 py-2 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none";
+type Filter = Platform | typeof ALL;
+
+/* A brand's account wears the workspace's logo, a person's profile their own face; the platform is the badge
+   at its lower right. */
+function Avatar({ account, size }: { account: MediaAccount; size: number }) {
+  const badge = Math.round(size * 0.5);
+  return (
+    <span className="relative shrink-0" style={{ width: size, height: size }}>
+      {account.person ? <PersonFace name={account.name} size={size} tone={account.tone} /> : <WorkspaceLogo size={size} />}
+      <span className="absolute -bottom-1 -right-1.5 grid place-items-center rounded-full bg-canvas ring-1 ring-line" style={{ width: badge, height: badge }}>
+        <PlatformMark platform={account.platform} size={Math.round(badge * 0.62)} />
+      </span>
+    </span>
+  );
+}
+
+function AccountRow({ account, selected, reveal, onSelect }: { account: MediaAccount; selected: boolean; reveal?: number; onSelect: () => void }) {
+  const row = useRef<HTMLButtonElement>(null);
+  // a search that opened this account (`reveal` is that visit's number) brings its row into view in the scrolling list
+  useEffect(() => {
+    if (reveal !== undefined) row.current?.scrollIntoView?.({ block: "nearest" });
+  }, [reveal]);
+  return (
+    <li>
+      <button
+        ref={row}
+        type="button"
+        onClick={onSelect}
+        aria-current={selected || undefined}
+        className={`grid w-full grid-cols-[28px_minmax(0,1fr)_112px] items-center min-[1280px]:grid-cols-[28px_minmax(0,1fr)_92px_112px] gap-x-[14px] px-3 py-[6px] text-left ${selected ? "rounded-md bg-surface-2" : "hover:bg-surface-2/60"}`}
+      >
+        <Avatar account={account} size={28} />
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium leading-[18px]">{account.name}</span>
+          <span className="block truncate text-xs leading-4 text-ink-2">{account.handle}</span>
+        </span>
+        <Followers n={account.followers} />
+        <Trailing account={account} />
+      </button>
+    </li>
+  );
+}
+
+/* What sits at a row's end, in a slot of its own: a green dot, or the one thing to do about it. */
+function Trailing({ account }: { account: MediaAccount }) {
+  const slot = "flex justify-end";
+  if (account.state === "reconnect")
+    return <span className={slot}><span className={`${button} pointer-events-none gap-2 text-sm`}><span className="size-1.5 rounded-full bg-sap" />Reconnect</span></span>;
+  if (account.state === "not-connected") return <span className={slot}><span className={`${button} pointer-events-none text-sm`}>Connect</span></span>;
+  if (account.state === "invited") return <span className={`${slot} whitespace-nowrap text-sm text-ink-3`}>Invite sent</span>;
+  return (
+    <span className={`${slot} pr-1`}>
+      <span data-state="connected" aria-label="Connected" className="size-1.5 rounded-full bg-pass" />
+    </span>
+  );
+}
+
+/* The followers, with the people icon, in a column of their own so the counts line up. */
+function Followers({ n }: { n?: number }) {
+  return (
+    <span className="hidden items-center justify-end gap-1.5 whitespace-nowrap text-xs min-[1280px]:flex text-ink-2 tabular-nums">
+      {n !== undefined && (
+        <>
+          <PeopleIcon size={15} className="text-ink-3" />
+          {n.toLocaleString("en-US")}
+        </>
+      )}
+    </span>
+  );
+}
+
+const SETTING_ICON: Record<string, ComponentType<{ size?: number; className?: string }>> = {
+  Posts: PostIcon, Replies: ReplyIcon, Messages: MessageIcon, Listening: ListeningIcon, Stats: StatsIcon, "Each day": DialIcon, Voice: VoiceIcon,
+};
+
+function Detail({ account }: { account: MediaAccount }) {
+  const connected = account.state === "connected";
+  return (
+    <section aria-label={`${account.name} details`} className="px-10 pb-s3 pt-7">
+      <header className="flex items-center gap-s2">
+        <Avatar account={account} size={44} />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-lg font-semibold leading-6">{account.name}</h2>
+          <p className="flex items-center gap-1.5 whitespace-nowrap text-[13px] text-ink-2">
+            <PlatformMark platform={account.platform} size={14} />
+            {account.handle}
+            {account.followers !== undefined && ` · ${account.followers.toLocaleString("en-US")} followers`}
+          </p>
+        </div>
+        <span className={`flex items-center gap-2 whitespace-nowrap text-[13px] ${connected ? "text-pass" : "text-sap"}`} data-state={account.state}>
+          <span aria-hidden className={`size-1.5 rounded-full ${connected ? "bg-pass" : "bg-sap"}`} />
+          {connected ? "Connected" : account.state === "reconnect" ? "Needs reconnecting" : account.state === "invited" ? "Invite sent" : "Not connected"}
+        </span>
+        <button type="button" aria-label="More" className="grid size-8 place-items-center rounded-md text-ink-2 hover:bg-surface-2 hover:text-ink">
+          <MoreIcon size={16} />
+        </button>
+      </header>
+      <dl className="mt-s3">
+        {account.settings.map((s) => {
+          const Icon = SETTING_ICON[s.label];
+          return (
+            <div key={s.label} className="grid grid-cols-[168px_minmax(0,1fr)] gap-x-s2 border-t border-line py-4">
+              <dt className="flex items-center gap-2.5 self-start pt-0.5 text-[13px] text-ink-2">
+                {Icon && <Icon size={16} className="text-ink-3" />}
+                {s.label}
+              </dt>
+              <dd>
+                <span className="flex items-center gap-1.5 text-[13px] leading-5">
+                  {s.value}
+                  {s.value === "You send" && <ArrowUpRightIcon size={13} className="text-ink-3" />}
+                </span>
+                {s.note && <span className="block text-xs leading-[18px] text-ink-3">{s.note}</span>}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+    </section>
+  );
+}
+
+export function AccountsView({ accounts, onAdd, focus, visit }: { accounts: MediaAccount[]; onAdd?: () => void; focus?: string; visit?: number }) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>(ALL);
+  const [selectedId, setSelectedId] = useState(accounts.find((a) => a.id === focus)?.id ?? accounts[0]?.id);
+  // a search that opens an account selects it on each visit, and drops a search or filter that would hide it
+  useEffect(() => {
+    const hit = accounts.find((a) => a.id === focus);
+    if (!hit) return;
+    setSelectedId(hit.id);
+    setQuery("");
+    setFilter(ALL);
+  }, [accounts, focus, visit]);
+  const q = query.trim().toLowerCase();
+  const shown = accounts.filter(
+    (a) => (filter === ALL || a.platform === filter) && (!q || a.name.toLowerCase().includes(q) || a.handle.toLowerCase().includes(q)),
+  );
+  const groups = [...new Set(shown.map((a) => a.group))].map((g) => ({ name: g, items: shown.filter((a) => a.group === g) }));
+  const selected = accounts.find((a) => a.id === selectedId);
+  const platforms = [...new Set(accounts.map((a) => a.platform))];
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className={PAGE_HEAD}>
+        <PageHeader title="Accounts">
+          <button type="button" className={button} onClick={onAdd}>
+            <PlusIcon size={14} /> Add account
+          </button>
+        </PageHeader>
+      </div>
+      {/* One row that may shrink to the pane (the lists scroll inside it), not one that grows to its content. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1280px]:grid min-[1280px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] min-[1280px]:grid-rows-[minmax(0,1fr)] min-[1280px]:overflow-hidden">
+        <div className="max-h-[360px] shrink-0 overflow-y-auto border-b border-line px-7 pb-s3 pt-[26px] min-[1280px]:max-h-none min-[1280px]:border-b-0 min-[1280px]:border-r">
+          <div className="flex gap-s1 px-3">
+            <label className="relative min-w-0 flex-1">
+              <span className="sr-only">Search accounts</span>
+              <SearchGlyph size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search accounts"
+                className={`${FIELD} pl-9`}
+              />
+            </label>
+            <label className="relative">
+              <span className="sr-only">Platform</span>
+              <FilterIcon size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-2" />
+              <ChevronDownIcon size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-ink-2" />
+              <select value={filter} onChange={(e) => setFilter(e.target.value as Filter)} className={`${FIELD} w-auto appearance-none pl-9 pr-8 text-ink`}>
+                <option value={ALL}>All platforms</option>
+                {platforms.map((p) => (
+                  <option key={p} value={p}>{PLATFORM_NAMES[p]}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {groups.length === 0 && <p className="mt-s3 px-3 text-sm text-ink-3">No account matches.</p>}
+          {groups.map((g) => (
+            <section key={g.name} aria-label={g.name} className="mt-s3">
+              <div className="px-3 pb-1"><SectionHead count={g.items.length}>{g.name}</SectionHead></div>
+              <ul>
+                {g.items.map((a) => (
+                  <AccountRow key={a.id} account={a} selected={a.id === selectedId} reveal={a.id === focus ? visit ?? 0 : undefined} onSelect={() => setSelectedId(a.id)} />
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+        <div className="min-[1280px]:overflow-y-auto">{selected && <Detail account={selected} />}</div>
+      </div>
+    </div>
+  );
+}

@@ -65,6 +65,7 @@ import { KnowledgeScreen } from "./screens/Knowledge";
 import { NewSession } from "./screens/New";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
+import { MediaScreen, MediaSidebar, syncMediaEnabled, useMediaEnabled } from "./media";
 import { SessionScreen } from "./screens/Session";
 import { SettingsScreen } from "./screens/Settings";
 import { LibraryDesign } from "./screens/Session/Visuals/LibraryDesign";
@@ -190,6 +191,7 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
     sheet,
   });
   const closeSession = useCloseSession(navigate);
+  const media = useMediaEnabled();
   const docsFrom = route.screen === "knowledge" ? route.from : undefined;
   const openAccount = () => navigate({ screen: "account" });
   switch (route.screen) {
@@ -226,6 +228,8 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
         member={(design) => <LibraryDesign key={design.id} client={client} docId={design.id} title={design.title} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} backLabel="Back" />} />;
     case "agents":
       return <AgentsScreen client={client} onNavigate={(to) => navigate(to === "providers" ? { screen: "settings", section: "providers", ask: ++providerAsks } : { screen: "knowledge" })} />;
+    case "media":
+      return <MediaScreen client={client} enabled={media} view={route.view} item={route.item} visit={visit} />;
     /* One Settings, in tabs: the older Account and Project settings routes open it on their tab. */
     case "settings":
     case "project-settings":
@@ -317,6 +321,15 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     });
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(painted); };
   }, []);
+  // The Media switch is the engine's: ask it, so the sidebar follows `brindle media on|off` too.
+  // (`brindle media on|off` from a terminal), and again whenever the window comes back to the front.
+  useEffect(() => {
+    if (!client) return;
+    const sync = () => void syncMediaEnabled(client);
+    sync();
+    window.addEventListener("focus", sync);
+    return () => window.removeEventListener("focus", sync);
+  }, [client]);
   // Until the sessions are known the app shows the empty state, quietly; then it lands.
   const [route, setRoute] = useState<Route | null>(initialRoute ?? null);
   /* Counts the navigations: one to the route already open still counts (Settings opens its tab again). */
@@ -421,11 +434,13 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // fills it, a sheet lies over it), the Inbox too (its queue scrolls, a
   // sheet lies over it); the pages scroll.
   const shown = route ?? HOME;
+  // Media open: its own sidebar stands in the Dev sidebar's place (which stays mounted, hidden, for its folds and scroll).
+  const mediaOpen = useMediaEnabled() && shown.screen === "media";
   // A session visual or a plan opened from the Inbox takes the whole window.
   // The sidebar stays mounted so Back restores its folds, scroll and split.
   const reading = shown.screen === "shared-design" || shown.screen === "doc-link" || shown.screen === "plan-link" || (shown.screen === "knowledge" && libraryReading) || (shown.screen === "session" && shown.sheet?.kind === "visual");
   // The Library's designs fill it too: their table header and results line stay put while the rows scroll.
-  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
+  const fills = reading || shown.screen === "session" || shown.screen === "new" || shown.screen === "inbox" || shown.screen === "media" || (shown.screen === "knowledge" && libraryView(shown) === "docs") || (shown.screen === "knowledge" && libraryReading);
   // Where a shell of the person's own starts: the open session's worktree, else the repo's root.
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);
@@ -436,9 +451,14 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       <AppCovered.Provider value={held}>
       <div className="relative flex h-full bg-canvas text-ink">
         {/* Under the reconnect overlay the app stays on screen but out of reach: no focus, no clicks. */}
-        <div className="contents" hidden={reading} inert={held}>
+        <div className="contents" hidden={reading || mediaOpen} inert={held}>
           <Sidebar route={shown} navigate={navigate} onBackFromSettings={backFromSettings} onToggleLibrary={toggleLibrary} libraryCounts={libraryCounts} refresh={refresh ?? noop} openUrl={openUrl} />
         </div>
+        {mediaOpen && shown.screen === "media" && (
+          <div className="contents" inert={held}>
+            <MediaSidebar view={shown.view ?? "today"} onView={(view, item) => navigate({ screen: "media", view, item })} onDev={() => navigate({ screen: "new" })} onSettings={() => navigate({ screen: "settings" })} />
+          </div>
+        )}
         <div className="relative flex min-w-0 flex-1 flex-col" inert={held}>
           {/* The sidebar is hidden over a full-window visual: its logo keeps a row of its own above the reader, and still goes Home. */}
           {reading && (

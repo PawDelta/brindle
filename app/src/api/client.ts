@@ -9,6 +9,7 @@ import { startupStep } from "./startup";
 import { libraryReadLabel, libraryTiming } from "./libraryTiming";
 import { activePing, reportFunnelStep, sendActivePingOnUse } from "./activePing";
 import { fromBase64, toBase64 } from "./base64";
+import type { MediaAccount, SourcesData, TodayData } from "../media/types";
 import { DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
 import type {
@@ -1685,11 +1686,12 @@ export interface SessionConflict {
    digest, choice}: the person's answer to the request the item showed.
    "choose" takes {token, choice} or {token, text}: one of a question item's `choices`, or the person's own words,
    given in the agent's question menu; `token` is the item's request_id (a newer question refuses it with a 409). */
-export type InboxAction = "answer" | "choose" |"approve" | "reject" | "accept" | "decline" | "review" | "merge" | "read" | "permission" | "dismiss" | "pr-not-now" | "provider-update";
+export type InboxAction = "answer" | "choose" |"approve" | "reject" | "accept" | "decline" | "review" | "merge" | "read" | "permission" | "dismiss" | "pr-not-now" | "provider-update" | "media-approve" | "media-edit" | "media-skip";
 
 /* What an action answers: a message or status, a reviewer, or a job id. */
 export interface InboxActionResult {
   message?: string;
+  revision?: number;
   status?: string;
   reviewer?: string | null;
   checks_running?: boolean;
@@ -3351,6 +3353,32 @@ export class DaemonClient {
   /* Sets the aim; the reply is the goal as stored (org policy may clamp it) with its preview. */
   putRoutingGoal(body: RoutingGoalPut) {
     return this.put<RoutingGoalDTO>("/routing/goal", body);
+  }
+
+  /* brindle Media (routes_media.py): the engine's switch, and what the Media screens show. */
+  mediaSwitch() {
+    return this.get<{ enabled: boolean }>("/media/switch");
+  }
+
+  setMediaSwitch(enabled: boolean) {
+    return this.put<{ enabled: boolean }>("/media/switch", { enabled });
+  }
+
+  mediaToday() {
+    return this.get<TodayData>("/media/today");
+  }
+
+  mediaSources() {
+    return this.get<SourcesData>("/media/sources");
+  }
+
+  /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */
+  setMediaSourceRule(id: string, rule: string, was?: string) {
+    return this.put<{ id: string; rule: string }>(`/media/sources/${encodeURIComponent(id)}/rule`, { rule, was });
+  }
+
+  mediaAccounts() {
+    return this.get<{ accounts: MediaAccount[] }>("/media/accounts");
   }
 
   /* The app's effective theme, so Claude Code panes launch in the matching ANSI theme. */
