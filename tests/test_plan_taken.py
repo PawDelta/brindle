@@ -283,9 +283,12 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
     owner = {"kind": "user", "id": "author"}
     remote = {remote_id: {"doc_id": remote_id, "scope": owner, "scopes": [owner],
                           "source": {"kind": "goal", "ref": pid, "session": boss.id}}}
+    remote["earlier-copy"] = {**remote[remote_id], "doc_id": "earlier-copy"}
     refuse_delete = True
 
     def docs_api(method, path, **kwargs):
+        if method == "GET" and path == "/analysis-docs":
+            return {"docs": list(remote.values())}
         doc_id = path.rsplit("/", 1)[1]
         if doc_id not in remote:
             raise ServiceError("not_found", "No such document.", 404)
@@ -338,7 +341,7 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
         refuse_delete = False
         assert client.delete(path).status_code == 200
         assert client.get(path).status_code == 404
-        assert {pid, remote_id}.isdisjoint(d["doc_id"] for d in client.get(listing).json()["docs"])
+        assert {pid, remote_id, "earlier-copy"}.isdisjoint(d["doc_id"] for d in client.get(listing).json()["docs"])
         assert not any(page.exists() for page in pages) and not kept.exists()
         assert client.get(f"/v1/kept-visuals/{pid}").status_code == 404
         assert not db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=?", (pid,)).fetchone()
@@ -350,6 +353,59 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
         assert local_library.get(local["doc_id"]) is None
         assert client.get(listing).json()["docs"] == []
         assert signin_pause.recorded_identity(boss.id) is None
+
+
+@pytest.mark.parametrize("copy", [
+    pytest.param("mac", marks=pytest.mark.variant("a Mac-only approval record is deletable without a Library entitlement")),
+    "none",
+    "missing_server",
+    pytest.param("unlinked_server", marks=pytest.mark.variant("an unanswered first save can leave an unlinked server copy")),
+])
+def test_author_deletes_kept_plan_with_an_unlinked_or_missing_copy(db, session, monkeypatch, copy):
+    boss, _ = session
+    account = SimpleNamespace(sub="author", org_id=None, in_grace=False,
+                              features=[] if copy in ("mac", "none") else [ad.FEATURE])
+    monkeypatch.setattr(license, "current", lambda **kwargs: account)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    local = None
+    source = {"kind": "goal", "ref": pid, "session": boss.id}
+    if copy in ("mac", "missing_server"):
+        local = local_library.add([{"name": "plan.md", "md": PLAN}], source)
+        if copy == "missing_server":
+            local_library.update(local["doc_id"], server_id="removed")
+    remote = {"unlinked": {"doc_id": "unlinked", "source": source}} if copy == "unlinked_server" else {}
+
+    def server(method, path, body=None):
+        if not account.features:
+            raise AssertionError("An unentitled account can't call the Library server")
+        path = path.split("?", 1)[0]
+        if path == "/analysis-docs":
+            return {"docs": list(remote.values())}
+        doc_id = path.rsplit("/", 1)[1]
+        if doc_id not in remote:
+            raise ad.Refused("No such document.", status=404, code="not_found")
+        if method == "DELETE":
+            return remote.pop(doc_id)
+        return remote[doc_id]
+
+    monkeypatch.setattr(ad, "api", server)
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state=?, library_doc_id=? WHERE id=?",
+                  ("closed" if copy == "unlinked_server" else "approved",
+                   "removed" if copy == "missing_server" else None, pid))
+        c.execute("INSERT INTO plan_library_saves (plan_id, owner, claimed_at) VALUES (?,?,?)",
+                  (pid, account.sub, 1.0 if copy == "unlinked_server" else None))
+    db.delete_workspace(boss.workspace_id)
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        reply = client.delete(f"/v1/plans/{pid}")
+        assert reply.status_code == 200, reply.json()
+
+    assert not db.conn.execute("SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone()
+    assert remote == {}
+    if local:
+        assert local_library.get(local["doc_id"]) is None
 
 
 @pytest.mark.variant("released on the server, never marked here (the recovery table's middle step): releasing "

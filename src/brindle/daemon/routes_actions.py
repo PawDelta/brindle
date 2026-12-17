@@ -3201,31 +3201,45 @@ def delete_kept_plan(db: DB, params: dict, body: Body) -> Any:
     from brindle.pro import local_library
 
     def delete_library_copy(plan: dict, repo: str, account: str | None) -> None:
-        linked = plan["library_doc_id"]
-        ids = []
-        if linked:
-            # A copy migrated to this Mac can still have a distinct Library ID on the server.
-            ids = [r["doc_id"] for r in local_library.records() if linked in (r["doc_id"], r.get("server_id"))]
-            ids = ids or [linked]
-        elif plan["state"] == "approved":
-            # Earlier approvals filed their record asynchronously without saving its ID on the plan.
-            def matches(doc: dict) -> bool:
-                source = doc.get("source") or {}
-                return (source.get("kind"), source.get("session"), source.get("ref")) == (
-                    "goal", plan["root_id"], plan["id"])
+        def matches(doc: dict) -> bool:
+            source = doc.get("source") or {}
+            return (source.get("kind"), source.get("session"), source.get("ref")) == (
+                "goal", plan["root_id"], plan["id"])
 
-            ids = [r["doc_id"] for r in local_library.records() if matches(r)]
-            if not ids and account is not None:
+        linked = plan["library_doc_id"]
+        local = {r["doc_id"]: r for r in local_library.records() if matches(r)
+                 or (linked is not None and linked in (r["doc_id"], r.get("server_id")))}
+        mirrored = {r["server_id"] for r in local.values() if r.get("server_id")}
+        remote = {}
+        # Earlier approvals and unanswered first saves may have filed a copy before the plan stored its ID.
+        save_started = db.conn.execute(
+            "SELECT 1 FROM plan_library_saves WHERE plan_id=? AND claimed_at IS NOT NULL", (plan["id"],),
+        ).fetchone()
+        if account is not None and (linked or mirrored or save_started or (plan["state"] == "approved" and not local)):
+            try:
                 found = docs_api("GET", "/analysis-docs", repo=repo, scope="user",
                                  query={"session": plan["root_id"]})
-                ids = [d["doc_id"] for d in found.get("docs") or [] if matches(d)]
-        for doc_id in ids:
+                remote = {d["doc_id"]: d for d in found.get("docs") or [] if matches(d)}
+            except ServiceError as e:
+                if e.code != "not_entitled":
+                    raise
+        if any(r.get("shared") for r in local.values()) or any(_doc_has_shares(d) for d in remote.values()):
+            raise ServiceError("shared_plan", "This plan is shared. Unshare it first.", 409)
+
+        if linked:
+            remote.setdefault(linked, {})
+        server_only = [doc_id for doc_id in remote if doc_id not in local and doc_id not in mirrored]
+        for doc_id in [*server_only, *local]:
             try:
                 delete_doc(db, {"id": doc_id, "repo": repo}, {})
             except ServiceError as e:
                 if e.code in ("shared_plan", "doc_shared"):
                     raise ServiceError("shared_plan", "This plan is shared. Unshare it first.", 409) from e
-                raise
+                if e.http_status != 404:
+                    raise
+                # Authorization to delete the kept plan was checked before looking for its copies.
+                if doc_id in local:
+                    local_library.remove(doc_id)
 
     return plans.delete_kept(db, params["id"], delete_library_copy)
 
@@ -3262,7 +3276,6 @@ def delete_doc(db: DB, params: dict, body: Body) -> Any:
     if kept is None:
         got = docs_api("DELETE", _doc_path(params), repo=repo, query=query)
     else:
-        _docs_entitlement(repo)
         if server_id:
             docs_api("DELETE", _doc_path({"id": server_id}), repo=repo, query=query)
         local_library.remove(params["id"])
