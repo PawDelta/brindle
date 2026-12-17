@@ -634,6 +634,9 @@ def test_a_squashed_session_pr_syncs_back_once_its_landing_is_known(db, repo, se
 
     session_review.poll_merged(db)          # merged; how it landed isn't known: nothing merged yet
     assert not contains(path, main) and session_sync.conflict(db, sess.repo_root, "sess") is None
+    sh("git checkout -qb another", path)
+    session_review.session(db, "lead")
+    sh("git checkout -q sess", path)        # the workspace still records the other branch
     for _ in range(session_sync.MAX_LANDING_LOOKUPS + 1):
         session_review.poll_merged(db)
 

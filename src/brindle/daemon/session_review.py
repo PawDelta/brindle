@@ -39,7 +39,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -970,23 +970,25 @@ def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str 
     the default branch back into the session (brindle.session_sync)."""
     root = db.get_agent(root_id)
     ws = db.get_workspace(root.workspace_id) if root else None
-    if ws is None or (branch and ws.branch != branch):
+    if ws is None:
         return
     try:
-        if url is None:
-            session_sync.resume_landing(db, ws)
+        if branch is None or url is None:
+            session_sync.resume_landing(db, root_id, ws)
             return
         row = db.conn.execute("SELECT CASE WHEN forge_head_sha IS NULL THEN pushed_sha ELSE landed_sha END AS landed"
                               " FROM session_prs"
                               " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
                               " WHERE root_id = ? AND branch = ? AND url = ?",
                               (root_id, branch, url)).fetchone()
-        landed = row["landed"] if row else None
-        session_sync.on_pr_merged(db, root_id, ws, url, landed)
         if row:
-            disk.delete_pushed_remote(ws, landed)   # opt-in: delete_pushed_branches
+            # Workspace reads refresh the checked-out branch independently of the PR.
+            pr_ws = replace(ws, branch=branch)
+            landed = row["landed"]
+            session_sync.on_pr_merged(db, root_id, pr_ws, url, landed)
+            disk.delete_pushed_remote(pr_ws, landed)   # opt-in: delete_pushed_branches
     except Exception:  # noqa: BLE001 - one session's sync never stops the round
-        log.exception("brindle: couldn't sync %s after its PR merged", ws.branch)
+        log.exception("brindle: couldn't sync session %s after its PR merged", root_id)
 
 
 def require_ready(db: DB, root: Agent, ws: Workspace) -> None:

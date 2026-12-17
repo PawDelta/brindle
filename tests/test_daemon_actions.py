@@ -2578,10 +2578,13 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     monkeypatch.setattr(session_review, "_merge_pool", session_review._pr_pool)
     squash = sh("git rev-parse origin/main", repo)
     monkeypatch.setattr(workspaces, "pull_request_merge_commit", lambda *a: squash)
+    if history == "switched":
+        session_review.session(db, "lead")
     session_review.poll_merged(db)
     assert forge.pr()[2] is not None
     if history == "switched":
         session_review._merge_polled.clear()
+        session_review.session(db, "lead")
         session_review.poll_merged(db)
         assert git.current_branch(forge.sess) == "another"
         assert git.head(forge.sess) == other_tip
@@ -2589,6 +2592,7 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
         assert not sh("git ls-remote --heads origin sess", repo)
         sh("git checkout -q sess", forge.sess)
         session_review._merge_polled.clear()
+        session_review.session(db, "lead")
         session_review.poll_merged(db)
         assert list(session_sync.verified_squashes(db, lead, "origin/main")) == [(squash, final)]
         assert git.is_ancestor(forge.sess, squash, "HEAD")

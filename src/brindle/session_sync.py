@@ -35,7 +35,7 @@ import re
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from brindle import agents, bus, git, paths, spawn
 from brindle.config import load_repo_config
@@ -809,9 +809,16 @@ def unlanded(db: DB) -> list[str]:
     return [r["root_id"] for r in db.conn.execute("SELECT DISTINCT root_id FROM session_pr_landings")]
 
 
-def resume_landing(db: DB, ws: Workspace) -> Outcome | None:
-    """When the session branch is checked out, look up its landings and sync."""
-    return sync(db, ws) if git.current_branch(ws.path) == ws.branch and _land_merged_prs(db, ws) else None
+def resume_landing(db: DB, root_id: str, ws: Workspace) -> Outcome | None:
+    """Resume a pending landing when its recorded branch is checked out."""
+    row = db.conn.execute(f"SELECT branch FROM session_pr_landings WHERE {paths.sql_same('repo_root')}"
+                          " AND root_id = ? AND branch = ? LIMIT 1",
+                          (paths.sql_arg(ws.repo_root), root_id, git.current_branch(ws.path))).fetchone()
+    if row:
+        pr_ws = replace(ws, branch=row["branch"])
+        if _land_merged_prs(db, pr_ws):
+            return sync(db, pr_ws)
+    return None
 
 
 def _land_merged_prs(db: DB, ws: Workspace) -> bool:
