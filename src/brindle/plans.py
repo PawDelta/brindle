@@ -883,11 +883,23 @@ def _remove_started(db: DB, task: Task | None) -> None:
         raise ServiceError("kept", str(e), 409) from e
 
 
+def direct_completions(db: DB, plan_id: str) -> dict[str, str]:
+    """Direct work belongs only to the version being built, never a replacement draft."""
+    return {r["worker_id"]: r["summary"] for r in db.conn.execute(
+        "SELECT d.worker_id, d.summary FROM plan_card_completions d "
+        "JOIN plan_versions v USING (plan_id, version) JOIN plans p ON p.id=d.plan_id "
+        "WHERE d.plan_id=? AND v.state=? AND v.rev=p.rev", (plan_id, V_BUILDING))}
+
+
 def _board(db: DB, p: dict) -> list[dict]:
     out = []
     milestones = db.milestones(p["root_id"])
+    completed = direct_completions(db, p["id"])
     for card in p["split"]:
         w = dict(card, state="queued", test_state="not run")
+        if card["id"] in completed:
+            out.append(dict(w, state="merged"))
+            continue
         link = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
                                (p["id"], w["id"])).fetchone()
         task = db.get_task(link["task_id"]) if link else None
