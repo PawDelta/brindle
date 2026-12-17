@@ -211,8 +211,8 @@ def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = 
     if opened and opened["url"] == url:
         return head, opened
     if url and (number := re.search(r"/pull/(\d+)$", url)):
-        prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ? AND sha = ?",
-                               (root_id, branch, head or None)).fetchone()
+        prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
+                               (root_id, branch)).fetchone()
         return head, {"url": url, "number": number.group(1), "title": (prep["title"] if prep else "") or ""}
     return head, opened or None
 
@@ -334,12 +334,13 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
             " AND sha = ? AND state IN ('passed', 'failed')", (root_id, branch, head or None)).fetchone()
         if not prep:
             return []
-        prior = db.conn.execute("SELECT opened_at, pushed_sha, merged_at, prior_pushed_sha FROM session_prs"
-                                " LEFT JOIN session_pr_prior_heads USING (root_id, branch, url)"
+        prior = db.conn.execute("SELECT opened_at, pushed_sha, merged_at, forge_head_sha, local_head_sha FROM session_prs"
+                                " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
                                 " WHERE root_id = ? AND branch = ?", (root_id, branch)).fetchone()
         if prior and prior["merged_at"] is not None:
             try:
-                if not session_review.new_since_merge(db, home, prior["pushed_sha"], prior["prior_pushed_sha"]):
+                if not session_review.new_since_merge(
+                        db, home, prior["pushed_sha"], prior["forge_head_sha"], prior["local_head_sha"]):
                     return []
             except git.GitError:
                 return []  # Leave this preparation out until its checkout can be read.

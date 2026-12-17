@@ -686,6 +686,11 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('r1', ?, ?, 1)",
                     (ws.branch, "https://github.com/o/r/pull/7"))
     assert [(i.kind, i.detail) for i in cards()] == [("pr_opened", "#7")]
+    title = "Recorded pull request"
+    db.conn.execute("UPDATE session_pr_prep SET title = ? WHERE root_id = 'r1'", (title,))
+    monkeypatch.setattr(git, "out", lambda args, path: "head2")
+    assert [(i.kind, i.detail) for i in cards()] == [("pr_opened", f"#7 {title}")]
+    monkeypatch.setattr(git, "out", lambda args, path: "head1")
 
     recorded = {"number": 7, "url": "https://github.com/o/r/pull/7"}
     foreign = {"number": 8, "url": "https://github.com/o/r/pull/8"}

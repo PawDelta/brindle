@@ -386,7 +386,7 @@ def _land(db, branch="session"):
         "b's own sync moves its head off the files while a never inherits it: the landing seen "
         "from git when gh's merge record is missing; the queue row above reaches it only via a's inheritance")),
 ])
-def test_cross_session_wait_released_when_other_session_lands(db, cross_session_wait, event):
+def test_cross_session_wait_released_when_other_session_lands(db, cross_session_wait, event, monkeypatch):
     w = cross_session_wait
     if event == "landed":   # b's PR merged on main; its branch hasn't synced yet
         _land(db, "unrelated")   # a PR from another of b's branches releases nothing
@@ -395,7 +395,15 @@ def test_cross_session_wait_released_when_other_session_lands(db, cross_session_
         w.coordination.workspace("c", "session-c")
         db.add_agent(Agent("c", "c", "developer", "claude", None, "interactive", "processing", "", None, 0))
         w.refs["refs/heads/session-c"] = "cw-c"
-        _land(db)
+        from brindle import workspaces
+        from brindle.daemon import session_review
+
+        url = "https://github.com/o/r/pull/7"
+        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                        " VALUES ('b', 'session', ?, 'cw-b', 0)", (url,))
+        monkeypatch.setattr(workspaces, "merged_pull_request", lambda *a: workspaces.MergedPullRequest("forge-head"))
+        monkeypatch.setattr(session_review, "_sync_after_merge", lambda *a: None)
+        session_review.poll_merged(db)  # Also dispatches tasks against the recorded landing.
         assert tasks.sweep(db) == 0
         assert tasks._loads(db.get_task("new").depends_on) == ["workspace:c"] and w.starts == []
         assert sorted(w.told) == ["a", "c"]   # the new wait's supervisors

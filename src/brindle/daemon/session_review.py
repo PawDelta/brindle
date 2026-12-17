@@ -203,23 +203,26 @@ def has_pr_target(ws: Workspace) -> bool:
         ws.path, git.pr_base_ref(ws.path, ws.base_branch), git.head(ws.path))
 
 
-def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None, prior_pushed_sha: str | None = None) -> bool:
-    """Whether the session's branch has commits of its own beyond
-    ``pushed_sha``, its merged PR's: its next PR's. What a sync brings in
+def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
+                    forge_head_sha: str | None = None, local_head_sha: str | None = None) -> bool:
+    """Whether the session's branch has commits of its own beyond its
+    merged PR's head: its next PR's. What a sync brings in
     from the base (a squash of that PR included) doesn't count, nor does a
     merge that only joins its parents: git's own clean merge of them, the
     incoming side taken whole over a conflict, or the sync's ``-s ours``
     record of a squash (``session_squashes``, its tree the branch's own). A merge whose resolution adds
     anything else does. A squash can leave the final head only on the forge;
-    then exclude the history of the last locally available PR commit. Even a
-    fetched, unmerged commit excludes its shared ancestors with the session."""
-    if not pushed_sha:
+    then use a locally available PR commit or the session's recorded push.
+    Even a fetched, unmerged commit excludes its shared ancestors with the session."""
+    landed_sha = forge_head_sha or pushed_sha
+    if not landed_sha:
         return False
-    if prior_pushed_sha:
-        info = git.run(["cat-file", "--batch-check"], ws.path, input=f"{pushed_sha}\n")
-        if info.stdout.strip() == f"{pushed_sha} missing":
-            pushed_sha = prior_pushed_sha
-    bases = [pushed_sha]
+    fallback = local_head_sha or pushed_sha
+    if forge_head_sha and fallback and fallback != forge_head_sha:
+        info = git.run(["cat-file", "--batch-check"], ws.path, input=f"{forge_head_sha}\n")
+        if info.stdout.strip() == f"{forge_head_sha} missing":
+            landed_sha = fallback
+    bases = [landed_sha]
     if ws.base_branch:
         bases.append(git.base_ref(ws.path, ws.base_branch))
     if (default := session_sync.upstream(ws)) and git.remote_branch_exists(ws.path, default):
@@ -237,7 +240,7 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None, prior_pushed_
         # (including a busy machine) must invalidate the watch's fingerprint.
         if isinstance(exc, git.GitBusy) or exc.__cause__ is not None:
             raise
-        verify = git.run(["rev-parse", "--verify", "--quiet", f"{pushed_sha}^{{commit}}"], ws.path, check=False)
+        verify = git.run(["rev-parse", "--verify", "--quiet", f"{landed_sha}^{{commit}}"], ws.path, check=False)
         if verify.returncode == 1:
             return False
         raise
@@ -304,10 +307,11 @@ def current_pr(db: DB, root_id: str, ws: Workspace):
     ``merged_at``): its open PR, or the one that merged until the branch has
     commits beyond it (``new_since_merge``); then None: its next PR is to be
     opened, and replaces the merged one's row when it is."""
-    row = db.conn.execute("SELECT url, pushed_sha, merged_at, prior_pushed_sha FROM session_prs"
-                          " LEFT JOIN session_pr_prior_heads USING (root_id, branch, url)"
+    row = db.conn.execute("SELECT url, pushed_sha, merged_at, forge_head_sha, local_head_sha FROM session_prs"
+                          " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
                           " WHERE root_id = ? AND branch = ? AND url IS NOT NULL", (root_id, ws.branch)).fetchone()
-    if row is not None and row["merged_at"] and new_since_merge(db, ws, row["pushed_sha"], row["prior_pushed_sha"]):
+    if row is not None and row["merged_at"] and new_since_merge(
+            db, ws, row["pushed_sha"], row["forge_head_sha"], row["local_head_sha"]):
         return None
     return row
 
@@ -919,12 +923,13 @@ def poll_merged(db: DB) -> None:
                 continue
             _, root_id, branch, url = key
             with db.tx() as conn:
-                recorded = conn.execute("UPDATE session_prs SET merged_at = ?, pushed_sha = COALESCE(?, pushed_sha)"
+                recorded = conn.execute("UPDATE session_prs SET merged_at = ?"
                                         " WHERE root_id = ? AND branch = ? AND url = ? AND merged_at IS NULL",
-                                        (time.time(), merged.head, root_id, branch, url)).rowcount
-                if recorded and merged.local_head:
-                    conn.execute("INSERT OR REPLACE INTO session_pr_prior_heads (root_id, branch, url, prior_pushed_sha)"
-                                 " VALUES (?, ?, ?, ?)", (root_id, branch, url, merged.local_head))
+                                        (time.time(), root_id, branch, url)).rowcount
+                if recorded and merged.head:
+                    conn.execute("INSERT OR REPLACE INTO session_pr_merge_heads"
+                                 " (root_id, branch, url, forge_head_sha, local_head_sha) VALUES (?, ?, ?, ?, ?)",
+                                 (root_id, branch, url, merged.head, merged.local_head))
             if recorded:
                 bus.publish_agent(db, "session.pr_merged", root_id, url=url)
                 _sync_after_merge(db, root_id, branch, url)
@@ -948,8 +953,8 @@ def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str 
         if url is None:
             session_sync.resume_landing(db, ws)
             return
-        row = db.conn.execute("SELECT pushed_sha FROM session_prs WHERE root_id = ? AND branch = ?",
-                              (root_id, branch)).fetchone()
+        row = db.conn.execute("SELECT pushed_sha FROM session_prs WHERE root_id = ? AND branch = ? AND url = ?",
+                              (root_id, branch, url)).fetchone()
         session_sync.on_pr_merged(db, root_id, ws, url, row["pushed_sha"] if row else None)
         if row:
             from brindle import disk
