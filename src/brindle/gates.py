@@ -439,8 +439,7 @@ def _baseline(db: DB, ws: Workspace, cmd: str) -> tuple[float | None, float]:
     Compare each baseline with its own multiplier so a small change in duration
     cannot abruptly change when the warning fires.
     """
-    own = db.branch_check_duration(ws.repo_root, ws.branch, cmd)
-    repo = db.check_duration(ws.repo_root, cmd)
+    own, repo = db.check_baselines(ws.repo_root, ws.branch, cmd)
     if own is not None and (repo is None or slow_after(own, SLOW_FACTOR) >= slow_after(repo, SLOW_FOREIGN_FACTOR)):
         return own, SLOW_FACTOR
     return repo, SLOW_FOREIGN_FACTOR

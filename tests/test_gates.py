@@ -118,6 +118,10 @@ def test_slow_baseline_is_not_taken_from_a_skipped_repo_check(monkeypatch, capsy
 
 
 @pytest.mark.parametrize("branch, repo_wide, warning_after", [
+    pytest.param(600.0, "same-run", 1200.0, id="latest-local",
+                 marks=pytest.mark.variant("One branch write also updates the repo row and must warn at local speed")),
+    pytest.param(600.0, 600.0, 1800.0, id="equal-foreign",
+                 marks=pytest.mark.variant("A different branch can take exactly as long as the local run")),
     pytest.param(5.0, 600.0, 1800.0,
                  marks=pytest.mark.variant("a quick run on the branch must not hide the repo-wide duration")),
     pytest.param(600.0, 5.0, 1200.0,
@@ -131,14 +135,15 @@ def test_slow_baseline_is_not_taken_from_a_skipped_repo_check(monkeypatch, capsy
 ])
 def test_slow_baseline_uses_the_later_warning_threshold(db, repo, monkeypatch, branch, repo_wide, warning_after):
     ws = workspaces.create(db, str(repo), "feat").workspace
+    monkeypatch.setattr("brindle.db.time.time", lambda: 1_000_000.0)
     if branch is not None:
         db.set_check_duration(ws.repo_root, "suite", branch, ws.branch)
-    if repo_wide is not None:
-        db.set_check_duration(ws.repo_root, "suite", repo_wide)
-    else:
+    if repo_wide is None:
         # Recording a branch run also updates the repo-wide value.
         with db.tx() as conn:
             conn.execute("DELETE FROM check_durations WHERE repo_root = ? AND command = ?", (ws.repo_root, "suite"))
+    elif repo_wide != "same-run":
+        db.set_check_duration(ws.repo_root, "suite", repo_wide, "other")
     monkeypatch.setattr(autopilot, "run_check", lambda c, cwd, env, timeout: (True, "ok"))
     warnings = []
 

@@ -295,7 +295,12 @@ def test_old_subagent_finishes_without_changing_current_session(db, tmp_path):
     assert db.get_agent_wait(worker.id) is not None
 
 
-def test_pidless_background_tasks_lifecycle_uses_parent_registry(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("channel", [
+    pytest.param(None, marks=pytest.mark.variant("Without an approval the final task must publish idle")),
+    pytest.param("hook", marks=pytest.mark.variant("A pending tool hook still blocks idle delivery")),
+    pytest.param("supervisor", marks=pytest.mark.variant("A supervisor approval also holds the worker")),
+])
+def test_pidless_background_tasks_lifecycle_uses_parent_registry(db, tmp_path, monkeypatch, channel):
     from brindle import bus
 
     now = time.time()
@@ -322,13 +327,16 @@ def test_pidless_background_tasks_lifecycle_uses_parent_registry(db, tmp_path, m
         **subagent_stop, "background_tasks": [shell], "session_crons": [],
     })
     assert db.get_agent_wait(worker.id).task_ids == [shell["id"]]
+    if channel:
+        db.add_permission_request(worker.id, "call", "{}", "Ask first", channel=channel)
     agents.handle_hook(db, worker.id, "subagent-stop", {
         **subagent_stop, "background_tasks": [], "session_crons": [],
     })
     assert db.get_agent_wait(worker.id) is None
-    assert db.get_agent(worker.id).status == "idle"
+    expected = "waiting" if channel else "idle"
+    assert db.get_agent(worker.id).status == expected
     assert [e["payload"]["status"] for e in bus.tail(db, kinds=("agent.status",))
-            if e["agent_id"] == worker.id][-1:] == ["idle"]
+            if e["agent_id"] == worker.id][-1:] == [expected]
     assert agents.check_wait_ceilings(db, now=now + 61 * 60) == []
     assert db.pending_count(boss.id) == 0
 

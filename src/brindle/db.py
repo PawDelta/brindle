@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import os
 import re
 import shlex
@@ -5625,7 +5626,9 @@ class DB:
             if background_session_ref is not None:
                 moved = c.execute(
                     "UPDATE agents SET status='idle', status_since=? WHERE id=? AND status='waiting' "
-                    "AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id)",
+                    "AND NOT EXISTS (SELECT 1 FROM agent_waits WHERE agent_id=agents.id) "
+                    "AND NOT EXISTS (SELECT 1 FROM permission_requests WHERE agent_id=agents.id "
+                    "AND channel IN ('hook', 'supervisor'))",
                     (now, agent_id),
                 ).rowcount
             if record_spell:
@@ -6529,29 +6532,46 @@ class DB:
 
     def branch_check_duration(self, repo_root: str, branch: str, command: str) -> float | None:
         """Seconds the last passing run of ``command`` took on ``branch``."""
+        return self.check_baselines(repo_root, branch, command)[0]
+
+    def check_baselines(self, repo_root: str, branch: str, command: str) -> tuple[float | None, float | None]:
+        """Read both baselines together, counting a single run only on its own branch."""
+        root = _path_arg(repo_root)
         row = self.conn.execute(
-            f"SELECT seconds FROM branch_check_durations WHERE {_same_path('repo_root')} AND branch=? AND command=? "
-            "ORDER BY updated_at DESC LIMIT 1",
-            (_path_arg(repo_root), branch, command),
+            f"WITH local AS (SELECT seconds, updated_at FROM branch_check_durations WHERE {_same_path('repo_root')} "
+            "AND branch=? AND command=? ORDER BY updated_at DESC LIMIT 1), "
+            f"repo AS (SELECT seconds, updated_at FROM check_durations WHERE {_same_path('repo_root')} "
+            "AND command=? ORDER BY updated_at DESC LIMIT 1) "
+            "SELECT (SELECT seconds FROM local), (SELECT updated_at FROM local), "
+            "(SELECT seconds FROM repo), (SELECT updated_at FROM repo)",
+            (root, branch, command, root, command),
         ).fetchone()
-        return row["seconds"] if row else None
+        own, own_at, repo, repo_at = row
+        return own, None if own_at == repo_at and own == repo else repo
 
     def set_check_duration(self, repo_root: str, command: str, seconds: float,
                            branch: str | None = None) -> None:
         repo_root = paths.native(repo_root)
         with self.tx() as c:
+            # Both rows identify the same run, even when two runs take equally
+            # long. Keep the timestamp distinct on coarse or frozen clocks.
+            recorded = time.time()
+            previous = c.execute("SELECT updated_at FROM check_durations WHERE repo_root=? AND command=?",
+                                 (repo_root, command)).fetchone()
+            if previous and recorded <= previous[0]:
+                recorded = math.nextafter(previous[0], math.inf)
             if branch is not None:
                 c.execute(
                     "INSERT INTO branch_check_durations (repo_root, branch, command, seconds, updated_at) "
                     "VALUES (?,?,?,?,?) ON CONFLICT(repo_root, branch, command) DO UPDATE SET "
                     "seconds=excluded.seconds, updated_at=excluded.updated_at",
-                    (repo_root, branch, command, seconds, time.time()),
+                    (repo_root, branch, command, seconds, recorded),
                 )
             c.execute(
                 "INSERT INTO check_durations (repo_root, command, seconds, updated_at) "
                 "VALUES (?,?,?,?) ON CONFLICT(repo_root, command) DO UPDATE SET "
                 "seconds=excluded.seconds, updated_at=excluded.updated_at",
-                (repo_root, command, seconds, time.time()),
+                (repo_root, command, seconds, recorded),
             )
 
     # -- native subagents ----------------------------------------------------
