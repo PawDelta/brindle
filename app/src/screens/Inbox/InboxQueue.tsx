@@ -392,6 +392,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   keys.current = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target as HTMLElement | null;
+    if (target?.closest?.('[aria-modal="true"]')) return;
     if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
     // Enter on a focused control is that control's own (Later opens its menu); only elsewhere is it the open row's action.
     if (e.key === "Enter" && target?.closest?.("button, a, summary, [role=menuitem], [role=tab]")) return;
@@ -712,8 +713,10 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "pr_failed": {
       const url = item.url;
       if (url && ctx.openUrl) return btn("Open on GitHub", () => { void ctx.openUrl!(url); actions.run(item, "pr-not-now", {}); });
-      // No link and no session to review it in: Done is all there is.
-      return item.kind === "pr_failed" && ctx.review(item) ? btn("Review & open PR", ctx.review(item)) : null;
+      if (item.kind !== "pr_failed") return null;
+      const review = ctx.review(item);
+      if (review) return btn("Review & open PR", review);
+      return !inBody && !url && (item.root_id ?? item.agent_id) ? btn("Review & open PR", onToggle) : null;
     }
     case "plan":
     case "plan_paused":

@@ -48,3 +48,33 @@ it("opens the created PR even when the daemon suppresses its follow-up Inbox ite
   await screen.findByTestId("done-entry");
   expect(openUrl).toHaveBeenCalledWith(daemon.prs[0].url);
 });
+
+it("opens PR review for a failed item's root when session navigation cannot resolve it", async () => {
+  const goal = "Changes from the missing session";
+  const daemon = new FakeDaemon({
+    repos: [{ repo_root: REPO, name: "proj" }],
+    // The fake's session list omits done sessions, but its review endpoints still resolve them.
+    sessions: [{ id: "sup1", workspace_id: root.id, profile: "supervisor", status: "done", mode: "interactive", created_at: 0, goal }],
+    workspaces: [root],
+    inbox: [{ ...ready, kind: "pr_failed", agent_id: "worker1", url: null, checks_state: "failed", detail: "Check output" }],
+  });
+  const { client, store, sync } = connectDaemon(daemon);
+  const onOpen = vi.fn();
+  daemon.readyForPr("sup1");
+  render(inTestContext(
+    <InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} />,
+    { client, store }, { daemon: true, sessions: true },
+  ));
+
+  const row = within(await screen.findByTestId("inbox-row"));
+  fireEvent.click(row.getByTestId("row-summary"));
+  expect(row.queryByTestId("row-body")).toBeNull();
+  fireEvent.click(row.getByTestId("row-go"));
+  const body = within(row.getByTestId("row-body"));
+  fireEvent.click(body.getByTestId("review-pr"));
+
+  const sheet = within(await screen.findByTestId("review-sheet"));
+  await sheet.findByDisplayValue(goal);
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(daemon.prs).toHaveLength(0);
+});

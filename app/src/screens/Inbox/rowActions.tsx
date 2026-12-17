@@ -13,6 +13,7 @@
    - an opened or failed PR: Open on GitHub, or Review & open PR. */
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { preflightResult, type InboxAction } from "../../api/client";
 import { useDaemon } from "../../api/context";
 import type { OpenUrl } from "../../api/open";
@@ -20,7 +21,10 @@ import type { InboxItemDTO } from "../../api/schema";
 import { Preflight } from "../../components/Preflight";
 import { PROVIDER_SWITCH_KINDS, ProviderSwitchCard, answerProviderSwitch, answerSwitchWorkers, isNotice, offerOf } from "../../components/ProviderSwitch/ProviderSwitch";
 import type { Route } from "../../routes";
+import { useStore } from "../../store/useStore";
 import { useJob } from "../Branch/useJob";
+import { ReviewSheet } from "../Session/ReviewSheet";
+import { usePrReadiness, useSessionDiff } from "../Session/review";
 import { ItemActions } from "./ItemActions";
 import { FIXES, describeItem, fixable, itemKey } from "./items";
 import type { InboxActions } from "./useInboxActions";
@@ -104,10 +108,31 @@ export function itemControls({ item, actions, repo, onDone, onGo, onReview, onNa
   if (item.kind === "pr_opened" || item.kind === "pr_failed") {
     const url = item.url;
     if (url && openUrl) return <button type="button" className={MAIN} onClick={() => { void openUrl(url); actions.run(item, "pr-not-now", {}); }}>Open on GitHub</button>;
-    if (item.kind === "pr_failed" && onReview) return <button type="button" className={MAIN} onClick={onReview}>Review &amp; open PR</button>;
-    return null;
+    if (item.kind === "pr_failed") {
+      if (onReview) return <button type="button" className={MAIN} onClick={onReview}>Review &amp; open PR</button>;
+      const root = item.root_id ?? item.agent_id;
+      if (!url && root) return <FailedPrReview key={root} root={root} openUrl={openUrl} />;
+    }
   }
   return null;
+}
+
+function FailedPrReview({ root, openUrl }: { root: string; openUrl?: OpenUrl }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" className={MAIN} data-testid="review-pr" data-primary aria-haspopup="dialog" onClick={() => setOpen(true)}>Review &amp; open PR</button>
+      {open && createPortal(<InboxReviewSheet root={root} openUrl={openUrl} onClose={() => setOpen(false)} />, document.body)}
+    </>
+  );
+}
+
+function InboxReviewSheet({ root, openUrl, onClose }: { root: string; openUrl?: OpenUrl; onClose(): void }) {
+  const client = useDaemon();
+  const store = useStore();
+  const readiness = usePrReadiness(client, root, store);
+  const state = useSessionDiff(client, root, store);
+  return <ReviewSheet client={client} root={root} readiness={readiness} state={state} openUrl={openUrl} onClose={onClose} fixed />;
 }
 
 /* Switch / Not now on a provider-switch offer, through the item's own route; the row leaves once the engine took the answer. */
