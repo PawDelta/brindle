@@ -1377,7 +1377,7 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Keep a local plan's repo after approval or a share from this Mac."""
+    """Keep a local plan's repo after approval or a share from this Mac, and omit saved empty drafts."""
     from brindle import identity_lock
     from brindle.pro import shared_docs
 
@@ -1387,15 +1387,17 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.state, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused FROM plans p"
+        "SELECT p.id, p.root_id, p.state, p.rev, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
         " LEFT JOIN agents a ON a.id=p.root_id"
         " WHERE s.doc_id IN (SELECT value FROM json_each(?))"
-        " OR (p.state='approved' AND p.id IN (SELECT value FROM json_each(?)))"
+        " OR ((p.state='approved' OR (p.state='closed' AND p.rev=0))"
+        " AND p.id IN (SELECT value FROM json_each(?)))"
         f" ORDER BY {shared_docs.PLAN_SHARE_ORDER}",
         (json.dumps([d["doc_id"] for d in docs]), json.dumps(list({ref for ref, _ in sources.values()}))),
     ).fetchall()
     approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
+    empty_closed = {(r["id"], r["root_id"]) for r in rows if r["state"] == "closed" and r["rev"] == 0}
     links = [r for r in rows if r["shared_id"]]
     owner = None
     if links:
@@ -1410,6 +1412,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     placed = []
     for d in docs:
         doc_id = d["doc_id"]
+        if sources.get(doc_id) in empty_closed:
+            continue
         row = approved.get(sources.get(doc_id))
         if row and row["shared_id"] == doc_id:
             row = None
