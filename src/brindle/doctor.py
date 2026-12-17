@@ -97,8 +97,9 @@ def _read_version(cmd: list[str]) -> str | None:
         return None
     if out.returncode:
         return None
-    text = (out.stdout or out.stderr).strip().splitlines()
-    return text[-1].strip() if text else ""
+    # gh prints its version before the release URL.
+    lines = (out.stdout or out.stderr).strip().splitlines()
+    return lines[0].strip() if lines else ""
 
 
 def _tool(name: str, required: bool, why: str, version_args: list[str] | None = None,

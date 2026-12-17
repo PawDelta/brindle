@@ -1802,6 +1802,14 @@ pub fn daemon_stream_close(engine: State<'_, Engine>, id: u32) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    fn bind_test_socket(path: &Path) -> std::os::unix::net::UnixListener {
+        // The relative path fits macOS's socket limit, and Cargo may build elsewhere.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(path);
+        std::os::unix::net::UnixListener::bind(path).unwrap()
+    }
+
     #[test]
     fn parses_daemon_json() {
         let unix = r#"{"socket": "/home/me/.brindle/daemon.sock", "port": null,
@@ -2544,10 +2552,8 @@ mod tests {
     /// (status 200) on every connection; `connections` bounds it.
     #[cfg(unix)]
     fn http_daemon(name: &str, connections: usize, body: &'static str) -> PathBuf {
-        use std::os::unix::net::UnixListener;
         let sock = PathBuf::from(format!("target/{name}.sock"));
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             for stream in listener.incoming().take(connections) {
                 let mut stream = stream.unwrap();
@@ -2574,10 +2580,8 @@ mod tests {
     /// closes without a byte of answer; after `connections` it is gone.
     #[cfg(unix)]
     fn dying_daemon(name: &str, connections: usize) -> PathBuf {
-        use std::os::unix::net::UnixListener;
         let sock = PathBuf::from(format!("target/{name}.sock"));
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         let path = sock.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().take(connections) {
@@ -2742,14 +2746,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn streams_closed_while_the_daemon_stays_silent_give_their_sockets_back() {
-        use std::os::unix::net::UnixListener;
         let _counting = COUNTING_SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
         // The real daemon holds every stream open at once and says nothing on a quiet bus:
         // each connection gets a thread that takes the token and then only waits.
         const N: usize = 60;
         let sock = PathBuf::from("target/fd-silent.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             for stream in listener.incoming().take(2 * N) {
                 let stream = stream.unwrap();
@@ -2814,13 +2816,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stream_still_connecting_when_its_page_goes_is_closed_not_registered() {
-        use std::os::unix::net::UnixListener;
         use std::sync::mpsc;
         let _counting = COUNTING_SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
         // A daemon that says nothing on its streams, and tells when one is closed.
         let sock = PathBuf::from("target/fd-stale-page.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         let (closed_tx, closed) = mpsc::channel();
         std::thread::spawn(move || {
             for stream in listener.incoming().take(3) {
@@ -2915,10 +2915,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_request_ends_with_its_answer_even_while_the_daemon_keeps_the_connection_open() {
-        use std::os::unix::net::UnixListener;
         let sock = PathBuf::from("target/fd-linger.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             let mut stream = listener.incoming().next().unwrap().unwrap();
             read_head(&mut stream);
@@ -2940,14 +2938,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_burst_of_requests_holds_only_a_few_sockets_at_once() {
-        use std::os::unix::net::UnixListener;
         let _counting = COUNTING_SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
         // The webview asks many things at once (a reload per replayed event at launch,
         // each a request per repo), of a daemon that takes a while to answer each.
         const N: usize = 200;
         let sock = PathBuf::from("target/fd-burst.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             for stream in listener.incoming().take(N) {
                 let mut stream = stream.unwrap();
@@ -3015,11 +3011,9 @@ mod tests {
         connections: usize,
         serve: impl Fn(&mut tungstenite::WebSocket<std::os::unix::net::UnixStream>) + Send + 'static,
     ) -> PathBuf {
-        use std::os::unix::net::UnixListener;
         // Relative: a socket path must stay short (104 bytes on macOS).
         let sock = PathBuf::from(format!("target/{name}.sock"));
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         std::thread::spawn(move || {
             for stream in listener.incoming().take(connections) {
                 let mut ws = tungstenite::accept(stream.unwrap()).unwrap();
@@ -3110,15 +3104,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stream_finds_a_daemon_restarted_with_a_new_token() {
-        use std::os::unix::net::UnixListener;
         use std::sync::mpsc;
         use tungstenite::protocol::frame::coding::CloseCode;
         use tungstenite::protocol::CloseFrame;
 
         // Relative: a socket path must stay short (104 bytes on macOS).
         let sock = PathBuf::from("target/stream-test.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         // The daemon running now wants "new", and closes 4401 on any other token.
         std::thread::spawn(move || {
             for stream in listener.incoming().take(2) {
@@ -3178,13 +3170,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_read_timeout_shows_the_busy_message() {
-        use std::os::unix::net::UnixListener;
         use std::sync::mpsc;
 
         // Relative: a socket path must stay short (104 bytes on macOS).
         let sock = PathBuf::from("target/busy-test.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = bind_test_socket(&sock);
         // Accepts the connection and holds it open, never answering, until the test ends.
         let (release, held) = mpsc::channel::<()>();
         std::thread::spawn(move || {
