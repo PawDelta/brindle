@@ -6556,8 +6556,11 @@ class DB:
             # Both rows identify the same run, even when two runs take equally
             # long. Keep the timestamp distinct on coarse or frozen clocks.
             recorded = time.time()
-            previous = c.execute("SELECT updated_at FROM check_durations WHERE repo_root=? AND command=?",
-                                 (repo_root, command)).fetchone()
+            previous = c.execute(
+                f"SELECT updated_at FROM check_durations WHERE {_same_path('repo_root')} AND command=? "
+                "ORDER BY updated_at DESC LIMIT 1",
+                (_path_arg(repo_root), command),
+            ).fetchone()
             if previous and recorded <= previous[0]:
                 recorded = math.nextafter(previous[0], math.inf)
             if branch is not None:
