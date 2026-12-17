@@ -1,5 +1,6 @@
 """The Library can open written plans even after the session is gone."""
 
+import pytest
 from starlette.testclient import TestClient
 
 from brindle.daemon.app import build_app
@@ -14,6 +15,7 @@ def reader():
     return TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"})
 
 
+@pytest.mark.variant("A closed draft can be missing from the Library SQL results even when its rows survive cleanup")
 def test_closed_plan_survives_cleanup_in_library(db, proposed, library):  # noqa: F811
     app = reader()
     expected = app.get(f"/v1/plans/{proposed}").json()["markdown"]
@@ -33,6 +35,7 @@ def test_closed_plan_survives_cleanup_in_library(db, proposed, library):  # noqa
     assert_readable()
 
 
+@pytest.mark.variant("Deleting only the agent can leave an open draft eligible for upload without its supervisor")
 def test_agent_removal_leaves_a_readable_local_plan(db, proposed, library):  # noqa: F811
     db.delete_agent("boss")
     app = reader()
