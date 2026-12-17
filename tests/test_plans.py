@@ -321,7 +321,7 @@ def test_assign_queues_behind_open_plan_until_the_person_approves(db, session, m
         # even with a sweep (another connection) running meanwhile, and leaves the plan open.
         queue, other, swept = plans._queue_message, DB(), []
 
-        def fail(c, root, text):
+        def fail(c, root, text, *, plan_id):
             swept.append(tasks.sweep(other))
             raise sqlite3.OperationalError("database is locked")
         monkeypatch.setattr(plans, "_queue_message", fail)
@@ -591,7 +591,7 @@ def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(
     # same process can decide again at once.
     queue = plans._queue_message
 
-    def locked(c, root, text):
+    def locked(c, root, text, *, plan_id):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(plans, "_queue_message", locked)
     with pytest.raises(sqlite3.OperationalError):

@@ -63,6 +63,8 @@ def test_notify_keeps_typed_input_queued_until_cleared(db, ws, monkeypatch, inpu
 
 
 def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, monkeypatch):
+    from brindle import plans
+
     agent = codex_agent(db, ws, "idle")
     screen = CODEX_EMPTY_PANE.replace("?", "← for agents · ?")
     sent = []
@@ -83,12 +85,16 @@ def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, mon
     monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
     monkeypatch.setattr(tmux, "pane_input", lambda *a, **k: None)
     monkeypatch.setattr(tmux, "paste", paste)
-    db.enqueue(agent.id, "Planning draft opened", None)
+    db.add_autopilot(agent.id)
+    db.conn.execute("INSERT INTO goal_doc_requests (root_id, requested, offer) VALUES (?, 1, ?)",
+                    (agent.id, plans.OFFER_OPEN + "first"))
+    plans.answer_offer(db, agent.id, "first", False)
+    assert len(sent) == 1
+    assert plans.holding(db, agent.id) is None
     db.enqueue(agent.id, "Build the approved plan", None)
-    assert agents.flush(db, agent.id)
     screen = CODEX_EMPTY_PANE
     agents.handle_hook(db, agent.id, "codex-notify", {"type": "agent-turn-complete"})
-    assert sent == ["Planning draft opened", "Build the approved plan"]
+    assert len(sent) == 2 and sent[-1] == "Build the approved plan"
     assert db.pending_count(agent.id) == 0
 
 

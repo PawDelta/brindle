@@ -1324,6 +1324,21 @@ CREATE TABLE IF NOT EXISTS plans (
     library_doc_id TEXT            -- the plan's one Library document, private or shared
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
+-- A plan-first answer can precede the plan itself. Keep the association
+-- with the original inbox row so recovery never guesses from message text.
+CREATE TABLE IF NOT EXISTS plan_messages (
+    message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE,
+    plan_id TEXT REFERENCES plans(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS plan_messages_plan ON plan_messages(plan_id, message_id);
+CREATE TABLE IF NOT EXISTS plan_card_completions (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    worker_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    completed_at REAL NOT NULL,
+    PRIMARY KEY (plan_id, version, worker_id)
+);
 CREATE TABLE IF NOT EXISTS plan_reply_holds (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
     lease TEXT NOT NULL
