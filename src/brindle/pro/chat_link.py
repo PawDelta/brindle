@@ -699,7 +699,7 @@ class ChatLink:
         new ones are subscribed to and caught up. Registers the device once per sign-in and key."""
         # A removal applied while the bootstrap is in flight is newer than it: the save and the members
         # below leave that conversation out.
-        read_at = await self._db(chat_cache.removals, self.org)
+        read_at, versions = await self._db(chat_cache.bootstrap_base, self.org)
         epochs = dict(self._epoch)
         boot = await self._server(self.api.bootstrap)
         me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
@@ -715,7 +715,7 @@ class ChatLink:
         for conv in self.members - members:
             self._moved_on(conv)
         self.members = members
-        for conv in await self._db(self._save, boot, read_at):
+        for conv in await self._db(self._save, boot, read_at, versions):
             self.members.discard(conv)
             await self._unsubscribe(conv)
         await self._register_device()
@@ -728,8 +728,8 @@ class ChatLink:
                     if int(row["head"]) > int(row["have"]):
                         self._kick(row["conv"])
 
-    def _save(self, db: DB, boot: dict, read_at: int | None = None) -> list[str]:
-        gone = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at)
+    def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int]) -> list[str]:
+        gone = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
         if chat_cache.person(db, self.org, "on_since") is None:
             # s2: when chat came on here; a session started before it is private without a switch (5.11).
             chat_cache.set_person(db, self.org, "on_since", self._clock())
