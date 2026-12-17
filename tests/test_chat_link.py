@@ -777,6 +777,7 @@ def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
     asyncio.run(scenario())
 
 
+@pytest.mark.variant("Switching organizations must evict the old cache even when the subject stays the same")
 def test_hold659_an_org_switch_stops_the_old_link_deletes_its_cache_and_starts_the_new_orgs():
     db = DB()
     rechecks = Rechecks()

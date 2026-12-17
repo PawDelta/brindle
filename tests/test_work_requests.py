@@ -245,6 +245,7 @@ def test_queued_accept_waits_if_sign_in_changes_during_setup(accepting, monkeypa
     assert DB().conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND sender_id IS NOT NULL", (launched[0],)).fetchone()
 
 
+@pytest.mark.variant("A repeated online Accept must return the original session without another server action")
 def test_a3_a_second_accept_starts_nothing(accepting):
     api, launched, client, repo = accepting
     first = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})

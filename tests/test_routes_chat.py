@@ -195,6 +195,7 @@ def test_bootstrap_channel_edit_keeps_rename_and_repo_link_while_refreshing_coun
     assert (row["name"], row["version"]) == ("remote", 5)
 
 
+@pytest.mark.variant("A channel created locally must render its new repository link before membership events arrive")
 def test_c1_the_creator_sees_the_new_channels_repo_link_before_the_member_event(monkeypatch):
     signed_in(monkeypatch, CreateApi(convs={"c_general": []}))
     address = "github.com/acme/search"
@@ -482,6 +483,7 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
             chat_verbs.run(db, "boss", verb, {"area": "library", "query": "x", "id": "x"})
 
 
+@pytest.mark.variant("The session GET must return its persisted chat tag before any rename")
 def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
     """F-settings-off-7: the session's chat tag is read back, so the sidebar shows it before a rename."""
     from brindle.db import Agent, Workspace
