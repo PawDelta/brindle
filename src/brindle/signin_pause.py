@@ -256,9 +256,16 @@ def _record(state: dict, agent_id: str, ident: str, signed_in: bool | None = Non
         state["unowned"].append(agent_id)
 
 
-def _adopt_into(state: dict, ident: str, signed_in: bool = True) -> list[str]:
+def _adopt_into(db, state: dict, ident: str, signed_in: bool = True) -> list[str]:
     """``adopt`` on a loaded ``state``; the caller saves it."""
-    ids = list(state["unowned"])
+    if not state["unowned"]:
+        return []
+    # Kept plans still use their ended session's identity to authorize local reads.
+    retained = {r[0] for r in db.conn.execute(
+        "SELECT DISTINCT p.root_id FROM plans p LEFT JOIN agents a ON a.id=p.root_id"
+        " WHERE p.rev>0 AND (a.id IS NULL OR a.dismissed_at IS NOT NULL OR a.status='done')"
+        " AND p.root_id IN (SELECT value FROM json_each(?))", (json.dumps(state["unowned"]),))}
+    ids = [aid for aid in state["unowned"] if aid not in retained]
     for aid in ids:
         state["identity"][aid] = ident
     if signed_in:
@@ -276,10 +283,18 @@ def adopt(ident: str, signed_in: bool = True) -> list[str]:
     try:
         if not isinstance(ident, str) or not ident:
             return []
+        from brindle.db import DB
+
         with _locked():
             state = _load()
-            ids = _adopt_into(state, ident, signed_in)
-            if ids:
+            if not state["unowned"]:
+                return []
+            db = DB()
+            try:
+                ids = _adopt_into(db, state, ident, signed_in)
+            finally:
+                db.conn.close()
+            if signed_in or ids:
                 _save(state)
         return ids
     except Exception:  # noqa: BLE001 - a sign-in never fails over this
@@ -335,6 +350,24 @@ def _running(db) -> dict[str, list]:
     return out
 
 
+def _retains_identity(db, root_id: str) -> bool:
+    # Written plans outlive their session and use the original root's identity.
+    return db.get_agent(root_id) is not None or db.conn.execute(
+        "SELECT 1 FROM plans WHERE root_id=? AND rev>0 LIMIT 1", (root_id,)).fetchone() is not None
+
+
+def forget_removed_session(db, root_id: str) -> None:
+    """Release the identity when the session and its last written plan are gone."""
+    with _locked():
+        state = _load()
+        if root_id not in state["identity"] or _retains_identity(db, root_id):
+            return
+        state["identity"].pop(root_id)
+        if root_id in state["unowned"]:
+            state["unowned"].remove(root_id)
+        _save(state)
+
+
 def run(db) -> list[str]:
     """One check of every provider that has running or sign-in-paused agents."""
     state = _load()
@@ -347,10 +380,7 @@ def run(db) -> list[str]:
             state["paused"].pop(aid)
             state["different"].pop(aid, None)
     for aid in list(state["identity"]):
-        # Written plans outlive their session. Library and the reader still
-        # check the original root's identity until its last plan is gone.
-        if db.get_agent(aid) is None and not db.conn.execute(
-                "SELECT 1 FROM plans WHERE root_id=? AND rev>0 LIMIT 1", (aid,)).fetchone():
+        if not _retains_identity(db, aid):
             state["identity"].pop(aid)
     state["unowned"] = [aid for aid in state["unowned"] if aid in state["identity"]]
     running = _running(db)
@@ -415,7 +445,7 @@ def _handle(db, state, base, provider, running, res: Check, enforce: bool) -> li
             if signed_in is None:
                 signed_in = _brindle_signed_in()
             if signed_in:
-                _adopt_into(state, res.ident)
+                _adopt_into(db, state, res.ident)
     if res.problem and enforce:
         return _pause(db, state, base, provider, running, f"{name} signed in as the wrong identity",
                       f"{name}'s sign-in doesn't match the org policy ({res.problem}) and the policy "

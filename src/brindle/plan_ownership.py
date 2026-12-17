@@ -399,9 +399,9 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
                       " created_at, updated_at) VALUES (?,?,?,?,'plan',?,1,?,1,?,?)",
                       (vid, root_id, ws.repo_root, root_id, title, json.dumps(answer), now, now))
             c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, decision,"
-                      " created_at, updated_at, library_doc_id, origin) VALUES (?,?,1,?,?,?,?,'approved',?,?,?,?,?)",
+                      " created_at, updated_at, library_doc_id, origin, owner) VALUES (?,?,1,?,?,?,?,'approved',?,?,?,?,?,?)",
                       (vid, root_id, new["markdown"], json.dumps(new["decisions"]), json.dumps(new["split"]),
-                       new["ask"], json.dumps(decision), now, now, doc_id, json.dumps(origin)))
+                       new["ask"], json.dumps(decision), now, now, doc_id, json.dumps(origin), me))
             plan_docs.insert_revision(c, vid, 1, plan_docs.TEAMMATE + author, IMPORT, new["lede"], new["sections"],
                                       new["markdown"], new["decisions"], new["split"], new["ask"],
                                       [s["id"] for s in new["sections"]], now, title=title)
