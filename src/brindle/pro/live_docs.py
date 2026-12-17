@@ -415,6 +415,16 @@ def _origin(db: DB, origin: str) -> int | None:
     return None if row is None else row["id"]
 
 
+def _filing_key(db: DB, plan_id: str, key: str) -> str:
+    """The origin an offline edit is filed under on ``plan_id``: its own key, unless
+    a thread under that key is another plan's (filed, whole or in part, on a copy
+    since retained, before the document was imported again). Then the edit is filed
+    afresh under a key of this plan's, the same at every pass, and that copy's
+    history stays as it is."""
+    row = db.conn.execute("SELECT plan_id FROM plan_threads WHERE origin=?", (key,)).fetchone()
+    return key if row is None or row["plan_id"] == plan_id else f"{key}@{plan_id}"
+
+
 def _recovery_text(edit) -> str:
     """The whole of an offline edit as a note says it."""
     text = f"{OFFLINE} It changed {edit['section']} in the live draft, and has no place in this revision as it is."
@@ -452,7 +462,7 @@ def _file_one(db: DB, plan_id: str, edit) -> None:
     from brindle import plan_docs, plans, visuals
     from brindle.service.errors import ServiceError
 
-    key, section, before, after = edit["key"], edit["section"], edit["before"], edit["after"]
+    key, section, before, after = _filing_key(db, plan_id, edit["key"]), edit["section"], edit["before"], edit["after"]
     head = _origin(db, key)
     p = plan_docs._plan(db, plan_id)
     if head is None:

@@ -632,6 +632,52 @@ def test_each_offline_edit_is_filed_once_whole_deletions_included_and_a_crash_fi
     asyncio.run(run())
 
 
+def test_an_offline_edit_cut_off_after_its_head_is_filed_whole_on_the_live_reimport(db, session, shared_plan,
+                                                                                   monkeypatch):
+    """The head of a long offline edit went onto a plan whose session was then removed,
+    and the document was imported again: the next pass files the whole edit on the
+    live plan, once, and the retained copy keeps the head it had."""
+    import time
+
+    from brindle import plan_docs
+    from brindle.db import Agent
+
+    long_text = " ".join(f"word{i}" for i in range(500))
+    with db.tx() as c:                                        # in a section neither revision has: comment and replies
+        c.execute("INSERT INTO live_doc_offline (doc_id, section, base, start, before, after, key)"
+                  " VALUES ('doc1', 'gone', 'World now', 6, 'now', ?, 'edit-long')", (long_text,))
+    comment = plan_docs.comment
+
+    def cut_off(db_, plan_id, *args, parent=None, **kw):
+        if parent is not None:
+            raise RuntimeError("the daemon stopped here")
+        return comment(db_, plan_id, *args, parent=parent, **kw)
+
+    monkeypatch.setattr(plan_docs, "comment", cut_off)
+    with pytest.raises(RuntimeError):
+        live_docs._file_offline(db, "doc1")                   # the head, then nothing
+    monkeypatch.setattr(plan_docs, "comment", comment)
+
+    boss, _ = session
+    db.delete_agent(boss.id)                                  # the session goes; its plan is retained
+    again = Agent("boss2", boss.workspace_id, "supervisor", "claude", None, "interactive", "idle", "%2", None,
+                  time.time(), headless=1)
+    db.add_agent(again)
+    visual_offers.person_spoke(db, again, "Make a planning doc.")
+    live = plans.propose(db, again, REVISION["lede"], sections=[{"id": "body", "title": "Body", "markdown": "World"}])["id"]
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (live, "doc1", "alice"))
+
+    def filed(pid):
+        return db.conn.execute("SELECT COUNT(*) FROM plan_threads WHERE plan_id=?", (pid,)).fetchone()[0]
+
+    parts = len(live_docs._parts(db.conn.execute("SELECT * FROM live_doc_offline").fetchone()))
+    assert live_docs._file_offline(db, "doc1") == 0
+    assert live_docs.docs_with_offline(db) == []
+    assert (filed(shared_plan), filed(live)) == (1, parts)
+    assert live_docs._file_offline(db, "doc1") == 0 and filed(live) == parts
+
+
 def test_the_relay_socket_signs_in_sends_text_frames_and_closes_cleanly(monkeypatch):
     monkeypatch.setenv("BRINDLE_PRO_DEV", "1")              # plain http to a loopback relay
 
