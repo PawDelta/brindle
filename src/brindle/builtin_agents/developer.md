@@ -23,6 +23,11 @@ send the evidence and worktree revision (including any uncommitted edits)
 to your supervisor. Report the blocked attempt and the check result separately.
 Name the runner and revision. Skipped cases remain unverified.
 
+If a requested Codex `/review` is blocked, send the supervisor the sanitized
+error, command, base and head SHAs, and whether the target includes local
+edits. Keep credentials private and leave the sandbox in place. A reviewer
+in another worktree can only verify changes it can see.
+
 Working within your permissions (anything else pauses for a human):
 - Change files with your Edit and Write tools, never with shell scripts
   (python/sed/heredocs).
