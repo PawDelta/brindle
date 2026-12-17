@@ -16,7 +16,7 @@ import pytest
 from brindle import filelock, keystore, plans, spawn
 from brindle.daemon import app as daemon_app
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, credentials
+from brindle.pro import auth, credentials, license
 from brindle.pro import shared_docs as sd
 from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # noqa: F401
 from test_plans import session  # noqa: F401
@@ -164,8 +164,9 @@ def test_a_people_search_near_expiry_reads_no_keychain_and_never_waits(route, ba
 @pytest.mark.variant("the real people route with a lapsed entitlement in memory and the flock held")
 def test_a_lapsed_entitlement_is_reloaded_off_the_request_path(route, backend):
     pid, app, keychain, record, clock, holder = route
-    now = int(time.time())
-    lapsed = sign(backend.key, claims(features=list(TEAM_LOGIN), iat=now - 7200, exp=now - 60))
+    now = int(clock())
+    clock.now = now
+    lapsed = sign(backend.key, claims(features=list(TEAM_LOGIN), iat=now - 7200, exp=now - license.LEEWAY - 1))
     keychain.put({**record, "entitlement": lapsed})
     holder.renew()                                   # the token is held with an entitlement that has lapsed
     renewed = {**keystore._decode(keychain.items[(credentials.SERVICE, credentials.ACCOUNT)]),
