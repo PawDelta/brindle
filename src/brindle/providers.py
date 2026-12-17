@@ -2654,9 +2654,9 @@ def backend_label(backend: str) -> str:
 def claude_credential() -> Credential:
     """Which credential Claude Code uses in a brindle pane, in its own order of
     precedence: an org's managed settings, a cloud provider, ANTHROPIC_AUTH_TOKEN,
-    ANTHROPIC_API_KEY (exported, else stored with `brindle keys`), else the
+    ANTHROPIC_API_KEY (exported, else stored when the connection permits it), else the
     subscription login. Names only; no value is read out."""
-    from brindle import keystore
+    from brindle import connections, keystore
 
     org = claude_org_managed()
     if org:
@@ -2666,10 +2666,14 @@ def claude_credential() -> Credential:
             return Credential("cloud", name, "environment")
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         return Credential("subscription", "CLAUDE_CODE_OAUTH_TOKEN", "environment")
+    # Sign-in panes exclude stored keys. An actual environment credential
+    # still matters for callers such as the background /usage command.
+    sign_in = (connections.saved("claude").get("method") == "sign_in"
+               and not connections.org_managed("claude"))
     for name, kind in (("ANTHROPIC_AUTH_TOKEN", "token"), ("ANTHROPIC_API_KEY", "api key")):
         if os.environ.get(name):
             return Credential(kind, name, "environment")
-        if _stored_key(name):
+        if not sign_in and _stored_key(name):
             try:
                 backend = keystore.backend_name()
             except keystore.CredentialError:
