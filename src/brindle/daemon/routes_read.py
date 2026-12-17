@@ -1358,7 +1358,6 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set, shared_copies: 
     ``draft.shared``, with the org it was shared under (``draft.org``) to
     switch back to, rather than vanishing from its author's Library."""
     from brindle import identity_lock, plans, visuals
-    from brindle.pro import shared_docs
 
     if not visuals.enabled():
         return []
@@ -1374,23 +1373,23 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set, shared_copies: 
         " OR (p.state='approved' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)))"
         + (" AND p.root_id=?" if session else ""), (session,) if session else (),
     ).fetchall()
-    account = shared_docs.account() if any(r["retained"] for r in rows) else None
+    hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows])
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
              **({"latest_version": r["latest_version"]} if r["latest_version"] else {}),
              # Its private Library copy (shared_docs.save_private), which this row stands for in the list.
              **({"private_copy": r["library_doc_id"]} if r["library_doc_id"] and not r["shared"] else {}),
              **({"kept_plan_id": r["id"]} if r["retained"] and not r["sharing"]
-                 and r["library_doc_id"] not in shared_copies and plans.owns_kept_plan(db, r["id"], account) else {}),
+                 and r["library_doc_id"] not in shared_copies else {}),
              "draft": {"repo": r["repo_root"], "session": r["root_id"],
                        **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
-            for r in rows if (not r["shared"] or r["shared"] not in listed)
+            for r in rows if r["id"] not in hidden and (not r["shared"] or r["shared"] not in listed)
             and not (r["state"] == "approved" and r["library_doc_id"] in listed)
             and not identity_lock.locked_by(r["root_id"])]
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Place saved plans in the Library, carrying their repo and any delete action."""
+    """Place saved plans in the Library with their repo and any delete action, omitting empty closed drafts."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
@@ -1413,6 +1412,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         f" ORDER BY {shared_docs.PLAN_SHARE_ORDER}",
         {"docs": json.dumps([d["doc_id"] for d in docs]), "refs": json.dumps(list({ref for ref, _ in sources.values()}))},
     ).fetchall()
+    hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows])
+    rows = [r for r in rows if r["id"] not in hidden]
     approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
     filed = {r["library_doc_id"]: r for r in approved.values() if r["library_doc_id"]}
     account = shared_docs.account() if any(r["retained"] for r in approved.values()) else None
@@ -1442,8 +1443,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
-                    and (d.get("scope") or {}).get("id", account) == account
-                    and plans.owns_kept_plan(db, row["id"], account)):
+                    and (d.get("scope") or {}).get("id", account) == account):
                 d["kept_plan_id"] = row["id"]
         placed.append(d)
     return placed

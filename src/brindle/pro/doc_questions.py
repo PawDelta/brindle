@@ -271,6 +271,7 @@ def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = Non
     a shared plan the Library copy follows: this sync sends it if it can, and
     otherwise the daemon's background pass does (an unsent thread is sent on
     every sync), as it does the supervisor's answer."""
+    plans.require_kept_owner(db, plan_id)
     p = plans.get(db, plan_id)
     root = db.get_agent(p["root_id"])
     why = _unreachable(root)
@@ -313,7 +314,7 @@ def after_reply(*, thread_id: int, plan_id: str | None = None, doc_id: str | Non
             else:
                 dispatch(db, doc_id, thread_id, repo_root=repo_root, expected_owner=owner)
     except Exception as e:  # the thread gets a safe error, never a provider's raw output
-        if plan_id:
+        if plan_id and not (isinstance(e, ServiceError) and e.code == "not_found"):
             _record_delivery_failure(db, plan_id, thread_id, reply_id, _undelivered(e))
     finally:
         db.conn.close()

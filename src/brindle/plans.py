@@ -48,7 +48,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import closing, nullcontext, suppress
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from sqlite3 import Row
 from tempfile import NamedTemporaryFile
@@ -261,7 +261,7 @@ def _split(raw: Any) -> list[dict]:
 # -- rows --------------------------------------------------------------------------------
 
 
-def _row(db: DB, plan_id: str) -> dict:
+def _row(db: DB, plan_id: str, *, check_kept_owner: bool = False) -> dict:
     row = None
     if isinstance(plan_id, str) and visuals.ID.fullmatch(plan_id):
         row = db.conn.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
@@ -271,40 +271,83 @@ def _row(db: DB, plan_id: str) -> dict:
     # Older sessions may have closed before plans were closed with them. Present those
     # documents as closed too, without rewriting their contents or shared copies.
     root = db.get_agent(p["root_id"])
-    if p["state"] in HOLDING and (root is None or root.dismissed_at is not None or root.status == "done"):
-        p["state"] = CLOSED
+    if root is None or root.dismissed_at is not None or root.status == "done":
+        if check_kept_owner and p["rev"] > 0:
+            from brindle.pro import shared_docs
+
+            account = shared_docs.account()
+            current_identity = partial(_kept_identity, cached=True)
+            if not kept_owner_ok(p["root_id"], p["owner"], account, current_identity):
+                raise ServiceError("not_found", "no such plan", 404)
+        if p["state"] in HOLDING:
+            p["state"] = CLOSED
     p["decisions"] = json.loads(p["decisions"])
     p["split"] = json.loads(p["split"])
     p["decision"] = json.loads(p["decision"]) if p["decision"] else None
     return p
 
 
-def get(db: DB, plan_id: str) -> dict:
+def get(db: DB, plan_id: str, *, check_kept_owner: bool = False) -> dict:
     """The plan and its visual's row, as ``{**plan, "visual": {...}}``, with
-    the current revision's ``lede`` and ``sections`` (brindle.plan_docs)."""
+    the current revision's ``lede`` and ``sections`` (brindle.plan_docs).
+    Set ``check_kept_owner`` when serving the local reader."""
     from brindle import plan_docs
 
-    p = _row(db, plan_id)
+    p = _row(db, plan_id, check_kept_owner=check_kept_owner)
     p["visual"] = visuals.get(db, p["id"])
     cur = plan_docs.revision(db, p["id"])
     p["lede"], p["sections"] = cur["lede"], cur["sections"]
     return p
 
 
-def owns_kept_plan(db: DB, plan_id: str, account: str | None) -> bool:
-    """Check the existing Library binding or the recorded session identity."""
+ENDED_SESSION_SQL = "(a.id IS NULL OR a.dismissed_at IS NOT NULL OR a.status='done')"
+
+
+def _kept_identity(*, cached: bool) -> str | None:
     from brindle import signin_pause
 
-    row = db.conn.execute(
-        "SELECT p.root_id, COALESCE(json_extract(p.origin, '$.author'), s.owner) AS owner"
-        " FROM plans p LEFT JOIN plan_library_saves s ON s.plan_id=p.id WHERE p.id=?", (plan_id,),
-    ).fetchone()
-    if row is None:
+    with suppress(Exception):
+        got = signin_pause.check("claude", cache=cached)
+        if got is not None and got[0].kind == "ok":
+            return got[0].ident or None
+    return None
+
+
+def kept_owner_ok(root_id: str, owner: str | None, account: str | None,
+                  current_identity: Callable[[], str | None]) -> bool:
+    """Check a kept plan against its account or the session's Claude identity."""
+    from brindle import company_identity, signin_pause
+
+    if owner and owner != account:
         return False
-    if row["owner"] is not None:
-        return account == row["owner"]
-    # The caller checks the lock independently, freshly for a delete.
-    return signin_pause.recorded_identity(row["root_id"]) is not None or account is None
+    recorded = signin_pause.recorded_identity(root_id)
+    if not recorded:
+        return bool(owner) or (owner == "" and not account)
+    current = current_identity()
+    return company_identity.matches(recorded, current) if current else bool(owner)
+
+
+def hidden_kept_plans(db: DB, plan_ids: list[str], *, account: str | None = None) -> set[str]:
+    """Written plans from ended sessions hidden from the current account."""
+    from brindle.pro import shared_docs
+
+    rows = db.conn.execute(
+        "SELECT p.id, p.root_id, p.owner FROM plans p"
+        " LEFT JOIN agents a ON a.id=p.root_id"
+        " WHERE p.id IN (SELECT value FROM json_each(?)) AND p.rev>0"
+        f" AND {ENDED_SESSION_SQL}",
+        (json.dumps(plan_ids),)).fetchall()
+    if not rows:
+        return set()
+    account = account or shared_docs.account()
+
+    current_identity = cache(partial(_kept_identity, cached=True))
+    return {r["id"] for r in rows if not kept_owner_ok(r["root_id"], r["owner"], account, current_identity)}
+
+
+def require_kept_owner(db: DB, plan_id: str, *, account: str | None = None) -> None:
+    if plan_id in hidden_kept_plans(db, [plan_id], account=account):
+        raise ServiceError("not_found", "no such plan", 404)
 
 
 def _kept_for_delete(db: DB, plan_id: str) -> dict:
@@ -328,15 +371,17 @@ def _kept_for_delete(db: DB, plan_id: str) -> dict:
 
 def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, str | None], None]) -> dict:
     """Delete a written plan and its Library copy after the session has been removed."""
-    from brindle import identity_lock, plan_docs, signin_pause
+    from brindle import company_identity, identity_lock, plan_docs, signin_pause
     from brindle.pro import shared_docs
 
     p = _row(db, plan_id)
     root_id = p["root_id"]
     account = shared_docs.account()
-    if who := identity_lock.locked_by(root_id, fresh=True):
+    current_identity = cache(partial(_kept_identity, cached=False))
+    who = signin_pause.recorded_identity(root_id)
+    if who and not company_identity.matches(who, current_identity()):
         raise ServiceError("locked", identity_lock.message(who), 403)
-    if not owns_kept_plan(db, plan_id, account):
+    if not kept_owner_ok(root_id, p["owner"], account, current_identity):
         raise ServiceError("forbidden", "Only the author can delete this plan.", 403)
     with plan_docs.revision_guard(db, plan_id, deleting=True):
         if _kept_for_delete(db, plan_id) != p:
@@ -1321,6 +1366,12 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
 
     settled: list[int] = []
     numbered: list[bool] = []
+    owner = None
+    if not plan_id or fill:
+        from brindle.pro import shared_docs
+
+        account = db.conn.execute("SELECT owner FROM supervisor_accounts WHERE agent_id=?", (root.id,)).fetchone()
+        owner = account["owner"] if account else shared_docs.account() or ""
 
     def write(c, vid: str, visual_rev: int) -> None:
         now = time.time()
@@ -1330,12 +1381,13 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         args = (rev, markdown, json.dumps(decisions), json.dumps(split), ask, now)
         if fill:
             if not c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=?,"
-                             " state='open' WHERE id=? AND state=?", (*args, vid, WRITING)).rowcount:
+                             " owner=?, state='open' WHERE id=? AND state=?", (*args, owner, vid, WRITING)).rowcount:
                 raise ServiceError("stale", "the draft changed meanwhile; propose again", 409)
         if visual_rev == 1 or fill:
             if not fill:
                 c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, created_at,"
-                          " updated_at) VALUES (?,?,?,?,?,?,?,'open',?,?)", (vid, root.id, *args[:5], now, now))
+                          " updated_at, owner) VALUES (?,?,?,?,?,?,?,'open',?,?,?)",
+                          (vid, root.id, *args[:5], now, now, owner))
             numbered.append(doc_templates.start(c, vid, template, fmt and fmt["naming"]["reference"], now))
             # The plan now holds the session's tasks: the offer to plan first is settled
             # (an open one too: the person asked for a plan in their own words).

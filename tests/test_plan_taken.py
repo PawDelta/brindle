@@ -19,11 +19,12 @@ from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import lifecycle, routes_actions, routes_read
 from brindle.daemon.app import build_app
-from brindle.db import Agent, Task
+from brindle.db import Agent, DB, Task
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, license, local_library, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from conftest import sh
+from test_identity_isolation import ACME, OTHER, who  # noqa: F401 - who is a fixture
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
 from test_services import fake_docker  # noqa: F401 - a fixture
 
@@ -87,6 +88,149 @@ def built_here(db, boss, split=SCHEMA) -> str:
     plans.build(db, pid, 1, approval=PERSON_IN_APP)
     po.apply_ownership(db, pid, mine(ownership("build")))
     return pid
+
+
+def test_kept_plan_other_account_refused(db, session, monkeypatch):
+    from brindle.pro import doc_questions
+
+    boss, _ = session
+    account = SimpleNamespace(sub="author", features=())
+    monkeypatch.setattr(license, "current", lambda **kwargs: account)
+    monkeypatch.setattr(routes_read, "_own_docs", lambda *args, **kwargs: [])
+    doc_questions.remember_session(db, boss)
+    visual_offers.person_spoke(db, boss, "Show me the sketch.", typed=True)
+    linked = visuals.publish(db, boss, "Sketch", "<p>Design sketch</p>", asked="Show me the sketch")["id"]
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{linked})")["id"]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+
+    plan_path = f"/v1/plans/{pid}"
+    kept_path = f"/v1/kept-visuals/{pid}"
+    reads = [plan_path, f"{plan_path}/history", f"{plan_path}/versions/1",
+             f"{plan_path}/revisions/1", f"{plan_path}/revisions/1/changes",
+             f"/v1/sessions/{boss.id}/visuals", f"/v1/visuals/{pid}/r/1", kept_path, f"{kept_path}/html",
+             f"/v1/visuals/{linked}/r/1", f"/v1/kept-visuals/{linked}", f"/v1/kept-visuals/{linked}/html"]
+    question = {"rev": 1, "anchor": {"kind": "section", "section": "lede"},
+                "text": "What led to this choice?", "question": True}
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        def listed():
+            response = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"})
+            return [doc["doc_id"] for doc in response.json()["docs"]]
+
+        assert app.post(f"/v1/visuals/{pid}/keep", json={}).status_code == 200
+        assert app.post(f"/v1/visuals/{linked}/keep", json={}).status_code == 200
+        account.sub = "other"
+        assert app.get(plan_path).status_code == 200  # live session rules
+        assert app.get(f"/v1/visuals/{linked}/r/1").status_code == 200
+        db.delete_workspace(boss.workspace_id)
+
+        account.sub = "author"
+        assert listed() == [pid]
+        assert all(app.get(path).status_code == 200 for path in reads)
+        asked = app.post(f"{plan_path}/comments", json=question)
+        assert asked.status_code == 200
+        thread_id = asked.json()["threads"][0]["id"]
+        assert {visual["id"] for visual in app.get("/v1/kept-visuals").json()} == {pid, linked}
+
+        account.sub = "other"
+        leaked = listed()
+        replies = {path: app.get(path) for path in reads}
+        replies["question"] = app.post(f"{plan_path}/comments", json=question)
+        replies["resolve"] = app.post(f"{plan_path}/threads/{thread_id}/resolve", json={})
+        assert (leaked, {path: response.status_code for path, response in replies.items()}) == (
+            [], dict.fromkeys(replies, 404))
+        assert all(response.json()["error"]["code"] == "not_found" for response in replies.values())
+        assert db.conn.execute("SELECT status FROM plan_threads WHERE id=?", (thread_id,)).fetchone()[0] == "open"
+        assert app.get("/v1/kept-visuals").json() == []
+        with pytest.raises(ServiceError) as refused:
+            doc_questions.ask_plan(db, pid, thread_id)
+        assert refused.value.code == "not_found"
+        account.sub = None
+        assert app.get(plan_path).status_code == 404
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_kept_plan_written_signed_out_is_readable(db, session, who, monkeypatch, recorded):
+    boss, _ = session
+    account = SimpleNamespace(sub=None, features=())
+    monkeypatch.setattr(license, "current", lambda **kwargs: account)
+    monkeypatch.setattr(routes_read, "_own_docs", lambda *args, **kwargs: [])
+    if recorded:
+        monkeypatch.setattr(signin_pause, "_brindle_signed_in", lambda: False)
+        signin_pause.record_launch(boss)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    db.delete_agent(boss.id)
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        path = f"/v1/plans/{pid}"
+        assert app.get(path).status_code == 200
+        docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
+        assert [doc["doc_id"] for doc in docs] == [pid]
+
+        account.sub = "same-claude-identity"
+        if not recorded:
+            assert app.get(path).status_code == 404
+            return
+        assert app.get(path).status_code == 200
+        who.ident = OTHER
+        assert boss.id in signin_pause._load()["unowned"]
+        signin_pause.adopt(OTHER)
+        assert boss.id not in signin_pause._load()["unowned"]
+        assert app.get(path).status_code == 404
+        who.ident = ACME
+        assert app.get(path).status_code == 200
+
+
+def test_kept_plan_list_checks_claude_identity_once(db, monkeypatch):
+    db.conn.executemany(
+        "INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at, owner)"
+        " VALUES (?,?,1,'Plan','[]','[]','closed',1,1,'')", [("one", "first"), ("two", "second")],
+    )
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda root: ACME)
+    checks = 0
+    identity = ACME
+
+    def check(provider, cache=False):
+        nonlocal checks
+        checks += 1
+        if not cache or identity is None:
+            return signin_pause.Check("undetermined"), False
+        return signin_pause.Check("ok", ident=identity), False
+
+    monkeypatch.setattr(signin_pause, "check", check)
+    plan_ids = ["one", "two"]
+    assert plans.hidden_kept_plans(db, plan_ids, account="reader") == set()
+    assert checks == 1
+
+    identity = None
+    assert plans.hidden_kept_plans(db, plan_ids, account="reader") == set(plan_ids)
+    assert checks == 2
+
+
+@pytest.mark.parametrize("private_save", [True, pytest.param(False, marks=pytest.mark.variant(
+    "a share alone supplies the legacy owner when there is no private save"))])
+def test_kept_plan_owner_migration_after_agent_removal(db, session, monkeypatch, private_save):
+    boss, _ = session
+    account = SimpleNamespace(sub="author", features=())
+    monkeypatch.setattr(license, "current", lambda **kwargs: account)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    if private_save:
+        db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner) VALUES (?,?)", (pid, account.sub))
+    _shared(db, pid, {"rev": 1, "reviewers": []})
+    db.delete_agent(boss.id)
+    db.conn.execute("ALTER TABLE plans DROP COLUMN owner")
+    upgraded = DB(db.path)
+    upgraded.conn.close()
+    db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        account.sub = "author" if private_save else "me"
+        assert app.get(f"/v1/plans/{pid}").status_code == 200
+        account.sub = "me" if private_save else "author"
+        assert app.get(f"/v1/plans/{pid}").status_code == 404
 
 
 def test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan(db, session):
@@ -367,7 +511,6 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
                               {"kind": "goal", "ref": first, "session": boss.id})
     with db.tx() as c:
         c.execute("UPDATE plans SET state='approved', library_doc_id=? WHERE id=?", (remote_id, pid))
-        c.execute("INSERT INTO plan_library_saves (plan_id, owner) VALUES (?,?)", (pid, "author"))
         c.execute("UPDATE plans SET state='approved' WHERE id=?", (first,))
 
     path = f"/v1/plans/{pid}"
@@ -379,6 +522,7 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
         assert sketch_page.is_file() and kept_sketch.is_file() and diagram_page.is_file()
 
         account[0] = "someone-else"
+        assert client.get(path).status_code == 404
         assert client.delete(path).status_code == 403
         assert db.conn.execute("SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone()
         assert all(d.get("kept_plan_id") != pid for d in client.get(listing).json()["docs"])
