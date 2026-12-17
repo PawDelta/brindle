@@ -62,6 +62,36 @@ def test_notify_keeps_typed_input_queued_until_cleared(db, ws, monkeypatch, inpu
     assert agents.flush(db, "c1") is False
 
 
+def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, monkeypatch):
+    agent = codex_agent(db, ws, "idle")
+    screen = CODEX_EMPTY_PANE.replace("?", "← for agents · ?")
+    sent = []
+
+    def paste(target, body, *, lead, authorize, progress, **kwargs):
+        nonlocal screen
+        authorize()
+        screen = f"› {lead}\n\n  GPT-6.3-Astra default · ~/project\n"
+        if not sent:
+            screen += "      ⚠ 1 warning · f2 to view\n"
+        progress("lead")
+        authorize()
+        sent.append(body)
+        progress("body")
+        authorize()
+        progress("submitted")
+
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
+    monkeypatch.setattr(tmux, "pane_input", lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "paste", paste)
+    db.enqueue(agent.id, "Planning draft opened", None)
+    db.enqueue(agent.id, "Build the approved plan", None)
+    assert agents.flush(db, agent.id)
+    screen = CODEX_EMPTY_PANE
+    agents.handle_hook(db, agent.id, "codex-notify", {"type": "agent-turn-complete"})
+    assert sent == ["Planning draft opened", "Build the approved plan"]
+    assert db.pending_count(agent.id) == 0
+
+
 def test_real_codex_footer_allows_placeholder_but_protects_grey_input(db, ws, monkeypatch):
     codex_agent(db, ws)
     placeholder = "\x1b[2mAsk Codex to do anything\x1b[0m"
