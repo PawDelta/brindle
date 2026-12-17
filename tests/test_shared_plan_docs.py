@@ -324,6 +324,52 @@ def test_ask_the_supervisor_routes_to_the_teammates_session(db, parts, monkeypat
     assert lib.threads[0]["replies"][0]["author"] == "user_1"
 
 
+def test_author_can_ask_a_library_question_after_session_cleanup(db, parts, monkeypatch):
+    from brindle.pro import doc_questions as dq
+
+    pid, lib, net = parts
+    sd.share(db, pid, TEAM, **net)
+    boss = db.get_agent("boss")
+    db.delete_agent(boss.id)
+    lib.author = "user_1"
+    lib.comment({"rev": 1, "anchor": {"kind": "section", "section": "summary"},
+                 "text": "Why these workers?", "question": True}, {})
+    helper = dataclasses.replace(boss, id="doc-helper", mode="doc_question", headless=1)
+    db.add_agent(helper)
+    monkeypatch.setattr(dq, "_start", lambda *_: helper)
+
+    assert dq.dispatch(db, DOC, 1, **net) == {"agent_id": helper.id, "state": "sent"}
+    assert db.pending_count(helper.id) == 1
+
+
+def test_library_visual_answer_uses_live_reimport_after_session_cleanup(db, parts):
+    from brindle import visuals
+    from brindle.pro import shared_reader
+
+    pid, lib, net = parts
+    sd.share(db, pid, TEAM, **net)
+    share = sd.link(db, pid)
+    boss = db.get_agent("boss")
+    db.delete_agent(boss.id)
+    live = dataclasses.replace(boss, id="new-boss", created_at=time.time())
+    db.add_agent(live)
+    visual_offers.person_spoke(db, live, "Make a planning doc.")
+    imported = plans.propose(db, live, "# Reimported plan")["id"]
+    db.conn.execute("INSERT INTO plan_shares (plan_id, owner, org_id, doc_id, remote_rev, local_rev)"
+                    " VALUES (?,?,?,?,?,?)", (imported, share["owner"], share["org_id"], DOC, 1, 1))
+    asked = "Show me the worker diagram"
+    visual_offers.person_spoke(db, live, asked)
+    visual = visuals.publish(db, live, "Worker diagram", "<p>Worker flow</p>", asked=asked)
+    lib.author = "user_1"
+
+    shared_reader.ask_visual(db, DOC, 1, {"kind": "section", "section": "summary"},
+                             f"Can you show me brindle://visual/{visual['id']}?", **net)
+
+    reply = lib.threads[0]["replies"][0]
+    assert reply["from_supervisor"]
+    assert f"brindle://visual/{visual['id']}" in reply["text"]
+
+
 @pytest.mark.parametrize("provider,failed", [
     ("codex", False),
     pytest.param("claude", False, marks=pytest.mark.variant(

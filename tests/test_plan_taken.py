@@ -155,6 +155,7 @@ def library(monkeypatch):
     assigned = {**assigned, "owner": {**assigned["owner"], "since": 1796000500},
                 "assigned": {**assigned["assigned"], "at": 1796000500}}
     replies = {"release": ownership("release"), "assign": assigned, "build": mine(ownership("build")),
+               "admin-release": ownership("admin-release"), "take": mine(ownership("take")),
                "sync": mine(ownership("sync")), "progress": mine(ownership("progress"))}
 
     def call(method, path, body=None, keys=None, **kw):
@@ -190,6 +191,53 @@ def library(monkeypatch):
 def taken_events(db, pid) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM plan_history_events WHERE plan_id=? AND event_key LIKE 'taken:%'",
                            (pid,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("action", [
+    "release",
+    pytest.param("assign", marks=pytest.mark.variant(
+        "the separate board Assign path also has to send the request after session cleanup")),
+])
+def test_board_can_give_up_a_retained_build(db, session, library, action):
+    boss, _ = session
+    pid = built_here(db, boss)
+    db.delete_agent(boss.id)
+
+    if action == "assign":
+        owner = po.assign(db, "doc", "u_jon", expected_owner="me")["ownership"]["owner"]
+        assert owner["id"] == "u_jon"
+    else:
+        assert po.release(db, "doc", expected_owner="me")["ownership"]["owner"] is None
+
+    assert plans.get(db, pid)["state"] == po.TAKEN
+    assert taken_events(db, pid) == 1
+
+
+def test_admin_release_persists_on_retained_build_without_an_inbox(db, session, library):
+    boss, _ = session
+    pid = built_here(db, boss)
+    db.delete_agent(boss.id)
+
+    po.admin_release(db, "doc", "Previous builder left", expected_owner="me")
+
+    review = shared_docs.link(db, pid)["review"]
+    assert review["owner"] is None and review["build"] is None
+    assert plans.get(db, pid)["state"] == po.TAKEN
+    assert taken_events(db, pid) == 1
+
+
+@pytest.mark.variant("returning a taken plan has its own inbox write to the removed session")
+def test_take_back_persists_on_retained_plan_without_an_inbox(db, session, library):
+    boss, _ = session
+    pid = approved_shared_plan(db, boss)
+    po.apply_ownership(db, pid, ownership("take"))
+    db.delete_agent(boss.id)
+
+    po.take(db, "doc")
+
+    assert shared_docs.link(db, pid)["review"]["owner"]["id"] == "me"
+    assert plans.get(db, pid)["state"] == "closed"
+    assert any(event["kind"] == po.RETURNED for event in plan_docs.timeline(db, pid)["events"])
 
 
 @pytest.mark.variant("released on the server, never marked here (the recovery table's middle step): releasing "

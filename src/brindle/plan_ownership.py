@@ -816,14 +816,17 @@ def _holds_build(db, plan_id: str) -> bool:
 
 
 def _synced_first(db, doc_id: str, *, client=None, store=None) -> str | None:
-    """The local copy linking ``doc_id``, synced by its owner first (``sync_owner``) while the
+    """The local copy with a session, synced by its owner first (``sync_owner``) while the
     stored block says it awaits that sync and this account owns it."""
     pid = _local(db, doc_id)
     if pid is None:
         return None
-    row = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()
-    review = _loads(row["review"]) if row else {}
-    if row is not None and review.get("awaiting_owner_sync") is True and _owner_id(review) == row["owner"]:
+    row = db.conn.execute("SELECT s.owner, s.review FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+                          " JOIN agents a ON a.id=p.root_id WHERE s.plan_id=?", (pid,)).fetchone()
+    if row is None:
+        return None
+    review = _loads(row["review"])
+    if review.get("awaiting_owner_sync") is True and _owner_id(review) == row["owner"]:
         sync_owner(db, pid, client=client, store=store)
     return pid
 
@@ -1811,7 +1814,8 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
     (``plans._hold_for_supervisor``), its share kept. A ``taken`` copy comes back, in the state it
     left, once its account owns the plan again, unless another copy builds or holds it
     (``_superseded``). One transaction; applying the same block again
-    changes nothing. A copy with no share is left as it is."""
+    changes nothing. A copy with no share is left as it is. A retained copy
+    updates its state and history without queuing an inbox message."""
     from brindle import agents, bus, plan_docs, plans
 
     if not isinstance(block, dict):
@@ -1828,7 +1832,8 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
         held = dict(review)
         review.update({k: block[k] for k in OWNERSHIP_KEYS if k in block})
         c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
-        p = c.execute("SELECT state, root_id, rev FROM plans WHERE id=?", (plan_id,)).fetchone()
+        p = c.execute("SELECT p.state, p.root_id, p.rev, a.id AS supervisor"
+                      " FROM plans p LEFT JOIN agents a ON a.id=p.root_id WHERE p.id=?", (plan_id,)).fetchone()
         if "owner" not in block or p is None:
             return
         owner, root = _owner_id(block), p["root_id"]
@@ -1841,7 +1846,8 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
             c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=?", (TAKEN, at, plan_id))
             plan_docs.record_event(c, plan_id, f"{TAKEN_KEY}{since if since is not None else int(at)}:{p['state']}",
                                    PASSED if owner else RELEASED, actor, at, rev=p["rev"])
-            queued = plans._queue_message(c, root, _taken_text(plan_id, block, held))
+            if p["supervisor"] is not None:
+                queued = plans._queue_message(c, root, _taken_text(plan_id, block, held))
         elif owner == share["owner"] and p["state"] == TAKEN and not _superseded(c, plan_id, share, held, block):
             left = c.execute("SELECT event_key FROM plan_history_events WHERE plan_id=? AND event_key LIKE ?"
                              " ORDER BY at DESC, rowid DESC LIMIT 1", (plan_id, TAKEN_KEY + "%")).fetchone()
@@ -1851,8 +1857,9 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
             since = (block["owner"] or {}).get("since")
             plan_docs.record_event(c, plan_id, f"{RETURNED}:{since if since is not None else int(at)}", RETURNED,
                                    plan_docs.PERSON, at, rev=p["rev"])
-            queued = plans._queue_message(c, root, f"Plan {plan_id} is yours again on the Library board: you can "
-                                          "build, revise or withdraw it here.")
+            if p["supervisor"] is not None:
+                queued = plans._queue_message(c, root, f"Plan {plan_id} is yours again on the Library board: you can "
+                                              "build, revise or withdraw it here.")
     if queued is None:
         return
     bus.publish_agent(db, "visual.plan_changed", root, visual=plan_id, rev=p["rev"])
