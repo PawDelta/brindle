@@ -183,8 +183,12 @@ class ChatApi:
             raise ChatError(502, "bad_reply", "the server did not answer with a file id", made)
         db = DB()
         try:
-            chat_cache.keep_file(db, self.org, conv, file, str(path), name=str(made.get("name") or ""),
-                                 type=str(made.get("type") or ""), size=len(data), sha256=str(body.get("sha256") or ""))
+            with cache_lock:
+                link = active()
+                if link is not None and link.api is self and not link.off:
+                    chat_cache.keep_file(db, self.org, conv, file, str(path), name=str(made.get("name") or ""),
+                                         type=str(made.get("type") or ""), size=len(data),
+                                         sha256=str(body.get("sha256") or ""))
         finally:
             db.conn.close()
         return {"id": file}
@@ -746,8 +750,9 @@ class ChatLink:
         def forget(db: DB) -> None:
             from brindle.pro import session_log
 
-            chat_cache.forget_org(db, self.org)
-            session_log.forget_org(db, self.org)
+            with cache_lock:
+                chat_cache.forget_org(db, self.org)
+                session_log.forget_org(db, self.org)
             self._publish(db, "state")
 
         await self._db(forget)
@@ -1077,7 +1082,9 @@ class ChatLink:
                 # answers. Unread (offline), the cached replies are all there is to go by.
                 try:
                     page = self.api.thread(conv, root, chat_cache.thread_head(mail_db, self.org, conv, root), PAGE)
-                    chat_cache.apply_thread(mail_db, self.org, conv, root, page)
+                    with cache_lock:
+                        if not self._stopping and not self.off:
+                            chat_cache.apply_thread(mail_db, self.org, conv, root, page)
                 except Exception:  # noqa: BLE001 - the server could not be asked
                     log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
 
@@ -1301,7 +1308,8 @@ class ChatLink:
             db = self._db_factory()
             try:
                 return plan_outbox.deliver_chat(
-                    db, owner, doc, lambda tail, body: session_log.send_row(db, self.api, root_id, tail, body),
+                    db, owner, doc, lambda tail, body: session_log.send_row(
+                        db, self.api, root_id, tail, body, account=(self.org, owner)),
                     kind="session")
             finally:
                 if self._db_factory is DB:
@@ -1339,6 +1347,9 @@ class ChatLink:
 
 
 _active: ChatLink | None = None
+# Route workers can outlive their link. Serialize their final owner check and
+# local writes with cache removal, never with a network request or link shutdown.
+cache_lock = threading.Lock()
 
 
 def active() -> ChatLink | None:
@@ -1429,8 +1440,9 @@ class AccountLink:
                     cached = chat_cache.person(db, other, "me") or {}
                     if cached.get("sub") == keep[1]:
                         continue
-                chat_cache.forget_org(db, other)
-                session_log.forget_org(db, other)
+                with cache_lock:
+                    chat_cache.forget_org(db, other)
+                    session_log.forget_org(db, other)
                 bus.publish(db, "chat.changed", org=other, what="state")
         finally:
             if self._db_factory is DB:

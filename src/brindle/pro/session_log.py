@@ -287,9 +287,12 @@ def forget(db: DB, root_id: str) -> None:
 
 
 def forget_org(db: DB, org: str) -> None:
-    """Team chat is off: every session row of the organization (their outbox rows go with the cache)."""
+    """Forget account data, including tags set before an offer. Privacy is local to the session."""
     with db.tx() as c:
+        private = c.execute("SELECT root_id FROM chat_sessions WHERE org=? AND private=1", (org,)).fetchall()
         c.execute("DELETE FROM chat_sessions WHERE org=?", (org,))
+        c.executemany("INSERT INTO chat_sessions (root_id, private) VALUES (?, 1)", private)
+        c.execute("UPDATE chat_sessions SET tag='' WHERE org='' AND tag!=''")
 
 
 # -- permission events (section 5.13) ---------------------------------------------------------------
@@ -451,7 +454,8 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
 # -- the outbox's sender for session rows -----------------------------------------------------------
 
 
-def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict) -> dict:
+def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
+             account: tuple[str, str] | None = None) -> dict:
     """One session row's server call. A log batch's ``first`` is the server's head as it last answered,
     plus one; a status whose tag another live session holds takes the server's suggestion, once."""
     from brindle.pro.chat_link import ChatError
@@ -461,6 +465,8 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict) -> dict:
         reply = api.log_append(root_id, {**body, "first": int(found.get("uploaded_seq") or 0) + 1})
         if isinstance(reply.get("head"), int):
             with db.tx() as c:
+                if account and _owner(db, account[0]) != account[1]:
+                    return reply
                 _save(c, root_id, uploaded_seq=reply["head"])
         return reply
     if tail == "/status":
@@ -481,6 +487,8 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict) -> dict:
         if fields:
             found = row(db, root_id) or {}
             with db.tx() as c:
+                if account and _owner(db, account[0]) != account[1]:
+                    return reply
                 _save(c, root_id, **fields)
             if fields.get("tag") not in (None, found.get("tag")):
                 # The session's context read it before the server had one: it reads again.
