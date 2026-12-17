@@ -1336,6 +1336,22 @@ CREATE TABLE IF NOT EXISTS plans (
     library_doc_id TEXT            -- the plan's one Library document, private or shared
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
+-- A plan-first answer can precede the plan itself. Keep the association
+-- with the original inbox row so recovery never guesses from message text.
+CREATE TABLE IF NOT EXISTS plan_messages (
+    message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE,
+    plan_id TEXT REFERENCES plans(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS plan_messages_plan ON plan_messages(plan_id, message_id);
+CREATE TABLE IF NOT EXISTS plan_card_completions (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    worker_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    completed_at REAL NOT NULL,
+    landed TEXT,
+    PRIMARY KEY (plan_id, version, worker_id)
+);
 CREATE TABLE IF NOT EXISTS plan_reply_holds (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
     lease TEXT NOT NULL
@@ -3013,6 +3029,8 @@ class DB:
             self.conn.execute("ALTER TABLE plan_revisions ADD COLUMN title TEXT")
         if "handed_on" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_task_work)")}:
             self.conn.execute("ALTER TABLE plan_task_work ADD COLUMN handed_on TEXT")
+        if "landed" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_card_completions)")}:
+            self.conn.execute("ALTER TABLE plan_card_completions ADD COLUMN landed TEXT")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}
         for col, kind in (("org_id", "TEXT"), ("lapsed_at", "REAL"), ("unconfirmed", "TEXT"),
                           ("approve_wanted", "TEXT"), ("approve_refused", "TEXT"), ("access_refused", "TEXT"),
@@ -4428,7 +4446,7 @@ class DB:
         with self.tx() as c:
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (time.time(), message_id))
 
-    def claim_delivery(self, message_id: int) -> float | None:
+    def claim_delivery(self, message_id: int, *, recipient: str | None = None) -> float | None:
         """Mark one queued message delivered before a transport sends it, so no
         other path (read_messages, the waiter, a pane delivery) takes it too.
         Returns the claim's time, or None if another path already had it: one
@@ -4439,9 +4457,10 @@ class DB:
         flight (_deliveries_in_flight), so no restart stops the recipient under it."""
         now = time.time()
         with self.tx() as c:
-            row = c.execute("SELECT agent_id FROM inbox WHERE id=? AND delivered_at IS NULL",
+            row = c.execute("SELECT agent_id, held FROM inbox WHERE id=? AND delivered_at IS NULL",
                             (message_id,)).fetchone()
-            if (row is None or _pane_delivery_message(c, row["agent_id"]) == message_id
+            if (row is None or (recipient is not None and (row["agent_id"] != recipient or row["held"]))
+                    or _pane_delivery_message(c, row["agent_id"]) == message_id
                     or _restart_holds(c, row["agent_id"], now)):
                 return None
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, message_id))

@@ -34,6 +34,8 @@ def codex_agent(db, ws, status="processing"):
 
 
 @pytest.mark.parametrize("input_text", [
+    pytest.param("\n  notes · /tmp/project\n  keep this draft", id="path-in-draft",
+                 marks=pytest.mark.variant("a path-like continuation above a blank separator is still user input")),
     "\x1b[2mplaceholder\x1b[22m real input",
     "\x1b[38;5;244mplaceholder\x1b[38;5;196m real input",
 ])
@@ -60,6 +62,42 @@ def test_notify_keeps_typed_input_queued_until_cleared(db, ws, monkeypatch, inpu
     assert pasted == ["next step please"]
     assert db.pending_count("c1") == 0
     assert agents.flush(db, "c1") is False
+
+
+def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, monkeypatch):
+    from brindle import plans
+
+    agent = codex_agent(db, ws, "idle")
+    screen = CODEX_EMPTY_PANE.replace("?", "← for agents · ?").replace("GPT-6.1-Sol", "custom-model")
+    sent = []
+
+    def paste(target, body, *, lead, authorize, progress, **kwargs):
+        nonlocal screen
+        authorize()
+        screen = f"› {lead}\n\n  custom-model medium · ~/project\n"
+        if not sent:
+            screen += "      ⚠ 1 warning · f2 to view\n"
+        progress("lead")
+        authorize()
+        sent.append(body)
+        progress("body")
+        authorize()
+        progress("submitted")
+
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
+    monkeypatch.setattr(tmux, "pane_input", lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "paste", paste)
+    db.add_autopilot(agent.id)
+    db.conn.execute("INSERT INTO goal_doc_requests (root_id, requested, offer) VALUES (?, 1, ?)",
+                    (agent.id, plans.OFFER_OPEN + "first"))
+    plans.answer_offer(db, agent.id, "first", False)
+    assert len(sent) == 1
+    assert plans.holding(db, agent.id) is None
+    db.enqueue(agent.id, "Build the approved plan", None)
+    screen = CODEX_EMPTY_PANE
+    agents.handle_hook(db, agent.id, "codex-notify", {"type": "agent-turn-complete"})
+    assert len(sent) == 2 and sent[-1] == "Build the approved plan"
+    assert db.pending_count(agent.id) == 0
 
 
 def test_real_codex_footer_allows_placeholder_but_protects_grey_input(db, ws, monkeypatch):

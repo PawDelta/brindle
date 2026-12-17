@@ -4001,6 +4001,12 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     identity_lock.ensure(agent)
     if person:
         _note_person_message(db, agent, body, fold_visuals=fold_visuals)
+    elif sender_id and sender_id != agent.id and agent.mode == "interactive" and agent.parent_id is None:
+        # A peer's handoff must reach the session even when an unrelated
+        # notice is outstanding. Keep the agent attribution and queue guards.
+        sender = db.get_agent(sender_id)
+        if sender and sender.mode == "interactive" and sender.parent_id is None:
+            return _send_message(db, agent, body, sender_id, reported_at=reported_at)
     if not person and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
@@ -4636,7 +4642,7 @@ def _deliver_to_inbox(db: DB, agent: Agent, message_id: int, text: str,
 
     if not inbox.usable(agent):
         return False
-    claimed = db.claim_delivery(message_id)
+    claimed = db.claim_delivery(message_id, recipient=agent.id)
     if claimed is None:
         # Delivered by another path, or a pane delivery owns it: the caller's
         # flush resumes that one, which delivers it there and nowhere else.
