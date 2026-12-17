@@ -183,8 +183,12 @@ class ChatApi:
             raise ChatError(502, "bad_reply", "the server did not answer with a file id", made)
         db = DB()
         try:
-            chat_cache.keep_file(db, self.org, conv, file, str(path), name=str(made.get("name") or ""),
-                                 type=str(made.get("type") or ""), size=len(data), sha256=str(body.get("sha256") or ""))
+            with cache_lock:
+                link = active()
+                if link is not None and link.api is self and not link.off:
+                    chat_cache.keep_file(db, self.org, conv, file, str(path), name=str(made.get("name") or ""),
+                                         type=str(made.get("type") or ""), size=len(data),
+                                         sha256=str(body.get("sha256") or ""))
         finally:
             db.conn.close()
         return {"id": file}
@@ -499,6 +503,7 @@ class ChatLink:
         self.api, self.transport = api, transport
         self._upload = upload           # s2: run the session uploader (the daemon's link; a test's needn't)
         self.org = api.org
+        self.expected_sub: str | None = None  # pinned by AccountLink before the first bootstrap
         self._db_factory, self._clock, self._wait = db_factory, clock, wait
         self._cache: DB | None = None
         self._directory: dict[tuple, tuple[float, Future]] = {}
@@ -697,8 +702,12 @@ class ChatLink:
         read_at = await self._db(chat_cache.removals, self.org)
         epochs = dict(self._epoch)
         boot = await self._server(self.api.bootstrap)
+        me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
+        if self.expected_sub and me.get("sub") != self.expected_sub:
+            # Credentials changed before the account monitor could replace this link.
+            raise ChatError(403, "account_changed")
         self.off = None
-        self.me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
+        self.me = me
         self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
         rows = [r for r in boot.get("conversations") or [] if isinstance(r, dict) and isinstance(r.get("conv"), str)]
         members = {r["conv"] for r in rows if not r.get("ended_at")
@@ -739,10 +748,8 @@ class ChatLink:
         self._gen += 1
 
         def forget(db: DB) -> None:
-            from brindle.pro import session_log
-
-            chat_cache.forget_org(db, self.org)
-            session_log.forget_org(db, self.org)
+            with cache_lock:
+                chat_cache.forget_org(db, self.org)
             self._publish(db, "state")
 
         await self._db(forget)
@@ -1072,7 +1079,9 @@ class ChatLink:
                 # answers. Unread (offline), the cached replies are all there is to go by.
                 try:
                     page = self.api.thread(conv, root, chat_cache.thread_head(mail_db, self.org, conv, root), PAGE)
-                    chat_cache.apply_thread(mail_db, self.org, conv, root, page)
+                    with cache_lock:
+                        if not self._stopping and not self.off:
+                            chat_cache.apply_thread(mail_db, self.org, conv, root, page)
                 except Exception:  # noqa: BLE001 - the server could not be asked
                     log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
 
@@ -1296,7 +1305,8 @@ class ChatLink:
             db = self._db_factory()
             try:
                 return plan_outbox.deliver_chat(
-                    db, owner, doc, lambda tail, body: session_log.send_row(db, self.api, root_id, tail, body),
+                    db, owner, doc, lambda tail, body: session_log.send_row(
+                        db, self.api, root_id, tail, body, account=(self.org, owner)),
                     kind="session")
             finally:
                 if self._db_factory is DB:
@@ -1334,6 +1344,9 @@ class ChatLink:
 
 
 _active: ChatLink | None = None
+# Route workers can outlive their link. Serialize their final owner check and
+# local writes with cache removal, never with a network request or link shutdown.
+cache_lock = threading.Lock()
 
 
 def active() -> ChatLink | None:
@@ -1342,25 +1355,30 @@ def active() -> ChatLink | None:
     return _active
 
 
-def signed_in_org() -> str | None:
-    """The signed-in account's organization, or None: signed out, not entitled, or air-gapped. Raises
+def signed_in_account() -> tuple[str, str] | None:
+    """The signed-in organization and subject, or None if signed out, not entitled, or air-gapped. Raises
     when the sign-in can't be read (the keychain is busy): who is signed in is unknown then, and
     unknown is not signed out."""
     from brindle.pro import analysis_docs as ad
 
     try:
-        return str(ad.require_entitlement().org_id or "") or None
+        ent = ad.require_entitlement()
+        return (ent.org_id, ent.sub) if ent.org_id and ent.sub else None
     except ad.NotEntitled:      # no account here: no chat link
         return None
 
 
+def signed_in_org() -> str | None:
+    account = signed_in_account()
+    return account[0] if account else None
+
+
 class AccountLink:
     """The daemon's chat link (``state.chat_link``): every ``RECHECK`` seconds it reads who is signed
-    in and runs one ``ChatLink`` for that organization. A sign-out stops the link and deletes the chat
-    cache; a switch to another organization stops the old link, deletes the old organization's cache
-    and starts a link for the new one (section 5.15). When the sign-in can't be read, nothing changes."""
+    in and runs one ``ChatLink`` for that person and organization. A sign-out or change of either
+    stops the link and deletes the old cache (section 5.15). A failed sign-in read leaves the link alone."""
 
-    def __init__(self, *, account: Callable[[], str | None] = signed_in_org,
+    def __init__(self, *, account: Callable[[], tuple[str, str] | None] = signed_in_account,
                  make: Callable[[str], ChatLink] | None = None,
                  wait: Callable[[float], Awaitable[None]] = live_docs._elapse,
                  db_factory: Callable[[], DB] = DB) -> None:
@@ -1369,7 +1387,7 @@ class AccountLink:
         self._wait = wait
         self._db_factory = db_factory
         self.link: ChatLink | None = None
-        self.org: str | None = None         # the organization ``link`` runs for
+        self._identity: tuple[str, str] | None = None
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -1378,46 +1396,49 @@ class AccountLink:
     async def run(self) -> None:
         while True:
             try:
-                org = await asyncio.to_thread(self._account)
+                identity = await asyncio.to_thread(self._account)
             except Exception:  # noqa: BLE001 - unknown is not signed out: the link stays as it is
                 log.debug("brindle: couldn't read who is signed in for Team chat", exc_info=True)
             else:
-                if org != self.org:
+                if identity != self._identity:
                     try:
-                        await self._switch(org)
+                        await self._switch(identity)
                     except Exception:  # noqa: BLE001 - the next check switches again
                         log.warning("brindle: the Team chat link couldn't follow the sign-in", exc_info=True)
             await self._wait(RECHECK)
 
-    async def _switch(self, org: str | None) -> None:
-        """Stop the running link, delete every cache but ``org``'s, then start ``org``'s link (if any)."""
+    async def _switch(self, identity: tuple[str, str] | None) -> None:
+        """Retire the previous link and clear foreign caches before publishing the new link."""
         global _active
-        old, link = self.org, self.link
+        old, link = self._identity, self.link
         if link is not None:
-            self.link, self.org = None, None
+            self.link, self._identity = None, None
             if _active is link:
                 _active = None
             await link.stop()
-        await asyncio.to_thread(self._forget, old, org)
-        if org:
+        await asyncio.to_thread(self._forget, old[0] if old else None, identity)
+        if identity:
+            org, sub = identity
             link = self._make(org)
-            self.link, self.org = link, org
+            link.expected_sub = sub
+            self.link, self._identity = link, identity
             _active = link
             link.start()
 
-    def _forget(self, old: str | None, keep: str | None) -> None:
-        """The chat cache of every organization but ``keep``: the person signed out or switched
-        accounts or organizations (section 5.15)."""
+    def _forget(self, old: str | None, keep: tuple[str, str] | None) -> None:
+        """On startup too, reuse only a cache known to belong to the signed-in person."""
         from brindle import bus
-        from brindle.pro import session_log
 
         db = self._db_factory()
         try:
             for other in sorted({*chat_cache.orgs(db), *([old] if old else [])}):
-                if other != keep:
+                if other != old and keep and other == keep[0]:
+                    cached = chat_cache.person(db, other, "me") or {}
+                    if cached.get("sub") == keep[1]:
+                        continue
+                with cache_lock:
                     chat_cache.forget_org(db, other)
-                    session_log.forget_org(db, other)
-                    bus.publish(db, "chat.changed", org=other, what="state")
+                bus.publish(db, "chat.changed", org=other, what="state")
         finally:
             if self._db_factory is DB:
                 db.conn.close()

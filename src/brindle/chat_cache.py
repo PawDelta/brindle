@@ -532,6 +532,13 @@ def forget_org(db: DB, org: str) -> None:
         for table in ("chat_convs", "chat_messages", "chat_files", "chat_person"):
             c.execute(f"DELETE FROM {table} WHERE org=?", (org,))
         plan_outbox.refuse_chat(c, f"{org}/", prefix=True)
+        # The owner rows above are how the next sign-in discovers unfinished
+        # cleanup. Clear session data in the same commit, keeping local privacy
+        # and removing tags set before a session was offered to an organization.
+        private = c.execute("SELECT root_id FROM chat_sessions WHERE org=? AND private=1", (org,)).fetchall()
+        c.execute("DELETE FROM chat_sessions WHERE org=?", (org,))
+        c.executemany("INSERT INTO chat_sessions (root_id, private) VALUES (?, 1)", private)
+        c.execute("UPDATE chat_sessions SET tag='' WHERE org='' AND tag!=''")
     _remove(files_dir(org))
 
 

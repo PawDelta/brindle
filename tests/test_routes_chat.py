@@ -44,6 +44,7 @@ def signed_in(monkeypatch, api: FakeApi) -> chat_link.ChatLink:
     link = chat_link.ChatLink(api, FakeTransport())
     asyncio.run(link.refresh())
     monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
     return link
 
 

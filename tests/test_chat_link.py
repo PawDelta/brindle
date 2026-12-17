@@ -8,6 +8,8 @@ import asyncio
 import json
 import threading
 from collections.abc import Callable
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,6 +39,7 @@ class FakeApi:
 
     def __init__(self, org: str = ORG, convs: dict[str, list[dict]] | None = None) -> None:
         self.org = org
+        self.sub = "usr_me"
         self.log = convs or {}
         self.calls: list[tuple] = []
         self.members: dict[str, bool] = {conv: True for conv in self.log}
@@ -53,7 +56,7 @@ class FakeApi:
         self.calls.append(("bootstrap",))
         rows = [{"conv": conv, "type": self.types.get(conv, "channel"), "head": len(events), "floor": 0}
                 for conv, events in self.log.items() if self.members.get(conv)]
-        return {"settings": {"team_chat": True}, "me": {"sub": "usr_me", "head": 0}, "conversations": rows,
+        return {"settings": {"team_chat": True}, "me": {"sub": self.sub, "head": 0}, "conversations": rows,
                 "delivery": {"mode": "local", "url": "ws://fake/chat/live", "auth": "frame"}}
 
     def register_device(self) -> None:
@@ -612,12 +615,141 @@ def offline_links(*orgs: str) -> tuple[dict[str, asyncio.Future], Callable[[str]
     return idle, make
 
 
+@asynccontextmanager
+async def switching_accounts(monkeypatch):
+    from brindle.pro import analysis_docs
+
+    ent = SimpleNamespace(org_id=ORG, sub="usr_me")
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda: ent)
+    rechecks = Rechecks()
+    idle, make = offline_links(ORG)
+
+    def create(org: str) -> ChatLink:
+        link = make(org)
+        link.api.sub = ent.sub
+        return link
+
+    async def recheck():
+        nonlocal idle, make
+        idle, make = offline_links(ORG)
+        await rechecks.next()
+        assert old._stopping and acct.link is not old
+        if acct.link is not None:
+            await idle[ORG]
+
+    acct = AccountLink(make=create, wait=rechecks.wait)
+    acct.start()
+    try:
+        await idle[ORG]
+        old = acct.link
+        yield ent, old, recheck
+    finally:
+        await acct.stop()
+
+
+def test_same_org_identity_switch_hides_the_old_cache_before_recheck_and_starts_clean(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    params = {"conv": "c_general"}
+
+    async def scenario() -> None:
+        async with switching_accounts(monkeypatch) as (ent, old, recheck):
+            await old.catch_up("c_general")
+            assert routes_chat.chat_messages(db, params, {})["messages"]
+
+            ent.sub = "usr_next"
+            assert not routes_chat.chat_state(db, {}, {}).get("conversations")
+            with pytest.raises(ServiceError):
+                routes_chat.chat_messages(db, params, {})
+
+            # A reconnect with the new credentials must not relabel the old cache.
+            old.api.sub = ent.sub
+            with pytest.raises(ChatError):
+                await old.refresh()
+            assert chat_cache.person(db, ORG, "me")["sub"] == "usr_me"
+
+            await recheck()
+            assert routes_chat.chat_state(db, {}, {})["me"]["sub"] == ent.sub
+            assert routes_chat.chat_messages(db, params, {})["messages"] == []
+
+    asyncio.run(scenario())
+
+
+def test_same_org_identity_late_channel_creation_does_not_enter_the_new_cache(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    async def scenario():
+        async with switching_accounts(monkeypatch) as (ent, old, recheck):
+            loop = asyncio.get_running_loop()
+
+            def create(body):
+                ent.sub = "usr_next"
+                asyncio.run_coroutine_threadsafe(recheck(), loop).result()
+                return {"conversation": {**body, "conv": "c_secret", "version": 1}}
+
+            old.api.create_conv = create
+
+            def request():
+                body = {"type": "channel", "name": "secret", "visibility": "private", "members": []}
+                return routes_chat.chat_create_conv(DB(), {}, body)
+
+            result = await asyncio.gather(asyncio.to_thread(request), return_exceptions=True)
+            state = routes_chat.chat_state(DB(), {}, {})
+            assert state["me"]["sub"] == "usr_next"
+            assert [row["conv"] for row in state["conversations"]] == ["c_general"]
+            assert isinstance(result[0], ServiceError)
+
+    asyncio.run(scenario())
+
+
+def test_same_org_identity_switch_during_privacy_change_refuses_cached_session(monkeypatch, tmp_path):
+    from brindle.daemon import routes_chat
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    db.add_workspace(Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0))
+    db.add_agent(Agent("boss", "ws", "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    set_private = session_log.set_private
+
+    async def scenario():
+        async with switching_accounts(monkeypatch) as (ent, _, recheck):
+            params = {"root": "boss"}
+            routes_chat.chat_session_tag(db, params, {"tag": "secret"})
+
+            def switch(db, root_id, private):
+                done = set_private(db, root_id, private)
+                ent.sub = "usr_next"
+                return done
+
+            monkeypatch.setattr(session_log, "set_private", switch)
+            with pytest.raises(ServiceError):
+                routes_chat.chat_session_private(db, params, {"private": True})
+            # Fail the tag cleanup after the cache owner deletion. The next check
+            # must still discover the old account and finish clearing its data.
+            db.conn.execute("CREATE TRIGGER fail_clear BEFORE UPDATE OF tag ON chat_sessions "
+                            "BEGIN SELECT RAISE(ABORT, 'blocked tag cleanup'); END")
+            await recheck()
+            assert chat_link.active() is None
+            db.conn.execute("DROP TRIGGER fail_clear")
+            await recheck()
+            assert routes_chat.chat_state(db, {}, {})["me"]["sub"] == ent.sub
+            assert not routes_chat.chat_session_get(db, params, {}).get("tag")
+            assert session_log.row(db, "boss")["private"]
+
+    asyncio.run(scenario())
+
+
 def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
     db = DB()
     rechecks = Rechecks()
-    answers: list = [ORG, RuntimeError("the keychain is busy"), None]
+    answers: list = [(ORG, "usr_me"), RuntimeError("the keychain is busy"), None]
 
-    def account() -> str | None:
+    def account() -> tuple[str, str] | None:
         answer = answers[rechecks.count]
         if isinstance(answer, Exception):
             raise answer
@@ -648,7 +780,7 @@ def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
 def test_hold659_an_org_switch_stops_the_old_link_deletes_its_cache_and_starts_the_new_orgs():
     db = DB()
     rechecks = Rechecks()
-    answers = [ORG, "org_b"]
+    answers = [(ORG, "usr_me"), ("org_b", "usr_me")]
 
     async def scenario() -> None:
         idle, make = offline_links(ORG, "org_b")
