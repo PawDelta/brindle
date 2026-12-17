@@ -21,6 +21,57 @@ def state(pid: str) -> dict:
     return json.loads(mcp_server.read_plan_state(pid))
 
 
+def test_plan_recovery_lifecycle(db, session, monkeypatch):
+    """Release an abandoned wait without crossing the human gate, then finish the other card locally."""
+    import asyncio
+    from dataclasses import replace
+
+    from brindle import inbox, supervisor_recovery, tasks, visual_offers, wake
+    from brindle.approval_sources import PERSON_IN_APP
+    from test_plans import PLAN
+
+    boss, started = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = mcp_server.propose_plan(PLAN, split=[
+        {"id": "api", "title": "API", "test": "pytest tests/test_api.py"},
+        {"id": "docs", "title": "Docs", "test": "make docs"},
+    ]).split()[2]
+    asyncio.run(mcp_server.assign("developer", "Implement API", files=["api.py"], plan_worker=f"{pid}:api"))
+    [task] = db.list_tasks()
+    db.add_task(replace(task, id="old", caller_id="removed", caller_ws_id="gone", branch=None))
+    db.update_task(task.id, depends_on=json.dumps(["task:old"]))
+    tasks.note_cross_wait(db, task.id, "task:old")
+    supervisor_recovery.resolve_orphan_assignment(task.id, "old")
+    assert not started and db.get_task(task.id).state == "pending"
+
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert len(started) == 1
+    db.update_agent(boss.id, headless=0)
+    monkeypatch.setattr(wake, "enabled", lambda agent: False)
+    monkeypatch.setattr(wake, "pokeable", lambda agent: False)
+    monkeypatch.setattr(inbox, "usable", lambda agent: True)
+    delivered = []
+    monkeypatch.setattr(inbox, "send", lambda agent, text, sender: delivered.append(text) or True)
+    supervisor_recovery.recover_plan_delivery(pid)
+    assert delivered
+
+    # The local completion lands between the caller's precheck and the assignment claim.
+    link = mcp_server._Request.link_plan
+
+    def finish(req, *args):
+        result = link(req, *args)
+        supervisor_recovery.complete_plan_card(pid, "docs", 1, "Built the docs locally.")
+        return result
+
+    with monkeypatch.context() as race:
+        race.setattr(mcp_server._Request, "link_plan", finish)
+        with pytest.raises(ToolError):
+            asyncio.run(mcp_server.assign("developer", "Duplicate docs", plan_worker=f"{pid}:docs"))
+    asyncio.run(mcp_server.assign("developer", "Repeat docs", plan_worker=f"{pid}:docs"))
+    assert len(started) == 1 and "docs" in state(pid)["direct_completions"]
+    assert [c["state"] for c in plans._board(db, plans.get(db, pid))] == ["working", "merged"]
+
+
 def test_supervisor_reads_plan_state(db, parts):
     pid, _lib, _net = parts
     first = state(pid)

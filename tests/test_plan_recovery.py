@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from brindle import inbox, plans, wake
 from brindle.supervisor_recovery import recover_plan_delivery
 from test_plans import session  # noqa: F401 - fixture
@@ -28,6 +30,27 @@ def test_recover_plan_delivery(db, session, monkeypatch):
     recover_plan_delivery()
     assert sent == [decision["body"]]
     assert db.message_delivered(decision["id"]) and not db.message_delivered(unrelated)
+
+
+def test_recover_plan_delivery_rechecks_recipient_at_claim(db, session, monkeypatch):
+    from dataclasses import replace
+
+    boss, _ = session
+    db.add_agent(replace(boss, id="successor"))
+    with db.tx() as c:
+        mid = plans._queue_message(c, boss.id, plans.OFFER_NO, plan_id=None)
+    db.update_agent(boss.id, headless=0)
+    monkeypatch.setattr(wake, "enabled", lambda agent: False)
+    monkeypatch.setattr(wake, "pokeable", lambda agent: False)
+
+    def transfer(agent):
+        db.conn.execute("UPDATE inbox SET agent_id='successor' WHERE id=?", (mid,))
+        return True
+
+    monkeypatch.setattr(inbox, "usable", transfer)
+    monkeypatch.setattr(inbox, "send", lambda *a, **kw: pytest.fail("delivered after handover"))
+    recover_plan_delivery()
+    assert db.pending_count("successor") == 1
 
 
 def test_codex_pulls_only_unclaimed_messages_for_the_requested_plan(db, session):

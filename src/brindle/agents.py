@@ -4576,7 +4576,7 @@ def _deliver_to_inbox(db: DB, agent: Agent, message_id: int, text: str,
 
     if not inbox.usable(agent):
         return False
-    claimed = db.claim_delivery(message_id)
+    claimed = db.claim_delivery(message_id, recipient=agent.id)
     if claimed is None:
         # Delivered by another path, or a pane delivery owns it: the caller's
         # flush resumes that one, which delivers it there and nowhere else.

@@ -1,6 +1,6 @@
 import pytest
 
-from brindle import mcp_server, plans, visual_offers
+from brindle import mcp_server, plan_progress, plans, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.supervisor_recovery import complete_plan_card
 from test_plans import PLAN, session  # noqa: F401 - fixture
@@ -28,6 +28,8 @@ def test_direct_plan_card(db, session):
     [card] = plans._board(db, plans.get(db, pid))
     assert (card["state"], card["test_state"]) == ("merged", "not run")
     plans.start_draft(db, pid, author="supervisor")
+    assert not plans.direct_completions(db, pid)
+    assert plan_progress.body(db, pid, 1)["workers"] == [{"id": "schema", "state": "merged"}]
     plans.decide(db, pid, plans.get(db, pid)["rev"], True, approval=PERSON_IN_APP, then_build=True)
     with pytest.raises(ToolError):
         complete_plan_card(pid, "schema", 1, summary)

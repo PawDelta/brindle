@@ -4411,7 +4411,7 @@ class DB:
         with self.tx() as c:
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (time.time(), message_id))
 
-    def claim_delivery(self, message_id: int) -> float | None:
+    def claim_delivery(self, message_id: int, *, recipient: str | None = None) -> float | None:
         """Mark one queued message delivered before a transport sends it, so no
         other path (read_messages, the waiter, a pane delivery) takes it too.
         Returns the claim's time, or None if another path already had it: one
@@ -4422,9 +4422,10 @@ class DB:
         flight (_deliveries_in_flight), so no restart stops the recipient under it."""
         now = time.time()
         with self.tx() as c:
-            row = c.execute("SELECT agent_id FROM inbox WHERE id=? AND delivered_at IS NULL",
+            row = c.execute("SELECT agent_id, held FROM inbox WHERE id=? AND delivered_at IS NULL",
                             (message_id,)).fetchone()
-            if (row is None or _pane_delivery_message(c, row["agent_id"]) == message_id
+            if (row is None or (recipient is not None and (row["agent_id"] != recipient or row["held"]))
+                    or _pane_delivery_message(c, row["agent_id"]) == message_id
                     or _restart_holds(c, row["agent_id"], now)):
                 return None
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, message_id))
