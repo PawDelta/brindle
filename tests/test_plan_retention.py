@@ -21,6 +21,12 @@ def test_workspace_deletion_keeps_written_plans(db, session, tmp_path):
     visual_offers.person_spoke(db, second, "Make a planning doc.")
     assert plans.begin(db, second.id)
 
+    # A sync sweep must never see an unfinished written plan without its root.
+    db.conn.execute("""
+        CREATE TEMP TRIGGER check_plan_closure BEFORE DELETE ON agents
+        WHEN EXISTS (SELECT 1 FROM plans WHERE root_id=OLD.id AND rev>0 AND state IN ('open','redirected'))
+        BEGIN SELECT RAISE(ABORT, 'plan still open at root deletion'); END
+    """)
     db.delete_workspace(boss.workspace_id)
 
     assert db.get_agent(boss.id) is None

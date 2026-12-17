@@ -914,10 +914,6 @@ def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: 
             plan_ids = [r["id"] for r in c.execute(
                 "DELETE FROM plans WHERE root_id=? AND (NOT ? OR rev=0) RETURNING id", (root_id, keep_plans))]
             retained = c.execute("SELECT 1 FROM plans WHERE root_id=?", (root_id,)).fetchone()
-            if retained:
-                # Close locally without triggering publication or queuing session work.
-                c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
-                          " AND state IN ('open','redirected','writing')", (time.time(), root_id))
             gone = [r["id"] for r in c.execute(
                 "DELETE FROM visuals WHERE root_id=? AND id NOT IN (SELECT id FROM plans WHERE root_id=?)"
                 " RETURNING id", (root_id, root_id))]
