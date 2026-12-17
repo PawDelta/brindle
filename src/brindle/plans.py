@@ -2231,7 +2231,7 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
         if claimed:
             if accept:
                 visual_offers._grant(c, root_id, "plan")
-        queued = _queue_message(c, root_id, told, plan_id=None)
+            queued = _queue_message(c, root_id, told, plan_id=None)
     if not claimed:
         raise ServiceError("stale", "this offer is no longer open", 409)
     if accept:

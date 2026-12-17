@@ -379,9 +379,10 @@ def test_big_goal_offers_a_planning_doc(accept, db, session, monkeypatch, connec
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         answer = {"root": "boss", "offer": offer.request_id, "accept": accept}
         assert client.post("/v1/goal/plan-offer", json=answer).status_code == 200
+        first = messages(db)
         assert client.post("/v1/goal/plan-offer", json=answer).status_code == 409   # answered once
         assert not [i for i in inbox.items(db, None) if i.kind == "plan_offer"]
-        assert messages(db)                                  # the supervisor is told either way
+        assert first and messages(db) == first  # a stale answer never queues a second decision
         if not accept:
             assert started == ["build the preset schema"] and grants() == []
             return
