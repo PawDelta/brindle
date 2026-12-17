@@ -7,9 +7,44 @@ from typer.testing import CliRunner
 from brindle import workspaces
 from brindle.cli import app
 from brindle.db import Agent
+from brindle.doctor import _version as doctor_version
 
 from conftest import sh
 from portable import py
+
+
+def test_init_no_false_warnings(repo, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from brindle import doctor, providers
+
+    binary = tmp_path / "installed-cli"
+    binary.touch()
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(providers, "which_cli", lambda name: str(binary))
+    monkeypatch.setattr(doctor, "_version", doctor_version)
+    monkeypatch.setattr(doctor, "_probe_cache", {})
+    monkeypatch.setattr(doctor, "_probe_pending", set())
+    read = doctor.spawn.read
+
+    def read_version(argv, **kwargs):
+        if argv[0] == str(binary):
+            return SimpleNamespace(returncode=0, stdout="1.2.3\n", stderr="")
+        return read(argv, **kwargs)
+
+    monkeypatch.setattr(doctor.spawn, "read", read_version)
+    steps = doctor._steps
+    tools = {doctor.mux_name(), "claude", "codex"}
+    monkeypatch.setattr(doctor, "_steps", lambda root, db: [
+        step for step in steps(root, db) if step[0] in tools
+    ])
+
+    result = CliRunner().invoke(app, ["init", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert "unavailable" not in result.output, result.output
+    assert not any(line.startswith("! ") and line.split()[1] in tools
+                   for line in result.output.splitlines()), result.output
 
 
 @pytest.mark.parametrize("command", [[], pytest.param(["start", "--no-attach"], marks=pytest.mark.variant(
