@@ -317,12 +317,22 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
     monkeypatch.setattr(local_library, "entitlement", lambda store=None: SimpleNamespace(sub="author", org_id=None))
     monkeypatch.setattr(routes_actions, "_docs_entitlement", lambda repo: local_library.entitlement())
 
+    visual_offers.person_spoke(db, boss, "Show me the sketch.", typed=True)
+    sketch = visuals.publish(db, boss, "Sketch", "<p>Sketch</p>", asked="Show me the sketch")["id"]
+    visuals.keep(db, sketch)
+    sketch_page = visuals.page(db, sketch, "1")
+    kept_sketch = visuals.kept_page(db, sketch)
+    visual_offers.person_spoke(db, boss, "Show me the diagram.", typed=True)
+    diagram = visuals.publish(db, boss, "Diagram", "<p>Diagram</p>", asked="Show me the diagram")["id"]
+    diagram_page = visuals.page(db, diagram, "1")
+
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    first = plans.propose(db, boss, PLAN)["id"]
+    first = plans.propose(db, boss, f"{PLAN}\n\n[Diagram](brindle://visual/{diagram})")["id"]
     plans.close_with_session(db, boss.id)
     account[0] = "author"
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, f"{PLAN}\n\n[Sketch](brindle://visual/{sketch})"
+                        f"\n\n[Diagram](brindle://visual/{diagram})")["id"]
     section = plan_docs.revision(db, pid, 1)["sections"][0]["id"]
     note = plan_docs.comment(db, pid, 1, {"kind": "section", "section": section}, "Keep this in the discussion.")
     plans.propose(db, boss, PLAN.replace("Presets per org.", "Presets per team."), plan_id=pid)
@@ -366,6 +376,7 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
         assert client.delete(path).status_code == 409
         db.delete_workspace(boss.workspace_id)
         assert all(page.is_file() for page in pages) and kept.is_file()
+        assert sketch_page.is_file() and kept_sketch.is_file() and diagram_page.is_file()
 
         account[0] = "someone-else"
         assert client.delete(path).status_code == 403
@@ -394,12 +405,18 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
         assert {pid, remote_id, "earlier-copy"}.isdisjoint(d["doc_id"] for d in client.get(listing).json()["docs"])
         assert not any(page.exists() for page in pages) and not kept.exists()
         assert client.get(f"/v1/kept-visuals/{pid}").status_code == 404
+        assert not sketch_page.exists() and not kept_sketch.exists()
+        assert client.get(f"/v1/kept-visuals/{sketch}").status_code == 404
+        assert not db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (sketch,)).fetchone()
+        assert diagram_page.is_file()
         assert not db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=?", (pid,)).fetchone()
         assert not db.conn.execute("SELECT 1 FROM plan_threads WHERE id=?", (note,)).fetchone()
         assert signin_pause.recorded_identity(boss.id) == identity
 
         assert any(d.get("kept_plan_id") == first for d in client.get(listing).json()["docs"])
         assert client.delete(f"/v1/plans/{first}").status_code == 200
+        assert not diagram_page.exists()
+        assert not db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (diagram,)).fetchone()
         assert local_library.get(local["doc_id"]) is None
         assert client.get(listing).json()["docs"] == []
         assert signin_pause.recorded_identity(boss.id) is None

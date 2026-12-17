@@ -346,15 +346,18 @@ def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, 
         with db.tx() as c:
             if _kept_for_delete(db, plan_id) != p:
                 raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
-            kept = c.execute("DELETE FROM kept_visuals WHERE id=? RETURNING repo", (plan_id,)).fetchone()
+            links = visuals.plan_visual_links(c, plan_id)
             c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
-            c.execute("DELETE FROM visuals WHERE id=?", (plan_id,))
+            removed = visuals.delete_kept_plan_visuals(c, p, links)
     try:
-        visuals.remove_plan_files(visual, kept["repo"] if kept else None)
+        for removed_visual, kept_repo in removed:
+            visuals.remove_visual_files(removed_visual, kept_repo)
     finally:
         plan_docs.forget_guards(db, [plan_id])
         signin_pause.forget_removed_session(db, root_id)
-        bus.publish(db, "visual.removed", repo_root=visual["repo_root"], root_id=root_id, visual=plan_id)
+        for removed_visual, _ in removed:
+            bus.publish(db, "visual.removed", repo_root=removed_visual["repo_root"],
+                        root_id=removed_visual["root_id"], visual=removed_visual["id"])
     return {"deleted": plan_id}
 
 
