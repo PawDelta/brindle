@@ -48,7 +48,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import closing, nullcontext, suppress
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from sqlite3 import Row
 from tempfile import NamedTemporaryFile
@@ -291,19 +291,23 @@ def get(db: DB, plan_id: str) -> dict:
     return p
 
 
-def kept_owner_ok(root_id: str, owner: str | None, account: str | None) -> bool:
+def kept_owner_ok(root_id: str, owner: str | None, account: str | None,
+                  current_identity: Callable[[], str | None]) -> bool:
     """Check a kept plan against its account or the session's Claude identity."""
-    from brindle import identity_lock, signin_pause
+    from brindle import company_identity, signin_pause
 
-    if owner:
-        return owner == account and identity_lock.locked_by(root_id) is None
-    if signin_pause.recorded_identity(root_id):
-        return identity_lock.locked_by(root_id, fresh=True) is None
-    return owner == "" and not account
+    if owner and owner != account:
+        return False
+    recorded = signin_pause.recorded_identity(root_id)
+    if not recorded:
+        return bool(owner) or (owner == "" and not account)
+    current = current_identity()
+    return company_identity.matches(recorded, current) if current else bool(owner)
 
 
 def hidden_kept_plans(db: DB, plan_ids: list[str], *, account: str | None = None) -> set[str]:
     """Written plans from ended sessions hidden from the current account."""
+    from brindle import signin_pause
     from brindle.pro import shared_docs
 
     rows = db.conn.execute(
@@ -315,7 +319,16 @@ def hidden_kept_plans(db: DB, plan_ids: list[str], *, account: str | None = None
     if not rows:
         return set()
     account = account or shared_docs.account()
-    return {r["id"] for r in rows if not kept_owner_ok(r["root_id"], r["owner"], account)}
+
+    @cache
+    def current_identity() -> str | None:
+        with suppress(Exception):
+            got = signin_pause.check("claude", cache=True)
+            if got is not None and got[0].kind == "ok":
+                return got[0].ident or None
+        return None
+
+    return {r["id"] for r in rows if not kept_owner_ok(r["root_id"], r["owner"], account, current_identity)}
 
 
 def require_kept_owner(db: DB, plan_id: str, *, account: str | None = None) -> None:

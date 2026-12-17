@@ -124,6 +124,7 @@ def test_kept_plan_written_signed_out_is_readable(db, session, who, monkeypatch,
     monkeypatch.setattr(license, "current", lambda **kwargs: account)
     monkeypatch.setattr(routes_read, "_own_docs", lambda *args, **kwargs: [])
     if recorded:
+        monkeypatch.setattr(signin_pause, "_brindle_signed_in", lambda: False)
         signin_pause.record_launch(boss)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN)["id"]
@@ -141,10 +142,38 @@ def test_kept_plan_written_signed_out_is_readable(db, session, who, monkeypatch,
             return
         assert app.get(path).status_code == 200
         who.ident = OTHER
+        assert boss.id in signin_pause._load()["unowned"]
         signin_pause.adopt(OTHER)
+        assert boss.id not in signin_pause._load()["unowned"]
         assert app.get(path).status_code == 404
         who.ident = ACME
         assert app.get(path).status_code == 200
+
+
+def test_kept_plan_list_checks_claude_identity_once(db, monkeypatch):
+    db.conn.executemany(
+        "INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at, owner)"
+        " VALUES (?,?,1,'Plan','[]','[]','closed',1,1,'')", [("one", "first"), ("two", "second")],
+    )
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda root: ACME)
+    checks = 0
+    identity = ACME
+
+    def check(provider, cache=False):
+        nonlocal checks
+        checks += 1
+        if not cache or identity is None:
+            return signin_pause.Check("undetermined"), False
+        return signin_pause.Check("ok", ident=identity), False
+
+    monkeypatch.setattr(signin_pause, "check", check)
+    plan_ids = ["one", "two"]
+    assert plans.hidden_kept_plans(db, plan_ids, account="reader") == set()
+    assert checks == 1
+
+    identity = None
+    assert plans.hidden_kept_plans(db, plan_ids, account="reader") == set(plan_ids)
+    assert checks == 2
 
 
 @pytest.mark.parametrize("private_save", [True, pytest.param(False, marks=pytest.mark.variant(
