@@ -1136,16 +1136,11 @@ PR_STATE_SECONDS = 3.0
 PR_CHECKS_SECONDS = 15.0
 
 
-def pull_request_merged(url: str, cwd: str) -> bool:
-    """Whether ``gh`` reports the PR at ``url`` merged (False when it can't tell)."""
-    return _merged_payload(url, cwd, "state") is not None
-
-
-def _merged_payload(url: str, cwd: str, fields: str) -> dict | None:
+def _merged_payload(url: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", fields],
+        out = spawn.read(["gh", "pr", "view", url, "--json", "state,headRefOid,commits"],
                          cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1183,7 +1178,7 @@ def _local_pr_head(cwd: str, head: str, commits: object) -> str | None:
 
 def merged_pull_request(url: str, cwd: str) -> MergedPullRequest | None:
     """Read the PR's final head alongside its merge state, even after branch deletion."""
-    payload = _merged_payload(url, cwd, "state,headRefOid,commits")
+    payload = _merged_payload(url, cwd)
     if payload is None:
         return None
     head = payload.get("headRefOid")

@@ -679,13 +679,15 @@ def merged(repo_root: str, branch: str, base: str, known: frozenset[str] | None 
 
 def merged_pr(db, ws) -> bool:
     """Whether ``ws``'s branch landed through a session PR session_review saw
-    merge, with nothing committed on it since the push."""
-    row = db.conn.execute("SELECT pushed_sha FROM session_prs WHERE branch = ? AND merged_at IS NOT NULL"
-                          " AND pushed_sha IS NOT NULL", (ws.branch,)).fetchone()
+    merge, with nothing committed on it since the landing."""
+    row = db.conn.execute("SELECT COALESCE(landed_sha, pushed_sha) AS landed FROM session_prs"
+                          " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
+                          " WHERE branch = ? AND merged_at IS NOT NULL"
+                          " AND COALESCE(landed_sha, pushed_sha) IS NOT NULL", (ws.branch,)).fetchone()
     if row is None:
         return False
     tip = git.run(["rev-parse", f"refs/heads/{ws.branch}"], ws.repo_root, check=False).stdout.strip()
-    return tip == row["pushed_sha"]
+    return tip == row["landed"]
 
 
 def tip(repo_root: str, branch: str) -> str | None:
@@ -789,20 +791,20 @@ def delete_branch(db, repo_root: str, b: Branch) -> None:
     drop_branch(repo_root, b.name, b.sha)
 
 
-def delete_pushed_remote(ws, pushed_sha: str | None) -> str | None:
+def delete_pushed_remote(ws, landed_sha: str | None) -> str | None:
     """With the repo's ``delete_pushed_branches`` on, delete the branch brindle
     pushed for a PR that merged from origin, but only while origin's tip is
-    still the commit brindle pushed (``pushed_sha``). What it did, or None."""
+    still the recorded landing (``landed_sha``). What it did, or None."""
     try:
-        if not pushed_sha or not config.load_repo_config(ws.repo_root).delete_pushed_branches:
+        if not landed_sha or not config.load_repo_config(ws.repo_root).delete_pushed_branches:
             return None
     except ValueError:
         return None
     ref = f"refs/heads/{ws.branch}"
     # The lease makes origin refuse the delete unless the branch is still at
-    # pushed_sha at that moment: a newer push is never lost. Nobody is waiting
+    # landed_sha at that moment: a newer push is never lost. Nobody is waiting
     # on this one (a poll saw the PR merge), so it can't ask for credentials.
-    proc = git.background(["push", f"--force-with-lease={ref}:{pushed_sha}", "origin", f":{ref}"], ws.repo_root)
+    proc = git.background(["push", f"--force-with-lease={ref}:{landed_sha}", "origin", f":{ref}"], ws.repo_root)
     if proc is None or proc.returncode != 0:
         return None
     return f"deleted origin/{ws.branch} (its PR merged)"

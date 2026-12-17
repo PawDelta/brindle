@@ -382,12 +382,23 @@ def _land(db, branch="session"):
 
 @pytest.mark.parametrize("event", [
     "landed",
+    pytest.param("outside-push", marks=pytest.mark.variant("dispatch releases an overlap at a newer landed commit")),
     pytest.param("synced", marks=pytest.mark.variant(
         "b's own sync moves its head off the files while a never inherits it: the landing seen "
         "from git when gh's merge record is missing; the queue row above reaches it only via a's inheritance")),
 ])
 def test_cross_session_wait_released_when_other_session_lands(db, cross_session_wait, event, monkeypatch):
     w = cross_session_wait
+    if event == "outside-push":
+        _land(db)
+        # The holder's checkout is at the externally pushed landing. Comparing
+        # it with the old push would count the just-landed overlap again.
+        db.conn.execute("INSERT INTO session_pr_merge_heads (root_id, branch, url, forge_head_sha, landed_sha)"
+                        " VALUES ('b', 'session', 'u-session', 'cw-b-new', 'cw-b-new')")
+        w.refs["refs/heads/session"] = "cw-b-new"
+        assert tasks.sweep(db) == 1
+        assert db.get_task("new").state == "started" and len(w.starts) == 1
+        return
     if event == "landed":   # b's PR merged on main; its branch hasn't synced yet
         _land(db, "unrelated")   # a PR from another of b's branches releases nothing
         assert tasks.sweep(db) == 0

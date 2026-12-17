@@ -793,14 +793,14 @@ def pr_block(ws: Workspace) -> str | None:
 # -- events ------------------------------------------------------------------------
 
 
-def on_pr_merged(db: DB, root_id: str, ws: Workspace, url: str, pushed_sha: str | None) -> Outcome | None:
+def on_pr_merged(db: DB, root_id: str, ws: Workspace, url: str, covers_sha: str | None) -> Outcome | None:
     """Session ``root_id``'s PR from ``ws`` merged on the forge: keep that
     (``session_pr_landings``) until how it landed is known, then sync."""
-    if pushed_sha and not db.conn.execute(
+    if covers_sha and not db.conn.execute(
             f"SELECT 1 FROM session_pr_landings WHERE {paths.sql_same('repo_root')} AND branch = ? AND url = ?",
             (paths.sql_arg(ws.repo_root), ws.branch, url)).fetchone():
         db.conn.execute("INSERT INTO session_pr_landings (root_id, repo_root, branch, url, covers_sha)"
-                        " VALUES (?, ?, ?, ?, ?)", (root_id, paths.native(ws.repo_root), ws.branch, url, pushed_sha))
+                        " VALUES (?, ?, ?, ?, ?)", (root_id, paths.native(ws.repo_root), ws.branch, url, covers_sha))
     return sync(db, ws)
 
 

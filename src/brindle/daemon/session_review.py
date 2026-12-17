@@ -223,6 +223,11 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
         if info.stdout.strip() == f"{forge_head_sha} missing":
             landed_sha = fallback
     bases = [landed_sha]
+    # An amended forge head may no longer contain the original local push.
+    if pushed_sha and pushed_sha != landed_sha:
+        info = git.run(["cat-file", "--batch-check"], ws.path, input=f"{pushed_sha}\n")
+        if info.stdout.strip() != f"{pushed_sha} missing":
+            bases.append(pushed_sha)
     if ws.base_branch:
         bases.append(git.base_ref(ws.path, ws.base_branch))
     if (default := session_sync.upstream(ws)) and git.remote_branch_exists(ws.path, default):
@@ -922,14 +927,29 @@ def poll_merged(db: DB) -> None:
             if not merged:
                 continue
             _, root_id, branch, url = key
+            landed_sha = None
+            if merged.head:
+                root = db.get_agent(root_id)
+                ws = db.get_workspace(root.workspace_id) if root else None
+                if ws is not None and ws.branch == branch and Path(ws.path).is_dir():
+                    try:
+                        tip = git.head(ws.path)
+                        landed_sha = next((sha for sha in (merged.head, merged.local_head)
+                                           if sha and git.is_ancestor(ws.path, sha, tip)), None)
+                    except git.GitError:
+                        log.exception("brindle: couldn't read the landing history of %s", branch)
+                        continue
             with db.tx() as conn:
                 recorded = conn.execute("UPDATE session_prs SET merged_at = ?"
-                                        " WHERE root_id = ? AND branch = ? AND url = ? AND merged_at IS NULL",
-                                        (time.time(), root_id, branch, url)).rowcount
+                                        " WHERE root_id = ? AND branch = ? AND url = ? AND merged_at IS NULL"
+                                        " RETURNING pushed_sha",
+                                        (time.time(), root_id, branch, url)).fetchone()
                 if recorded and merged.head:
+                    landed_sha = landed_sha or recorded["pushed_sha"]
                     conn.execute("INSERT OR REPLACE INTO session_pr_merge_heads"
-                                 " (root_id, branch, url, forge_head_sha, local_head_sha) VALUES (?, ?, ?, ?, ?)",
-                                 (root_id, branch, url, merged.head, merged.local_head))
+                                 " (root_id, branch, url, forge_head_sha, local_head_sha, landed_sha)"
+                                 " VALUES (?, ?, ?, ?, ?, ?)",
+                                 (root_id, branch, url, merged.head, merged.local_head, landed_sha))
             if recorded:
                 bus.publish_agent(db, "session.pr_merged", root_id, url=url)
                 _sync_after_merge(db, root_id, branch, url)
@@ -953,13 +973,16 @@ def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str 
         if url is None:
             session_sync.resume_landing(db, ws)
             return
-        row = db.conn.execute("SELECT pushed_sha FROM session_prs WHERE root_id = ? AND branch = ? AND url = ?",
+        row = db.conn.execute("SELECT COALESCE(landed_sha, pushed_sha) AS landed FROM session_prs"
+                              " LEFT JOIN session_pr_merge_heads USING (root_id, branch, url)"
+                              " WHERE root_id = ? AND branch = ? AND url = ?",
                               (root_id, branch, url)).fetchone()
-        session_sync.on_pr_merged(db, root_id, ws, url, row["pushed_sha"] if row else None)
+        landed = row["landed"] if row else None
+        session_sync.on_pr_merged(db, root_id, ws, url, landed)
         if row:
             from brindle import disk
 
-            disk.delete_pushed_remote(ws, row["pushed_sha"])   # opt-in: delete_pushed_branches
+            disk.delete_pushed_remote(ws, landed)   # opt-in: delete_pushed_branches
     except Exception:  # noqa: BLE001 - one session's sync never stops the round
         log.exception("brindle: couldn't sync %s after its PR merged", ws.branch)
 
