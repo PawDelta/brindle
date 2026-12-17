@@ -68,7 +68,7 @@ def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, mon
     from brindle import plans
 
     agent = codex_agent(db, ws, "idle")
-    screen = CODEX_EMPTY_PANE.replace("?", "← for agents · ?")
+    screen = CODEX_EMPTY_PANE.replace("?", "← for agents · ?").replace("GPT-6.1-Sol", "custom-model")
     sent = []
 
     def paste(target, body, *, lead, authorize, progress, **kwargs):

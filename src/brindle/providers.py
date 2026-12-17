@@ -3243,9 +3243,8 @@ class Codex(Provider):
             # Codex hides shortcuts as soon as the delivery lead is typed.
             # Only accept a detached final status block, never a path-like
             # continuation followed by more draft text.
-            if (
-                footer_start > start + 1
-                and self.MODEL_STATUS.match(lines[footer_start])
+            if (footer_start > start + 1
+                and (end < len(lines) or self.MODEL_STATUS.match(lines[footer_start]))
                 and all(self.WARNING_ROW.fullmatch(line) for line in lines[footer_start + 1:block_end])
             ):
                 end = footer_start

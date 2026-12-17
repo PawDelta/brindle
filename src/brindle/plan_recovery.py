@@ -1,6 +1,6 @@
 """Recover a supervisor's queued plan updates without flushing other mail."""
 
-from brindle import agents, identity_lock, mcp_stdio, wake
+from brindle import agents, identity_lock, inbox, mcp_stdio, wake
 from brindle.db import DB, Agent
 
 
@@ -17,7 +17,7 @@ def recover_plan_delivery(db: DB, caller: Agent, plan_id: str | None = None) -> 
             "WHERE p.plan_id IS ? AND i.agent_id=? AND i.delivered_at IS NULL "
             "AND COALESCE(i.held, 0)=0 ORDER BY i.id", (plan_id, caller.id),
         ).fetchall()
-        if agent.provider == "codex" or wake.enabled(agent) or wake.pokeable(agent):
+        if agent.provider == "codex" or wake.enabled(agent) or wake.pokeable(agent) or not inbox.usable(agent):
             from brindle.mcp_server import _reply_to
 
             identity_lock.ensure(agent)

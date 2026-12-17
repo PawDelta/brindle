@@ -53,7 +53,11 @@ def test_recover_plan_delivery_rechecks_recipient_at_claim(db, session, monkeypa
     assert db.pending_count("successor") == 1
 
 
-def test_codex_pulls_only_unclaimed_messages_for_the_requested_plan(db, session):
+@pytest.mark.parametrize("provider", [
+    "codex",
+    pytest.param("claude", marks=pytest.mark.variant("a pane-only session has neither a waiter nor a native inbox")),
+])
+def test_recover_plan_delivery_pulls_only_unclaimed_messages(db, session, monkeypatch, provider):
     boss, _ = session
     db.add_autopilot(boss.id)
     db.update_autopilot(boss.id, goal="Org presets")
@@ -62,7 +66,10 @@ def test_codex_pulls_only_unclaimed_messages_for_the_requested_plan(db, session)
     plan_id = plans.holding(db, boss.id)["id"]
     offer, draft = db.conn.execute("SELECT id, body FROM inbox WHERE agent_id=? ORDER BY id", (boss.id,))
     decision = draft["id"]
-    db.update_agent(boss.id, provider="codex", headless=0)
+    db.update_agent(boss.id, provider=provider, headless=0)
+    monkeypatch.setattr(wake, "enabled", lambda agent: False)
+    monkeypatch.setattr(wake, "pokeable", lambda agent: False)
+    monkeypatch.setattr(inbox, "usable", lambda agent: False)
     db.pop_pending(boss.id, lambda msg: json.dumps({"message_id": msg.id, "stage": "body"}),
                    message_id=decision)
     assert not json.loads(recover_plan_delivery(plan_id))["messages"]
