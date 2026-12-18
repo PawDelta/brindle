@@ -6,8 +6,10 @@ import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
 import { Sidebar } from "../../components/Sidebar";
 import type { Route } from "../../routes";
-import { threadKey, type ChatConvDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
+import { threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
 import { SessionsProvider } from "../../store/sessions";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { UsageProvider } from "../../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
@@ -66,6 +68,59 @@ describe("Chat", () => {
     fireEvent.click(await screen.findByTestId("reply-box"));
     const panel = await screen.findByTestId("thread-panel");
     expect(panel.textContent).toContain("the answer");
+  });
+});
+
+describe("Chat draft_isolation", () => {
+  const as = (sub: string, org = "org_a"): ChatStateDTO => ({ on: true, link: "live", org, me: { sub, handle: sub },
+    conversations: [{ conv: "c_general", type: "channel", name: "general", head: 2 }] });
+  const open = (first: ChatStateDTO) => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: first });
+    const { client } = fakeChat([message(1, "the question", { replies: 1 }), message(2, "the answer", { root: 1 })]);
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={1} navigate={vi.fn()} /></StoreContext.Provider>);
+    return store;
+  };
+  const box = async (name: string) => (await screen.findByRole("textbox", { name })) as HTMLTextAreaElement;
+
+  it("draft_isolation a second person on the same channel and thread sees none of the first person's unsent text", async () => {
+    const store = open(as("usr_a"));
+    fireEvent.change(await box("Message #general"), { target: { value: "for a only" } });
+    fireEvent.change(await box("Reply in thread"), { target: { value: "a's reply" } });
+
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));   // a direct switch, no sign-out between
+    expect((await box("Message #general")).value).toBe("");
+    expect((await box("Reply in thread")).value).toBe("");
+
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_a") }));   // and back: a's own drafts are still a's
+    expect((await box("Message #general")).value).toBe("for a only");
+    expect((await box("Reply in thread")).value).toBe("a's reply");
+  });
+
+  it("draft_isolation the same person in another organization starts from empty drafts", async () => {
+    const store = open(as("usr_a"));
+    fireEvent.change(await box("Message #general"), { target: { value: "org a note" } });
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_a", "org_b") }));
+    expect((await box("Message #general")).value).toBe("");
+  });
+
+  it("draft_isolation a direct switch of person drops the windows and pending rows and invalidates pages asked before it", () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    store.dispatch({ type: "chat_open", conv: "c_general" });
+    store.dispatch({ type: "chat_pending", pending: { conv: "c_general", client_id: "p1", text: "unsent", state: "waiting" } satisfies ChatPendingDTO });
+    const before = store.getState().chat;
+    expect(before.open.c_general?.pending).toHaveLength(1);
+
+    store.dispatch({ type: "chat_state", state: as("usr_b") });
+    const after = store.getState().chat;
+    expect(after.open).toEqual({});
+    expect(after.gen).toBe(before.gen + 1);
+
+    store.dispatch({ type: "chat_open", conv: "c_general" });
+    const page = { messages: [message(1, "from a's read")], pending: [], more: false };
+    store.dispatch({ type: "chat_page", conv: "c_general", page, gen: before.gen, asked: 1, opened: store.getState().chat.opened });
+    expect(store.getState().chat.open.c_general?.messages).toEqual([]);
   });
 });
 
