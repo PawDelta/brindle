@@ -468,7 +468,7 @@ def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, t
     import hashlib
     import json
 
-    from brindle import chat_verbs
+    from brindle import chat_verbs, private_file
     from brindle.db import Agent, Workspace
     from brindle.pro import analysis_brief, session_log
 
@@ -507,6 +507,25 @@ def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, t
     assert set(folder.glob("*.md")) == {first, second, occupied, allocated}
     assert allocated.read_text() == "Reviewed"
     assert occupied.read_text() == "Existing plan"
+
+    before = set(folder.glob("*.md"))
+    replace = private_file.replace
+
+    def fail_after_publication(src, dst):
+        if set(folder.glob("*.md")) != before:
+            raise OSError("disk full")
+        replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(private_file, "replace", fail_after_publication)
+        with pytest.raises(OSError):
+            propose("Recovery", K2)
+    published, = set(folder.glob("*.md")) - before
+    published.write_text("Edited before recovery")
+    recovered = propose("Recovery", K2)
+    assert published.name in recovered
+    assert set(folder.glob("*.md")) == before | {published}
+    assert published.read_text() == "Edited before recovery"
 
 
 def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, monkeypatch):

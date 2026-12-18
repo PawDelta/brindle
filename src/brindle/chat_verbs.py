@@ -646,7 +646,7 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
     """A Library item a person decides on, as brindle already keeps one: a decision is proposed
     (``knowledge.propose_decision``) until someone records it; a document or backlog item is written to
     the branch's docs folder, which goes to the person's Library only when the branch merges."""
-    from brindle import filelock, knowledge, private_file
+    from brindle import filelock, knowledge
     from brindle.pro import analysis_brief
 
     body = args.get("body") if isinstance(args.get("body"), dict) else {}
@@ -675,36 +675,54 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
         # A document name alone cannot prove ownership. Serialize the first allocation
         # with its receipt so concurrent calls and later title changes reuse it.
         with filelock.locked(folder / ".proposals.lock"):
-            try:
-                name = receipt.read_text(encoding="utf-8")
-            except FileNotFoundError:
-                name = _publish_proposal(folder, f"{stem}-{digest[:32]}", markdown)
-                private_file.write_text(receipt, name)
+            name = _keyed_proposal(receipt, f"{stem}-{digest[:32]}", markdown)
     else:
-        name = _publish_proposal(folder, stem, markdown)
+        draft = folder / f".proposal-{uuid.uuid4().hex}.tmp"
+        try:
+            name = _publish_proposal(draft, stem, markdown)
+        finally:
+            draft.unlink(missing_ok=True)
     return f"Written to {name} in this branch's docs; it reaches the Library when a person merges the branch."
 
 
-def _publish_proposal(folder: Path, stem: str, markdown: str) -> str:
+def _keyed_proposal(receipt: Path, stem: str, markdown: str) -> str:
+    """Called under the branch lock. Keep proof of publication until the receipt is final."""
     from brindle import private_file
 
-    path = folder / f"{stem}.md"
-    # Publish only complete markdown. A hard link creates the destination exclusively,
-    # even when another proposal wins the same name while we write.
-    fd, draft = private_file.create_temp(folder, ".proposal-")
+    draft = receipt.with_suffix(".draft")
+    pending = receipt.with_suffix(".pending")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(markdown)
-        number = 1
-        while True:
-            try:
-                os.link(draft, path)
-                return path.name
-            except FileExistsError:
-                number += 1
-                path = folder / f"{stem}-{number}.md"
-    finally:
-        os.unlink(draft)
+        name = receipt.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        # After an interrupted rename, the two names still refer to the same file
+        # even if a person has edited its contents. A collision has a different inode.
+        try:
+            name = pending.read_text(encoding="utf-8")
+            published = draft.samefile(receipt.with_name(name))
+        except FileNotFoundError:
+            published = False
+        if not published:
+            name = _publish_proposal(draft, stem, markdown, pending)
+        private_file.replace(pending, receipt)
+    draft.unlink(missing_ok=True)
+    return name
+
+
+def _publish_proposal(draft: Path, stem: str, markdown: str, pending: Path | None = None) -> str:
+    from brindle import private_file
+
+    private_file.write_text(draft, markdown)
+    path = draft.with_name(f"{stem}.md")
+    number = 1
+    while True:
+        if pending is not None:
+            private_file.write_text(pending, path.name)
+        try:
+            os.link(draft, path)  # Publish only complete markdown, exclusively.
+            return path.name
+        except FileExistsError:
+            number += 1
+            path = draft.with_name(f"{stem}-{number}.md")
 
 
 # -- r2 ---------------------------------------------------------------------------------------------
