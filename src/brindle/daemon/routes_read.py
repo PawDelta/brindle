@@ -1391,7 +1391,12 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
 
     from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now
 
-    ent = _docs_entitlement(_repo(request))
+    try:
+        ent = _docs_entitlement(_repo(request))
+    except ServiceError:
+        # Not entitled, or not signed in: no account to keep a last list under, and none to answer
+        # with. The read answers or refuses as it always did (this Mac's plans stand in for it).
+        return read()
     key = (ent.sub, ent.org_id, *key)
     try:
         got = read()
