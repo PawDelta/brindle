@@ -159,14 +159,24 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, parent
     # Send back doesn't carry it.
     monkeypatch.setattr(agents, "is_alive", lambda agent: False)
     missed = "@brindle and this one?"
+    refused = {"rev": 1, "anchor": anchor, "text": "Who owns the rollout?", "question": True,
+               "submission_id": str(uuid4())}
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(path, json={"parent": people_thread, "text": missed, "question": True}).status_code == 200
         assert client.post(path, json={"parent": supervisor_thread, "text": "Any exceptions?"}).status_code == 200
-    threads = plans.to_dto(db, plans.get(db, pid))["threads"]
+        assert client.post(path, json=refused).status_code == 200
+        # Submitted again: its refusal was its delivery, so no second note.
+        replayed = client.post(path, json=refused)
+        assert replayed.status_code == 200
+    threads = replayed.json()["threads"]
+    asked = next(t for t in threads if t["text"] == refused["text"])
+    assert [r["author"] for r in asked["replies"]] == ["system"]
+    assert not asked["sent"]   # no verdict carried it
     for tid in (people_thread, supervisor_thread):
         replies = next(t for t in threads if t["id"] == tid)["replies"]
         assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
         assert replies[-1]["failed_question_id"] == replies[-2]["id"]
+        assert not replies[-2]["sent"]
     assert plan_docs.pending(db, plans.get(db, pid)) == verdict
 
 

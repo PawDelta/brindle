@@ -1493,17 +1493,22 @@ def mark_sent(c, ids: list[int], rev: int) -> None:
 # -- what the app shows -----------------------------------------------------------------
 
 
+def _verdict_sent(t: dict) -> bool:
+    return t["sent_rev"] is not None and not t["question"]
+
+
 def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
     out = {"id": t["id"], "kind": t["kind"], "rev": t["rev"], "author": t["author"], "text": t["body"],
            "author_name": t.get("author_name") or ("A teammate" if t["author"].startswith(TEAMMATE) else None),
            "anchor": _where(cur, _followed(replica, json.loads(t["anchor"]), span=True)), "attachments": [f["name"] for f in
                                                                           json.loads(t["attachments"])],
-           "status": t["status"], "sent": t["sent_rev"] is not None, "at": t["created_at"],
+           # A question's sent_rev is its delivery claim (claim_question): no verdict carried it.
+           "status": t["status"], "sent": _verdict_sent(t), "at": t["created_at"],
            "resolved_by": t["resolved_by"], "resolved_by_name": t["resolved_by_name"], "resolved_at": t["resolved_at"],
            "question": bool(t["question"]),
            "replies": [{"id": r["id"], "author": r["author"], "text": r["body"], "at": r["created_at"],
                         "author_name": r.get("author_name") or ("A teammate" if r["author"].startswith(TEAMMATE) else None),
-                        "sent": r["sent_rev"] is not None, "from_supervisor": bool(r["from_supervisor"]),
+                        "sent": _verdict_sent(r), "from_supervisor": bool(r["from_supervisor"]),
                         "question": bool(r["question"]), "failed_question_id": r["failed_question_id"],
                         "attachments": [f["name"] for f in json.loads(r["attachments"])]} for r in replies]}
     if t["kind"] == "suggestion":
