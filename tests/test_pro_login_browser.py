@@ -45,10 +45,12 @@ def cli_token(backend, code=GOOD_CODE):
     return backend
 
 
-def get(url: str) -> int:
+def get(url: str, pages=None) -> int:
     """GET ``url`` like a browser following the redirect; the HTTP status."""
     try:
         with urllib.request.urlopen(url, timeout=5) as r:
+            if pages is not None:
+                pages.append(r.read().decode())
             return r.status
     except urllib.error.HTTPError as e:
         return e.code
@@ -59,7 +61,7 @@ def fake_browser(backend, *redirects, callback=True):
     each item in ``redirects`` is a dict of callback query parameters (its
     ``state`` defaults to the right one) or a path to GET instead. With no
     items, one successful redirect carrying ``GOOD_CODE``."""
-    backend.opened, backend.statuses = [], []
+    backend.opened, backend.statuses, backend.pages = [], [], []
     redirects = list(redirects) or [{"code": GOOD_CODE}]
 
     def open_url(url):
@@ -79,7 +81,7 @@ def fake_browser(backend, *redirects, callback=True):
                 backend.statuses.append(get(origin + r))
                 continue
             params = {"state": q["state"], **r}
-            backend.statuses.append(get(q["redirect_uri"] + "?" + urllib.parse.urlencode(params)))
+            backend.statuses.append(get(q["redirect_uri"] + "?" + urllib.parse.urlencode(params), backend.pages))
         return True
 
     return open_url
@@ -113,6 +115,9 @@ def test_access_denied_fails_without_a_token_exchange(store, backend):
         login(backend, store, fake_browser(backend, {"error": "access_denied"}))
     assert e.value.code == "access_denied" and backend.statuses == [200]
     assert backend.paths() == [] and store.load() is None
+    from brindle.pro.account import ACCOUNT_URL
+
+    assert f'href="{ACCOUNT_URL}"' in backend.pages[0]
 
 
 def test_other_callback_errors_are_sanitized(store, backend):
