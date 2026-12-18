@@ -307,7 +307,7 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
 
 @pytest.mark.parametrize("by", [
     pytest.param("person", marks=pytest.mark.variant("The app and CLI remove a workspace without the MCP handler")),
-    "supervisor",
+    pytest.param("supervisor", marks=pytest.mark.variant("The MCP handler must not judge landed work abandoned")),
 ])
 def test_work_merged_by_hand_is_not_cancelled_with_its_interrupted_launch(db, repo, boss, monkeypatch, by):
     quiet_removal(monkeypatch)
