@@ -76,7 +76,7 @@ def test_forced_recovery_preserves_legacy_launcher(db, ws, monkeypatch):
     assert tasks.sweep(db) == 0
     assert db.get_task(first) == live
     second = _waiting_task(db, ws, boss, "second")
-    with pytest.raises(ValueError):
+    with pytest.raises(tasks.ForcedStartBusy):
         tasks.start_now(db, boss, second)
     with pytest.raises(ValueError):
         tasks.cancel(db, boss, first)

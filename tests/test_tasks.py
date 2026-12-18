@@ -1,11 +1,12 @@
 """Session branches and concrete file overlap in task coordination."""
 
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from brindle import config, gates, git, tasks
+from brindle import config, filelock, gates, git, tasks
 from brindle.db import Agent, Task, Workspace
 
 
@@ -49,6 +50,70 @@ def coordination(db, monkeypatch):
     monkeypatch.setattr(git, "merged_into", lambda *args, **kwargs: False)
     monkeypatch.setattr(git, "paths", lambda *args, **kwargs: [f"src/file{i}.py" for i in range(30)])
     return SimpleNamespace(a=a, b=b, w=w, held=held, changed=changed, workspace=workspace)
+
+
+@pytest.mark.parametrize("launch", [
+    pytest.param("ordinary", marks=pytest.mark.variant("A per-task lock must protect an ordinary launch during removal")),
+    "forced", "legacy",
+])
+def test_removal_before_first_sweep(db, coordination, launch):
+    c = coordination
+    task = replace(c.held, id="lost", agent_id=None, state="pending")
+    db.add_task(task)
+    if launch != "ordinary":
+        assert db.claim_forced_task(task.id, guarded=launch == "forced")
+        path = str(db.path) + ".forced.lock"
+    else:
+        assert db.claim_task(task.id, guard="lost")
+        path = tasks._guard_path(db, "lost")
+    worker = replace(db.get_agent("worker"), id="registered")
+    db.add_agent(worker, task_id=task.id)
+    with pytest.raises(ValueError):
+        tasks.recover_removal_starts(db, c.w)
+    if launch == "legacy":
+        assert db.get_task(task.id).state == "starting"
+        return
+    with filelock.locked(path):
+        with pytest.raises(ValueError):
+            tasks.recover_removal_starts(db, c.w)
+        assert db.get_task(task.id).state == "starting"
+    tasks.recover_removal_starts(db, c.a)
+    assert db.get_task(task.id).state == "starting"
+    tasks.recover_removal_starts(db, c.w)
+    assert db.get_task(task.id).state == "interrupted"
+    assert db.conn.execute("SELECT 1 FROM task_launches WHERE task_id=? AND agent_id=?",
+                           (task.id, worker.id)).fetchone()
+
+
+def test_removal_excludes_late_registration(db, coordination, monkeypatch):
+    from brindle import mcp_server, workspaces
+
+    c = coordination
+    task = replace(c.held, id="late", agent_id=None, state="pending")
+    db.add_task(task)
+    assert db.claim_task(task.id, guard="late")
+    worker = replace(db.get_agent("worker"), id="late-worker")
+    monkeypatch.setattr(mcp_server, "DB", lambda: db)
+    monkeypatch.setattr(mcp_server, "_caller", lambda db: (db.get_agent("b"), c.b))
+    attempted = []
+
+    def refuse_removal(db, ws, **kwargs):
+        # Recovery has already scanned registrations. A launch here would
+        # lose its link when the workspace's agents are deleted.
+        attempted.append(ws.id)
+        with pytest.raises(ValueError):
+            db.add_agent(worker, task_id=task.id)
+        assert db.get_agent(worker.id) is None
+        raise workspaces.WorkspaceError("dirty")
+
+    monkeypatch.setattr(workspaces, "remove", refuse_removal)
+    mcp_server.remove_workspace(c.w.id)
+    assert attempted == [c.w.id]
+    with db.workspace_launch_guard(c.w, shared=True):   # another worker registering in the same checkout
+        db.add_agent(worker, task_id=task.id)
+    assert db.get_agent(worker.id) is not None
+    db.delete_workspace(c.w.id)
+    assert not list(Path(db.path).resolve().parent.glob("*.launch-*.lock"))
 
 
 @pytest.fixture
@@ -172,8 +237,6 @@ def test_a_removed_worker_never_strands_its_interrupted_task(db, coordination, i
 
 
 def test_a_launcher_killed_after_its_start_leaves_no_lock_file(db, coordination, monkeypatch):
-    from pathlib import Path
-
     monkeypatch.setattr(tasks, "_claim_fair", lambda db, t: (
         db.claim_task(t.id, guard=tasks._start_guard.get()), None, None))
     task = replace(coordination.held, id="quick", agent_id=None, branch="quick", state="pending", files=None)

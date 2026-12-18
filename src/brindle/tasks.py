@@ -1650,6 +1650,14 @@ def _release_failed_start(db: DB, t: Task, *, forced: bool = False) -> str | Non
     return state
 
 
+class ForcedStartBusy(ValueError):
+    """A different launcher owns the manual-start slot."""
+
+    def __init__(self) -> None:
+        super().__init__("Another worker is still starting despite the load. "
+                         "Try again once it is up, or let this one wait for room.")
+
+
 def _take_forced_slot(db: DB, slot: contextlib.ExitStack) -> bool:
     """Recover an abandoned claim only while holding the launcher's slot."""
     try:
@@ -1703,12 +1711,15 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     # slow start nor a stale read can be mistaken for a dead launcher.
     with contextlib.ExitStack() as slot:
         if not _take_forced_slot(db, slot):
-            raise ValueError("Another worker was just started despite the load and is still starting; "
-                             "try again once it is up, or let this one wait for room.")
+            raise ForcedStartBusy()
         claimed, refused = _claim_admitted(db, t, lambda key: db.claim_forced_task(key, guarded=True))
         if refused:
             raise ValueError(f"Task {task_id} can't start now: the repo's policy refused it: {refused}")
         if not claimed:
+            # A pre-upgrade launcher can own the database slot without the file lock.
+            now = db.get_task(t.id)
+            if now is not None and now.state == "pending":
+                raise ForcedStartBusy()
             raise ValueError(f"Task {task_id} was just started or cancelled.")
         try:
             worker = start_queued(db, t)
@@ -2345,6 +2356,39 @@ def _drop_guard(db: DB, token: str) -> None:
         db.release_start_guard(token)
 
 
+def recover_removal_starts(db: DB, ws: Workspace) -> None:
+    """Settle abandoned launches before removal deletes their registrations."""
+    def registrations() -> list:
+        return db.conn.execute(
+            "SELECT t.id, t.forced, g.token FROM task_launches l "
+            "JOIN agents a ON a.id=l.agent_id JOIN tasks t ON t.id=l.task_id "
+            "LEFT JOIN task_start_guards g ON g.task_id=t.id "
+            "WHERE a.workspace_id=? AND t.state='starting' "
+            "AND t.id NOT IN (SELECT task_id FROM task_interruptions)", (ws.id,),
+        ).fetchall()
+
+    for claim in registrations():
+        task_id, forced, token = claim
+        if not token or bool(forced) != (token == "forced"):
+            raise ValueError(f"Cannot verify the launcher for task {task_id}.")
+        path = os.path.realpath(db.path) + ".forced.lock" if forced else _guard_path(db, token)
+        try:
+            # A missing lock gives no evidence that the launcher has exited.
+            with open(path, "r+b") as guard, filelock.held(guard, blocking=False):
+                # The forced slot can already belong to a different workspace.
+                if claim not in registrations():
+                    continue
+                interrupted = db.recover_forced_start() if forced else db.recover_guarded_start(token)
+        except OSError as exc:
+            raise ValueError(f"Cannot remove workspace while task {task_id} may be starting.") from exc
+        if not forced:
+            _drop_guard(db, token)
+        if interrupted:
+            _notify_interrupted(db, interrupted)
+    if registrations():
+        raise ValueError("Cannot remove workspace while a worker is starting.")
+
+
 def _recover_guarded_starts(db: DB) -> None:
     # The forced starts' token has no file of its own (_take_forced_slot).
     for token, in db.conn.execute("SELECT token FROM task_start_guards WHERE token<>'forced'").fetchall():
@@ -2577,20 +2621,24 @@ def settle_ended_launches(db: DB) -> None:
     dependents start with the next sweep), else cancelled with its dependents."""
     for t, worker_id, merged in db.ended_launches():
         if db.settle_ended_launch(t.id, worker_id, merged) and not merged:
-            # A dependent may name the worker, which its task never did.
-            _notify_cancelled(db, replace(t, agent_id=worker_id), f"{worker_id} was removed unmerged.",
-                              spare_held=False)
+            # A dependent may name the worker, which its task never did. One that
+            # names the branch may mean another attempt on it: not this one's to cancel.
+            _notify_cancelled(db, replace(t, agent_id=worker_id, branch=None),
+                              f"{worker_id} was removed unmerged.", spare_held=False)
 
 
-def interrupted_workers(db: DB, ws: Workspace) -> list[Agent]:
-    """The workers in ``ws`` whose launch was interrupted before their task named them."""
+def interrupted_workers(db: DB, ws: Workspace) -> list[tuple[Agent, bool]]:
+    """The workers in ``ws`` whose launch was interrupted before their task
+    named them, newest first, each with whether its own work has merged: a
+    reused workspace can hold several, and an earlier one's merge."""
     ids = {r["agent_id"] for r in db.conn.execute(
         "SELECT agent_id FROM task_launches WHERE task_id IN (SELECT task_id FROM task_interruptions)")}
-    return [a for a in db.list_agents(ws.id) if a.id in ids]
+    found = sorted((a for a in db.list_agents(ws.id) if a.id in ids), key=lambda a: a.created_at, reverse=True)
+    return [(a, _worker_merged(db, ws.id, a.created_at)) for a in found]
 
 
 def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None) -> None:
-    """``ws`` was removed with unmerged commits:
+    """``ws`` was removed with unmerged commits or an interrupted launch:
     cancel any pending task depending on it -- and, recursively, any pending
     task that in turn depends on those -- and tell each one's caller. Pass
     ``worker`` when successful removal has already deleted its agent row:
@@ -2610,7 +2658,8 @@ def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None) -
                 matches = True
                 break
             upstream = db.get_task(d.removeprefix("task:"))
-            if upstream and worker_id is not None and upstream.agent_id == worker_id:
+            if (upstream and upstream.state != "merged" and worker_id is not None
+                    and upstream.agent_id == worker_id):
                 matches = True
                 break
             if d == ws.branch and ws.repo_root in session_roots:

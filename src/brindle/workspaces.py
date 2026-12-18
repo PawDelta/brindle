@@ -929,7 +929,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     services.down(ws, cfg)
     guarded()   # and both again after teardown, which can take long, right before the worktree goes
     in_use()
-    _settle_landed(db, ws)
+    settle_landed(db, ws)
     if not keep_session:
         _rescue_sidebar(db, ws)
         tmux.kill_session(ws.tmux_session)
@@ -965,13 +965,13 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     return _forget(db, ws, Removed(deleted, note, teardown, entry))
 
 
-def _settle_landed(db: DB, ws: Workspace) -> None:
+def settle_landed(db: DB, ws: Workspace) -> None:
     """Mark merged an interrupted launch whose reported work is in its base
     with no merge recorded (merged by hand), while the branch still shows it:
     once its worker is deleted, the task would count as removed unmerged."""
     from brindle import learning, tasks
 
-    for worker in tasks.interrupted_workers(db, ws):
+    for worker, _ in tasks.interrupted_workers(db, ws):
         if worker.result is not None and not learning.produced_nothing(worker, ws) and _merged_into_base(ws, db):
             db.merge_worker_tasks(ws.repo_root, worker.id)
 

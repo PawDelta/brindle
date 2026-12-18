@@ -24,7 +24,7 @@ from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimat
 from brindle import supervisor_recovery
 from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
-from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
+from brindle.db import DB, Agent, Task, Workspace, WorkspaceLaunchError, migrated_by_newer, migration_incompatibility
 from brindle.profiles import list_profiles, load_profile
 from brindle.view import last_activity
 
@@ -2239,6 +2239,15 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
     except workspaces.WorkspaceError as e:
         return (f"Not removed: {e}. workspace accepts an agent id, workspace id, "
                 "workspace name or branch name.")
+    try:
+        with db.workspace_launch_guard(ws):
+            return _remove_workspace_locked(db, caller, ws, delete_branch, force)
+    except WorkspaceLaunchError as e:
+        return f"Not removed: {e}"
+
+
+def _remove_workspace_locked(db: DB, caller: Agent | None, ws: Workspace,
+                             delete_branch: bool | None, force: bool) -> str:
     if not force:
         # Refuse before any notification or task cancellation goes out.
         for other in db.workspaces_sharing(ws.repo_root, path=ws.path, exclude_id=ws.id):
@@ -2256,8 +2265,19 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
             unmerged = ahead > 0
         except git.GitError:
             pass
-    worker = agents.workspace_worker(db, ws)
-    abandoned = bool(worker and worker.result is None and not db.merged_sha(ws.id))
+    try:
+        tasks.recover_removal_starts(db, ws)
+    except ValueError as e:
+        return f"Not removed: {e}"
+    workspaces.settle_landed(db, ws)   # merged by hand: not abandoned
+    launches = tasks.interrupted_workers(db, ws)
+    # The earliest worker may belong to a previous, already merged attempt.
+    interrupted = next((a for a, merged in launches if not merged), None)
+    worker = interrupted or agents.workspace_worker(db, ws)
+    if unmerged and worker and any(merged and a.id == worker.id for a, merged in launches):
+        # Later commits do not belong to this already merged launch.
+        worker = None
+    abandoned = bool(interrupted or (worker and worker.result is None and not db.merged_sha(ws.id)))
     # reported, yet its branch never moved from where it started (not merely
     # level with its base, which a plain-git merge also leaves) and no merge
     # recorded: it produced nothing, which the learner counts as a failure
@@ -2269,7 +2289,12 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
         # the worktree and the reviewers' rows go with the removal
         learning.capture(db, ws, worker)
     try:
+        if db.get_workspace(ws.id) != ws:
+            raise workspaces.WorkspaceError(f"Workspace {ws.id} changed or disappeared.")
         removed = workspaces.remove(db, ws, force=force, delete_branch=delete_branch)
+        # Archive failure can leave the workspace records even after teardown.
+        if db.get_workspace(ws.id) is not None:
+            raise workspaces.WorkspaceError(removed.branch_note or f"{ws.id} records retained")
     except workspaces.WorkspaceError as e:
         learning.forget_capture(worker)
         return f"Not removed: {e}"
@@ -2278,7 +2303,7 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
     # row may already be gone, so use the identity captured above.
     tasks.settle_ended_launches(db)
     if unmerged or abandoned or empty:
-        if unmerged:
+        if unmerged or interrupted:
             tasks.on_removed_unmerged(db, ws, worker=worker)
         pipeline.note_removed_unmerged(db, ws, actor=caller, worker=worker)
     else:
