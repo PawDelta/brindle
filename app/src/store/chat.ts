@@ -471,6 +471,17 @@ function markStale(state: ChatState, conv: string | null, seq: number): ChatStat
     threads: mark(state.threads, threads, 0) };
 }
 
+/* Every open window (conversations and threads) emptied and opened anew, so each is read again from the
+   daemon's cache and a read still in flight for the old opening is dropped (it may carry expired rows). */
+function replaceWindows(state: ChatState): ChatState {
+  let opened = state.opened;
+  const fresh = (table: Record<string, ChatWindow>) =>
+    Object.fromEntries(Object.keys(table).map((k) => [k, { ...EMPTY, opened: ++opened }]));
+  const open = fresh(state.open);
+  const threads = fresh(state.threads);
+  return opened === state.opened ? state : { ...state, open, threads, opened };
+}
+
 /* `conv`'s window and its threads dropped. */
 function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "threads"> {
   const open = { ...state.open };
@@ -602,6 +613,9 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
   const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
+  // A `message` with no conversation is the offline retention sweep: it deleted rows from any conversation and
+  // moved no floor, so a window cannot learn which of its rows went by reading past its newest one.
+  if (!e.conv && e.what === "message") return replaceWindows(reread);
   if (!e.conv || (e.what !== "message" && e.what !== "pending")) return reread;
   return markStale(reread, e.conv, e.what === "message" && !e.root ? e.seq ?? 0 : 0);
 }
