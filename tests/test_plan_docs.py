@@ -166,9 +166,9 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, parent
         assert client.post(path, json={"parent": supervisor_thread, "text": "Any exceptions?"}).status_code == 200
         assert client.post(path, json=refused).status_code == 200
         # Submitted again: its refusal was its delivery, so no second note.
-        replayed = client.post(path, json=refused)
-        assert replayed.status_code == 200
-    threads = replayed.json()["threads"]
+        assert client.post(path, json=refused).status_code == 200
+    # Read after the replay's background work: its reply was built before that ran.
+    threads = plans.to_dto(db, plans.get(db, pid))["threads"]
     asked = next(t for t in threads if t["text"] == refused["text"])
     assert [r["author"] for r in asked["replies"]] == ["system"]
     assert not asked["sent"]   # no verdict carried it
