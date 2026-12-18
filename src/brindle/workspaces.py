@@ -849,7 +849,6 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         db.archive_goals(workspace_id=ws.id)
     except GoalArchiveError as e:
         raise WorkspaceError(f"{ws.name} is kept: {e}") from e
-    settle_landed(db, ws)
     if ws.kind == "main":
         from brindle import pipeline
 
@@ -859,6 +858,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             tmux.kill_session(ws.tmux_session)
         if not history.archive(db, ws, db.list_agents(ws.id), "workspace removed"):
             return Removed(False, f"existing checkout left untouched; {_UNARCHIVED}", None)
+        settle_landed(db, ws)
         pipeline.on_workspace_cleanup(db, ws)
         db.delete_workspace(ws.id)
         return Removed(False, "existing checkout left untouched", None)
@@ -880,6 +880,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             if not keep_session:
                 _rescue_sidebar(db, ws)
                 tmux.kill_session(ws.tmux_session)
+            settle_landed(db, ws)
             return _forget(db, ws, Removed(
                 False, f"worktree kept (shared with {sharing[0].id})", None))
 
@@ -948,6 +949,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     else:
         git.run(["worktree", "prune"], ws.repo_root, check=False)
 
+    settle_landed(db, ws)   # as late as the branch is sure to be there: a merge can land during teardown
     deleted, note = False, None
     if delete_branch is None:
         tip = disk.tip(ws.repo_root, ws.branch)   # before judging it: only this commit goes
@@ -966,20 +968,32 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
 
 
 def settle_landed(db: DB, ws: Workspace) -> None:
-    """Before a worker of ``ws`` is deleted: record that its reported work is
-    in its base (merged by hand, so no merge is recorded) while the branch
-    still shows it, if its task doesn't name it yet. Once it is deleted, the
-    task would count as removed unmerged."""
+    """Right before a worker of ``ws`` is deleted: record whether its reported
+    work is in its base (merged by hand, so no merge is recorded) while the
+    branch still shows it, if its task doesn't name it yet. Once it is
+    deleted, the task would count as removed unmerged."""
     from brindle import learning, tasks
 
-    if not os.path.isdir(ws.repo_root):
-        return   # its work landed nowhere
     launched = {r["agent_id"] for r in db.conn.execute("SELECT agent_id FROM task_launches")}
     for worker in db.list_agents(ws.id):
-        if (worker.id in launched and worker.result is not None and not learning.produced_nothing(worker, ws)
-                and _merged_into_base(ws, db)):
-            db.record_landed_launch(worker.id)
+        if worker.id in launched and worker.result is not None:
+            # A recorded merge needs no note: the delete reads it.
+            recorded = tasks._worker_merged(db, ws.id, worker.created_at)
+            db.record_launch_landing(
+                worker.id, not recorded and not learning.produced_nothing(worker, ws) and _landed(db, ws))
     tasks.settle_ended_launches(db)
+
+
+def _landed(db: DB, ws: Workspace) -> bool | None:
+    """``_merged_into_base``, or None when git can't tell: the repo or either
+    branch is gone, or git fails."""
+    try:
+        if _merged_into_base(ws, db):
+            return True
+        branches = [ws.branch, ws.base_branch] if ws.base_branch else []
+        return False if all(disk.tip(ws.repo_root, b) for b in branches) else None
+    except git.GitError:
+        return None
 
 
 def _drop_if_merged(ws, force: bool) -> tuple[bool, str | None]:

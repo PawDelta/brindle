@@ -5615,13 +5615,13 @@ def kill(db: DB, agent_id: str) -> None:
     session_root = root_of(db, agent.id)
     try:   # before it is stopped: a session whose goal can't be archived is kept as it is
         db.archive_goals(root_id=agent.id)
-        if ws:
-            workspaces.settle_landed(db, ws)
-    except (GoalArchiveError, git.GitError) as e:
+    except GoalArchiveError as e:
         raise AgentError(str(e)) from e
     _note_reviewer_end(db, agent)
     db.clear_agent_wait(agent.id)
     _stop(db, agent)
+    if ws:
+        workspaces.settle_landed(db, ws)
     db.delete_agent(agent.id)
     bus.publish(db, "agent.closed", agent_id=agent.id, workspace_id=agent.workspace_id,
                 repo_root=ws.repo_root if ws else None, root_id=session_root)

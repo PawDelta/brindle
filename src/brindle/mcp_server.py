@@ -2273,6 +2273,8 @@ def _remove_workspace_locked(db: DB, caller: Agent | None, ws: Workspace,
     launches = tasks.interrupted_workers(db, ws)
     # The earliest worker may belong to a previous, already merged attempt.
     interrupted = next((a for a, merged in launches if not merged), None)
+    launch = interrupted and db.conn.execute(
+        "SELECT task_id FROM task_launches WHERE agent_id=?", (interrupted.id,)).fetchone()
     worker = interrupted or agents.workspace_worker(db, ws)
     if unmerged and worker and any(merged and a.id == worker.id for a, merged in launches):
         # Later commits do not belong to this already merged launch.
@@ -2302,8 +2304,11 @@ def _remove_workspace_locked(db: DB, caller: Agent | None, ws: Workspace,
     # dependencies and publish its outcome after it succeeds. The worker's
     # row may already be gone, so use the identity captured above.
     tasks.settle_ended_launches(db)
+    if launch:   # settled by now: it may have merged during teardown, or git can't tell
+        ended = db.get_task(launch["task_id"])
+        unmerged = ended is not None and ended.state == "cancelled"
     if unmerged or abandoned or empty:
-        if unmerged or interrupted:
+        if unmerged:
             tasks.on_removed_unmerged(db, ws, worker=worker)
         pipeline.note_removed_unmerged(db, ws, actor=caller, worker=worker)
     else:

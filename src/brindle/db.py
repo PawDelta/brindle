@@ -7383,22 +7383,30 @@ class DB:
                 (root, agent_id),
             )
 
-    def record_landed_launch(self, agent_id: str) -> None:
-        """The work of a worker its task doesn't name yet is in its base:
-        the launch ends merged, whatever deletes the worker, and when."""
+    def record_launch_landing(self, agent_id: str, landed: bool | None) -> None:
+        """Whether the work of a worker its task doesn't name yet is in its
+        base, for when the worker is deleted: the launch then ends merged, or
+        (None: git can't tell) stays interrupted for its caller to settle."""
         with self.tx() as c:
-            c.execute("INSERT OR REPLACE INTO task_launch_ends (task_id, agent_id, merged) "
-                      "SELECT task_id, agent_id, 1 FROM task_launches WHERE agent_id=?", (agent_id,))
+            c.execute("DELETE FROM task_launch_ends WHERE agent_id=? AND merged<0", (agent_id,))
+            if landed is not False:
+                c.execute("INSERT OR IGNORE INTO task_launch_ends (task_id, agent_id, merged) "
+                          "SELECT task_id, agent_id, ? FROM task_launches WHERE agent_id=?",
+                          (1 if landed else -1, agent_id))
 
     def ended_launches(self) -> list[tuple[Task, str, bool]]:
         """(task, worker, whether its work had merged) of each launch whose
         registered worker is deleted or its work landed, left out while its
-        launcher is at work: interrupted, or recorded as started with that worker."""
+        launcher is at work: interrupted, or recorded as started with that
+        worker. One that may have merged (record_launch_landing) is its
+        caller's to settle, and unmerged once there is no caller."""
         rows = self.conn.execute(
             "SELECT e.* FROM task_launch_ends e JOIN tasks t ON t.id=e.task_id "
             "LEFT JOIN task_interruptions i ON i.task_id=t.id "
-            "WHERE i.task_id IS NOT NULL OR (t.state='started' AND t.agent_id=e.agent_id)").fetchall()
-        return [(t, r["agent_id"], bool(r["merged"])) for r in rows if (t := self.get_task(r["task_id"]))]
+            "WHERE (i.task_id IS NOT NULL OR (t.state='started' AND t.agent_id=e.agent_id)) "
+            "AND (e.merged>=0 OR NOT (EXISTS (SELECT 1 FROM agents WHERE id=t.caller_id) "
+            "OR EXISTS (SELECT 1 FROM task_launches WHERE task_id=t.id)))").fetchall()
+        return [(t, r["agent_id"], r["merged"] > 0) for r in rows if (t := self.get_task(r["task_id"]))]
 
     def settle_ended_launch(self, task_id: str, worker_id: str, merged: bool) -> bool:
         """Finish ``task_id``, whose only worker ``worker_id`` is deleted or
@@ -7423,7 +7431,7 @@ class DB:
                 f"UPDATE tasks SET state='cancelled' WHERE id=? AND {_INTERRUPTED} "
                 "AND caller_id IS ? AND repo_root=? AND agent_id IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id) "
-                "AND NOT EXISTS (SELECT 1 FROM task_launch_ends WHERE task_id=tasks.id) AND NOT EXISTS ("
+                "AND NOT EXISTS (SELECT 1 FROM task_launch_ends WHERE task_id=tasks.id AND merged>=0) AND NOT EXISTS ("
                 "SELECT 1 FROM agents a LEFT JOIN workspaces w ON w.id=a.workspace_id "
                 "WHERE a.parent_id IS tasks.caller_id AND a.created_at>=COALESCE(tasks.started_at, tasks.created_at) "
                 f"AND (w.id IS NULL OR {_same_path('w.repo_root')}) "

@@ -1181,7 +1181,8 @@ def _resolve_dependency(
     agent = db.get_agent(dep)
     # Starting a task atomically replaces its launch record with tasks.agent_id.
     # Read the temporary link first so a concurrent start cannot hide both.
-    launch = db.conn.execute("SELECT task_id FROM task_launches WHERE agent_id=?", (dep,)).fetchone()
+    launch = db.conn.execute("SELECT task_id FROM task_launches WHERE agent_id=? UNION "
+                             "SELECT task_id FROM task_launch_ends WHERE agent_id=?", (dep, dep)).fetchone()
     if launch:
         task = db.get_task(launch[0])
         if task is not None:
@@ -1758,11 +1759,12 @@ def room_duplicate(db: DB, caller_id: str | None, repo_root: str, task_text: str
                  if t.caller_id == caller_id and t.task_text == task_text and t.branch == branch), None)
 
 
-def wait_for_room(db: DB, t: Task, why: str) -> None:
+def wait_for_room(db: DB, t: Task, why: str, *, busy: bool = False) -> None:
     """Keep pending task ``t`` queued until there's room, with ``why`` as
     the reason list_tasks shows; the first time, start the helper that
-    starts it then."""
-    first = t.waiting_since is None
+    starts it then. ``busy``: its workspace is held by a removal. The helper
+    it had for another reason may be over; one that waits on this stays."""
+    first = t.waiting_since is None or (busy and t.waiting != why)
     # Only while it is still pending: a task claimed meanwhile (started, forced) is left as it is.
     if db.set_task_waiting(t.id, why, time.time()) and first:
         _wait_in_background(t.id)
@@ -1787,12 +1789,18 @@ def start_when_room(db: DB, task_id: str, poll: float = ROOM_POLL) -> bool:
     pause = threading.Event()
     while True:
         t = db.get_task(task_id)
-        if t is None or t.state != "pending" or held(db, t):
+        if t is None or t.state not in ("pending", "starting") or held(db, t):
             return False
+        if t.state == "starting":    # by someone else, who may have to put it back
+            pause.wait(poll)
+            continue
         why = task_wait(db, t)
         if why is None:
-            # Unless a dependency added since holds it: merging that starts it.
-            return _start_if_ready(db, t, "room on the machine", check_room=False)
+            try:
+                # Unless a dependency added since holds it: merging that starts it.
+                return _start_if_ready(db, t, "room on the machine", check_room=False, helper=True)
+            except WorkspaceBusy as e:
+                why = str(e)
         if why != t.waiting:
             db.set_task_waiting(t.id, why, time.time())   # list_tasks shows the machine as it is now
         _note_long_wait(db, t, why)
@@ -2483,14 +2491,16 @@ def _launch_overlap(db: DB, t: Task, caller_ws: Workspace) -> tuple[bool, str | 
     return proceed, clash.warning
 
 
-def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> bool:
+def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True, *, helper: bool = False) -> bool:
     """Start pending task ``t`` if every dependency is merged and the
     machine has room for it (else it waits for room: ``wait_for_room``),
     and tell its caller why it started.
     The task is claimed first, so a second call (a sweep racing a
     merge) finds it taken. A dependency that can never merge cancels it; a
     start that fails cancels it too, with the reason sent to its caller
-    (``requeue`` makes a new one). Returns whether it started."""
+    (``requeue`` makes a new one). One whose workspace a removal holds stays
+    queued; ``helper`` (``start_when_room``, which looks again) gets the
+    ``WorkspaceBusy``. Returns whether it started."""
     from brindle import session_sync
 
     if session_sync.resolver_wait(db, t.id):
@@ -2536,7 +2546,9 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
             if state != "pending":
                 return False
             if isinstance(e, WorkspaceBusy):   # a removal holds it, and may yet be refused
-                wait_for_room(db, t, str(e))
+                if helper:
+                    raise
+                wait_for_room(db, t, str(e), busy=True)
                 return False
             reason = str(e).strip()
             if not isinstance(e, agents.AgentError) or not reason:

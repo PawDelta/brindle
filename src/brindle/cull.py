@@ -1628,11 +1628,7 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
             if not history.archive(db, ws, everyone, "worktree missing"):
                 done.append(f"kept the records of missing workspace {ws.id}: couldn't archive them")
                 continue
-            try:
-                workspaces.settle_landed(db, ws)
-            except git.GitError as e:
-                done.append(f"kept the records of missing workspace {ws.id}: {e}")
-                continue
+            workspaces.settle_landed(db, ws)
             pipeline.on_workspace_cleanup(db, ws)
             db.delete_workspace(ws.id)
             done.append(f"forgot missing workspace {ws.id} ({ws.path})")
