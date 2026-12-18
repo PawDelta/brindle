@@ -2558,7 +2558,8 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
             forge.commits = [first, intermediate, final]
         sh("git push -q origin external && git checkout -q main && git merge --squash external", other)
         sh("git commit -qm squash && git push -q origin main", other)
-        sh("git fetch -q origin main", repo)
+        if history != "amended-fetched":
+            sh("git fetch -q origin main", repo)
         final_fetched = history in ("amended-fetched", "dropped-fetched", "session-push-fetched", "patch_revert")
         if final_fetched:
             sh("git fetch -q origin external", repo)
@@ -2593,8 +2594,15 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     monkeypatch.setattr(session_review, "_merge_polled", {})
     monkeypatch.setattr(session_review, "_merge_checks", {})
     monkeypatch.setattr(session_review, "_merge_pool", session_review._pr_pool)
-    squash = sh("git rev-parse origin/main", repo)
+    squash = sh("git rev-parse origin/main", other if history == "amended-fetched" else repo)
     monkeypatch.setattr(workspaces, "pull_request_merge_commit", lambda *a: squash)
+    if history == "amended-fetched":
+        with monkeypatch.context() as pending:
+            pending.setattr(session_sync, "fetch", lambda *a: False)
+            session_review.poll_merged(db)
+            assert "lead" in session_sync.unlanded(db)
+            assert session_review.current_pr(db, "lead", lead) is not None
+        session_review._merge_polled.clear()
     if history == "switched":
         session_review.session(db, "lead")
     session_review.poll_merged(db)

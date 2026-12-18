@@ -256,8 +256,11 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
         raise git.GitError("invalid rev-list count") from exc
     if count > 0:
         return True
-    # A matching intermediate commit can have been reverted before the squash.
-    if compare_patches and upstream_ref and git.has_pr_changes(ws.path, upstream_ref, tip):
+    # A matching intermediate commit may have been reverted. Check the final
+    # forge tree too, since origin/main can still predate the squash.
+    if (compare_patches and forge_head_sha and upstream_ref
+            and git.has_pr_changes(ws.path, upstream_ref, tip)
+            and git.has_pr_changes(ws.path, forge_head_sha, tip)):
         return True
     squashes = {r["squash_sha"] for r in db.conn.execute(
         f"SELECT squash_sha FROM session_squashes WHERE {paths.sql_same('repo_root')} AND branch = ?",
