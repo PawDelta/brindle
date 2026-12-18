@@ -7146,6 +7146,21 @@ class DB:
             c.execute("UPDATE tasks SET state='pending', forced=NULL, started_at=NULL WHERE id=?", (task_id,))
             return True
 
+    def cancel_interrupted_task(self, task: Task) -> bool:
+        """Only abandon the same owner's interrupted claim if no worker
+        could belong to it. Missing workspace evidence is ambiguous too."""
+        with self.tx() as c:
+            return c.execute(
+                "UPDATE tasks SET state='cancelled' WHERE id=? AND state='interrupted' "
+                "AND caller_id=? AND repo_root=? AND agent_id IS NULL AND NOT EXISTS ("
+                "SELECT 1 FROM agents a LEFT JOIN workspaces w ON w.id=a.workspace_id "
+                "WHERE a.parent_id=tasks.caller_id AND a.created_at>=COALESCE(tasks.started_at, tasks.created_at) "
+                f"AND (w.id IS NULL OR {_same_path('w.repo_root')}) "
+                "AND a.mode IN ('assign','handoff','handoff_detached') "
+                "AND NOT EXISTS (SELECT 1 FROM tasks linked WHERE linked.agent_id=a.id))",
+                (task.id, task.caller_id, task.repo_root, _path_arg(task.repo_root)),
+            ).rowcount == 1
+
     def count_forced_tasks(self) -> int:
         """How many workers a supervisor started despite the load."""
         return self.conn.execute("SELECT COUNT(*) FROM tasks WHERE forced=1").fetchone()[0]

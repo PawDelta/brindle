@@ -1331,6 +1331,11 @@ def _cancel(db: DB, task_id: str, reason: str, *, spare_held: bool = False) -> l
             return []
         if t.waiting == CLAUDE_CONSENT_WAIT:
             c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (t.id,))
+    return _notify_cancelled(db, t, reason, spare_held=spare_held)
+
+
+def _notify_cancelled(db: DB, t: Task, reason: str, *, spare_held: bool) -> list[str]:
+    """Publish a successful cancellation and cancel its queued dependents."""
     cancelled = [t.id]
     bus.publish(db, "task.cancelled", repo_root=t.repo_root, task_id=t.id, reason=reason)
     if t.caller_id:
@@ -1348,7 +1353,7 @@ def _cancel(db: DB, task_id: str, reason: str, *, spare_held: bool = False) -> l
 
 
 def cancel(db: DB, caller: Agent | None, task_id: str, reason: str = "") -> str:
-    """Cancel a pending task on behalf of ``caller`` (its own caller, or the
+    """Cancel a queued or interrupted task on behalf of ``caller`` (its own caller, or the
     root of its session) and say what was cancelled, dependents included.
     Raises ``ValueError`` if the task is unknown, not the caller's, or has
     already started."""
@@ -1362,9 +1367,16 @@ def cancel(db: DB, caller: Agent | None, task_id: str, reason: str = "") -> str:
         mine = autopilot.root_of(db, t.caller_id) == caller.id
     if not mine:
         raise ValueError(f"Task {task_id} isn't yours to cancel: only its caller or its session root can.")
-    if t.state not in QUEUED:
+    reason = reason or "cancelled by its caller"
+    if t.state == "interrupted":
+        if caller is None or not db.cancel_interrupted_task(t):
+            raise ValueError(f"Cannot cancel interrupted task {task_id}. Check its owner and any possible "
+                             "worker in list_agents before trying again.")
+        ids = _notify_cancelled(db, t, reason, spare_held=False)
+    elif t.state not in QUEUED:
         raise ValueError(f"Task {task_id} is {t.state}, not queued: only a pending task can be cancelled.")
-    ids = _cancel(db, t.id, reason or "cancelled by its caller")
+    else:
+        ids = _cancel(db, t.id, reason)
     if not ids:
         raise ValueError(f"Task {task_id} just started, so it can't be cancelled: remove_workspace stops it.")
     text = f"Cancelled task {ids[0]}."

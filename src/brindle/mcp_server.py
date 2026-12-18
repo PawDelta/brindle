@@ -1077,6 +1077,12 @@ def _not_started(db: DB, t: Task) -> str:
     return f"Not started: {tasks.cancel_reason(db, t.id) or f'task {t.id} was cancelled'}"
 
 
+def _interrupted(t: Task) -> str:
+    return (f"Launch of task {t.id} was interrupted. A worker may already exist. "
+            f"Check list_agents before using cancel_task(\"{t.id}\") to abandon the task and its dependents. "
+            "Cancellation is blocked while a possible worker remains.")
+
+
 def _reply(caller: Agent, t: Task, mode: str, profile: str, branch: str | None, repo: str | None,
            notes: str, warnings: list[str], tail: str = "") -> str:
     """assign/handoff's reply for task ``t`` it queued to start, from what it
@@ -1085,6 +1091,8 @@ def _reply(caller: Agent, t: Task, mode: str, profile: str, branch: str | None, 
     wait_for_worker's job) or cancelled (its start failed at once)."""
     db = DB()
     now = db.get_task(t.id) or t
+    if now.state == "interrupted":
+        return _interrupted(now)
     fast = tasks.fast_path_task(db, t.id)
     worker = db.get_agent(now.agent_id) if now.agent_id else None
     wws = db.get_workspace(worker.workspace_id) if worker else None
@@ -1123,6 +1131,8 @@ def _await_task(db: DB, task_id: str, wait_seconds: int) -> str:
         t = db.get_task(task_id)
         if t is None:
             return f"No worker or task {task_id}."
+        if t.state == "interrupted":
+            return _interrupted(t)
         if t.agent_id:
             return _await_worker(db, t.agent_id, max(0, int(end - time.monotonic())))
         if t.state == "cancelled":
@@ -1195,9 +1205,13 @@ def _room_duplicate(db: DB, caller: Agent, ws: Workspace, task: str, branch: str
     if t.state == "pending" and t.waiting and not deps and tasks.room_wait(t.repo_root, t.profile) is None:
         tasks.start_in_background(t.id)
         t = db.get_task(t.id) or t
+        if t.state == "interrupted":
+            return _interrupted(t)
         started = f"it started: worker {t.agent_id}" if t.agent_id else "it is starting now"
         return _remind_goal(db, caller, f"This task was already queued as task {t.id}; there's room "
                             f"now, so {started}. Nothing else was started.")
+    if t.state == "interrupted":
+        return _interrupted(t)
     if t.state == tasks.UNANSWERED:
         state = "queued by a request still being answered"
     elif t.state != "pending":
@@ -1974,7 +1988,7 @@ def list_repos() -> str:
 
 @mcp.tool()
 def cancel_task(task_id: str, reason: str = "") -> str:
-    """Cancel a queued (pending) task you gave to assign/handoff, e.g. to
+    """Cancel a queued task or an interrupted launch with no possible worker. Use this to
     re-plan. Tasks waiting on it are cancelled too. Only the task's caller or
     its session root can cancel it, and a task that has started can't be."""
     db = DB()

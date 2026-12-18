@@ -51,6 +51,41 @@ def coordination(db, monkeypatch):
     return SimpleNamespace(a=a, b=b, w=w, held=held, changed=changed, workspace=workspace)
 
 
+def test_interrupted_repeat_dispatch_and_cancellation(db, coordination, monkeypatch):
+    import asyncio
+
+    from brindle import agents, mcp_server
+
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "a")
+    monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
+    task = replace(coordination.held, id="lost", caller_id="a", caller_ws_id="a", agent_id=None,
+                   branch="lost", state="pending", waiting="busy")
+    db.add_task(task)
+    db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps([task.id])))
+    assert db.claim_forced_task(task.id)
+    db.recover_forced_start()
+    interrupted = db.get_task(task.id)
+    reply = asyncio.run(mcp_server.assign("developer", task.task_text, branch=task.branch))
+    assert task.id in reply and interrupted.state in reply
+    assert interrupted.state in asyncio.run(mcp_server.wait_for_worker(task.id, 0))
+    assert db.get_task(task.id) == interrupted and len(db.list_tasks("/repo")) == 3
+
+    with pytest.raises(ValueError):
+        tasks.cancel(db, db.get_agent("b"), task.id)
+    db.add_agent(Agent("possible", "a", "developer", "claude", "a", "assign", "unknown",
+                       "", None, interrupted.started_at))
+    with pytest.raises(ValueError):
+        tasks.cancel(db, db.get_agent("a"), task.id)
+    assert db.get_task(task.id) == interrupted and db.get_task("next").state == "pending"
+    db.delete_agent("possible")
+    db.update_task(task.id, agent_id="missing")
+    with pytest.raises(ValueError):
+        tasks.cancel(db, db.get_agent("a"), task.id)
+    db.update_task(task.id, agent_id=None)
+    mcp_server.cancel_task(task.id)
+    assert db.get_task(task.id).state == db.get_task("next").state == "cancelled"
+
+
 def test_session_branch_visible_without_worker_and_cached_by_heads(db, session_branch_repo, monkeypatch):
     repo, first, refs = session_branch_repo
     refs = dict(refs)
