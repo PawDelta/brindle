@@ -18,7 +18,7 @@ import { ReadOnlySurface } from "../Session/Native/NativeSurface";
 import { Prose } from "../Session/Native/Prose";
 import { ActiveWorkPanel } from "./ActiveWork";
 import { ChannelView } from "./ChannelView";
-import { PendingRow, useChatSend } from "./Pending";
+import { PendingRow } from "./Pending";
 import { MessageRow } from "./MessageRow";
 
 afterEach(cleanup);
@@ -141,17 +141,29 @@ describe("Chat draft_isolation", () => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });
     const upload = deferred<{ file: string }>();
-    const client = { chatUpload: vi.fn(() => upload.promise), chatPost: vi.fn(async () => waiting) } as unknown as DaemonClient;
-    let send!: ReturnType<typeof useChatSend>;
-    function Probe() { send = useChatSend(client, "c_general"); return null; }
-    render(<StoreContext.Provider value={store}><Probe /></StoreContext.Provider>);
-    const sent = send({ text: "with a file", mentions: [], here: false, files: [{ name: "a.txt", data_base64: "YQ==" }, { name: "b.txt", data_base64: "Yg==" }] });
+    const chatUpload = vi.fn(() => upload.promise);
+    const chatPost = vi.fn(async () => waiting);
+    const { client: base } = fakeChat([]);
+    render(<StoreContext.Provider value={store}><ChannelView client={{ ...base, chatUpload, chatPost } as unknown as DaemonClient} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    const input = await box("Message #general");
+    fireEvent.change(input, { target: { value: "keep me" } });
+    fireEvent.change(screen.getByTestId("chat-file-picker"), { target: { files: [new File(["a"], "a.txt"), new File(["b"], "b.txt")] } });
+    await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(2));
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(chatUpload).toHaveBeenCalled());
 
-    switchTo(store, "usr_b");
-    await act(async () => { upload.done({ file: "f1" }); await sent; });
-    expect(client.chatUpload).toHaveBeenCalledTimes(1);                      // no second file for a gone account
-    expect(client.chatPost).not.toHaveBeenCalled();
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
+    expect((await box("Message #general")).value).toBe("");                  // b sees none of a's draft
+    expect(screen.queryAllByTestId("attachment-chip")).toHaveLength(0);
+    await act(async () => { upload.done({ file: "f1" }); await upload.promise; });
+    expect(chatUpload).toHaveBeenCalledTimes(1);                             // no second file for a gone account
+    expect(chatPost).not.toHaveBeenCalled();
     expect(pendingOf(store)).toEqual([]);
+
+    // Nothing was sent, so a's draft is still there for a: its text and both files.
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_a") }));
+    expect((await box("Message #general")).value).toBe("keep me");
+    expect(screen.getAllByTestId("attachment-chip")).toHaveLength(2);
   });
 
   it("draft_isolation Send again and Discard answered after a direct switch leave the next person's window alone", async () => {

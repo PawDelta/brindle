@@ -35,12 +35,15 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
   const begin = useAccountGuard();
   return async ({ text, mentions, here, files }: ComposerSend) => {
     const stale = begin();
+    // Before the post nothing was sent: refuse, so the composer keeps the draft (it stays under the
+    // account it was typed under) instead of clearing text that went nowhere.
+    const changed = () => new Error("The account changed before this was sent.");
     const keys: string[] = [];
     for (const f of files ?? []) {
-      if (stale()) return;
+      if (stale()) throw changed();
       keys.push((await client.chatUpload(conv, f)).file);
     }
-    if (stale()) return;
+    if (stale()) throw changed();
     const doc = library?.() ?? null;
     const pending = await client.chatPost(conv, { text, client_id: newClientId(), ...(root ? { root } : {}),
       ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}),
