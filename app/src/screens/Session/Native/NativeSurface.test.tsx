@@ -192,6 +192,38 @@ it.each([
   expect(read).toHaveBeenCalledTimes(2);
 });
 
+// The organization turns Supervisor transcripts off while the reader is still in the channel: the open log is
+// withdrawn at once (not at the next refresh), and a page still on its way adds nothing. Not saying either
+// way (no settings sent) is not a revocation.
+it("log_revocation: turning transcripts off withdraws an open log and a pending page", async () => {
+  let answer: (page: unknown) => void = () => {};
+  const read = loaded();
+  const { store, view, surface, shown } = transcript(read);
+  act(() => store.dispatch(chatState({ settings: { transcripts: true } })));
+  await waitFor(() => expect(surface().dataset.state).toBe("loaded"));
+  expect(shown()).toBe(true);
+
+  read.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }) as never);
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+
+  act(() => store.dispatch(chatState({ settings: { transcripts: false } })));
+  expect(surface().dataset.state).toBe("withdrawn");
+  expect(shown()).toBe(false);
+  await act(async () => answer({ events: WORKING, head: WORKING.length + 5, more: false }));
+  expect(surface().dataset.state).toBe("withdrawn");
+  expect(shown()).toBe(false);
+  expect(view.getByRole("button", { name: "Refresh" })).toHaveProperty("disabled", true);
+});
+
+it("log_revocation: settings that say nothing about transcripts leave the log open", async () => {
+  const { store, surface, shown } = transcript(loaded());
+  await waitFor(() => expect(surface().dataset.state).toBe("loaded"));
+  act(() => store.dispatch(chatState({ settings: { team_chat: true } })));
+  expect(surface().dataset.state).toBe("loaded");
+  expect(shown()).toBe(true);
+});
+
 // The same reader moving to another channel they are in, for the same session: the first channel's turns are
 // gone in the commit that shows the second, while its read is still pending.
 it("withdraw_transcript: another channel's transcript replaces the first without showing its turns", async () => {
