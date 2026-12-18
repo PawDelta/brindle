@@ -47,6 +47,7 @@ jobs:
         if: steps.gate.outputs.tag != ''
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTIONS_READ_TOKEN: ${{ github.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           EXPECTED_SLUG: ${{ vars.DESKTOP_RC_APP_SLUG }}
           RC_TAG: ${{ steps.gate.outputs.tag }}
