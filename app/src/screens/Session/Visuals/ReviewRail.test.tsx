@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
 import { toBase64, type Plan, type SharedDesign, type TrackerLink, type VisualDTO } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { PlanReader } from "./PlanReader";
@@ -70,7 +71,7 @@ it("gives a reviewer the sign-off action in the bar and their row in the left co
   expect(left.getByTestId("approvals-summary").querySelector<HTMLElement>("[data-waiting]")?.dataset.waiting).toBe("0");
 });
 
-it("keeps Request changes pressable while a comment is open, sending the comment before opening the note", async () => {
+it("requests changes against open feedback including the saved draft only while the review is current", async () => {
   let plan: SharedDesign = { ...visual, id: "drafted", state: "open", markdown: "", lede: "Summary", decisions: [decision], sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
     gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: false };
   const sent: string[] = [];
@@ -79,7 +80,9 @@ it("keeps Request changes pressable while a comment is open, sending the comment
     writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
       sent.push(`${tail}:${String(body.text)}`);
       await hold;
-      plan = { ...plan, threads: [...(plan.threads ?? []), { id: (plan.threads?.length ?? 0) + 1, at: 2, rev: plan.rev, author: plan.me, kind: "comment", status: "open",
+      const id = (plan.threads?.length ?? 0) + 1;
+      plan = { ...plan, gate: { ...gate!, change_request_threads: body.request_changes ? [id] : [] },
+        threads: [...(plan.threads ?? []), { id, at: 2, rev: plan.rev, author: "person", kind: "comment", status: "open",
         question: false, text: String(body.text), anchor: body.anchor as { kind: "decision"; decision: string } }] };
       return plan;
     } };
@@ -108,11 +111,73 @@ it("keeps Request changes pressable while a comment is open, sending the comment
   expect(sent).toEqual(["comments:Why HTTP?", "comments:Why HTTP, not gRPC?"]);
   expect(screen.queryByTestId("thread-draft")).toBeNull();
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
-  // Pressed again, on the revision on screen, it opens.
+  // The returned plan includes the new comment before the reader has rendered it.
+  fireEvent.click(within(screen.getByTestId("plan-decision")).getByRole("button", { name: "Comment" }));
+  fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Cover rollback." } });
   await act(async () => fireEvent.click(request));
-  const panel = within(await screen.findByTestId("request-changes-panel"));
-  expect(screen.getAllByTestId("thread-draft")).toEqual([panel.getByTestId("thread-draft")]);
-  fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
+  expect(plan.gate?.change_request_threads).toEqual([4]);
+  expect(plan.threads).toHaveLength(4);
+  expect(plan.threads![3].text.match(/#\d+/g)).toContain("#3");
+  expect(plan.threads![3].text).not.toContain("Cover rollback.");
+  expect(screen.queryByTestId("request-changes-panel")).toBeNull();
+  expect(request).toHaveProperty("disabled", true);
+});
+
+it("stops at a refused draft even with older feedback, and distinguishes a queued request from a sent one", async () => {
+  const plan: SharedDesign = { ...visual, id: "delivery", state: "open", markdown: "", lede: "Summary", decisions: [decision],
+    sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
+    gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: false,
+    threads: [{ id: 1, at: 1, rev: 1, author: "person", status: "open", kind: "comment", text: "Older feedback", anchor: { kind: "section", section: "lede" } }] };
+  const outbox: NonNullable<Plan["outbox"]> = [];
+  const client = { libraryPeople: async () => ({ people: [] }), sharedDesign: async () => ({ ...plan, outbox: [...outbox] }),
+    writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
+      outbox.push({ client_id: String(body.client_id), tail: "/" + tail, state: body.request_changes ? "waiting" : "refused", body });
+      return { id: plan.id, me: plan.me, outbox: [...outbox] } as SharedDesign;
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  fireEvent.click(within(await screen.findByTestId("plan-decision")).getByRole("button", { name: "Comment" }));
+  fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "New feedback" } });
+  const request = screen.getByTestId("plan-request-changes");
+  await act(async () => fireEvent.click(request));
+  expect(outbox.map(item => item.state)).toEqual(["refused"]);
+  expect(screen.getByTestId("shared-design-reader").querySelector('[data-state="refused"]')).toBeTruthy();
+  expect(screen.queryByTestId("request-changes-panel")).toBeNull();
+  await act(async () => fireEvent.click(request));
+  expect(outbox.map(item => item.state)).toEqual(["refused", "waiting"]);
+  expect(screen.getByTestId("plan-next").dataset.state).toBe("pending");
+  expect(request).toHaveProperty("disabled", true);
+});
+
+it("keeps a replacement-only suggestion ahead of the verdict even with older feedback", async () => {
+  const plan: SharedDesign = { ...visual, id: "replacement", state: "open", markdown: "", lede: "Summary", decisions: [],
+    sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
+    gate, me: "alice", author: "sam", can_comment: true, can_suggest: true, can_sign_off: true, signed_off: false,
+    threads: [{ id: 1, at: 1, rev: 1, author: "person", status: "open", kind: "comment", text: "Older feedback", anchor: { kind: "section", section: "lede" } }] };
+  const client = { libraryPeople: async () => ({ people: [] }), sharedDesign: async () => plan,
+    writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
+      plan.threads = [...plan.threads!, { id: plan.threads!.length + 1, at: 2, rev: 1, author: "person", status: "open",
+        kind: tail === "suggestions" ? "suggestion" : "comment", text: String(body.text), after: body.after as string,
+        anchor: { kind: "section", section: "context" } }];
+      return { ...plan };
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const doc = await screen.findByTestId("plan-doc");
+  const range = document.createRange();
+  range.selectNodeContents(doc.querySelector("#plan-context [data-o]")!.firstChild!);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(doc);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Suggest edit" }));
+    await import("./DocEditor");
+  });
+  const editor = EditorView.findFromDOM(screen.getByLabelText("Suggestion to Context").closest<HTMLElement>(".cm-editor")!)!;
+  await act(async () => editor.dispatch(editor.state.replaceSelection("Overview")));
+  expect(screen.queryByTestId("plan-request-changes")).toBeNull();
+  await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));
+  expect(plan.threads![1]).toMatchObject({ kind: "suggestion", after: "Overview" });
+  await act(async () => fireEvent.click(screen.getByTestId("plan-request-changes")));
+  expect(plan.threads![2].text.match(/#\d+/g)).toEqual(["#1", "#2"]);
 });
 
 it("limits the author footer to two buttons", async () => {
@@ -146,10 +211,11 @@ it("records a required change note against the whole plan on a frozen revision",
       if (tail !== "comments" || body.request_changes !== true || body.parent || typeof body.text !== "string" || anchor?.kind !== "section" || !anchor.section) {
         throw new Error("Expected a plan-level review comment");
       }
-      plan = { ...plan, threads: [{ id: 1, at: 2, rev: plan.rev, author: "person", kind: "comment", status: "open",
+      const id = (plan.threads?.length ?? 0) + 1;
+      plan = { ...plan, threads: [...(plan.threads ?? []), { id, at: 2, rev: plan.rev, author: "person", kind: "comment", status: "open",
         question: !!body.question, text: body.text, anchor: { kind: anchor.kind, section: anchor.section } }],
-        outbox: [{ client_id: "request", tail: "/comments", state: "sent", body: { rev: plan.rev, request_changes: true, thread_item: 1 } }],
-        gate: { ...gate!, state: "changes_requested", change_request_threads: [1], reviewers: gate!.reviewers!.map(r =>
+        outbox: [{ client_id: "request", tail: "/comments", state: "sent", body: { rev: plan.rev, request_changes: true, thread_item: id } }],
+        gate: { ...gate!, state: "changes_requested", change_request_threads: [id], reviewers: gate!.reviewers!.map(r =>
         r.sub === plan.me ? { ...r, status: "changes_requested" } : r) } };
       return plan;
     } };
@@ -173,6 +239,16 @@ it("records a required change note against the whole plan on a frozen revision",
   await act(async () => window.dispatchEvent(new Event("online")));
   expect(screen.getByTestId("plan-status").querySelector('[data-stage="changes-requested"]')).toBeNull();
   expect(footer.getByTestId("plan-next").dataset.state).toBe("signed");
+
+  const comment = { ...plan.threads![0], status: "open" as const, text: "Check the migration." };
+  const reply = { id: 8, at: 3, author: "person", text: "Include a dry run." };
+  plan = { ...plan, threads: [...plan.threads!, { ...comment, id: 2, author: "bob" }, { ...comment, id: 3, question: true },
+    { ...comment, id: 4 }, { ...comment, id: 5, author: "bob", replies: [reply] }] };
+  await act(async () => window.dispatchEvent(new Event("online")));
+  await act(async () => fireEvent.click(footer.getByTestId("plan-request-changes")));
+  expect(plan.gate?.change_request_threads).toEqual([6]);
+  expect(plan.threads![5].text.match(/#\d+/g)).toEqual(["#4", "#5"]);
+  expect(screen.queryByTestId("request-changes-panel")).toBeNull();
 });
 
 it("opens the Inbox reviewer in the full-width reader and returns through its back target", async () => {

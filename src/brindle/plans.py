@@ -675,7 +675,10 @@ def _gate(c, p: dict, version: dict | None = None) -> dict | None:
         "SELECT author, MAX(created_at) AS at FROM plan_threads WHERE plan_id=? AND parent_id IS NULL"
         " AND status='open' AND question=0 AND (author=? OR author LIKE ?)"
         " AND id NOT IN (SELECT local_id FROM plan_share_threads WHERE plan_id=? AND remote_id<0 AND status<>?)"
-        " GROUP BY author", (p["id"], PERSON, TEAMMATE + "%", p["id"], shared_docs.SENDING)):
+        " AND id NOT IN (SELECT local_id FROM plan_share_threads WHERE plan_id=?"
+        " AND remote_id IN (SELECT value FROM json_each(?)))"
+        " GROUP BY author", (p["id"], PERSON, TEAMMATE + "%", p["id"], shared_docs.SENDING,
+                             p["id"], json.dumps(review.get("earlier_threads", []) if current else []))):
         sub = row["owner"] if r["author"] == PERSON else r["author"][len(TEAMMATE):]
         asked[sub] = max(asked.get(sub, r["at"]), r["at"])
     rows, policies, required, met, unmet, changes = tally(people, rules, signed, asked, current, row["owner"])
@@ -1813,6 +1816,15 @@ def withdraw_signoffs(c, plan_id: str, why: str, *, rev: int | None = None) -> b
     return False
 
 
+def _told_requests(c, p: dict) -> list[int]:
+    """The explicit change requests open on open plan ``p``'s gate whose threads already reached
+    the supervisor (a sync's notice or an earlier verdict carried them)."""
+    ids = (_gate(c, p) or {}).get("change_request_threads") or []
+    return [r["id"] for r in c.execute(
+        f"SELECT id FROM plan_threads WHERE id IN ({','.join('?' * len(ids))}) AND sent_rev IS NOT NULL ORDER BY id",
+        ids)] if ids else []
+
+
 def withdraw_on_objection(c, p: dict) -> None:
     if c.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND json_extract(approve_wanted,'$.signoffs')=1",
                  (p["id"],)).fetchone():
@@ -2163,6 +2175,12 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             # Comments don't advance the revision. Read them under the same write lock
             # that marks them sent and queues the supervisor's message.
             doc, doc_record, threads = plan_docs.pending(db, p)
+            if not approved and (told := _told_requests(c, p)):
+                # Their comments reached the supervisor with a sync's notice (shared_docs._tell_change_requests):
+                # name the requests, not their comments again, so the send-back is what they ask for.
+                refs = ", ".join(f"#{t}" for t in told)
+                doc.append(f"Reviewers' requests for changes you were already sent are still open on {refs}: "
+                           "this send-back is for addressing them.")
             if not approved and not doc and not comments and not note:
                 # Questions take a separate delivery path. A redirect can follow the
                 # question immediately, before its background delivery has finished.
