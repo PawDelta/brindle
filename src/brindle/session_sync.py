@@ -519,17 +519,19 @@ def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False) -> O
         return None
     if not idle:
         fetch(ws.repo_root, default)
-    _land_merged_prs(db, ws)
-    if _awaiting_landing(db, ws):
-        # A merged PR's landing commit isn't known yet: merging now could
-        # conflict with the session's own squashed work. The next event syncs.
-        return Outcome("pending", f"waiting to learn how {ws.branch}'s merged PR landed on origin/{default}")
     from brindle import pipeline
 
     try:
         with ExitStack() as held:
             held.enter_context(pipeline.base_lock(ws.repo_root, ws.branch, wait=False))
             held.enter_context(git.checkout_lock(ws.path))
+            if git.current_branch(ws.path) != ws.branch:
+                return None
+            _land_merged_prs(db, ws)
+            if _awaiting_landing(db, ws):
+                return Outcome("pending", f"waiting to learn how {ws.branch}'s merged PR landed on origin/{default}")
+            if git.current_branch(ws.path) != ws.branch:
+                return None
             out = _sync_locked(db, ws, default, idle=True) if idle else _sync_locked(db, ws, default)
     except BlockingIOError:
         return Outcome("busy", f"a merge into {ws.branch} is under way; brindle syncs it with "
@@ -816,8 +818,7 @@ def resume_landing(db: DB, root_id: str, ws: Workspace) -> Outcome | None:
                           (paths.sql_arg(ws.repo_root), root_id, git.current_branch(ws.path))).fetchone()
     if row:
         pr_ws = replace(ws, branch=row["branch"])
-        if _land_merged_prs(db, pr_ws):
-            return sync(db, pr_ws)
+        return sync(db, pr_ws)
     return None
 
 
@@ -841,6 +842,8 @@ def _land_merged_prs(db: DB, ws: Workspace) -> bool:
         if not here:
             db.conn.execute(f"UPDATE session_pr_landings SET attempts = attempts + 1 WHERE {same} AND url = ?", key)
             continue
+        if git.current_branch(ws.path) != ws.branch:
+            return known
         record_squash(db, ws, landed, row["covers_sha"])
         db.conn.execute(f"DELETE FROM session_pr_landings WHERE {same} AND url = ?", key)
         known = True

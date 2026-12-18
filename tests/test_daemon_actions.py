@@ -2420,6 +2420,7 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
 
     def payload() -> dict:
         return {"state": forge.state, "mergeable": "MERGEABLE", "headRefOid": forge.remote.get("sess"),
+                "headRefName": getattr(forge, "head_ref", "sess"), "isCrossRepository": False,
                 "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]}
 
     def read(argv, **kwargs):
@@ -2496,6 +2497,8 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     pytest.param("dropped", marks=pytest.mark.variant("only the squash is fetched after a force push drops work")),
     pytest.param("dropped-fetched", marks=pytest.mark.variant("a force push can omit the session's changes entirely")),
     pytest.param("switched", marks=pytest.mark.variant("the session can switch branches before its PR is polled")),
+    pytest.param("remote_ref", marks=pytest.mark.variant("an external PR does not own a same-SHA session ref")),
+    pytest.param("patch_revert", marks=pytest.mark.variant("a rewritten patch was reverted before squash")),
 ])
 def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_pr_forge, monkeypatch, history):
     from brindle import git, session_sync
@@ -2505,6 +2508,7 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     url = "https://github.com/o/r/pull/71"
     first = _commit(forge.sess, "api.py", "draft\n")
     remote_branch = "sess" if history in ("outside-push", "switched") else "external"
+    forge.head_ref = remote_branch
     sh(f"git push -q origin sess:{remote_branch}", repo)
     monkeypatch.setattr(session_review, "open_pr_for_head", lambda *a: {"url": url, "headRefName": remote_branch})
     monkeypatch.setattr(session_review, "_add_adopted_pr_footer", lambda *a: None)
@@ -2512,7 +2516,7 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     session_review.adopt_head_pr(db, "lead")
     assert forge.pr() == (url, first, None)
 
-    if history not in ("local", "outside-push", "switched"):
+    if history not in ("local", "outside-push", "switched", "remote_ref"):
         if history in ("session-push", "session-push-fetched"):
             intermediate = _commit(forge.sess, "api.py", "ready\n")
             sh("git push -q origin sess:external", repo)
@@ -2536,6 +2540,14 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
             final = _commit(other, "extra.py", "replacement\n")
             sh("git push -q --force-with-lease origin external", other)
             forge.commits = [final]
+        elif history == "patch_revert":
+            _commit(forge.sess, "local.py", "still needed\n")
+            sh("git commit -q --amend -m 'Reword the API commit'", other)
+            _commit(other, "local.py", "still needed\n")
+            sh("git revert --no-edit HEAD", other)
+            final = _commit(other, "extra.py", "replacement\n")
+            sh("git push -q --force-with-lease origin external", other)
+            forge.commits = [final]
         elif history in ("amended", "amended-fetched"):
             sh("git commit -q --amend -m 'Reword the API commit'", other)
             final = sh("git rev-parse HEAD", other)
@@ -2547,7 +2559,7 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
         sh("git push -q origin external && git checkout -q main && git merge --squash external", other)
         sh("git commit -qm squash && git push -q origin main", other)
         sh("git fetch -q origin main", repo)
-        final_fetched = history in ("amended-fetched", "dropped-fetched", "session-push-fetched")
+        final_fetched = history in ("amended-fetched", "dropped-fetched", "session-push-fetched", "patch_revert")
         if final_fetched:
             sh("git fetch -q origin external", repo)
             assert not git.is_ancestor(forge.sess, final, "HEAD")
@@ -2559,6 +2571,11 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
     else:
         final = _commit(forge.sess, "api.py", "ready\n")
         forge.commits = [first, final]
+        if history == "remote_ref":
+            sh("git push -q origin sess sess:external", repo)
+            settings = repo / ".brindle" / "config.json"
+            settings.parent.mkdir(exist_ok=True)
+            settings.write_text(json.dumps({"delete_pushed_branches": True}))
         if history in ("outside-push", "switched"):
             sh("git push -q origin sess", repo)
         source = "origin/sess" if remote_branch == "sess" else "sess"
@@ -2582,6 +2599,8 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
         session_review.session(db, "lead")
     session_review.poll_merged(db)
     assert forge.pr()[2] is not None
+    if history == "remote_ref":
+        assert sh("git ls-remote --heads origin sess", repo).startswith(final)
     if history == "switched":
         session_review._merge_polled.clear()
         session_review.session(db, "lead")
@@ -2608,7 +2627,7 @@ def test_merged_final_head_after_external_push_and_squash(db, repo, lead, phase_
         assert (forge.sess / "api.py").read_text() == "next\n"
         assert session_review.current_pr(db, "lead", lead) is None
         return
-    if history in ("dropped", "dropped-fetched"):
+    if history in ("dropped", "dropped-fetched", "patch_revert"):
         assert session_review.current_pr(db, "lead", lead) is None
         return
     if history == "outside-push":
