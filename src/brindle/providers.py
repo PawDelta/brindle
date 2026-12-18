@@ -2820,9 +2820,15 @@ def trust_codex_project(repo_root: str, *, override: bool = False) -> bool:
     person gave Codex is kept unless ``override`` (they chose to trust it in
     the app). Edits only that one value, and writes only when the result
     parses to exactly the old config plus it. Returns whether it's trusted
-    now; leaves a missing Codex home alone."""
+    now, or False if the Codex home is missing or the trust guard blocks
+    the operation."""
     import stat
     import tomllib
+
+    from brindle import codex_hook
+
+    if not codex_hook._can_auto_trust():
+        return False
 
     path, key = codex_config_path(), os.path.realpath(repo_root)
     if not os.path.isdir(os.path.dirname(path)):
