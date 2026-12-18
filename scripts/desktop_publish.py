@@ -528,8 +528,7 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
         raise PublishError(f"{pointer.file} names no version")
     stable = r"[0-9]+\.[0-9]+\.[0-9]+"
     if not pointer.key.endswith("/rc/latest.json") and not re.fullmatch(stable, pointer_version):
-        print(f"Refusing to publish {pointer_version} on the stable channel")
-        return False
+        raise PublishError(f"Refusing to publish {pointer_version} on the stable channel")
     with tempfile.TemporaryDirectory() as scratch:
         hosted, current = Path(scratch) / "hosted", Path(scratch) / "current"
 

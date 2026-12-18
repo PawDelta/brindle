@@ -15,6 +15,7 @@ import hashlib
 import importlib.util
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -270,11 +271,20 @@ def test_recover_promotion(tmp_path, recover):
 
 
 @pytest.mark.variant("A normal stable feed must reject beta artifacts even without an active rollback floor")
-def test_stable_version_rejects_beta_before_any_write(tmp_path):
+def test_stable_version_rejects_beta_before_any_write(tmp_path, monkeypatch):
     bucket = Bucket()
     assert publish(hand_over(tmp_path / "original", "0.10.0"), bucket)
     before = dict(bucket.objects)
-    assert publish(hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False), bucket) is False
+    bucket.order.clear()
+    uploads = dp.plan(**hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False))
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps([asdict(u) for u in uploads]), encoding="utf-8")
+    monkeypatch.setattr(dp, "AwsBucket", lambda name: bucket)
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert dp.main(["publish", "--plan", str(plan), "--bucket", "test"]) != 0
+    assert not summary.exists()
+    assert not bucket.order
     assert bucket.objects == before
 
 
@@ -286,7 +296,10 @@ def test_rollback_floor_only_allows_a_newer_stable_release(tmp_path):
     before = dict(bucket.objects)
     assert publish(hand_over(tmp_path / "late"), bucket) is False
     assert publish(hand_over(tmp_path / "rerun", "0.10.0"), bucket) is False
-    assert publish(hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False), bucket) is False
+    bucket.order.clear()
+    with pytest.raises(dp.PublishError):
+        publish(hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False), bucket)
+    assert not bucket.order
     assert {k: bucket.objects[k] for k in before} == before
     assert publish(hand_over(tmp_path / "next", "0.10.1"), bucket) is True
     assert json.loads(bucket.objects[key][0])["version"] == "0.10.1"
