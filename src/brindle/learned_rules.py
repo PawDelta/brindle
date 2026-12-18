@@ -39,9 +39,9 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -602,9 +602,9 @@ def _replace_file(path: Path, data: bytes) -> None:
     """``data`` as ``path``'s whole content, or the old file untouched: written to a file of its own in the
     same folder, then moved over it, so a full disk or a stop mid-write never leaves half a pack."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = str(path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp"))      # its own name, never shared
     try:
-        with os.fdopen(fd, "wb") as f:
+        with open(tmp, "xb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
