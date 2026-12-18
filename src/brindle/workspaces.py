@@ -748,18 +748,21 @@ def create_from_pr(
     return create(db, repo_path, head, base, start=start, run_setup=run_setup, apply_prefix=False)
 
 
-def adopt_root(db: DB, repo_path: str, *, base_branch: str | None = None) -> Workspace:
+def adopt_root(db: DB, repo_path: str, *, base_branch: str | None = None,
+               private_name: str | None = None) -> Workspace:
     """Register an existing checkout (usually the main one) so agents can run
     there. Nothing is created on disk; removing it never deletes files."""
     top = git.toplevel(repo_path)
     existing = db.workspace_by_path(top)
     if existing:
+        if private_name is not None:
+            raise WorkspaceError(f"Checkout already registered at {top}")
         return refresh_branch(db, existing)
     repo_root = git.main_repo_root(repo_path)
     cfg = load_repo_config(repo_root)
     branch = git.current_branch(top) or "HEAD"
     is_main = paths.same(top, repo_root)
-    name = ROOT_NAME if is_main else _unique_name(db, repo_root, branch)
+    name = private_name or (ROOT_NAME if is_main else _unique_name(db, repo_root, branch))
     base = base_branch or (git.get_base(repo_root, branch) if branch != "HEAD" else None)
     if base is None and not is_main:
         base = cfg.base_branch or git.default_branch(repo_root)
@@ -841,6 +844,13 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         for a in stop or ():
             agents._stop(db, a)
 
+    def guarded() -> None:
+        why_kept = guard() if guard is not None else None
+        if why_kept:
+            raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {why_kept}")
+
+    if ws.kind == "main":
+        guarded()
     plan_ownership.keep_work(db, ws)    # a plan worker's branch, named past its workspace (never raises)
 
     # Before anything is torn down: the goal file may sit in the worktree, and
@@ -852,13 +862,18 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     if ws.kind == "main":
         from brindle import pipeline
 
+        guarded()
         stop_them()
         if not keep_session:
             _rescue_sidebar(db, ws)
+            guarded()
             tmux.kill_session(ws.tmux_session)
+        guarded()
         if not history.archive(db, ws, db.list_agents(ws.id), "workspace removed"):
             return Removed(False, f"existing checkout left untouched; {_UNARCHIVED}", None)
+        guarded()
         pipeline.on_workspace_cleanup(db, ws)
+        guarded()
         db.delete_workspace(ws.id)
         return Removed(False, "existing checkout left untouched", None)
 
@@ -909,11 +924,6 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
                 f"{ws.name}'s worktree {ws.path} is in use: {cause}. It is kept "
                 "for a later sweep; pass --force to remove it anyway."
             )
-
-    def guarded() -> None:
-        why_kept = guard() if guard is not None else None
-        if why_kept:
-            raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {why_kept}")
 
     guarded()   # before anything is stopped or torn down
     in_use()    # the last check before teardown, its agents or its session go

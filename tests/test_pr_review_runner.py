@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,7 @@ def review(db, repo, tmp_path, monkeypatch):
             git.run(["update-index", flag, "on-pr"], ws.path)
         if seen["mode"] == "crash":
             raise tmux.TmuxError(f"no pane: token {SECRET}")
-        rid = f"rev-{len(db_.list_agents(ws.id))}"
+        rid = f"rev-{len(db_.list_agents())}"
         db_.add_agent(Agent(rid, ws.id, profile, "claude", kw.get("parent_id"), mode, "idle",
                             f"%fake-{rid}", None, time.time(), review_sha=review_sha))
         if seen["mode"] == "edits":
@@ -145,6 +146,13 @@ def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, 
     assert _left_behind(db, repo, review.seen) == (None, False, False)
 
 
+def _check_replay(review):
+    original = review.seen["ws"]
+    with pytest.raises(RuntimeError):
+        review("approve")
+    assert review.seen["ws"] == original
+
+
 def _refuse(db_, agent):
     raise agents.AgentError("can't stop it")
 
@@ -154,18 +162,22 @@ def _refuse(db_, agent):
     pytest.param(lambda db_, agent: None, id="returns-but-still-running"),
 ])
 def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, review, monkeypatch, stop):
-    def cleanup(db_, ws, repo_, scratch):
+    def cleanup(*args):
         # From cleanup on, the reviewer is still running, and stopping it doesn't end it.
         monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
         monkeypatch.setattr(agents, "_stop", stop)
-        return real(db_, ws, repo_, scratch)
+        return real(*args)
 
     real = pr_review._cleanup
     monkeypatch.setattr(pr_review, "_cleanup", cleanup)
     with pytest.raises(RuntimeError, match="^Review incomplete"):
         review("approve")
+    _check_replay(review)
     record, listed, present = _left_behind(db, repo, review.seen)
     assert record is not None and listed and present
+    monkeypatch.setattr(pr_review, "_cleanup", real)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
+    assert review("approve").approved
     git.run(["worktree", "remove", "--force", record.path], repo)
     shutil.rmtree(Path(record.path).parent)
 
@@ -182,21 +194,54 @@ def test_review_trust_excludes_policy_and_command_path(review, repo):
 def test_review_stop_preserves_checkout_on_failed_probe(db, repo, review, monkeypatch):
     real = pr_review._cleanup
 
-    def cleanup(db_, ws, repo_, scratch):
+    def cleanup(*args):
         def unknown(*args, **kwargs):
             raise tmux.PanesUnknown("unavailable", {})
 
         monkeypatch.setattr(tmux, "list_panes", unknown)
         monkeypatch.setattr(tmux, "window_alive", lambda *args, **kwargs: False)
-        return real(db_, ws, repo_, scratch)
+        return real(*args)
 
     monkeypatch.setattr(pr_review, "_cleanup", cleanup)
     with pytest.raises(RuntimeError):
         review("approve")
+    _check_replay(review)
     record, listed, present = _left_behind(db, repo, review.seen)
     assert record is not None and listed and present
     git.run(["worktree", "remove", "--force", record.path], repo)
     shutil.rmtree(Path(record.path).parent)
+
+
+@pytest.mark.parametrize("replace_workspace", [
+    True, pytest.param(False, marks=pytest.mark.variant("The same workspace can acquire a different reviewer")),
+])
+def test_review_leaves_replacement_alone_during_wait(db, repo, review, monkeypatch, replace_workspace):
+    def replaced(db_, rid, *args):
+        ws = review.seen["ws"]
+        agent = db_.get_agent(rid)
+        if replace_workspace:
+            db_.delete_workspace(ws.id)
+            db_.add_workspace(replace(ws, path=str(repo), created_at=ws.created_at + 1))
+            db_.add_agent(agent)
+        else:
+            db_.delete_agent(rid)
+            db_.add_agent(replace(agent, created_at=agent.created_at + 1, tmux_window="%other"))
+        monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
+        monkeypatch.setattr(agents, "_stop", lambda db_, a: pytest.fail("stopped replacement"))
+
+    monkeypatch.setattr(agents, "wait_for_result", replaced)
+    try:
+        with pytest.raises(RuntimeError):
+            review("approve")
+        ws = review.seen["ws"]
+        assert db.get_workspace(ws.id).path == (str(repo) if replace_workspace else ws.path)
+        assert len(db.list_agents(ws.id)) == 1
+        assert _left_behind(db, repo, review.seen)[1:] == (True, True)
+    finally:
+        path = Path(review.seen["ws"].path)
+        if path.exists():
+            git.run(["worktree", "remove", "--force", str(path)], repo)
+            shutil.rmtree(path.parent)
 
 
 def test_concurrent_review_leaves_the_first_reviewer_in_control(review, monkeypatch):
@@ -211,6 +256,10 @@ def test_concurrent_review_leaves_the_first_reviewer_in_control(review, monkeypa
 
     monkeypatch.setattr(agents, "wait_for_result", during_review)
     assert review("approve").approved
+    first = review.seen["ws"]
+    assert review("approve").approved
+    assert review.seen["ws"].id != first.id
+    assert review.seen["ws"].tmux_session != first.tmux_session
 
 
 def test_review_cleans_up_when_interrupted_while_waiting(db, repo, review, monkeypatch):
