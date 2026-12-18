@@ -1485,13 +1485,12 @@ def _never_started(db: DB, root: str) -> bool:
     take its place. A status past ``starting`` is the CLI's own hooks, so it ran. While ``starting``,
     only tmux and the launch's own record can say:
     - a pane whose launch finished (``@brindle_launched``) is running;
-    - a pane whose gate signal was recorded as sent (``GATE_SENT``, written once tmux had it) is
-      running its CLI or will the moment its shell waits, so it is kept and the launch marked finished,
-      which it was cut off before. The gate is never signalled again: tmux drops a remembered signal
-      when a second one finds no waiter, and the shell would wait forever;
-    - any other pane has no proof of a signal, so it may be waiting forever (the usual case: its gate
-      never opened) or may have been let go a moment before the record: it is closed with the session
-      and one new CLI takes its place, with no work lost, as none was delivered to it.
+    - a pane whose gate release was recorded (``GATE_RELEASING``, written before the release) may
+      already be running its CLI, so it is kept: the gate is opened again, which is harmless whether or
+      not the first opening happened or was used (tmux.gated is a lock, never a signal a repeat could
+      cancel), and the launch marked finished, which it was cut off before;
+    - any other pane has no record of a release, so its gate is positively still shut and it waits
+      forever: it is closed with the session.
     Retiring marks the session failed before closing its panes, so a stop part way leaves it failed
     (and this runs again), never a state a later drain would read as running. When tmux can't say, or
     a pane won't close, the attempt is left for a later drain. The caller holds the request's lock."""
@@ -1502,11 +1501,12 @@ def _never_started(db: DB, root: str) -> bool:
         return True
     try:
         if agent.status == "starting":
-            sent = (db.mark(root, agents.GATE_SENT) or "").removesuffix(":sent")
+            held, _, channel = (db.mark(root, agents.GATE_RELEASING) or "").partition(":")
             for pane in (p for p in tmux.agent_panes() if p.agent == root and p.alive):
                 if pane.launched:
                     return False
-                if pane.launch and pane.launch == sent:
+                if channel and pane.launch and pane.launch == held:
+                    tmux.open_gate(channel, again=True)
                     owned = tmux.NewPane(pane.pane)
                     owned.launch = pane.launch
                     tmux.mark_launched(owned)

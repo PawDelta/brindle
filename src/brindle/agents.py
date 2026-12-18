@@ -1374,11 +1374,11 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
     # and was resized under it, which Claude Code shows as a blank screen (#264).
     # A pane that asks the daemon is held too: the daemon answers only a pane
     # recorded as this agent's, which it is by the time the gate opens.
-    gate = None
-    if watch_pane or asks:
-        argv, gate = tmux.gated(argv)
     size = _resume_window_size.get()
     tmux.ensure_session(ws.tmux_session, ws.path, workspaces.workspace_env(ws), **({"size": size} if size else {}))
+    gate = None
+    if watch_pane or asks:
+        argv, gate = tmux.gated(argv)       # locks a channel on the server, which the session now has
     target = None
     server = tmux.current_server()
     previous_window, previous_server = agent.tmux_window, agent.tmux_server
@@ -1426,12 +1426,13 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
             except Exception:
                 pass
         if gate:
+            # Recorded before the release, so a launch cut off at any point after it is known to have
+            # maybe let the CLI run: its recovery opens this gate again (harmless, see tmux.gated) and
+            # keeps the pane. No record for the launch means the gate never opened, and the pane waits
+            # forever (a failure here still discards the unopened pane, as above).
+            db.set_mark(agent.id, GATE_RELEASING, f"{getattr(target, 'launch', '')}:{gate}")
             stage = "startup gate release"
             tmux.open_gate(gate)
-            # Proof the signal reached tmux (which keeps it for a shell not yet waiting, so it must
-            # never be sent twice): a recovery that finds this record for the pane's launch leaves the
-            # gate alone and lets the CLI run; one that finds none can't tell, and replaces the pane.
-            db.set_mark(agent.id, GATE_SENT, f"{getattr(target, 'launch', '')}:sent")
     except Exception:
         if target is None:
             raise
@@ -4319,7 +4320,7 @@ def kept_unread(agent: Agent) -> bool:
 
 
 KEPT_UNSEEN = "kept-unseen"   # mark: the pane settle_panes kept running, its CLI never stopped
-GATE_SENT = "gate-sent"   # mark: "<launch>:sent", written once a gated pane's release signal reached tmux
+GATE_RELEASING = "gate-releasing"   # mark: "<launch>:<gate channel>", written just before a gated pane's CLI is let run
 
 
 def kept_unseen(db: DB, agent: Agent) -> bool:

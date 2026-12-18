@@ -218,22 +218,23 @@ class Cut(BaseException):
 
 
 class TmuxGate:
-    """One ``tmux wait-for`` channel as tmux's cmd-wait-for.c keeps it: a signal sent while nobody waits
-    is remembered for the next wait, and a second one with nobody waiting finds it remembered and removes
-    the channel, so the wait after it never returns."""
+    """One gate channel as tmux.gated keeps it: locked when the pane is made, unlocked by open_gate. The
+    pane passes whenever the channel is unlocked, whether it started waiting before or after; unlocking a
+    channel that isn't locked is tmux's "not locked" error, which only a repeated open_gate tolerates."""
 
     def __init__(self) -> None:
-        self.woken = False
-        self.signals = 0
+        self.locked = True
+        self.opened = 0
 
-    def signal(self) -> None:
-        self.signals += 1
-        self.woken = not self.woken
+    def open(self, again: bool = False) -> None:
+        self.opened += 1
+        if not self.locked and not again:
+            raise tmux.TmuxError("tmux wait-for -U: channel not locked")
+        self.locked = False
 
-    def wait(self) -> bool:
-        """Whether a shell that starts waiting now is let through."""
-        passed, self.woken = self.woken, False
-        return passed
+    def passes(self) -> bool:
+        """Whether the pane's shell, waiting now or later, is let through."""
+        return not self.locked
 
 
 def _queue_accept(db, api, repo):
@@ -326,7 +327,9 @@ def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_not
     pytest.param("gated_then_cut", marks=pytest.mark.variant(
         "A stop right after the pane was closed must leave the session failed, never paused as if it ran")),
     pytest.param("released", marks=pytest.mark.variant(
-        "A pane whose gate signal was sent is kept and never signalled again, never replaced")),
+        "A release recorded but cut off before the gate opened: the pane is let through, never replaced")),
+    pytest.param("released_and_used", marks=pytest.mark.variant(
+        "A gate opened and used before the stop: a live CLI is kept, and opening again changes nothing")),
     pytest.param("running", marks=pytest.mark.variant(
         "A pane whose launch finished is the CLI: recovery resumes its root and starts no second one")),
 ])
@@ -337,7 +340,7 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     panes: list[tmux.AgentPane] = []
     gate = TmuxGate()
     monkeypatch.setattr(tmux, "agent_panes", lambda: list(panes))
-    monkeypatch.setattr(tmux, "open_gate", lambda channel: gate.signal())
+    monkeypatch.setattr(tmux, "open_gate", lambda channel, again=False: gate.open(again))
     monkeypatch.setattr(tmux, "mark_launched", lambda target: panes.__setitem__(
         slice(None), [replace(p, launched=True) if p.pane == target else p for p in panes]))
 
@@ -359,9 +362,10 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     if pane != "none":      # the window exists and is recorded; only the gated one never started its CLI
         db.update_agent(reserved, tmux_window="%9")
         panes.append(tmux.AgentPane("%9", reserved, True, pane == "running", "a" * 12))
-    if pane == "released":      # the launch recorded the release, then was cut off before it finished
-        gate.signal()           # the launch's own signal, sent while its shell was not yet waiting
-        db.set_mark(reserved, agents.GATE_SENT, f"{'a' * 12}:sent")
+    if pane in ("released", "released_and_used"):   # the launch recorded the release, then was cut off
+        db.set_mark(reserved, agents.GATE_RELEASING, f"{'a' * 12}:chan-1")
+        if pane == "released_and_used":     # after its gate opened and the shell started the CLI
+            gate.open()
     if pane == "gated_then_cut":
         settle = agents.settle_panes
 
@@ -376,12 +380,12 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
         assert not panes and db.get_agent(reserved).status == "failed"     # not left reading as a paused session
         assert not launched
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
-    if pane in ("running", "released"):
+    if pane in ("running", "released", "released_and_used"):
         assert not launched and session_log.session_for_request(db, "req_1") == reserved
         assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (reserved,)).fetchone()[0] == 2
-        assert all(p.launched for p in panes)
-        if pane == "released":      # recovery signalled nothing more, so the shell, waiting now, is let through
-            assert gate.signals == 1 and gate.wait()
+        assert panes and all(p.launched for p in panes) and db.get_agent(reserved).status != "failed"
+        if pane != "running":       # the pane was never closed, and its gate is open now, however often asked
+            assert gate.passes()
         return
     root, = launched
     assert root != reserved and db.get_agent(reserved).status == "failed" and not panes
