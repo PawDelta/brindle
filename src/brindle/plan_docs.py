@@ -919,9 +919,7 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     text = visuals._text(text, "a comment", visuals.MAX_NOTE, required=True)
     visuals._refuse_secrets([("your comment", text)])
     if parent is not None:
-        # A reply that asks (it says @brindle) is a reply kept as a question: like a question
-        # thread, the route passes it on to the supervisor at once and no verdict carries it
-        # (pending). The supervisor is in the thread from then on (supervisor_in_thread).
+        # The local route marks explicit asks and follow-ups to the supervisor as questions.
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
@@ -1397,7 +1395,7 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
         # A question, a thread or a reply, is the supervisor's at once: no verdict carries it. One
         # it couldn't take gets a note in its thread to ask again (doc_questions.ask_plan).
         "SELECT * FROM plan_threads WHERE plan_id=? AND author!=? AND sent_rev IS NULL AND status='open'"
-        " AND question=0 AND (parent_id IS NULL OR parent_id NOT IN"
+        " AND question=0 AND failed_question_id IS NULL AND (parent_id IS NULL OR parent_id NOT IN"
         " (SELECT id FROM plan_threads WHERE question=1))"
         " ORDER BY id", (p["id"], SUPERVISOR))]
     for t in rows:
