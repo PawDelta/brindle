@@ -1435,15 +1435,28 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
         preset = "restricted"      # the server's Settle 6: an agent's work is never unrestricted
     branch = _branch_for(view)
     root = launch.get("root")
+    where = (sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}")
+    if root and _never_started(db, root):
+        # A stop landed between the reservation and the CLI's start: that session never ran, so it
+        # is retired and a fresh one takes its place. A started session is always resumed instead.
+        if db.get_agent(root) is not None:
+            db.set_status(root, "failed")
+        for key in ("root", "workspace"):
+            launch.pop(key, None)
+        db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
+                        "AND state='sent' AND launch IS NOT NULL", (json.dumps(launch), *where))
+        root = None
     if not root:
         def reserve(agent: Any) -> None:
             # The session's row exists and its CLI has not started: keep its id before anything runs,
             # so a stop at any later point resumes on this root and never starts a second CLI. The
-            # same keeps it for only the original account when the sign-in switches mid-start.
+            # same keeps it for only the original account when the sign-in switches mid-start. If the
+            # intent is no longer there to hold it, nothing launches (spawn fails the session).
             launch.update(root=agent.id, workspace=db.get_workspace(agent.workspace_id).repo_root)
-            db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
-                            "AND state='sent' AND launch IS NOT NULL",
-                            (json.dumps(launch), sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}"))
+            if not db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
+                                   "AND state='sent' AND launch IS NOT NULL",
+                                   (json.dumps(launch), *where)).rowcount:
+                raise ServiceError("request_settled", "the accepted launch is no longer pending", 409)
 
         started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
                                  preset=preset, before_launch=check_account, on_row=reserve,
@@ -1459,6 +1472,13 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
             title, text = str(view.get("title") or ""), str(view.get("text") or "")
             db.enqueue(root, f"{title}\n\n{text}".strip(), _sender_name(view.get("from") or {}))
     return root
+
+
+def _never_started(db: DB, root: str) -> bool:
+    """A reserved root whose CLI did not start: no row, a failed one, or one still ``starting``
+    with no window made. The caller holds the request's lock, so no launch is racing this look."""
+    agent = db.get_agent(root)
+    return agent is None or agent.status == "failed" or (agent.status == "starting" and not agent.tmux_window)
 
 
 def resume_accept(db: DB, link: Any, sub: str, doc: str, request: str) -> None:

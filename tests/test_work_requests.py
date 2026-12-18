@@ -275,6 +275,45 @@ def test_accept_crash_boundary_after_the_session_started_before_its_root_was_rec
     assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0] == 2
 
 
+@pytest.mark.variant("A reservation that holds no pending intent must block the launch")
+def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_nothing(accepting, monkeypatch):
+    api, launched, _, repo = accepting
+    db = DB()
+    _queue_accept(db, api, repo)
+    launch = sessions.launch
+
+    def consumed_before_launch(*args, **kwargs):
+        db.conn.execute("UPDATE plan_outbox SET launch=NULL WHERE client_id='act-accept-req_1'")
+        return launch(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sessions, "launch", consumed_before_launch)
+        asyncio.run(chat_link.active().drain_outbox())
+    assert not launched
+    assert {a["status"] for a in db.conn.execute("SELECT status FROM agents").fetchall()} == {"failed"}
+
+
+def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accepting, monkeypatch):
+    api, launched, _, repo = accepting
+    db = DB()
+    _queue_accept(db, api, repo)
+
+    def cut_before_cli(*args, **kwargs):
+        raise Cut
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agents, "_launch", cut_before_cli)
+        with pytest.raises(Cut):
+            asyncio.run(chat_link.active().drain_outbox())
+    reserved = json.loads(db.conn.execute(
+        "SELECT launch FROM plan_outbox WHERE client_id='act-accept-req_1'").fetchone()["launch"])["root"]
+    assert db.get_agent(reserved).status == "starting" and not launched
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    root, = launched
+    assert root != reserved and db.get_agent(reserved).status == "failed"
+    assert session_log.session_for_request(db, "req_1") == root
+
+
 def test_queued_accept_from_an_older_client_can_be_recovered_explicitly(accepting):
     api, launched, client, repo = accepting
     act = {"action": "accept", "expect": "submitted"}
