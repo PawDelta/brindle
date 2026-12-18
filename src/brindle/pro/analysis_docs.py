@@ -413,17 +413,17 @@ def require_entitlement(store=None):
 
 
 def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None,
-          keys: dict | None = None) -> tuple[int, dict]:
+          keys: dict | None = None, expect=None) -> tuple[int, dict]:
     """Call a Bearer endpoint once entitled: ``(status, response)``. ``keys`` are fields added to
     ``body`` as they are, never masked: identifiers such as a repository key, which masking would
-    mistake for a secret, as ``Uploader.upload`` sends them."""
+    mistake for a secret, as ``Uploader.upload`` sends them. ``expect``: see ``auth.authed``."""
     from brindle.pro import auth
 
     client, store = _session(client, store)
     require_entitlement(store)
     masked = mask_data(body) if body is not None else ({} if keys else None)   # briefs, drafts: agent text
     sent = auth.JSONBody({**masked, **(keys or {})}) if masked is not None else None
-    status, resp = auth.authed(client, store, method, path, sent)
+    status, resp = auth.authed(client, store, method, path, sent, **({} if expect is None else {"expect": expect}))
     return status, resp if isinstance(resp, dict) else {}
 
 
@@ -489,13 +489,14 @@ class Refused(RuntimeError):
         return error
 
 
-def api(method: str, path: str, body: dict | None = None, *, client=None, store=None) -> dict:
+def api(method: str, path: str, body: dict | None = None, *, client=None, store=None, expect=None) -> dict:
     """Call a Bearer endpoint; raises ``RuntimeError`` (a :class:`Refused`)
     with a readable reason on a non-200 answer, ``auth.AuthError`` when not
     logged in or offline."""
     from brindle.pro import auth
 
-    status, resp = _call(method, path, body, client=client, store=store)
+    status, resp = _call(method, path, body, client=client, store=store,
+                         **({} if expect is None else {"expect": expect}))
     if status != 200:
         raise Refused.from_response(status, resp, body)
     if isinstance(resp, dict) and auth.BINARY_KEY in resp:

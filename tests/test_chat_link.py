@@ -52,6 +52,9 @@ class FakeApi:
     def device_id(self) -> str:
         return "d" * 32
 
+    def library_pin(self) -> dict:
+        return {}
+
     def bootstrap(self) -> dict:
         self.calls.append(("bootstrap",))
         rows = [{"conv": conv, "type": self.types.get(conv, "channel"), "head": len(events), "floor": 0}
@@ -844,8 +847,9 @@ def test_account_switch_io_socket_token_is_never_the_new_accounts(monkeypatch):
     client = SimpleNamespace(base="https://pro.example")
     monkeypatch.setattr(license, "verify", lambda token, **kwargs: SimpleNamespace(
         org_id=old.org, sub="usr_new" if token == "new-account" else old.sub))
-    api = chat_link.ChatApi(old.org, session=lambda: (client, store), device=lambda: "d1")
-    api.pinned_sub = old.sub
+    monkeypatch.setattr(analysis_docs, "_session", lambda *args, **kwargs: (client, store))
+    link = chat_link.AccountLink._chat_link(old.org)        # the daemon's own link, as it builds one
+    link.expected_sub = old.sub
     opened: list = []
 
     async def open_connection(*args, **kwargs):
@@ -853,7 +857,7 @@ def test_account_switch_io_socket_token_is_never_the_new_accounts(monkeypatch):
         raise ConnectionRefusedError
 
     monkeypatch.setattr(asyncio, "open_connection", open_connection)
-    transport = chat_link.ChatTransport(api.bearer)
+    transport = link.transport
     with pytest.raises(chat_link.ChatError):
         asyncio.run(transport.connect("wss://127.0.0.1:9/chat"))
     assert opened == []
@@ -914,10 +918,39 @@ def test_account_switch_io_library_links_answer_is_one_accounts(monkeypatch):
         return {"links": [{"conv": "c_new", "seq": 1}]}
 
     monkeypatch.setattr(link.api, "library_links", links, raising=False)
-    monkeypatch.setattr(routes_chat, "_library_access", lambda doc: asked.append(doc) or {"title": "new account's"})
+    monkeypatch.setattr(routes_chat, "_library_access",
+                        lambda doc, link: asked.append(doc) or {"title": "new account's"})
     with pytest.raises(ServiceError) as raised:
         routes_chat.chat_library_links(DB(), {"doc": "d1"}, {})
     assert raised.value.http_status == 503 and asked == []
+
+
+def test_account_switch_io_library_request_is_never_sent_with_the_new_accounts_credentials(monkeypatch):
+    """The Library is asked with the credentials its own call picks: with every account check still
+    answering the old account, a store that already holds the new account's record sends nothing."""
+    from test_routes_chat import signed_in
+
+    from brindle.daemon import routes_chat
+    from brindle.pro import analysis_docs, license
+    from brindle.service.errors import ServiceError
+
+    old = FakeApi(convs={"c_old": []})
+    link = signed_in(monkeypatch, old)               # every account check says the old account
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: None)
+    store = SimpleNamespace(load=lambda: {"refresh_token": "r", "access_token": "t", "access_expires_at": 2e12,
+                                          "entitlement": "new-account"})
+    sent: list = []
+    client = SimpleNamespace(base="https://pro.example", call=lambda *args, **kwargs: sent.append(args) or (200, {}))
+    monkeypatch.setattr(license, "verify", lambda token, **kwargs: SimpleNamespace(
+        org_id=old.org, sub="usr_new" if token == "new-account" else old.sub))
+    real = chat_link.ChatApi(old.org, session=lambda: (client, store), device=lambda: "d1")
+    real.pinned_sub = old.sub
+    monkeypatch.setattr(link.api, "library_pin", real.library_pin)
+    monkeypatch.setattr(link.api, "library_links",
+                        lambda doc: {"links": [{"conv": "c_old", "seq": 1, "root": 1}]}, raising=False)
+    with pytest.raises(ServiceError) as raised:
+        routes_chat.chat_library_links(DB(), {"doc": "d1"}, {})
+    assert raised.value.http_status == 503 and sent == []
 
 
 def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():

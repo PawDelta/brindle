@@ -108,6 +108,18 @@ class ChatApi:
 
         return same
 
+    def library_pin(self) -> dict:
+        """The credentials for a Library call made for this link's person (``analysis_docs.api``'s
+        ``client``, ``store`` and ``expect``): the signed-in account is checked after they are taken, and
+        ``auth.authed`` sends only with a record that is the pinned subject's. Unpinned: nothing to add."""
+        from brindle.pro import analysis_docs
+
+        if self.pinned_sub is None:
+            return {}
+        client, store = (self._session or analysis_docs._session)()
+        self._only_pinned_account()
+        return {"client": client, "store": store, "expect": self._record_is_pinned(client)}
+
     def bearer(self) -> tuple[str, str]:
         """The base address and an access token for the delivery socket. Pinned, the token is the pinned
         subject's or none: the sign-in is checked before the token is taken and again after it (warm), or

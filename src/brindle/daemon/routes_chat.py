@@ -1032,19 +1032,27 @@ def _stage(design: dict | None, *, shared: bool = False) -> str:
     return "drafting"
 
 
-def _library_access(doc: str) -> dict | None:
+def _library_access(doc: str, link: Any) -> dict | None:
     """The Library item as the person may read it (``{title, kind, stage}``), or None when the Library
-    refuses them: the content may be opened only then (server.md, "Settle 5")."""
+    refuses them: the content may be opened only then (server.md, "Settle 5"). Each request is made
+    with the credentials of the link's own person, or not at all."""
     from brindle.daemon.routes_actions import _doc_has_shares
-    from brindle.pro import analysis_docs, shared_docs
+    from brindle.pro import analysis_docs, auth, shared_docs
+    from brindle.pro.chat_link import ChatError
 
     def ask(path: str, refused: tuple[int, ...]) -> dict | None:
         try:
-            return analysis_docs.api("GET", path)
+            return analysis_docs.api("GET", path, **link.api.library_pin())
         except analysis_docs.Refused as e:
             if e.status in refused:
                 return None
             raise ServiceError(e.code or "library_unavailable", str(e), 502) from None
+        except ChatError as e:      # the sign-in is no longer the link's person's
+            raise _refusal(e) from None
+        except auth.AuthError as e:
+            if e.code != "record_changed":
+                raise
+            raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
 
     got = ask(analysis_docs._doc_path(doc), (403, 404))
     if got is None:
@@ -1068,7 +1076,7 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
         snapshot = next((s for s in (_library_snapshot(db, org, link, b) for b in backs) if s), None) or {}
         if _account(db) != (org, sub, link):    # the Library answers as the signed-in account: not a new one
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
-        readable = _library_access(doc)
+        readable = _library_access(doc, link)
         shown = {**snapshot, **{k: v for k, v in (readable or {}).items() if v}}
         item = ChatLibraryLinkDTO(doc=doc, title=shown.get("title"), kind=shown.get("kind"),
                                   stage=shown.get("stage"), access=readable is not None)
