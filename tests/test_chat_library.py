@@ -560,6 +560,7 @@ class _Watched:
         self.inner.release()
 
 
+@pytest.mark.variant("two replays overlap: the marker check must wait for the other's write")
 def test_proposal_recovery_two_overlapping_replays_add_one_pack_entry(db, tmp_path, monkeypatch):
     """The second replay reaches the pack while the first is writing it: it must wait and then find the
     first's entry, not check before the write and add it again."""
@@ -589,6 +590,7 @@ def test_proposal_recovery_two_overlapping_replays_add_one_pack_entry(db, tmp_pa
     assert (tmp_path / ".brindle" / "rules" / "learned.md").read_text().count("Add the new rule.") == 1
 
 
+@pytest.mark.variant("two adds overlap and the winner's reply is lost: the second must not settle first")
 def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_its_lost_reply(db, recovering, monkeypatch):
     """Two adds of one card overlap and the winner's reply is lost: the second must not settle it ahead of
     the first (it would win with the first's record in the way), but wait, meet the settled card and finish
