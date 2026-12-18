@@ -255,6 +255,7 @@ def test_accept_crash_boundary_after_the_server_accepted_before_the_receipt(acce
         assert row["state"] == "refused" and not launched and session_log.session_for_request(db, "req_1") is None
 
 
+@pytest.mark.variant("A session whose CLI already started must be resumed on its root, never replaced")
 def test_accept_crash_boundary_after_the_session_started_before_its_root_was_recorded(accepting, monkeypatch):
     api, launched, _, repo = accepting
     db = DB()
