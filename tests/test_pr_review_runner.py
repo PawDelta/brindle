@@ -159,7 +159,7 @@ def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, r
 
 
 def test_review_cleans_up_when_interrupted_while_waiting(db, repo, review, monkeypatch):
-    def interrupted(db_, agent_id, timeout, poll=2.0):
+    def interrupted(*args, **kwargs):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(agents, "wait_for_result", interrupted)
