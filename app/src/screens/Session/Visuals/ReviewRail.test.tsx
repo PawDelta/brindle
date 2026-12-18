@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
 import { toBase64, type Plan, type SharedDesign, type TrackerLink, type VisualDTO } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { PlanReader } from "./PlanReader";
@@ -120,6 +121,63 @@ it("requests changes against open feedback including the saved draft only while 
   expect(plan.threads![3].text).not.toContain("Cover rollback.");
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
   expect(request).toHaveProperty("disabled", true);
+});
+
+it("stops at a refused draft even with older feedback, and distinguishes a queued request from a sent one", async () => {
+  const plan: SharedDesign = { ...visual, id: "delivery", state: "open", markdown: "", lede: "Summary", decisions: [decision],
+    sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
+    gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: false,
+    threads: [{ id: 1, at: 1, rev: 1, author: "person", status: "open", kind: "comment", text: "Older feedback", anchor: { kind: "section", section: "lede" } }] };
+  const outbox: NonNullable<Plan["outbox"]> = [];
+  const client = { libraryPeople: async () => ({ people: [] }), sharedDesign: async () => ({ ...plan, outbox: [...outbox] }),
+    writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
+      outbox.push({ client_id: String(body.client_id), tail: "/" + tail, state: body.request_changes ? "waiting" : "refused", body });
+      return { id: plan.id, me: plan.me, outbox: [...outbox] } as SharedDesign;
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  fireEvent.click(within(await screen.findByTestId("plan-decision")).getByRole("button", { name: "Comment" }));
+  fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "New feedback" } });
+  const request = screen.getByTestId("plan-request-changes");
+  await act(async () => fireEvent.click(request));
+  expect(outbox.map(item => item.state)).toEqual(["refused"]);
+  expect(screen.getByTestId("shared-design-reader").querySelector('[data-state="refused"]')).toBeTruthy();
+  expect(screen.queryByTestId("request-changes-panel")).toBeNull();
+  await act(async () => fireEvent.click(request));
+  expect(outbox.map(item => item.state)).toEqual(["refused", "waiting"]);
+  expect(screen.getByTestId("plan-next").dataset.state).toBe("pending");
+  expect(request).toHaveProperty("disabled", true);
+});
+
+it("keeps a replacement-only suggestion ahead of the verdict even with older feedback", async () => {
+  const plan: SharedDesign = { ...visual, id: "replacement", state: "open", markdown: "", lede: "Summary", decisions: [],
+    sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
+    gate, me: "alice", author: "sam", can_comment: true, can_suggest: true, can_sign_off: true, signed_off: false,
+    threads: [{ id: 1, at: 1, rev: 1, author: "person", status: "open", kind: "comment", text: "Older feedback", anchor: { kind: "section", section: "lede" } }] };
+  const client = { libraryPeople: async () => ({ people: [] }), sharedDesign: async () => plan,
+    writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
+      plan.threads = [...plan.threads!, { id: plan.threads!.length + 1, at: 2, rev: 1, author: "person", status: "open",
+        kind: tail === "suggestions" ? "suggestion" : "comment", text: String(body.text), after: body.after as string,
+        anchor: { kind: "section", section: "context" } }];
+      return { ...plan };
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  const doc = await screen.findByTestId("plan-doc");
+  const range = document.createRange();
+  range.selectNodeContents(doc.querySelector("#plan-context [data-o]")!.firstChild!);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(doc);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Suggest edit" }));
+    await import("./DocEditor");
+  });
+  const editor = EditorView.findFromDOM(screen.getByLabelText("Suggestion to Context").closest<HTMLElement>(".cm-editor")!)!;
+  await act(async () => editor.dispatch(editor.state.replaceSelection("Overview")));
+  expect(screen.queryByTestId("plan-request-changes")).toBeNull();
+  await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));
+  expect(plan.threads![1]).toMatchObject({ kind: "suggestion", after: "Overview" });
+  await act(async () => fireEvent.click(screen.getByTestId("plan-request-changes")));
+  expect(plan.threads![2].text.match(/#\d+/g)).toEqual(["#1", "#2"]);
 });
 
 it("limits the author footer to two buttons", async () => {

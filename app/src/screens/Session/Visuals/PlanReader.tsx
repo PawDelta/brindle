@@ -177,11 +177,11 @@ function keepsRights(was: Plan, now: Plan): boolean {
   return RIGHTS.every((right) => before[right] !== true || after[right] === true);
 }
 
-function hasOwnRequest(plan: Plan, rev: number) {
+function ownRequestState(plan: Plan, rev: number) {
   const active = plan.gate?.change_request_threads;
-  return plan.threads?.some(t => t.author === "person" && active?.includes(t.id)) ||
-    plan.outbox?.some(item => item.tail === "/comments" && item.body.request_changes && item.body.rev === rev &&
-      (item.state === "waiting" || item.state === "sending"));
+  if (plan.threads?.some(t => t.author === "person" && active?.includes(t.id))) return "changes_requested";
+  if (plan.outbox?.some(item => item.tail === "/comments" && item.body.request_changes && item.body.rev === rev &&
+      (item.state === "waiting" || item.state === "sending" || item.state === "waiting_on_text"))) return "pending";
 }
 
 function storedCollapsed(): boolean {
@@ -704,10 +704,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const requestRevision = reviewVersion ?? plan.rev;
   const changeRequestThreads = new Set(receivedPlan.gate?.change_request_threads);
   // A sent receipt may outlive the request, but an outstanding write still blocks a duplicate.
-  const ownRequestActive = !!receivedTeammate && receivedPlan.state === "open" && hasOwnRequest(receivedPlan, requestRevision);
+  const requestState = receivedTeammate && receivedPlan.state === "open" ? ownRequestState(receivedPlan, requestRevision) : undefined;
+  const ownRequestActive = !!requestState;
   const pendingSignOff = receivedPlan.outbox?.some(item => item.tail === "/sign-offs" &&
     item.state === "waiting" && item.body.rev === reviewVersion);
-  const requestedChanges = ownRequestActive || plan.gate?.reviewers?.some(row =>
+  const requestedChanges = requestState === "changes_requested" || plan.gate?.reviewers?.some(row =>
     row.sub === receivedTeammate?.me && row.status === "changes_requested");
   const signedOff = useLiveReview
     ? !!receivedTeammate?.me && !!liveState?.version?.signOffs.includes(receivedTeammate.me)
@@ -889,6 +890,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const authorName = teammate ? (teammate.author ? firstName(teammate.author) : "the author") : "you";
   const approver = teammate ? (authorName === "You" || authorName === "A teammate" ? "the author" : authorName) : undefined;
+  const requestStatus = requestState === "pending" ? "Change request waiting to send." : `Change request sent to ${approver}.`;
   const gateWhy = [...(gate?.waiting_on ?? []), ...(gate?.reviewers ?? []).flatMap((r) => r.changes_by ?? [])].reduce((text, who) => text.split(who).join(nameOf(who)), planReviewMessage(gate?.reason ?? ""));
   // Everyone the author chose has signed and only org rules are left.
   const unsigned = (gate?.reviewers ?? []).filter((r) => r.required && r.status !== "signed_off" && r.status !== "waived");
@@ -1204,7 +1206,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const suggestionReady = !locked && !!draftChange && (!!draftChange.before || !!draftChange.after);
   // The draft's offsets are the screen's (UTF-16); the engine is sent code points. A draft whose
   // text changed under it (a newer revision) isn't sent: its range no longer says what was meant.
-  const saveDraft = async () => {
+  const saveDraft = async (onSubmission: (id: string) => void) => {
     if (!drafting || !draft) return false;
     const text = drafting.text.trim();
     // A past revision on screen takes no writes: the draft waits for the latest. Either way the
@@ -1236,12 +1238,26 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const anchor = on.kind === "text" ? { ...on, start } : on;
     // draftStale already checks the source. A revision elsewhere is still the same submission.
     const payload = JSON.stringify([plan.id, anchor, text, question]);
-    return send(() => submitDraft(draft, payload, (id) => source.comment(plan.rev, anchor, text, question, id)));
+    return send(() => submitDraft(draft, payload, (id) => {
+      onSubmission(id);
+      return source.comment(plan.rev, anchor, text, question, id);
+    }));
   };
   // Only continue to a verdict if the draft wasn't edited or cancelled during the save.
   const sendDraft = async () => {
-    const saved = await saveDraft();
-    return saved && clearDraft() ? saved : null;
+    let submissionId: string | undefined;
+    const saved = await saveDraft(id => { submissionId = id; });
+    if (!saved || !clearDraft()) return null;
+    // A queued draft belongs to the outbox now. Its delivery status stays visible, but
+    // the older threads in a receipt-only response cannot support a new verdict.
+    if (teammate && !(draft?.kind === "comment" && draft.rail)) {
+      const receipt = saved.outbox?.find(item => item.client_id === submissionId);
+      if (receipt && receipt.state !== "sent") return null;
+      const posted = saved.threads?.some(t => t.author === "person" && t.status === "open" &&
+        (receipt?.body.thread_item !== undefined ? t.id === receipt.body.thread_item : !threads.some(old => old.id === t.id)));
+      if (!posted) return null;
+    }
+    return saved;
   };
 
   // A section's box, saved: only what changed between the text it was opened on and the box is
@@ -1728,9 +1744,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     }
     // The save can return before the reader renders the new thread. Check both its response
     // and the review still on screen before making the second write.
-    const saved = draft && drafting?.text.trim() ? await sendDraft() : plan;
+    const hasDraft = drafting?.text.trim() || draftChange?.before || draftChange?.after;
+    const saved = hasDraft ? await sendDraft() : plan;
     if (!saved || !alive.current || requestNow.current !== requestOn || !stillApplies(plan, saved) ||
-        !keepsRights(plan, saved) || hasOwnRequest(saved, requestRevision)) return;
+        !keepsRights(plan, saved) || ownRequestState(saved, requestRevision)) return;
     const feedback = saved.threads?.filter(t => t.status === "open" && (
       (t.author === "person" && !t.question) ||
       t.replies?.some(r => r.author === "person" && !r.question && !r.from_supervisor)
@@ -2123,8 +2140,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     </div>;
     const teammateBar = teammate && (
       <PlanFooterRow status={
-        <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={ownRequestActive ? "changes_requested" : left.length ? "open" : teammate.signedOff ? "signed" : "ready"} data-left={left.length}>
-          {ownRequestActive ? <span className="text-[13px] text-ink">Change request sent to {approver}.</span> : left.length ? nextUp : <span className="text-[13px] text-ink">{
+        <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={requestState ?? (left.length ? "open" : teammate.signedOff ? "signed" : "ready")} data-left={left.length}>
+          {ownRequestActive ? <span className="text-[13px] text-ink">{requestStatus}</span> : left.length ? nextUp : <span className="text-[13px] text-ink">{
             plan.state === "approved" ? "The build started." : teammate.signedOff ? `You approved rev ${plan.rev}.`
               : held ? `${authorName} queued the build. It starts ${whenApproved}.`
               : reviewBlocked ? reviewPrompt : teammate.rights.signOff ? `${authorName} can build once you approve.` : accessLine
@@ -2407,11 +2424,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         {draft?.kind === "suggest" ? suggestingBar : readOnlyStatus ? <div className="flex items-center justify-between gap-2">{readOnlyStatus}{backToLatest}</div>
           : live && (editing || raw) ? editingBar : reviewerDraft || (teammate && !ownerHere ? (
           <>
-            <div className="grid min-w-0 gap-0.5" data-testid="plan-next" data-state={ownRequestActive ? "changes_requested" : undefined}>
+            <div className="grid min-w-0 gap-0.5" data-testid="plan-next" data-state={requestState}>
               {(teammate.rights.signOff || teammate.signedOff || next) && <span className="text-xs text-ink-3">{accessLine}</span>}
               <span className="flex items-center gap-2.5 text-sm font-semibold text-ink">
                 <span className={`${label} text-[11px]`}>Next</span>
-                <span className="truncate">{ownRequestActive ? `Change request sent to ${approver}.` : next ? <a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a> : teammate.signedOff ? `You approved ${versionLabel}` : teammate.rights.signOff ? reviewPrompt : accessLine}</span>
+                <span className="truncate">{ownRequestActive ? requestStatus : next ? <a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a> : teammate.signedOff ? `You approved ${versionLabel}` : teammate.rights.signOff ? reviewPrompt : accessLine}</span>
               </span>
               <span className="text-xs text-ink-3">{summary}</span>
             </div>
