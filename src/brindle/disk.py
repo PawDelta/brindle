@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -792,7 +793,7 @@ def delete_branch(db, repo_root: str, b: Branch) -> None:
     drop_branch(repo_root, b.name, b.sha)
 
 
-def delete_pushed_remote(ws, landed_sha: str | None) -> str | None:
+def delete_pushed_remote(ws, landed_sha: str | None, pr_url: str) -> str | None:
     """With the repo's ``delete_pushed_branches`` on, delete the branch brindle
     pushed for a PR that merged from origin, but only while origin's tip is
     still the recorded landing (``landed_sha``). What it did, or None."""
@@ -801,11 +802,28 @@ def delete_pushed_remote(ws, landed_sha: str | None) -> str | None:
             return None
     except ValueError:
         return None
+    repo = r"([\w.-]+(?::[0-9]+)?)/([\w.-]+/[\w.-]+?)"
+    pr = re.fullmatch(rf"https://{repo}/pull/[0-9]+/?", pr_url, re.ASCII)
+    if pr is None:
+        return None
+    # Git can push to multiple destinations, and pushurl and URL rewrites
+    # can send a push somewhere other than the fetch remote.
+    urls = git.out(["remote", "get-url", "--push", "--all", "origin"], ws.repo_root).splitlines()
+    if len(urls) != 1:
+        return None
+    destination = urls[0]
+    remote = re.fullmatch(rf"(?:https://|ssh://git@){repo}(?:\.git)?/?", destination, re.ASCII)
+    if remote is None:
+        remote = re.fullmatch(r"git@([\w.-]+):([\w.-]+/[\w.-]+?)(?:\.git)?/?", destination, re.ASCII)
+    if remote is None or remote.groups() != pr.groups():
+        return None
     ref = f"refs/heads/{ws.branch}"
-    # The lease makes origin refuse the delete unless the branch is still at
-    # landed_sha at that moment: a newer push is never lost. Nobody is waiting
-    # on this one (a poll saw the PR merge), so it can't ask for credentials.
-    proc = git.background(["push", f"--force-with-lease={ref}:{landed_sha}", "origin", f":{ref}"], ws.repo_root)
+    # Pin the verified URL through a full-match rewrite so Git does not
+    # resolve origin again or apply a shorter rewrite to the resolved URL.
+    target = "brindle-push:" + destination
+    proc = git.background(["-c", f"url.{destination}.insteadOf={target}",
+                           "-c", f"url.{destination}.pushInsteadOf={target}", "push",
+                           f"--force-with-lease={ref}:{landed_sha}", "--", target, f":{ref}"], ws.repo_root)
     if proc is None or proc.returncode != 0:
         return None
     return f"deleted origin/{ws.branch} (its PR merged)"

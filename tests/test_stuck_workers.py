@@ -73,7 +73,11 @@ def test_the_supervisor_cannot_stop_until_it_deals_with_the_worker(db, boss, wor
     if act == "send_message":
         mcp_server.send_message("w", "Yes, per user.")
     else:
-        monkeypatch.setattr(workspaces, "remove", lambda *a, **k: workspaces.Removed(False, "branch kept", None))
+        def remove(db, ws, **kwargs):
+            db.delete_workspace(ws.id)
+            return workspaces.Removed(False, "branch kept", None)
+
+        monkeypatch.setattr(workspaces, "remove", remove)
         mcp_server.remove_workspace("w1", delete_branch=False)
     assert db.open_items("boss") == []
     assert "w1" not in (autopilot.on_stop(db, boss, {}) or {"reason": ""})["reason"]

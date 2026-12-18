@@ -687,6 +687,7 @@ def spawn(
     launched: Callable[[], None] | None = None,
     agent_name: str | None = None,
     review_launch: ReviewLaunch | None = None,
+    task_id: str | None = None,
     route=None,
     carried: dict[str, str] | None = None,
     on_row: Callable[[Agent], None] | None = None,
@@ -804,7 +805,7 @@ def spawn(
         why = model_problem(profile_name, ws, agent=agent, **composed)
     if why:
         raise AgentError(why)
-    db.add_agent(agent)
+    db.add_agent(agent, task_id=task_id)
     if on_row is not None:
         try:
             on_row(agent)
@@ -872,8 +873,10 @@ def spawn(
     except LaunchPaneUnconfirmed:
         # The pane can still claim its agent row through its launch tag.
         raise
-    except Exception:
-        db.delete_agent(agent_id)
+    except Exception as e:
+        if agent.tmux_window:   # the pane opened, then a later step failed: its CLI may be at work
+            raise LaunchPaneUnconfirmed("launch", agent_id, agent.tmux_window, agent.tmux_server) from e
+        db.delete_agent(agent_id, opened=False)
         forget_files(agent)
         raise
     return agent
@@ -4123,11 +4126,8 @@ def _ensure_message_recipient(agent: Agent) -> None:
         raise AgentError(f"agent {agent.id} is not running")
 
 
-def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
-                  condensed: bool = False, notice: bool = False, person: bool = False,
-                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
-    _ensure_message_recipient(agent)
-    provider = get_provider(agent.provider)
+def _message_text(db: DB, agent: Agent, body: str, sender_id: str | None, *,
+                  condensed: bool, notice: bool = False) -> str:
     if condensed:
         # The full text is kept, already read, for read_messages(message_id=...).
         kept = db.enqueue_held(agent.id, body, sender_id, publish=False)
@@ -4138,6 +4138,47 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
     if agent.provider == "antigravity" and not (condensed or notice):
         from brindle.antigravity import format_delivered_message
         text = format_delivered_message(text)
+    return text
+
+
+def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], bool]) -> bool:
+    """Commit a caller's claim and the corresponding message in one transaction.
+
+    Pull delivery also saves any needed notice before attempting its handover.
+    """
+    from brindle import identity_lock
+
+    agent = get(db, to_id)
+    identity_lock.ensure(agent)
+    _ensure_message_recipient(agent)
+    pull = pulls_messages(db, agent)
+    with db.tx():
+        if not claim():
+            return False
+        if pull:
+            db.enqueue_held(agent.id, body, None)
+            unread = db.claim_notice(agent.id)
+            if unread is None:
+                return True
+            text = unread_notice(db, unread)
+        else:
+            text = _message_text(db, agent, body, None,
+                                 condensed=agent.mode == "interactive" and agent.provider != "shell")
+        message_id = db.enqueue(agent.id, text, None, notice=pull)
+    if not agent.headless:
+        try:
+            _hand_over(db, agent, message_id, text, None)
+        except Exception as e:  # the message is already queued for delivery
+            log.warning("brindle: could not hand over queued message %s (%s)", message_id, type(e).__name__)
+    return True
+
+
+def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
+                  condensed: bool = False, notice: bool = False, person: bool = False,
+                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
+    _ensure_message_recipient(agent)
+    provider = get_provider(agent.provider)
+    text = _message_text(db, agent, body, sender_id, condensed=condensed, notice=notice)
     if agent.headless:
         # Its runner starts the next turn with this, or the Stop hook hands it
         # over if a turn is still running. A native runner tells the person's
@@ -4455,11 +4496,13 @@ def _sync_hooks_off(db: DB, agent: Agent, why: str | None) -> None:
 
 
 def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
-                   message_id: int | None = None, resume: str | None = None) -> None:
+                   message_id: int | None = None, resume: str | None = None, *,
+                   recheck: Callable[[], bool] | None = None) -> None:
     """Authorize at the transport boundary, after capture/formatting/preparation.
 
     The delivery lock orders messages, but does not serialize sign-in changes.
     Every queued delivery, including notices and later flushes, checks again.
+    ``recheck``: one more condition that must hold before each write.
     """
     from brindle import identity_lock
 
@@ -4505,6 +4548,8 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             if not _partial_composer(fresh, state, resume):
                 raise _PasteBlocked
             current()  # the composer capture can itself block across an identity or pane change
+        if recheck is not None and not recheck():
+            raise _PasteBlocked
 
     def record(**fields):
         # Merged into the mark as hooks left it (db.record_pane_delivery), and
@@ -4625,6 +4670,8 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
         db.set_mark(agent.id, "pane-delivery", None)
         _flush_messages(db, agent.id)
         return True
+    if not _pane_reachable(db, agent):
+        return False  # another session's pane by now: neither its composer nor its keys are this delivery's
     if state["stage"] != "submitted":
         stage = "body" if _partial_composer(agent, state, "body") else "lead"
         if stage == "lead" and (state["stage"] != "lead" or not _partial_composer(agent, state, "lead")):
@@ -4653,7 +4700,8 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
                 return False  # a hook changed it meanwhile: the next flush looks again
             stage = None
         try:
-            _paste_message(db, agent, state["body"], state["lead"], row["id"], resume=stage)
+            _paste_message(db, agent, state["body"], state["lead"], row["id"], resume=stage,
+                           recheck=lambda: _pane_reachable(db, agent))
         except _PasteBlocked:
             return False
     db.mark_delivered(row["id"])
@@ -4762,6 +4810,75 @@ def _flush_messages(db: DB, agent_id: str) -> bool:
     return _flush_pane(db, agent_id)
 
 
+def recover_handoff(db: DB, agent_id: str, before: float) -> bool:
+    """Send an idle supervisor the handoff an older brindle left stranded since
+    ``before`` (db.stranded_handoff), as an ordinary message like the one
+    ``send_message`` sends today. Returns whether one was delivered.
+
+    Only this send ever holds it: one that fails is put back as it was, so it
+    never waits in the queue ahead of the person's messages or reaches another
+    path (a Stop, say). A chat with a waiter is the exception: its waiter is
+    another process, and takes everything queued in one hand-over."""
+    from brindle import identity_lock, inbox, launch_health, wake
+
+    with delivery_lock(agent_id):
+        agent = db.get_agent(agent_id)
+        if (agent is None or agent.status != "idle" or db.stranded_handoff(agent_id, before) is None
+                or not _pane_reachable(db, agent)):
+            return False
+
+        def render(m):
+            return _message_text(db, agent, m.body, m.sender_id, condensed=False)
+
+        # The same choice of transport as _flush_messages.
+        if wake.live(agent) or wake.pokeable(agent):
+            while db.resend_stranded(agent_id, before, render) is not None:
+                pass
+            return _flush_messages(db, agent_id)   # left to its waiter, or poked for one
+        if wake.enabled(agent):
+            return False   # launched before pokes: its next Stop's waiter comes first
+        if not inbox.usable(agent):
+            return not wake.silent(agent) and _flush_pane(db, agent_id, before)
+        delivered = False
+        while (resent := db.resend_stranded(agent_id, before, render, inbox_send=True)) is not None:
+            msg, original = resent
+            sent = False
+            try:
+                baseline = launch_health.before_delivery(db, agent)
+                identity_lock.ensure(get(db, agent_id))
+                sent = inbox.send(agent, msg.body, authorize=lambda: (
+                    _pane_reachable(db, agent) and not db.message_delivered(original.id)))
+            finally:
+                if sent:
+                    db.finish_resent(msg, original)
+                else:
+                    db.withdraw_resent(msg, original)
+            if not sent:
+                break
+            launch_health.delivered(db, agent, baseline)
+            delivered = True
+        return delivered
+
+
+def _pane_reachable(db: DB, agent: Agent) -> bool:
+    """Whether ``agent``'s session, as it was read, can still take a recovered
+    handoff or the rest of a partly typed message: at work or idle, in the
+    same pane, which is still its own."""
+    try:
+        panes = own_panes(agent)
+    except tmux.TmuxError:
+        return False
+    if not is_alive(agent, panes) or not owns_pane(db, agent, pane_owners(db, panes)):
+        return False
+    fresh = db.get_agent(agent.id)
+
+    def session(a):
+        return (a.tmux_window, server_of(a), a.provider, a.inbox_socket, a.inbox_token, a.created_at, a.reopened_at)
+
+    return (fresh is not None and fresh.dismissed_at is None and fresh.status in ("idle", "processing")
+            and session(fresh) == session(agent) and not _delivery_held(db, fresh, waiter=False))
+
+
 def _settle_untyped(db: DB, agent: Agent, saved: str) -> bool:
     """``_flush_messages`` for a person's chat that an older brindle had
     begun typing a message into: retired without a key typed. Sent ("submitted")
@@ -4820,17 +4937,19 @@ def _pane_mark(db: DB, agent: Agent, msg) -> str:
                        "lead": message_lead(db, agent, msg.sender_id), "stage": None})
 
 
-def _flush_pane(db: DB, agent_id: str) -> bool:
+def _flush_pane(db: DB, agent_id: str, stranded_before: float | None = None) -> bool:
     """``flush``'s typed delivery, under its delivery_lock. The queue and the
     agent are read afresh: while it waited, another sender may have delivered,
-    or the session been paused."""
+    or the session been paused. ``stranded_before``: type the stranded handoff
+    held since then (``recover_handoff``) instead of the queue's oldest message."""
     from brindle import launch_health
 
-    if _delivery_held(db, db.get_agent(agent_id)) or db.pending_count(agent_id) == 0:
+    recovering = stranded_before is not None
+    if _delivery_held(db, db.get_agent(agent_id)) or (not recovering and db.pending_count(agent_id) == 0):
         return False
     claim = db.claim_idle(agent_id)
     if claim is None:
-        return _flush_midturn(db, agent_id)
+        return not recovering and _flush_midturn(db, agent_id)
     agent = db.get_agent(agent_id)
     assert agent is not None
     if _paste_blocked(agent):
@@ -4838,7 +4957,13 @@ def _flush_pane(db: DB, agent_id: str) -> bool:
         # session's start-up) gets another chance.
         db.unclaim_idle(agent_id, claim)
         return False
-    msg = db.pop_pending(agent_id, pane_mark=lambda m: _pane_mark(db, agent, m))
+    original = None
+    if recovering:
+        msg, original = db.resend_stranded(
+            agent_id, stranded_before, lambda m: _message_text(db, agent, m.body, m.sender_id, condensed=False),
+            pane_mark=lambda m: _pane_mark(db, agent, m)) or (None, None)
+    else:
+        msg = db.pop_pending(agent_id, pane_mark=lambda m: _pane_mark(db, agent, m))
     if not msg:
         db.unclaim_idle(agent_id, claim)
         return False
@@ -4849,10 +4974,13 @@ def _flush_pane(db: DB, agent_id: str) -> bool:
         lead = message_lead(db, agent, msg.sender_id)
         if _paste_blocked(agent):  # last look, after preparation: a draft may have appeared
             raise _PasteBlocked
-        _paste_message(db, agent, msg.body, lead, msg.id)
+        _paste_message(db, agent, msg.body, lead, msg.id,
+                       recheck=(lambda: _pane_reachable(db, agent)) if recovering else None)
     except BaseException as exc:
         # pop_pending claimed this row before the external send. Release the
         # same row and our idle claim so the next flush can try it once more.
+        if original is not None:
+            db.withdraw_resent(msg, original)
         db.requeue_claimed(msg.id, agent_id, claim)
         if isinstance(exc, _PasteBlocked):
             return False
@@ -5616,6 +5744,8 @@ def kill(db: DB, agent_id: str) -> None:
     _note_reviewer_end(db, agent)
     db.clear_agent_wait(agent.id)
     _stop(db, agent)
+    if ws:
+        workspaces.settle_landed(db, ws)
     db.delete_agent(agent.id)
     bus.publish(db, "agent.closed", agent_id=agent.id, workspace_id=agent.workspace_id,
                 repo_root=ws.repo_root if ws else None, root_id=session_root)
@@ -5750,6 +5880,7 @@ def delegate(
     detached: bool = False,
     milestone: str | None = None,
     agent_name: str | None = None,
+    task_id: str | None = None,
 ) -> tuple[Agent, Workspace]:
     """Start a worker, or raise ``NoRoom`` (nothing created) when the machine
     has no room for it (``admission``); ``admit`` False skips that, for a
@@ -5800,7 +5931,7 @@ def delegate(
             return spawn(
                 db, ws, profile, prompt=task, parent_id=caller.id if caller else None, mode=mode,
                 done_when=done_when, background_setup=True, plan_first=bool(plan_first), files=files,
-                weight=weight, milestone=milestone,
+                weight=weight, milestone=milestone, task_id=task_id,
                 **({"detached": True} if detached else {}),
                 **({"agent_name": agent_name} if agent_name else {}),
             )
@@ -7997,7 +8128,7 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
         pilot = ap is not None and ap.enabled
         # An autopilot supervisor that would really be blocked doesn't stop
         # with mail it hasn't read; stop_hook_active caps that.
-        claimed = db.unread(agent.id) if pilot and not via_inbox else db.claim_stop_reminder(agent.id)
+        claimed = db.claim_stop_reminder(agent.id, repeat=pilot and not via_inbox)
         if claimed:
             db.set_status(agent.id, "processing")
             return {"decision": "block", "reason": (

@@ -1192,6 +1192,22 @@ pub struct Reply {
     pub body: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct RequestFailure {
+    message: String,
+    not_sent: bool,
+}
+
+impl RequestFailure {
+    fn before_send(message: String) -> Self {
+        Self { message, not_sent: true }
+    }
+
+    fn unconfirmed(message: String) -> Self {
+        Self { message, not_sent: false }
+    }
+}
+
 /// Parse a whole HTTP/1.1 response (the connection was closed after it).
 pub fn parse_response(raw: &[u8]) -> Result<Reply, String> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
@@ -1534,14 +1550,14 @@ impl Engine {
         }
     }
 
-    fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<Reply, String> {
+    fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<Reply, RequestFailure> {
         if !matches!(method, "GET" | "POST" | "PATCH" | "PUT" | "DELETE") {
-            return Err(format!("not an HTTP method: {method:?}"));
+            return Err(RequestFailure::before_send(format!("not an HTTP method: {method:?}")));
         }
-        check_route(path)?;
+        check_route(path).map_err(RequestFailure::before_send)?;
         // Held until the answer is in, so the request's connection (closed with it) is counted.
-        let _slot = self.slots.take()?;
-        let mut info = self.current()?;
+        let _slot = self.slots.take().map_err(RequestFailure::before_send)?;
+        let mut info = self.current().map_err(RequestFailure::before_send)?;
         let mut retried = false;
         loop {
             let mut conn = match Conn::open(&info) {
@@ -1549,31 +1565,33 @@ impl Engine {
                 // The daemon is gone (idle exit, an engine upgrade): find or start the next, once.
                 Err(_) if !retried => {
                     retried = true;
-                    info = self.refresh()?;
+                    info = self.refresh().map_err(RequestFailure::before_send)?;
                     continue;
                 }
-                Err(e) => return Err(format!("the brindle daemon is unreachable: {e}")),
+                Err(e) => {
+                    return Err(RequestFailure::before_send(format!("the brindle daemon is unreachable: {e}")));
+                }
             };
             conn.set_timeout(Some(self.request_timeout))
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| RequestFailure::before_send(e.to_string()))?;
             let reply = match send_request(&mut conn, &info.token, method, path, body) {
                 Ok(reply) => reply,
                 // The daemon didn't answer in time: busy, not broken. Nothing is retried.
-                Err(e) if timed_out(&e) => return Err(BUSY_MESSAGE.into()),
+                Err(e) if timed_out(&e) => return Err(RequestFailure::unconfirmed(BUSY_MESSAGE.into())),
                 // The daemon died under the request (a crash mid-answer). A GET changed nothing:
                 // find or start the next daemon and ask it, once. Anything else may have been
                 // acted on before the daemon went, so it is reported, not sent again.
                 Err(e) if method == "GET" && !retried && died(&e) => {
                     retried = true;
-                    info = self.refresh()?;
+                    info = self.refresh().map_err(RequestFailure::unconfirmed)?;
                     continue;
                 }
-                Err(e) => return Err(format!("the brindle daemon: {e}")),
+                Err(e) => return Err(RequestFailure::unconfirmed(format!("the brindle daemon: {e}"))),
             };
             // A daemon restarted since daemon.json was read has a new token. A 401 ran nothing: retry.
             if reply.status == 401 && !retried {
                 retried = true;
-                let fresh = self.refresh()?;
+                let fresh = self.refresh().map_err(RequestFailure::before_send)?;
                 if fresh.token != info.token {
                     info = fresh;
                     continue;
@@ -1586,7 +1604,7 @@ impl Engine {
     /// A GET from the shell itself (the update check, `--headless-check`):
     /// its status and body.
     pub fn get(&self, path: &str) -> Result<(u16, String), String> {
-        let reply = self.request("GET", path, None)?;
+        let reply = self.request("GET", path, None).map_err(|e| e.message)?;
         Ok((reply.status, reply.body))
     }
 
@@ -1765,9 +1783,11 @@ pub async fn daemon_request(
     method: String,
     path: String,
     body: Option<String>,
-) -> Result<Reply, String> {
+) -> Result<Reply, RequestFailure> {
     let engine = engine.inner().clone();
-    blocking(move || engine.request(&method, &path, body.as_deref())).await
+    tauri::async_runtime::spawn_blocking(move || engine.request(&method, &path, body.as_deref()))
+        .await
+        .map_err(|e| RequestFailure::unconfirmed(e.to_string()))?
 }
 
 /// Open a WebSocket route (`/v1/events?since=...`);
@@ -2623,6 +2643,10 @@ mod tests {
         // started) again, and the request goes to the new one.
         let gone = PathBuf::from("target/self-repair-gone.sock");
         let _ = std::fs::remove_file(&gone);
+        let offline = daemon_info(&gone, "old");
+        let (engine, _) = engine_over(offline.clone(), offline);
+        let err = engine.request("POST", "/v1/plans/plan/comments", Some("{}")).unwrap_err();
+        assert!(err.not_sent, "{err:?}");
         let (engine, looked) = engine_over(daemon_info(&gone, "old"), new.clone());
         let reply = engine.request("GET", "/v1/meta", None).unwrap();
         assert_eq!(reply, Reply { status: 200, body: r#"{"pid": 2}"#.into() });
@@ -2642,7 +2666,7 @@ mod tests {
         // A POST the daemon died under may have been acted on: reported, never sent again.
         let (engine, looked) = engine_over(daemon_info(&dying, "old"), new);
         let err = engine.request("POST", "/v1/agents/w1/kill", Some("{}")).unwrap_err();
-        assert!(err.starts_with("the brindle daemon:"), "{err}");
+        assert!(!err.not_sent, "{err:?}");
         assert_eq!(looked.load(Ordering::SeqCst), 1);
 
         // What a daemon's death looks like to a request, and what doesn't count as one.
@@ -2982,7 +3006,7 @@ mod tests {
             })
             .collect();
         for request in requests {
-            assert_eq!(request.join().unwrap(), Ok(200));
+            assert_eq!(request.join().unwrap().unwrap(), 200);
         }
         done.store(true, Ordering::SeqCst);
         let peak = sampler.join().unwrap();
@@ -3187,7 +3211,7 @@ mod tests {
             discover: Arc::new(move || Ok(info.clone())),
             ..Engine::default()
         };
-        assert_eq!(engine.request("GET", "/v1/status", None).unwrap_err(), BUSY_MESSAGE);
+        assert_eq!(engine.request("GET", "/v1/status", None).unwrap_err().message, BUSY_MESSAGE);
         drop(release);
         let _ = std::fs::remove_file(&sock);
     }

@@ -34,11 +34,13 @@ import json
 import os
 import socket
 import uuid
+from collections.abc import Callable
 
 from brindle.db import DB, Agent
 
 SOCKET_VAR = "CLAUDE_CODE_MESSAGING_SOCKET"
 TOKEN_VAR = "CLAUDE_CODE_MESSAGING_TOKEN"
+SEND_TIMEOUT = 3.0
 
 
 def without_launcher_inbox(argv: list[str]) -> list[str]:
@@ -80,7 +82,8 @@ def usable(agent: Agent) -> bool:
             and os.path.exists(agent.inbox_socket))
 
 
-def send(agent: Agent, text: str, sender: str = "brindle", timeout: float = 3.0) -> bool:
+def send(agent: Agent, text: str, sender: str = "brindle", timeout: float = SEND_TIMEOUT, *,
+         authorize: Callable[[], bool] | None = None) -> bool:
     """Deliver ``text`` to the agent's inbox. False if it couldn't be."""
     from brindle import identity_lock
 
@@ -99,6 +102,8 @@ def send(agent: Agent, text: str, sender: str = "brindle", timeout: float = 3.0)
             s.connect(agent.inbox_socket)
             # Connection can block across an identity change. No content,
             # including the auth frame, leaves until this final check passes.
+            if authorize is not None and not authorize():
+                return False
             identity_lock.ensure(agent)
             s.sendall(payload)
         finally:

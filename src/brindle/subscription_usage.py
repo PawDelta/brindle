@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 STATUS_IDENTITY = "BRINDLE_CLAUDE_USAGE_IDENTITY"
+STATUS_AUTH = "BRINDLE_CLAUDE_USAGE_AUTH"
 
 
 def identity() -> str | None:

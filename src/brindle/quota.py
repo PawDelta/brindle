@@ -555,7 +555,7 @@ def _native_down(repo_root: str | None) -> bool:
 def _key_billed(provider: str, *, auth: str | None = None) -> bool:
     """Claude runs on an API key (per token), so a subscription window the
     status line once recorded doesn't apply."""
-    if provider != "claude":
+    if provider != "claude" or auth == "subscription":
         return False
     from brindle import providers
 
@@ -902,11 +902,18 @@ def _parse_claude_extra_usage(extra: dict, now: float) -> tuple[bool, Window | N
 def record_claude(status: dict) -> bool:
     """Keep the plan usage Claude Code gives its status line (Claude.ai
     subscriptions and Enterprise/Team accounts). True when it carried any."""
-    if _non_subscription_route("claude"):
-        return False
     who = subscription_usage.identity()
     bound = os.environ.get(subscription_usage.STATUS_IDENTITY)
     if who is None or (bound and bound != who):
+        return False
+    # The pane has already stripped the parent's personal keys. A key present
+    # here belongs to the actual status process and must still be respected.
+    auth = None
+    if bound and os.environ.get(subscription_usage.STATUS_AUTH) == "subscription":
+        if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+            return False
+        auth = "subscription"
+    if _non_subscription_route("claude", auth=auth):
         return False
     key = subscription_usage.cache_key("claude", who=who)
     limits = status.get("rate_limits")

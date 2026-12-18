@@ -43,7 +43,24 @@ def run_for(sha, **changes):
     }
 
 
+def test_rc_gate_rechecks_before_push(history, monkeypatch, tmp_path):
+    sha = history("1.2.3-rc.1")
+    remote = str(tmp_path / "remote.git")
+    rc.git("init", "--bare", remote)
+    rc.git("remote", "add", "origin", remote)
+    rc.git("push", "origin", "main")
+    rc.git("fetch", "origin")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    runs = [run_for(sha)]
+    monkeypatch.setattr(rc, "workflow_runs", lambda *_: runs)
+    tag = rc.ready_tag("owner/repo", sha)
+    runs.append(run_for(sha, id=2, status="in_progress", conclusion=None))
+    rc.push_tag(tag, sha, "desktop-rc")
+    assert not rc.git("ls-remote", "origin", f"refs/tags/{tag}")
+
+
 def test_green_version_change_pushes_one_annotated_tag(history, monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     sha = history("1.2.3-rc.1")
     remote = str(tmp_path / "remote.git")
     rc.git("init", "--bare", remote)

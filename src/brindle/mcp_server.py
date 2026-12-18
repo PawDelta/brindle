@@ -1079,6 +1079,12 @@ def _not_started(db: DB, t: Task) -> str:
     return f"Not started: {tasks.cancel_reason(db, t.id) or f'task {t.id} was cancelled'}"
 
 
+def _interrupted(t: Task) -> str:
+    return (f"Launch of task {t.id} was interrupted. A worker may already exist. "
+            f"Check list_agents before using cancel_task(\"{t.id}\") to abandon the task and its dependents. "
+            "Cancellation is blocked while a possible worker remains.")
+
+
 def _reply(caller: Agent, t: Task, mode: str, profile: str, branch: str | None, repo: str | None,
            notes: str, warnings: list[str], tail: str = "") -> str:
     """assign/handoff's reply for task ``t`` it queued to start, from what it
@@ -1087,6 +1093,8 @@ def _reply(caller: Agent, t: Task, mode: str, profile: str, branch: str | None, 
     wait_for_worker's job) or cancelled (its start failed at once)."""
     db = DB()
     now = db.get_task(t.id) or t
+    if now.state == "interrupted":
+        return _interrupted(now)
     fast = tasks.fast_path_task(db, t.id)
     worker = db.get_agent(now.agent_id) if now.agent_id else None
     wws = db.get_workspace(worker.workspace_id) if worker else None
@@ -1125,6 +1133,8 @@ def _await_task(db: DB, task_id: str, wait_seconds: int) -> str:
         t = db.get_task(task_id)
         if t is None:
             return f"No worker or task {task_id}."
+        if t.state == "interrupted":
+            return _interrupted(t)
         if t.agent_id:
             return _await_worker(db, t.agent_id, max(0, int(end - time.monotonic())))
         if t.state == "cancelled":
@@ -1197,9 +1207,13 @@ def _room_duplicate(db: DB, caller: Agent, ws: Workspace, task: str, branch: str
     if t.state == "pending" and t.waiting and not deps and tasks.room_wait(t.repo_root, t.profile) is None:
         tasks.start_in_background(t.id)
         t = db.get_task(t.id) or t
+        if t.state == "interrupted":
+            return _interrupted(t)
         started = f"it started: worker {t.agent_id}" if t.agent_id else "it is starting now"
         return _remind_goal(db, caller, f"This task was already queued as task {t.id}; there's room "
                             f"now, so {started}. Nothing else was started.")
+    if t.state == "interrupted":
+        return _interrupted(t)
     if t.state == tasks.UNANSWERED:
         state = "queued by a request still being answered"
     elif t.state != "pending":
@@ -1976,7 +1990,7 @@ def list_repos() -> str:
 
 @mcp.tool()
 def cancel_task(task_id: str, reason: str = "") -> str:
-    """Cancel a queued (pending) task you gave to assign/handoff, e.g. to
+    """Cancel a queued task or an interrupted launch with no possible worker. Use this to
     re-plan. Tasks waiting on it are cancelled too. Only the task's caller or
     its session root can cancel it, and a task that has started can't be."""
     db = DB()
@@ -2244,8 +2258,21 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
             unmerged = ahead > 0
         except git.GitError:
             pass
-    worker = agents.workspace_worker(db, ws)
-    abandoned = bool(worker and worker.result is None and not db.merged_sha(ws.id))
+    try:
+        tasks.recover_removal_starts(db, ws)
+    except ValueError as e:
+        return f"Not removed: {e}"
+    workspaces.settle_landed(db, ws)   # merged by hand: not abandoned
+    launches = tasks.interrupted_workers(db, ws)
+    # The earliest worker may belong to a previous, already merged attempt.
+    interrupted = next((a for a, merged in launches if not merged), None)
+    launch = interrupted and db.conn.execute(
+        "SELECT task_id FROM task_launches WHERE agent_id=?", (interrupted.id,)).fetchone()
+    worker = interrupted or agents.workspace_worker(db, ws)
+    if unmerged and worker and any(merged and a.id == worker.id for a, merged in launches):
+        # Later commits do not belong to this already merged launch.
+        worker = None
+    abandoned = bool(interrupted or (worker and worker.result is None and not db.merged_sha(ws.id)))
     # reported, yet its branch never moved from where it started (not merely
     # level with its base, which a plain-git merge also leaves) and no merge
     # recorded: it produced nothing, which the learner counts as a failure
@@ -2258,12 +2285,19 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
         learning.capture(db, ws, worker)
     try:
         removed = workspaces.remove(db, ws, force=force, delete_branch=delete_branch)
+        # Archive failure can leave the workspace records even after teardown.
+        if db.get_workspace(ws.id) is not None:
+            raise workspaces.WorkspaceError(removed.branch_note or f"{ws.id} records retained")
     except workspaces.WorkspaceError as e:
         learning.forget_capture(worker)
         return f"Not removed: {e}"
     # Removal can refuse dirty, busy or unwritable checkouts. Only settle
     # dependencies and publish its outcome after it succeeds. The worker's
     # row may already be gone, so use the identity captured above.
+    tasks.settle_ended_launches(db)
+    if launch:   # settled by now: it may have merged during teardown, or git can't tell
+        ended = db.get_task(launch["task_id"])
+        unmerged = ended is not None and ended.state == "cancelled"
     if unmerged or abandoned or empty:
         if unmerged:
             tasks.on_removed_unmerged(db, ws, worker=worker)

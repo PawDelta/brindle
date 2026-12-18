@@ -362,13 +362,18 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     from brindle import wake
 
     wake.reclaim(db)
+    # And handoffs an older brindle held unannounced, which nothing else sends.
+    before = now - FLUSH_RETRY_AFTER
     for a in db.list_agents():
         oldest = db.oldest_pending(a.id)
-        if (oldest is not None and now - oldest >= FLUSH_RETRY_AFTER and a.status == "idle"
+        waiting = oldest is not None and oldest <= before
+        stranded = (a.mode == "interactive" and a.parent_id is None
+                    and db.stranded_handoff(a.id, before) is not None)
+        if ((waiting or stranded) and a.status == "idle"
                 and not a.headless and a.dismissed_at is None and agents.runs_process(a)
                 and here(a) and alive(a)):
             try:
-                if agents.flush(db, a.id):
+                if (stranded and agents.recover_handoff(db, a.id, before)) or (waiting and agents.flush(db, a.id)):
                     done.append(f"delivered a queued message to {a.id}")
             except (agents.AgentError, tmux.TmuxError):
                 pass  # stays queued for the next sweep
@@ -1628,6 +1633,7 @@ def prune_retired(db: DB, now: float | None = None, *, cautious: bool = False) -
             if not history.archive(db, ws, everyone, "worktree missing"):
                 done.append(f"kept the records of missing workspace {ws.id}: couldn't archive them")
                 continue
+            workspaces.settle_landed(db, ws)
             pipeline.on_workspace_cleanup(db, ws)
             db.delete_workspace(ws.id)
             done.append(f"forgot missing workspace {ws.id} ({ws.path})")

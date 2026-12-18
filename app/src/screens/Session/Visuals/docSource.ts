@@ -23,10 +23,10 @@ export interface DocSource<P extends Plan = Plan> {
   /* Consume the first scope share when its review gate opens, even if the panel has closed. */
   takeFirstScopeSync?(): Promise<boolean> | undefined;
   read(): Promise<P>;
-  comment(rev: number, anchor: PlanAnchor, text: string, question: boolean): Promise<P>;
-  requestChanges?(rev: number, anchor: PlanAnchor, text: string): Promise<P>;
+  comment(rev: number, anchor: PlanAnchor, text: string, question: boolean, submissionId?: string): Promise<P>;
+  requestChanges?(rev: number, anchor: PlanAnchor, text: string, submissionId?: string): Promise<P>;
   /* `question`: explicitly ask the person's supervisor with this reply. */
-  reply(rev: number, thread: number, text: string, question?: boolean): Promise<P>;
+  reply(rev: number, thread: number, text: string, question?: boolean, submissionId?: string): Promise<P>;
   resolve(rev: number, thread: number, resolved: boolean): Promise<P>;
   suggest(rev: number, change: PlanChange, text?: string): Promise<P>;
   vote(rev: number, decision: string, option: string): Promise<P>;
@@ -81,8 +81,8 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
     } : undefined,
     restore: client.restorePlan && ((rev, from) => client.restorePlan!(id, rev, from)),
     read: () => client.plan(id),
-    comment: (rev, anchor, text, question) => client.commentPlan(id, rev, anchor, text, question),
-    reply: (_rev, thread, text, question) => client.replyPlan(id, thread, text, question),
+    comment: (rev, anchor, text, question, submissionId) => client.commentPlan(id, rev, anchor, text, question, submissionId),
+    reply: (_rev, thread, text, question, submissionId) => client.replyPlan(id, thread, text, question, submissionId),
     resolve: (_rev, thread, resolved) => client.resolvePlanThread(id, thread, resolved),
     suggest: (rev, change, text) => client.suggestPlan(id, rev, change, text),
     vote: (rev, decision, option) => client.confirmPlan(id, rev, decision, option),
@@ -115,11 +115,11 @@ export function linkSource(client: ShareLinkDesignClient, token: string, id: str
 
 export function sharedSource(client: SharedDesignClient, id: string, repo?: string,
                              sending?: (item: Delivery | null) => void): DocSource<SharedDesign> {
-  const send = async (tail: string, body: Record<string, unknown>) => {
+  const send = async (tail: string, body: Record<string, unknown>, submissionId?: string) => {
     const payload = repo ? { ...body, repo } : body;
-    if (body.question || !["comments", "suggestions", "votes", "sign-offs"].includes(tail))
+    if (!["comments", "suggestions", "votes", "sign-offs"].includes(tail))
       return client.writeSharedDesign(id, tail, payload);
-    const client_id = crypto.randomUUID();
+    const client_id = submissionId ?? crypto.randomUUID();
     const target = tail === "sign-offs" && typeof body.version === "number" ? { ...body, rev: body.version } : body;
     sending?.({ client_id, tail: "/" + tail, body: target, state: "waiting" });
     try {
@@ -148,9 +148,9 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
     } : undefined,
     restore: client.restoreSharedDesign && ((rev, from) => client.restoreSharedDesign!(id, rev, from, repo)),
     read: () => client.sharedDesign(id, repo),
-    comment: (rev, anchor, text, question) => send("comments", { rev, anchor, text, ...(question ? { question } : {}) }),
-    requestChanges: (rev, anchor, text) => send("comments", { rev, anchor, text, request_changes: true }),
-    reply: (rev, thread, text, question) => send("comments", { rev, parent: thread, text, ...(question ? { question } : {}) }),
+    comment: (rev, anchor, text, question, submissionId) => send("comments", { rev, anchor, text, ...(question ? { question } : {}) }, submissionId),
+    requestChanges: (rev, anchor, text, submissionId) => send("comments", { rev, anchor, text, request_changes: true }, submissionId),
+    reply: (rev, thread, text, question, submissionId) => send("comments", { rev, parent: thread, text, ...(question ? { question } : {}) }, submissionId),
     resolve: (rev, thread, resolved) => send(`threads/${thread}`, { rev, action: resolved ? "resolve" : "reopen" }),
     suggest: (rev, change, text = "") => send("suggestions", { rev, ...change, text }),
     vote: (rev, decision, option) => send("votes", { rev, decision, option }),

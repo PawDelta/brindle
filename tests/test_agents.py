@@ -34,6 +34,216 @@ def ws(db, repo):
     return workspaces.create(db, str(repo), "feature").workspace
 
 
+def _waiting_task(db, ws, caller, text):
+    from brindle import tasks
+
+    task = tasks.enqueue(db, caller, ws, "developer", text, "assign", isolate=True,
+                         branch=text, done_when=None, files=None, depends_on=None)
+    db.update_task(task.id, waiting="busy")
+    return task.id
+
+
+def test_forced_recovery_git_error(db, ws, monkeypatch):
+    from brindle import git, tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    first = _waiting_task(db, ws, boss, "first")
+    db.set_cancelled_hold(first, "plan")
+    paths = []
+
+    def broken(path):
+        paths.append(Path(path))
+        raise git.GitError
+
+    monkeypatch.setattr(git, "install_attribution_hook", broken)
+    with pytest.raises(git.GitError):
+        tasks.start_now(db, boss, first)
+    assert paths[0].is_dir() and all(Path(w.path) != paths[0] for w in db.find_workspaces(ws.repo_root))
+    restored = db.get_task(first)
+    assert restored.state == "pending" and restored.forced is None and restored.started_at is None
+    assert db.cancelled_hold(first) == "plan"
+
+
+def test_forced_recovery_preserves_legacy_launcher(db, ws, monkeypatch):
+    from brindle import tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    first = _waiting_task(db, ws, boss, "legacy")
+    # Older launchers claim the slot without taking the OS lock.
+    assert db.claim_forced_task(first)
+    live = db.get_task(first)
+    monkeypatch.setattr(agents, "delegate", lambda *a, **kw: pytest.fail("duplicate launch"))
+    assert tasks.sweep(db) == 0
+    assert db.get_task(first) == live
+    second = _waiting_task(db, ws, boss, "second")
+    with pytest.raises(tasks.ForcedStartBusy):
+        tasks.start_now(db, boss, second)
+    with pytest.raises(ValueError):
+        tasks.cancel(db, boss, first)
+    assert db.get_task(first) == live and db.get_task(second).state == "pending"
+
+
+def test_forced_recovery_sweep_lone_claim(db, ws, monkeypatch):
+    from brindle import tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    task_id = _waiting_task(db, ws, boss, "lone")
+    db.update_agent(boss.id, headless=True)
+    monkeypatch.setattr(agents, "is_alive", lambda a: True)
+    monkeypatch.setattr(agents, "delegate", lambda *a, **kw: pytest.fail("duplicate launch"))
+
+    def abandon_launch(db, task):
+        live = db.get_task(task_id)
+        assert live.state == "starting"
+        assert tasks.sweep(db) == 0
+        assert db.get_task(task_id) == live
+        assert not db.pending_count(boss.id)
+
+    monkeypatch.setattr(tasks, "start_queued", abandon_launch)
+    tasks.start_now(db, boss, task_id)
+    live = db.get_task(task_id)
+    # The launcher vanished without linking a worker or releasing the claim.
+    assert tasks.sweep(db) == 0
+    recovered = db.get_task(task_id)
+    assert recovered.state == "interrupted" and recovered.started_at == live.started_at
+    assert db.outstanding(boss.id, task_id)
+    assert tasks.sweep(db) == 0 and db.pending_count(boss.id) == 1
+
+
+@pytest.mark.variant("Another supervisor can start before the sweep without releasing a plan hold or ordinary claim")
+def test_forced_recovery_dead_launcher(db, ws, monkeypatch):
+    from brindle import tasks
+
+    owner = fake_agent(db, ws, agent_id="owner")
+    boss = fake_agent(db, ws, agent_id="boss")
+    first = _waiting_task(db, ws, owner, "first")
+    second = _waiting_task(db, ws, boss, "second")
+    db.set_cancelled_hold(first, "plan")
+    # A launcher died after committing its claim. No process holds the slot.
+    assert db.claim_forced_task(first, guarded=True)
+    orphan = db.get_task(first)
+    normal = _waiting_task(db, ws, owner, "ordinary")
+    assert db.claim_task(normal)
+    ordinary = db.get_task(normal)
+
+    def launch(*args, **kwargs):
+        return fake_agent(db, ws, mode="assign", parent=boss.id), ws
+
+    monkeypatch.setattr(agents, "delegate", launch)
+    tasks.start_now(db, boss, second)
+    assert db.get_task(second).state == "started"
+    assert db.get_task(normal) == ordinary
+    recovered = db.get_task(first)
+    assert recovered.state == "interrupted" and recovered.started_at == orphan.started_at and recovered.forced
+    assert db.cancelled_hold(first) == "plan"
+    assert orphan.started_at and ordinary.started_at
+
+
+@pytest.mark.parametrize("launch", [
+    pytest.param("forced", marks=pytest.mark.variant("Manual start must warn the owner despite raising to its caller")),
+    pytest.param("requeue", marks=pytest.mark.variant("A partial replacement must survive requeue failure cleanup")),
+    pytest.param("background", marks=pytest.mark.variant("A detached failure must notify without an awaiting caller")),
+])
+def test_forced_recovery_partial_launch(db, ws, monkeypatch, launch):
+    from brindle import tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    task = tasks.enqueue(db, boss, ws, "developer", "partial", "assign", isolate=False,
+                         branch=None, done_when=None, files=None, depends_on=None)
+    db.update_task(task.id, waiting="busy")
+
+    failure = agents.AgentError()
+
+    def partial(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(agents, "_count_usage", partial)
+    db.update_agent(boss.id, headless=True)
+    monkeypatch.setattr(agents, "is_alive", lambda a: True)
+    if launch == "background":
+        assert not tasks._start_if_ready(db, db.get_task(task.id), "room", check_room=False)
+    else:
+        with pytest.raises(ValueError) as exc:
+            if launch == "forced":
+                tasks.start_now(db, boss, task.id)
+            else:
+                monkeypatch.setattr(tasks, "room_wait", lambda repo: None)
+                tasks.start_requeued(db, task, "previous task")
+        assert exc.value.__cause__ is failure
+    assert db.outstanding(boss.id, task.id)
+    assert db.get_task(task.id).state == "interrupted"
+    assert tasks.room_duplicate(db, boss.id, ws.repo_root, task.task_text).id == task.id
+    assert tasks.sweep(db) == 0 and len(db.list_agents()) == 2
+    assert db.pending_count(boss.id) == 1
+    # A retained launch still belongs to this task after its worker detaches.
+    worker = next(a for a in db.list_agents() if a.id != boss.id)
+    db.update_agent(worker.id, parent_id=None)
+    with pytest.raises(ValueError):
+        tasks.cancel(db, boss, task.id)
+
+
+@pytest.mark.variant("An overlapping registration must not consume another task's worker slot")
+def test_forced_recovery_other_worker_registers_first(db, ws, monkeypatch):
+    from brindle import policy, tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    first = _waiting_task(db, ws, boss, "first")
+    other = tasks.enqueue(db, boss, ws, "developer", "other", "assign", isolate=False,
+                          branch=None, done_when=None, files=None, depends_on=None)
+    delegate = agents.delegate
+
+    def after_registration(db, agent, ws, **kwargs):
+        raise agents.LaunchPaneUnconfirmed("launch", agent.id, "%1", None)
+
+    def interleave(*args, **kwargs):
+        monkeypatch.setattr(agents, "delegate", delegate)
+        assert not tasks._start_if_ready(db, other, "room", check_room=False)
+        assert db.get_task(other.id).state == "interrupted"
+        # The interrupted worker and the first claim occupy both slots.
+        third = _waiting_task(db, ws, boss, "third")
+        monkeypatch.setattr(policy, "check_assign", lambda *a, running_workers, **kw: (
+            policy.allow() if running_workers is None or running_workers < 2 else policy.deny("full")))
+        claimed, refused = tasks._claim_admitted(db, db.get_task(third), db.claim_task)
+        assert not claimed and refused
+        raise agents.AgentError
+
+    monkeypatch.setattr(agents, "_launch", after_registration)
+    monkeypatch.setattr(agents, "delegate", interleave)
+    with pytest.raises(ValueError):
+        tasks.start_now(db, boss, first)
+    restored = db.get_task(first)
+    assert restored.state == "pending" and restored.forced is None and restored.started_at is None
+    assert len(db.list_agents()) == 2
+
+
+def test_an_error_after_the_pane_opened_never_starts_a_second_worker(db, ws, monkeypatch):
+    from brindle import launch_health, tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    task = tasks.enqueue(db, boss, ws, "developer", "once", "assign", isolate=False,
+                         branch=None, done_when=None, files=None, depends_on=None)
+    db.update_task(task.id, waiting="busy")
+    opened = []
+
+    def open_window(db_, agent, *args, **kwargs):
+        opened.append(agent.id)
+        agent.tmux_window, agent.tmux_server = f"%{len(opened)}", None
+        db_.update_agent(agent.id, tmux_window=agent.tmux_window)
+        return agent.tmux_window
+
+    def broken(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    monkeypatch.setattr(launch_health, "bind", broken)
+    for _ in range(2):
+        with pytest.raises((OSError, ValueError)):
+            tasks.start_now(db, boss, task.id)
+    assert len(opened) == 1
+    # The worker in that pane keeps its row, so it can still report or be removed.
+    assert db.get_agent(opened[0]) and db.get_task(task.id).state == "interrupted"
+
+
 def _unreported_setup(db, ws, monkeypatch):
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "@0",
                        None, time.time()))
@@ -450,6 +660,8 @@ def test_person_typing_mid_paste_stops_it_and_message_goes_in_once_later(db, ws,
                    else CLAUDE_IDLE.replace("❯ ", "❯ " + s["composer"]))
         elif args[0] == "list-clients" and s["typed"]:
             out = f"@0\t{int(s['typed'])}\n"
+        elif args[0] == "list-panes":
+            out = "@0\t@0\t0\t\t\n"   # its pane, alive: a resumed delivery looks first
         elif args[0] == "display-message" and isinstance(tmux.DIALECT, tmux.Psmux):
             # psmux: capture asks the width to join wrapped rows; pane_input asks for keys typed in a view
             out = "200\n" if args[-1] == "#{pane_width}" else f"{args[3]}\t{int(s['typed'] or 0) or ''}\n"
@@ -951,6 +1163,7 @@ def test_a_new_worker_waits_for_room_visibly_and_starts_when_load_falls(db, repo
         monkeypatch.setattr(tasks, "_wait_in_background", helpers.append)
 
         def competing(db_, task):   # at the claim boundary: the first is claimed, not yet launched
+            db_.update_task(task.id, started_at=1)  # even a very old live launch owns the slot
             try:
                 tasks.start_now(other, boss, b.id)
             except ValueError:

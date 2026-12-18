@@ -19,6 +19,7 @@ import { startSync } from "../src/store/sync";
 import { usageScenario } from "../src/test/usage";
 import { FakeDaemon, freshProviders } from "../src/test/fakeDaemon";
 import { ORGS, REPO, data } from "./fixtures";
+import { failSession, failedRoutes } from "./failedScenes";
 import { installLibrary, libraryInbox } from "./library";
 import { inboxMain, inboxMany, inboxNews, installThreads, seedDoneToday } from "./inbox";
 import { installLibraryUx, libraryUxScene, playLibraryUx, prepareLibraryUx } from "./libraryUx";
@@ -98,7 +99,8 @@ const SCENES: Record<string, Route> = {
   "inbox-loading": { screen: "inbox" },
   "inbox-many": { screen: "inbox" },
   "inbox-thread": { screen: "inbox" },
-  "session-failed": { screen: "session", root: "sup-42", repo: REPO, agent: "e9a0b6c3" },
+  // The session itself failed (its supervisor stopped with an error), and one worker that failed: failedScenes.ts.
+  "session-failed": failedRoutes(REPO)["session-failed"],
   // Settings is tabs: the key and the sign-in are on Workers & providers, the health list on About.
   "settings-key": { screen: "settings", tab: "providers" },
   "settings-signin": { screen: "settings", tab: "providers" },
@@ -153,7 +155,7 @@ const SCENES: Record<string, Route> = {
   "agent-waiting": { screen: "session", root: "sup-42", repo: REPO, agent: "b31c9f02" },
   "agent-done": { screen: "session", root: "sup-42", repo: REPO, agent: "c58d1e77" },
   "agent-reviewer": { screen: "session", root: "sup-42", repo: REPO, agent: "d02f44a1" },
-  "agent-failed": { screen: "session", root: "sup-42", repo: REPO, agent: "e9a0b6c3" },
+  "agent-failed": failedRoutes(REPO)["agent-failed"],
   "session-waiting": { screen: "session", root: "sup-42", repo: REPO, agent: "b31c9f02" },
   pty:{ screen: "session", root: "sup-42", repo: REPO, agent: "a7aaa807" },
   "session-paused": { screen: "session", root: "sup-39", repo: REPO },
@@ -268,6 +270,7 @@ if (scene === "session" || scene === "new") {
   }
 }
 if (scene === "new-conflict") daemon.data.sessions[0].name = "Desktop polish";
+if (scene === "session-failed") failSession(daemon.data.sessions);
 if (scene.startsWith("sidebar-foot-")) {
   const busy = scene === "sidebar-foot-busy";
   daemon.data.usage = usageScenario(busy ? "several" : "normal");
