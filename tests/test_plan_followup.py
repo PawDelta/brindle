@@ -16,7 +16,7 @@ def test_follow_up_delivers_only_new_feedback_without_replacing_the_verdict(db, 
     pid = plans.propose(db, boss, PLAN)["id"]
     path = f"/v1/plans/{pid}"
     comment = {"rev": 1, "anchor": {"kind": "section", "section": "s1"}}
-    redirect = {"rev": 1, "approved": False}
+    redirect = {"rev": 1, "approved": False, "picks": {}, "comments": [], "note": ""}
     first = "Explain how existing presets migrate."
     extra = "Keep presets private to each org."
     with TestClient(build_app(TOKEN), headers=AUTH) as client:

@@ -45,8 +45,8 @@ it.fails("lets the owner send back a newly posted comment on the latest redirect
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const range = document.createRange();
   range.selectNodeContents(await screen.findByText(passage));
-  const sendAgain = () => screen.queryByRole<HTMLButtonElement>("button", { name: /send back again/i });
-  const initiallyDisabled = sendAgain()?.disabled;
+  const button = { name: /send back again/i };
+  const initiallyDisabled = screen.queryByRole<HTMLButtonElement>("button", button)?.disabled;
   window.getSelection()!.removeAllRanges();
   window.getSelection()!.addRange(range);
   fireEvent.mouseUp(screen.getByTestId("plan-doc"));
@@ -56,9 +56,11 @@ it.fails("lets the owner send back a newly posted comment on the latest redirect
   fireEvent.change(within(draft).getByRole("textbox"), { target: { value: feedback } });
   await act(async () => { fireEvent.submit(draft); });
   expect(screen.getByTestId("thread-2").textContent).toContain(feedback);
-  expect(sendAgain()?.disabled).toBe(false);
-  await act(async () => { fireEvent.click(sendAgain()!); });
+  const enabled = screen.getByRole<HTMLButtonElement>("button", button);
+  expect(enabled.disabled).toBe(false);
+  await act(async () => { fireEvent.click(enabled); });
   expect(delivered).toEqual([feedback]);
-  expect(sendAgain()?.disabled).toBe(true);
+  const afterSend = screen.getByRole<HTMLButtonElement>("button", button);
+  expect(afterSend.disabled).toBe(true);
   expect(initiallyDisabled).toBe(true);
 });
