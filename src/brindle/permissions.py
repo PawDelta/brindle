@@ -636,6 +636,83 @@ def _own_worktree(req: Request) -> bool:
     return bool(rel) and ".git" not in Path(rel).parts
 
 
+# Programs whose operands are filesystem names (listed, not read): the restricted boundary covers them
+# as it does the readers'; the rest of NAME_ONLY (echo, test, basename...) only handle text.
+_FS_NAMES = frozenset({"ls", "tree", "find", "du", "df", "stat", "realpath", "readlink", "fd", "fdfind"})
+# Programs whose first operand is a script or filter, not a file, unless -e/-f gives it another way.
+_SCRIPT_FIRST = frozenset({"sed", "awk", "jq", "yq"})
+_FILE_VALUE_OPTIONS = ("-f", "--file", "--from-file")
+# git add/commit options that take a file to read (a commit message, a template, a list of paths).
+_GIT_FILE_OPTION = re.compile(r"-[asnveiopq]*(?P<short>[Ft])(?P<attached>.*)|"
+                              r"--(?P<long>file|template|pathspec-from-file)(?:=(?P<value>.*))?", re.DOTALL)
+
+
+def _shell_reads_outside(req: Request) -> bool:
+    """Whether a shell command names a file outside the session's own worktree for a program to
+    read or list: a reader's or lister's operand (``cat``, ``ls``, ``grep PATTERN FILE``...), the
+    names a pattern expands to, a file an option reads (``git commit -F``, ``grep -f``), as the
+    path tools' reads are confined (_own_worktree). Only a name that exists counts: search text
+    (``grep /api README.md``) or an inconclusive scan is left to the rest of the policy."""
+    from brindle.native.permissions import _simple_commands
+
+    parsed = _simple_commands(req.command or "")
+    cwd = req.cwd or req.worktree
+
+    def outside(word: str) -> bool:
+        if not word or word == "-":
+            return False
+        names = _expanded(req, word)
+        for name in names or []:
+            path = os.path.join(cwd, name)
+            if os.path.lexists(path) and not _own_worktree(replace(req, kind="read", command=None, path=path)):
+                return True
+        return False
+
+    for words, _after in parsed or []:
+        program, args = os.path.basename(words[0]), words[1:]
+        if program == "git":
+            for sub, gargs in _git_calls(shlex.join(words)):
+                if sub not in ("add", "commit"):
+                    continue
+                for i, arg in enumerate(gargs):
+                    found = _GIT_FILE_OPTION.fullmatch(arg)
+                    if found:
+                        given = found["attached"] or found["value"]
+                        if given is None and i + 1 < len(gargs):
+                            given = gargs[i + 1]
+                        if outside(given or ""):
+                            return True
+            continue
+        if program in ("grep", "egrep", "fgrep", "rg"):
+            named = _search_paths(words)
+            for i, arg in enumerate(args):     # -f FILE, -fFILE, --file=FILE: patterns read from a file
+                if arg in _FILE_VALUE_OPTIONS and i + 1 < len(args):
+                    named.append(args[i + 1])
+                elif arg.startswith("--file="):
+                    named.append(arg.partition("=")[2])
+                elif re.fullmatch(r"-[^-]*f.+", arg) and program != "rg":
+                    named.append(arg.partition("f")[2])
+        elif program in _FS_NAMES or program in READONLY_PROGRAMS and program not in NAME_ONLY or program in _SCRIPT_FIRST:
+            operands, options = [], True
+            for arg in args:
+                if options and arg == "--":
+                    options = False
+                elif options and arg.startswith("-"):
+                    if arg.startswith("--") and "=" in arg:
+                        operands.append(arg.partition("=")[2])
+                else:
+                    operands.append(arg)
+            if program in _SCRIPT_FIRST and operands and not any(a in ("-e", "-f", "--expression", "--file")
+                                                                 for a in args):
+                operands = operands[1:]
+            named = operands
+        else:
+            continue
+        if any(outside(word) for word in named):
+            return True
+    return False
+
+
 def restricted_never(req: Request, write_files: bool) -> Decision | None:
     """The deny for what the restricted preset never allows, whatever is answered, or None:
     files outside the worktree, writes it wasn't given, a push, a merge, a deploy (DEPLOY_WORDS,
@@ -659,11 +736,7 @@ def restricted_never(req: Request, write_files: bool) -> Decision | None:
     from brindle import permission_groups
 
     command = req.command
-    # A read-only pipeline is a file read like any path tool's: its operands and the names its
-    # patterns expand to must be in the worktree too (the d-r-read-outside deny, which makes
-    # readonly_pipeline refuse the command, is what finds them).
-    outside = _seed("d-r-read-outside", "read", "a file outside its own worktree", "outside-own-worktree", "deny")
-    if readonly_pipeline(req, []) and not readonly_pipeline(req, [outside]):
+    if _shell_reads_outside(req):
         return never("a file outside its worktree")
     for sub, args in _git_calls(command, loose=True):
         if sub == "push":

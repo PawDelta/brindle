@@ -521,17 +521,24 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
     assert agents.permission_request_decision(db, agent, read)["hookSpecificOutput"]["decision"]["behavior"] == "deny"
 
 
-@pytest.mark.parametrize("operand", [
-    pytest.param("{repo}/README.md", marks=pytest.mark.variant("The main checkout's file, named absolutely")),
-    pytest.param("{rel}/README.md", marks=pytest.mark.variant("The same file reached with ../ out of the worktree")),
-    pytest.param("{repo}/READ*", marks=pytest.mark.variant("A pattern the shell expands to the main checkout's file")),
+@pytest.mark.parametrize("command", [
+    pytest.param("cat {repo}/README.md", marks=pytest.mark.variant("The main checkout's file, named absolutely")),
+    pytest.param("cat {rel}/README.md", marks=pytest.mark.variant("The same file reached with ../ out of the worktree")),
+    pytest.param("cat {repo}/READ*", marks=pytest.mark.variant("A pattern the shell expands to the main checkout's file")),
+    pytest.param("cat outw*", marks=pytest.mark.variant(
+        "A pattern that starts inside the worktree and expands to a symlink pointing out of it")),
+    pytest.param("ls {repo}", marks=pytest.mark.variant("A lister names the checkout: ls is in NAME_ONLY, whose operands were unchecked")),
+    pytest.param("git commit -F {repo}/README.md", marks=pytest.mark.variant(
+        "The git commit prefix allow reads the owner's file as the message")),
+    pytest.param("git commit -F{repo}/README.md", marks=pytest.mark.variant("The same option with its value attached")),
 ])
-def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_worktree(accepting, operand):
-    """The Read tool is denied a file of the main checkout; a plain `cat` of it must be too (it used to
+def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_worktree(accepting, command):
+    """The Read tool is denied a file of the main checkout; the shell must be too (a plain `cat` used to
     pass the read-only pipeline, which only checked explicit read denies)."""
     _api, _launched, client, repo = accepting
     db, root, ws = _accepted(client, repo)
     (Path(repo) / "README.md").write_text("owner's readme\n")
+    (Path(ws.path) / "outward").symlink_to(Path(repo) / "README.md")
     rel = os.path.relpath(repo, ws.path)
 
     def decide(tool, tool_input):
@@ -539,8 +546,11 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
         return agents.pre_tool_decision(db, db.get_agent(root), payload)["hookSpecificOutput"]["permissionDecision"]
 
     assert decide("Read", {"file_path": f"{repo}/README.md"}) == "deny"
-    assert decide("Bash", {"command": "cat " + operand.format(repo=repo, rel=rel)}) == "deny"
-    assert decide("Bash", {"command": "cat README.md"}) == "allow"       # its own worktree still reads
+    assert decide("Bash", {"command": command.format(repo=repo, rel=rel)}) == "deny"
+    # Its own worktree still reads and lists, and search text that merely looks like a path is no read.
+    assert decide("Bash", {"command": "cat README.md"}) == "allow"
+    assert decide("Bash", {"command": "ls ."}) == "allow"
+    assert decide("Bash", {"command": "grep /api README.md"}) != "deny"
 
 
 @pytest.mark.parametrize("link", [
