@@ -2265,11 +2265,7 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
                  and not db.merged_sha(ws.id) and not learning.settled(worker.id)
                  and learning.produced_nothing(worker, ws))
     its_agents = [a.id for a in db.list_agents(ws.id)]
-    interrupted = None
     if unmerged or abandoned or empty:
-        # Deleting the worker cascades to task_launches before we can settle it.
-        if worker:
-            interrupted = tasks.interrupted_launch(db, worker)
         # the worktree and the reviewers' rows go with the removal
         learning.capture(db, ws, worker)
     try:
@@ -2280,9 +2276,10 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
     # Removal can refuse dirty, busy or unwritable checkouts. Only settle
     # dependencies and publish its outcome after it succeeds. The worker's
     # row may already be gone, so use the identity captured above.
+    tasks.settle_ended_launches(db)
     if unmerged or abandoned or empty:
-        if unmerged or interrupted:
-            tasks.on_removed_unmerged(db, ws, worker=worker, interrupted=interrupted)
+        if unmerged:
+            tasks.on_removed_unmerged(db, ws, worker=worker)
         pipeline.note_removed_unmerged(db, ws, actor=caller, worker=worker)
     else:
         pipeline.note_removed_merged(db, ws, actor=caller, worker=worker)

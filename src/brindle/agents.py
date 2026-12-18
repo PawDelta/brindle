@@ -863,8 +863,10 @@ def spawn(
     except LaunchPaneUnconfirmed:
         # The pane can still claim its agent row through its launch tag.
         raise
-    except Exception:
-        db.delete_agent(agent_id)
+    except Exception as e:
+        if agent.tmux_window:   # the pane opened, then a later step failed: its CLI may be at work
+            raise LaunchPaneUnconfirmed("launch", agent_id, agent.tmux_window, agent.tmux_server) from e
+        db.delete_agent(agent_id, opened=False)
         forget_files(agent)
         raise
     return agent

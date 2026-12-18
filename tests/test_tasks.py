@@ -55,7 +55,8 @@ def coordination(db, monkeypatch):
 def interrupted_launch(db, coordination):
     c = coordination
     task = replace(c.held, id="lost", agent_id=None, branch="lost", state="pending", files=None)
-    db.add_task(replace(task, id="unlinked", state="interrupted"))
+    db.add_task(replace(task, id="unlinked"))
+    assert db.claim_task("unlinked", guard="gone") and db.recover_guarded_start("gone")
     db.add_task(task)
     assert db.claim_forced_task(task.id, guarded=True)
     ws = c.workspace("lost-ws", task.branch, "session")
@@ -118,6 +119,84 @@ def test_interrupted_worker_merge_starts_pinned_dependent(
     assert (merged.state, merged.agent_id) == ("merged", worker.id)
     assert db.get_task("unlinked").state == "interrupted"
     assert db.get_task("next").state == "started"
+
+
+def test_an_older_brindle_still_sees_an_interrupted_launch_in_flight(db, interrupted_launch):
+    """Versions before 'interrupted' share this database, and read the stored row."""
+    task, _, _ = interrupted_launch
+    # What their repeated-assign and overlap checks look for.
+    in_flight = {r["id"] for r in db.conn.execute(
+        "SELECT id FROM tasks WHERE state IN ('unanswered', 'pending', 'held', 'starting')")}
+    assert {task.id, "unlinked"} <= in_flight
+    # Their only forced-start slot is free again, and ours too.
+    assert not db.conn.execute("SELECT 1 FROM tasks WHERE state='starting' AND forced=1").fetchone()
+    db.add_task(replace(task, id="next"))
+    assert db.claim_forced_task("next") and db.get_task(task.id).forced
+
+
+@pytest.mark.parametrize("removed", [
+    "workspace",
+    pytest.param("worker", marks=pytest.mark.variant("Only the worker's row goes (brindle kill, a dropped session)")),
+    pytest.param("merged", marks=pytest.mark.variant("The merge record goes with the workspace before any sweep reads it")),
+    pytest.param("mid-launch", marks=pytest.mark.variant("The worker goes while its launcher still holds the claim")),
+])
+def test_a_removed_worker_never_strands_its_interrupted_task(db, coordination, interrupted_launch, monkeypatch, removed):
+    task, ws, worker = interrupted_launch
+    monkeypatch.setattr(tasks.agents, "send_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "_start_if_ready", lambda db, t, why: started.append(t.id) or True)
+    started = []
+    db.update_task(task.id, files=tasks._dumps(["src/reserved.py"]))
+    if removed == "mid-launch":
+        task = replace(task, id="live", branch="live")
+        db.add_task(task)
+        assert db.claim_task(task.id)
+        worker = replace(worker, id="live-worker")
+        db.add_agent(worker, task_id=task.id)
+    # A worker's id names nothing once its row is gone, unless its task is settled.
+    db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps([worker.id])))
+    if removed == "merged":
+        db.set_merged(ws.id, "abc123")
+    if removed in ("workspace", "merged"):
+        db.delete_workspace(ws.id)
+    else:
+        db.delete_agent(worker.id)
+    if removed == "mid-launch":
+        assert tasks.sweep(db) == 1 and db.get_task(task.id).state == "starting"
+        assert db.release_failed_start(task.id) == "interrupted"
+        started.clear()
+    tasks.sweep(db)
+    assert db.get_task(task.id).state == ("merged" if removed == "merged" else "cancelled")
+    assert db.get_task("next").state == ("pending" if removed == "merged" else "cancelled")
+    assert started == (["next"] if removed == "merged" else [])
+    if removed != "mid-launch":
+        assert tasks.declared_clash(db, coordination.a, ["src/reserved.py"], "a") is None
+
+
+def test_a_launcher_killed_after_its_start_leaves_no_lock_file(db, coordination, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(tasks, "_claim_fair", lambda db, t: (
+        db.claim_task(t.id, guard=tasks._start_guard.get()), None, None))
+    task = replace(coordination.held, id="quick", agent_id=None, branch="quick", state="pending", files=None)
+    db.add_task(task)
+
+    def killed(path):
+        raise OSError("the launcher is gone")
+
+    def locks():
+        return list(Path(db.path).resolve().parent.glob("*.start-*.lock"))
+
+    with monkeypatch.context() as dead:
+        # What a kill leaves: the start is recorded, its lock let go, its file still there.
+        dead.setattr(tasks.os, "unlink", killed)
+        with tasks._guarded_claim(db, task) as (claimed, _, _):
+            assert claimed
+            db.update_task(task.id, agent_id="worker", state="started")
+            tasks._recover_guarded_starts(db)
+    assert len(locks()) == 1
+    tasks.sweep(db)
+    assert locks() == []
+    assert db.get_task(task.id).state == "started"
 
 
 def test_interrupted_repeat_dispatch_and_cancellation(db, coordination, monkeypatch):

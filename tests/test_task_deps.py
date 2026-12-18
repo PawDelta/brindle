@@ -18,7 +18,7 @@ from conftest import full_text, sh
 from fast_repo import build_repo, copy_tree, moved, no_screen_gap, repo, repo_template, scratch_db  # noqa: F401
 from brindle import agents, bus, mcp_server, tasks, workspaces
 from brindle.db import DB, Agent, Workspace
-from test_merge_order import fake_spawn
+from test_merge_order import fake_spawn, quiet_removal
 
 
 @pytest.fixture(autouse=True)
@@ -298,6 +298,22 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
         assert db.get_task(task.id).state == "cancelled"
     assert db.get_task(pending.id).state == "cancelled"
     assert bus.tail(db, kinds=("pipeline.removed",))[0]["agent_id"] is not None
+
+
+def test_work_merged_by_hand_is_not_cancelled_with_its_interrupted_launch(db, repo, boss, monkeypatch):
+    quiet_removal(monkeypatch)
+    ws = workspaces.create(db, str(repo), "feat-x", run_setup=False).workspace
+    task = tasks.enqueue(db, db.get_agent("boss"), boss, "developer", "work", "assign", isolate=True,
+                         branch="feat-x", done_when=None, files=None, depends_on=None)
+    assert db.claim_task(task.id)
+    db.add_agent(Agent("w1", ws.id, "developer", "claude", "boss", "assign", "done", "", "done", time.time()),
+                 task_id=task.id)
+    assert db.release_failed_start(task.id) == "interrupted"
+    commit_file(Path(ws.path), "x.py")
+    sh("git merge -q --no-ff -m land feat-x", repo)
+    workspaces.remove(db, ws)
+    tasks.sweep(db)
+    assert db.get_agent("w1") is None and db.get_task(task.id).state == "merged"
 
 
 @pytest.mark.parametrize(("event", "upstream_kind"), [

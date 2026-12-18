@@ -1656,7 +1656,7 @@ def _take_forced_slot(db: DB, slot: contextlib.ExitStack) -> bool:
         slot.enter_context(filelock.locked(os.path.realpath(db.path) + ".forced.lock", blocking=False))
     except BlockingIOError:
         return False
-    for interrupted in db.recover_forced_start():
+    if interrupted := db.recover_forced_start():
         _notify_interrupted(db, interrupted)
     return True
 
@@ -2331,22 +2331,33 @@ def _guarded_claim(db: DB, t: Task) -> Iterator[tuple[bool, str | None, str | No
             yield result
     finally:
         # An unwound launcher can leave a claim just like a dead process.
-        if not db.conn.execute("SELECT 1 FROM task_start_guards WHERE token=?", (token,)).fetchone():
-            with contextlib.suppress(OSError):
-                os.unlink(path)
+        if not db.conn.execute("SELECT 1 FROM task_start_guards WHERE token=? AND task_id IS NOT NULL",
+                               (token,)).fetchone():
+            _drop_guard(db, token)
+
+
+def _drop_guard(db: DB, token: str) -> None:
+    """Delete the lock file of a claim that is over, then its record: whoever
+    is stopped in between leaves the record, so a later sweep finishes."""
+    with contextlib.suppress(OSError):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(_guard_path(db, token))
+        db.release_start_guard(token)
 
 
 def _recover_guarded_starts(db: DB) -> None:
-    for token, in db.conn.execute("SELECT token FROM task_start_guards").fetchall():
-        path = _guard_path(db, token)
+    # The forced starts' token has no file of its own (_take_forced_slot).
+    for token, in db.conn.execute("SELECT token FROM task_start_guards WHERE token<>'forced'").fetchall():
         try:
             # Never recreate a missing lock: its owner's status is unknown.
-            with open(path, "r+b") as guard, filelock.held(guard, blocking=False):
+            with open(_guard_path(db, token), "r+b") as guard, filelock.held(guard, blocking=False):
                 interrupted = db.recover_guarded_start(token)
+        except FileNotFoundError:
+            db.release_start_guard(token)
+            continue
         except OSError:
             continue
-        with contextlib.suppress(OSError):
-            os.unlink(path)
+        _drop_guard(db, token)
         if interrupted:
             _notify_interrupted(db, interrupted)
 
@@ -2539,12 +2550,13 @@ def sweep(db: DB) -> int:
     # Recover that link even if there are no dependents waiting yet.
     launches = db.conn.execute(
         "SELECT w.repo_root, w.id, l.agent_id, a.created_at FROM task_launches l "
-        "JOIN tasks t ON t.id=l.task_id JOIN agents a ON a.id=l.agent_id "
-        "JOIN workspaces w ON w.id=a.workspace_id WHERE t.state='interrupted'"
+        "JOIN task_interruptions i ON i.task_id=l.task_id JOIN agents a ON a.id=l.agent_id "
+        "JOIN workspaces w ON w.id=a.workspace_id"
     ).fetchall()
     for root, workspace_id, worker_id, created_at in launches:
         if _worker_merged(db, workspace_id, created_at):
             db.merge_worker_tasks(root, worker_id)
+    settle_ended_launches(db)
     pending = db.list_tasks(state="pending")
     if not pending:
         return 0
@@ -2559,16 +2571,26 @@ def sweep(db: DB) -> int:
     return started
 
 
-def interrupted_launch(db: DB, worker: Agent) -> Task | None:
-    """Capture the registered launch before removal deletes the worker."""
-    row = db.conn.execute("SELECT task_id FROM task_launches WHERE agent_id=?", (worker.id,)).fetchone()
-    task = db.get_task(row[0]) if row else None
-    return task if task and task.state == "interrupted" else None
+def settle_ended_launches(db: DB) -> None:
+    """Finish each task whose launch never got to name its worker and whose
+    worker is now deleted, however that happened: merged if its work was (its
+    dependents start with the next sweep), else cancelled with its dependents."""
+    for t, worker_id, merged in db.ended_launches():
+        if db.settle_ended_launch(t.id, worker_id, merged) and not merged:
+            # A dependent may name the worker, which its task never did.
+            _notify_cancelled(db, replace(t, agent_id=worker_id), f"{worker_id} was removed unmerged.",
+                              spare_held=False)
 
 
-def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None,
-                        interrupted: Task | None = None) -> None:
-    """``ws`` was removed with unmerged commits or an interrupted launch:
+def interrupted_workers(db: DB, ws: Workspace) -> list[Agent]:
+    """The workers in ``ws`` whose launch was interrupted before their task named them."""
+    ids = {r["agent_id"] for r in db.conn.execute(
+        "SELECT agent_id FROM task_launches WHERE task_id IN (SELECT task_id FROM task_interruptions)")}
+    return [a for a in db.list_agents(ws.id) if a.id in ids]
+
+
+def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None) -> None:
+    """``ws`` was removed with unmerged commits:
     cancel any pending task depending on it -- and, recursively, any pending
     task that in turn depends on those -- and tell each one's caller. Pass
     ``worker`` when successful removal has already deleted its agent row:
@@ -2576,15 +2598,6 @@ def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None,
     worker = worker or agents.workspace_worker(db, ws)
     dep_ref = worker.id if worker else ws.branch
     worker_id = worker.id if worker else None
-    if interrupted:
-        with db.tx() as c:
-            cancelled = c.execute(
-                "UPDATE tasks SET state='cancelled' WHERE id=? AND state='interrupted' "
-                "AND agent_id IS NULL AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id)",
-                (interrupted.id,),
-            ).rowcount
-        if cancelled:
-            _notify_cancelled(db, interrupted, f"{dep_ref} was removed unmerged.", spare_held=False)
     for t in queued(db):
         caller_ws = db.get_workspace(t.caller_ws_id)
         if not caller_ws:

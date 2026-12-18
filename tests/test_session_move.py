@@ -53,6 +53,9 @@ def test_handover_moves_goal_workers_tasks_and_carries_the_note(db, repo, monkey
     db.record_check(m1.id, True, "ok", "abc")
     db.add_task(Task("t1", str(repo), None, "old", root.id, "developer", "later", "assign", 1, None,
                      None, None, '["w1"]', "pending", time.time()))
+    db.add_task(Task("cut-off", str(repo), None, "old", root.id, "developer", "lost", "assign", 1, None,
+                     None, None, None, "pending", time.time()))
+    assert db.claim_task("cut-off", guard="gone") and db.recover_guarded_start("gone")
     autopilot.wait_on(db, "old", until=time.time() + 60, note="training")
     db.add_open_item("w1", "old", "question", "which db?", time.time(), time.time())
 
@@ -83,6 +86,8 @@ def test_handover_moves_goal_workers_tasks_and_carries_the_note(db, repo, monkey
     assert db.get_agent("w1").parent_id == "new"
     task = db.get_task("t1")
     assert task.caller_id == "new" and task.caller_ws_id == dest.id
+    # Only its caller may cancel an interrupted launch, so it must have one that is still at work.
+    assert db.get_task("cut-off").caller_id == "new"
     assert autopilot.on_stop(db, db.get_agent("old"), {}) is None
     assert [(e["root_id"], e["payload"]) for e in bus.tail(db, kinds=("session.handover",))] == [
         ("new", {"from_root": "old"})]

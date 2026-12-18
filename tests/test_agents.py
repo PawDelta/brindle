@@ -216,6 +216,34 @@ def test_forced_recovery_other_worker_registers_first(db, ws, monkeypatch):
     assert len(db.list_agents()) == 2
 
 
+def test_an_error_after_the_pane_opened_never_starts_a_second_worker(db, ws, monkeypatch):
+    from brindle import launch_health, tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    task = tasks.enqueue(db, boss, ws, "developer", "once", "assign", isolate=False,
+                         branch=None, done_when=None, files=None, depends_on=None)
+    db.update_task(task.id, waiting="busy")
+    opened = []
+
+    def open_window(db_, agent, *args, **kwargs):
+        opened.append(agent.id)
+        agent.tmux_window, agent.tmux_server = f"%{len(opened)}", None
+        db_.update_agent(agent.id, tmux_window=agent.tmux_window)
+        return agent.tmux_window
+
+    def broken(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(agents, "_open_window", open_window)
+    monkeypatch.setattr(launch_health, "bind", broken)
+    for _ in range(2):
+        with pytest.raises((OSError, ValueError)):
+            tasks.start_now(db, boss, task.id)
+    assert len(opened) == 1
+    # The worker in that pane keeps its row, so it can still report or be removed.
+    assert db.get_agent(opened[0]) and db.get_task(task.id).state == "interrupted"
+
+
 def _unreported_setup(db, ws, monkeypatch):
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "@0",
                        None, time.time()))
