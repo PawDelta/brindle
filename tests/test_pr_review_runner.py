@@ -272,8 +272,18 @@ def test_review_cleans_up_when_interrupted_while_waiting(db, repo, review, monke
     assert _left_behind(db, repo, review.seen) == (None, False, False)
 
 
+def test_hooks_lookup_failure_stops_checkout(repo):
+    (repo / ".git" / "config").write_text("[invalid")
+    with pytest.raises(RuntimeError):
+        pr_review._left_out(repo)
+
+
 @pytest.mark.parametrize("hooks_path, link, completes", [
     (".", ".husky", False),        # the checkout itself: can't be left out
+    pytest.param(" .husky/_", " .husky", True, marks=pytest.mark.variant(
+        "leading whitespace is part of the tracked hooks symlink name")),
+    pytest.param("", ".husky", False, marks=pytest.mark.variant(
+        "an explicitly empty hooks path can run hooks from the checkout root")),
     pytest.param(".husky/_", ".husky", True, marks=pytest.mark.variant(
         "hooks under a tracked symlink to another tracked folder: only leaving out the top-level entry stops them")),
     pytest.param(".husky/_", ".HUSKY", True, marks=pytest.mark.variant(

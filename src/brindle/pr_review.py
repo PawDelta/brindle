@@ -202,10 +202,19 @@ def _cleanup(db: DB, ws: Workspace | None, repo: str, scratch: Path,
 
 def _left_out(tree: Path) -> tuple[str, ...]:
     """Exclude the entire hooks directory before checkout, including any symlink parent."""
-    hooks = git.run(["config", "--get", "core.hooksPath"], tree, check=False).stdout.strip()
-    if not hooks:
+    # Let Git expand the path and remove only its NUL terminator. Whitespace
+    # can be part of the tracked directory or symlink name.
+    result = git.run(["config", "--null", "--path", "--get", "core.hooksPath"], tree, check=False)
+    if result.returncode == 1 and not result.stdout and not result.stderr:
         return PROJECT_CONFIG
-    inside = os.path.relpath(os.path.normpath(os.path.join(tree, os.path.expanduser(hooks))), tree)
+    hooks, terminator, extra = result.stdout.partition("\0")
+    if result.returncode or not terminator or extra or not hooks:
+        raise RuntimeError("Cannot determine a safe core.hooksPath for review")
+    # Normalizing away a symlink followed by '..' can hide the actual hooks directory.
+    parts = Path(hooks).parts
+    if any(part == os.pardir and prev != os.pardir for prev, part in zip(parts, parts[1:])):
+        raise RuntimeError("Cannot safely resolve core.hooksPath for review")
+    inside = os.path.relpath(tree / hooks, tree)
     if inside == os.curdir:
         raise RuntimeError("core.hooksPath is the checkout itself, so the PR would supply its git hooks")
     if inside == os.pardir or inside.startswith(os.pardir + os.sep):
