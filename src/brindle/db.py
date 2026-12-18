@@ -628,7 +628,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     files TEXT,                    -- JSON list of globs this task expects to touch
     weight TEXT,                   -- light | medium | heavy, as the supervisor sized it
     depends_on TEXT,               -- JSON list of agent ids / branch names to wait on
-    state TEXT NOT NULL,           -- pending | started | merged | cancelled
+    state TEXT NOT NULL,           -- pending | starting | interrupted | started | merged | cancelled
     created_at REAL NOT NULL,
     started_at REAL
 );
@@ -7082,8 +7082,8 @@ class DB:
         supervisor's start_now (claim_forced_task) starts it."""
         with self.tx() as c:
             return c.execute(
-                "UPDATE tasks SET state='starting' WHERE id=? AND state='pending'"
-                " AND id NOT IN (SELECT task_id FROM plan_cancel_holds)", (task_id,)
+                "UPDATE tasks SET state='starting', started_at=? WHERE id=? AND state='pending'"
+                " AND id NOT IN (SELECT task_id FROM plan_cancel_holds)", (time.time(), task_id)
             ).rowcount == 1
 
     def claim_forced_task(self, task_id: str) -> bool:
@@ -7094,15 +7094,45 @@ class DB:
         write of the waiting reason can erase it."""
         with self.tx() as c:
             return c.execute(
-                "UPDATE tasks SET state='starting', forced=1 WHERE id=? AND state='pending' "
+                "UPDATE tasks SET state='starting', forced=1, started_at=? WHERE id=? AND state='pending' "
                 "AND NOT EXISTS (SELECT 1 FROM tasks WHERE state='starting' AND forced=1)",
-                (task_id,),
+                (time.time(), task_id),
             ).rowcount == 1
 
-    def release_forced_task(self, task_id: str) -> None:
-        """A forced start failed: back to pending, slot freed."""
+    def recover_forced_start(self) -> None:
+        """Only under the database's exclusive forced-start lock. A previous
+        launcher vanished at an unknown point. Retain its evidence and never
+        dispatch it again, even if it died before linking its worker."""
         with self.tx() as c:
-            c.execute("UPDATE tasks SET state='pending', forced=NULL WHERE id=? AND state='starting'", (task_id,))
+            c.execute("UPDATE tasks SET state=CASE WHEN agent_id IS NULL THEN 'interrupted' ELSE 'started' END "
+                      "WHERE state='starting' AND forced=1")
+
+    def release_failed_start(self, task_id: str, *, forced: bool = False) -> bool:
+        """Return a failed claim to pending only if no worker could have
+        launched. A delegate may raise after registering its worker but
+        before returning its id. Never guess which worker belongs to it."""
+        with self.tx() as c:
+            row = c.execute(
+                "SELECT agent_id, caller_id, repo_root, COALESCE(started_at, created_at) AS since FROM tasks "
+                "WHERE id=? AND state='starting' AND COALESCE(forced, 0)=?", (task_id, forced)
+            ).fetchone()
+            if row is None:
+                return False
+            if row["agent_id"] is not None:
+                c.execute("UPDATE tasks SET state='started' WHERE id=?", (task_id,))
+                return False
+            if c.execute(
+                "SELECT 1 FROM agents a LEFT JOIN workspaces w ON w.id=a.workspace_id "
+                "WHERE a.parent_id IS ? AND a.created_at>=? "
+                f"AND (w.id IS NULL OR {_same_path('w.repo_root')}) "
+                "AND a.mode IN ('assign','handoff','handoff_detached') "
+                "AND NOT EXISTS (SELECT 1 FROM tasks WHERE agent_id=a.id)",
+                (row["caller_id"], row["since"], _path_arg(row["repo_root"])),
+            ).fetchone():
+                c.execute("UPDATE tasks SET state='interrupted' WHERE id=?", (task_id,))
+                return False
+            c.execute("UPDATE tasks SET state='pending', forced=NULL, started_at=NULL WHERE id=?", (task_id,))
+            return True
 
     def count_forced_tasks(self) -> int:
         """How many workers a supervisor started despite the load."""

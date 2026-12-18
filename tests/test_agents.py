@@ -34,6 +34,88 @@ def ws(db, repo):
     return workspaces.create(db, str(repo), "feature").workspace
 
 
+def _waiting_task(db, ws, caller, text):
+    from brindle import tasks
+
+    task = tasks.enqueue(db, caller, ws, "developer", text, "assign", isolate=True,
+                         branch=text, done_when=None, files=None, depends_on=None)
+    db.update_task(task.id, waiting="busy")
+    return task.id
+
+
+def test_forced_recovery_git_error(db, ws, monkeypatch):
+    from brindle import git, tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    first = _waiting_task(db, ws, boss, "first")
+    db.set_cancelled_hold(first, "plan")
+    paths = []
+
+    def broken(path):
+        paths.append(Path(path))
+        raise git.GitError
+
+    monkeypatch.setattr(git, "install_attribution_hook", broken)
+    with pytest.raises(git.GitError):
+        tasks.start_now(db, boss, first)
+    assert paths[0].is_dir() and all(Path(w.path) != paths[0] for w in db.find_workspaces(ws.repo_root))
+    restored = db.get_task(first)
+    assert restored.state == "pending" and restored.forced is None and restored.started_at is None
+    assert db.cancelled_hold(first) == "plan"
+
+
+def test_forced_recovery_dead_launcher(db, ws, monkeypatch):
+    from brindle import tasks
+
+    owner = fake_agent(db, ws, agent_id="owner")
+    boss = fake_agent(db, ws, agent_id="boss")
+    first = _waiting_task(db, ws, owner, "first")
+    second = _waiting_task(db, ws, boss, "second")
+    db.set_cancelled_hold(first, "plan")
+    # A launcher died after committing its claim. No process holds the slot.
+    assert db.claim_forced_task(first)
+    orphan = db.get_task(first)
+    normal = _waiting_task(db, ws, owner, "ordinary")
+    assert db.claim_task(normal)
+    ordinary = db.get_task(normal)
+
+    def launch(*args, **kwargs):
+        return fake_agent(db, ws, mode="assign", parent=boss.id), ws
+
+    monkeypatch.setattr(agents, "delegate", launch)
+    tasks.start_now(db, boss, second)
+    assert db.get_task(second).state == "started"
+    assert db.get_task(normal) == ordinary
+    recovered = db.get_task(first)
+    assert recovered.state == "interrupted" and recovered.started_at == orphan.started_at and recovered.forced
+    assert db.cancelled_hold(first) == "plan"
+    assert orphan.started_at and ordinary.started_at
+
+
+@pytest.mark.parametrize("forced", [True, False])
+def test_forced_recovery_partial_launch(db, ws, monkeypatch, forced):
+    from brindle import tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    task = tasks.enqueue(db, boss, ws, "developer", "partial", "assign", isolate=False,
+                         branch=None, done_when=None, files=None, depends_on=None)
+    db.update_task(task.id, waiting="busy")
+
+    def partial(*args, **kwargs):
+        fake_agent(db, ws, mode="assign", parent=boss.id)
+        raise agents.AgentError
+
+    monkeypatch.setattr(agents, "delegate", partial)
+    if forced:
+        with pytest.raises(ValueError):
+            tasks.start_now(db, boss, task.id)
+    else:
+        assert not tasks._start_if_ready(db, db.get_task(task.id), "room", check_room=False)
+    assert db.get_task(task.id).state == "interrupted"
+    assert tasks.room_duplicate(db, boss.id, ws.repo_root, task.task_text).id == task.id
+    assert tasks.sweep(db) == 0 and len(db.list_agents()) == 2
+
+
 def _unreported_setup(db, ws, monkeypatch):
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "@0",
                        None, time.time()))
@@ -951,6 +1033,7 @@ def test_a_new_worker_waits_for_room_visibly_and_starts_when_load_falls(db, repo
         monkeypatch.setattr(tasks, "_wait_in_background", helpers.append)
 
         def competing(db_, task):   # at the claim boundary: the first is claimed, not yet launched
+            db_.update_task(task.id, started_at=1)  # even a very old live launch owns the slot
             try:
                 tasks.start_now(other, boss, b.id)
             except ValueError:

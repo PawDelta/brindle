@@ -1642,26 +1642,29 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     launch, overlap = _launch_overlap(db, t, caller_ws)   # forced past the load, never past overlap
     if not launch:
         raise ValueError(f"Task {task_id} didn't start: it {overlap}.")
-    # The single forced-start slot, taken with the task, if the policy lets it start.
-    claimed, refused = _claim_admitted(db, t, db.claim_forced_task)
-    if refused:
-        raise ValueError(f"Task {task_id} can't start now: the repo's policy refused it: {refused}")
-    if not claimed:
-        now = db.get_task(t.id)
-        if now is not None and now.state == "pending":
+    # The slot spans repos. Keep its descriptor through launch, so neither a
+    # slow start nor a stale read can be mistaken for a dead launcher.
+    with contextlib.ExitStack() as slot:
+        try:
+            slot.enter_context(filelock.locked(os.path.realpath(db.path) + ".forced.lock", blocking=False))
+        except BlockingIOError:
             raise ValueError("Another worker was just started despite the load and is still starting; "
-                             "try again once it is up, or let this one wait for room.")
-        raise ValueError(f"Task {task_id} was just started or cancelled.")
-    # The supervisor's start_now is the decision a cancelled plan's held task waited for.
-    if cancelled_by is not None:
-        db.set_cancelled_hold(t.id, None)
-    try:
-        worker = start_queued(db, t)
-    except agents.AgentError as e:
-        db.release_forced_task(t.id)   # frees the slot
-        db.set_cancelled_hold(t.id, cancelled_by)
-        db.update_task(t.id, started_at=None)
-        raise ValueError(f"It could not start: {e}") from e
+                             "try again once it is up, or let this one wait for room.") from None
+        db.recover_forced_start()
+        claimed, refused = _claim_admitted(db, t, db.claim_forced_task)
+        if refused:
+            raise ValueError(f"Task {task_id} can't start now: the repo's policy refused it: {refused}")
+        if not claimed:
+            raise ValueError(f"Task {task_id} was just started or cancelled.")
+        try:
+            worker = start_queued(db, t)
+        except BaseException as e:
+            db.release_failed_start(t.id, forced=True)
+            if isinstance(e, agents.AgentError):
+                raise ValueError(f"It could not start: {e}") from e
+            raise
+        if cancelled_by is not None:
+            db.set_cancelled_hold(t.id, None)
     if worker is None:
         return f"Task {t.id} waits for Claude Code consent in the Inbox."
     text = f"Started {worker.id} for task {t.id} ({FORCED})."
@@ -1680,7 +1683,8 @@ def room_duplicate(db: DB, caller_id: str | None, repo_root: str, task_text: str
     replying, waiting for room or dependencies, starting in the background,
     or being started right now): a repeated assign of it must never start a
     second worker, whatever the load is by then."""
-    return next((t for state in (UNANSWERED, "pending", "starting") for t in db.list_tasks(repo_root, state=state)
+    return next((t for state in (UNANSWERED, "pending", "starting", "interrupted")
+                 for t in db.list_tasks(repo_root, state=state)
                  if t.caller_id == caller_id and t.task_text == task_text and t.branch == branch), None)
 
 
@@ -2067,9 +2071,9 @@ def start_queued(db: DB, task: Task) -> Agent | None:
                       "WHERE id=?", (CLAUDE_CONSENT_WAIT, task.id))
         bus.publish(db, "inbox.changed", repo_root=task.repo_root, task_id=task.id)
         return None
+    db.update_task(task.id, agent_id=worker.id, state="started", started_at=time.time())
     if task.pipeline:
         db.update_agent(worker.id, pipeline=task.pipeline, pipeline_rounds=0)
-    db.update_task(task.id, agent_id=worker.id, state="started", started_at=time.time())
     if task.waiting == CLAUDE_CONSENT_WAIT:
         with db.tx() as c:
             c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (task.id,))
@@ -2243,7 +2247,6 @@ def _claim_admitted(db: DB, t: Task, claim) -> tuple[bool, str | None]:
             return False, refused
         if not claim(t.id):
             return False, None
-        db.update_task(t.id, started_at=time.time())   # when it took its slot (launching_workers)
         return True, None
 
 
@@ -2366,10 +2369,11 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
         new_worker = start_queued(db, t)
     except agents.Cancelled:
         # A resume stopped on the daemon's way out (agents.resume's gate): still queued, for the next resume.
-        db.update_task(t.id, state="pending", started_at=None)
+        db.release_failed_start(t.id)
         raise
     except Exception as e:  # noqa: BLE001 - from a detached helper: its caller must hear why
-        db.update_task(t.id, state="pending", started_at=None)
+        if not db.release_failed_start(t.id):
+            return False
         reason = str(e).strip()
         if not isinstance(e, agents.AgentError) or not reason:
             reason = f"{type(e).__name__}: {reason}" if reason else type(e).__name__
@@ -2535,10 +2539,12 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
         raise ValueError(f"Requeued {label} as {new.id}, but it didn't start: {reason}.")
     try:
         worker = start_queued(db, new)
-    except agents.AgentError as e:
-        db.update_task(new.id, state="pending", started_at=None)   # so the cancel below applies
-        _cancel(db, new.id, f"it could not start: {e}")
-        raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
+    except BaseException as e:
+        if db.release_failed_start(new.id):
+            _cancel(db, new.id, f"it could not start: {e}")
+        if isinstance(e, agents.AgentError):
+            raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
+        raise
     if worker is None:
         return f"Requeued {label} as {new.id}, waiting for Claude Code consent in the Inbox."
     return f"Requeued {label} as {new.id}: nothing to wait on, started worker {worker.id}."
@@ -2628,7 +2634,7 @@ def list_text(db: DB, repo_root: str, full: bool = False) -> str:
             review = pipeline.review_state(db, ws)
             if review is None:
                 continue   # unreported or already merged; keep completed history out of the queue
-        elif t.state not in (*QUEUED, "cancelled"):
+        elif t.state not in (*QUEUED, "cancelled", "interrupted"):
             continue
         deps = _loads(t.depends_on)
         branch = ws.branch if ws else t.branch
