@@ -5,6 +5,7 @@ person approves."""
 
 import asyncio
 import json
+from uuid import uuid4
 
 import conftest
 import pytest
@@ -78,13 +79,14 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     monkeypatch.setattr(agents, "is_alive", REAL_IS_ALIVE)
     before = messages(db)
 
-    sent = asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), f"/v1/plans/{pid}/comments", {
-        "rev": 1, "anchor": {"kind": "section", "section": "arch"}, "text": "was this supposed to render",
-        "question": True}))
-
-    assert sent[0]["status"] == 200
-    delivered = messages(db)[len(before):]
-    assert delivered and "was this supposed to render" in delivered[-1]
+    question = {"rev": 1, "anchor": {"kind": "section", "section": "arch"}, "text": "was this supposed to render",
+                "question": True, "submission_id": str(uuid4())}
+    path = f"/v1/plans/{pid}/comments"
+    assert asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, question))[0]["status"] == 200
+    delivered = messages(db)
+    assert len(delivered) > len(before) and question["text"] in delivered[-1]
+    assert asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, question))[0]["status"] == 200
+    assert messages(db) == delivered
     thread = plans.to_dto(db, plans.get(db, pid))["threads"][0]
     assert thread["question"] and not thread["replies"]
     plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)

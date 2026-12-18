@@ -55,6 +55,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
+from uuid import UUID
 
 from brindle import bus, filelock, textdiff, visuals
 from brindle.db import DB
@@ -850,11 +851,26 @@ def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
     return bool(pending)
 
 
+class AlreadySubmitted(Exception):
+    """The local comment was saved earlier, including any question dispatch decision."""
+
+
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
          attachments: list[dict], parent: int | None = None, after: str | None = None, question: bool = False,
          origin: str | None = None, *, failed_question_id: int | None = None,
-         visual_answer: tuple[str, str] | None = None) -> int:
+         visual_answer: tuple[str, str] | None = None, submission_id: UUID | None = None) -> int:
     with db.tx() as c:
+        if submission_id is not None:
+            # BEGIN IMMEDIATE keeps the lookup and insert together, even across daemon connections.
+            origin = f"local-comment:{p['id']}:{submission_id}"
+            saved = c.execute("SELECT rev, anchor, author, body, attachments, question FROM plan_threads"
+                              " WHERE plan_id=? AND origin=?", (p["id"], origin)).fetchone()
+            if saved is not None:
+                if (saved["rev"] != rev or json.loads(saved["anchor"]) != anchor or saved["author"] != author
+                        or saved["body"] != text or json.loads(saved["attachments"]) != attachments
+                        or saved["question"] != question):
+                    raise ServiceError("conflict", "submission_id already used for a different comment", 409)
+                raise AlreadySubmitted
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
                           question=question, origin=origin, failed_question_id=failed_question_id)
         # Save the lookup result with its question so the reader never sees an unanswered visual ask.
@@ -922,7 +938,8 @@ def visual_answer(db: DB, root_id: str, cur: dict, anchor: dict, text: str) -> t
 
 def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any = None,
             attachments: Any = None, *, parent: Any = None, author: str = PERSON, question: bool = False,
-            origin: str | None = None, failed_question_id: int | None = None, show_visual: bool = False) -> int:
+            origin: str | None = None, failed_question_id: int | None = None, show_visual: bool = False,
+            submission_id: UUID | None = None) -> int:
     """A comment anchored in revision ``rev`` (the one on screen), or, with
     ``parent``, a reply to that thread. Returns the new thread or reply's id.
     ``origin``: what made it, kept with it so it can be found again (unique)."""
@@ -944,7 +961,7 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     where = _with_cursor(replica, _anchor(p, cur, anchor))
     answer = visual_answer(db, p["root_id"], cur, where, text) if show_visual else None
     return _add(db, p, p["rev"], "comment", where, author, text, _attachments(db, p, attachments), question=question,
-                origin=origin, visual_answer=answer)
+                origin=origin, visual_answer=answer, submission_id=submission_id)
 
 
 def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True, *, author: str) -> None:
