@@ -390,7 +390,7 @@ export type ChatAction =
   | { type: "chat_state"; state: ChatStateDTO }
   | { type: "chat_conv"; conv: string; row: ChatConvDTO | null }
   | { type: "chat_open"; conv: string; root?: number }
-  | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number }
+  | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number; changed?: boolean }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; gone?: boolean }
   | { type: "chat_read"; conv: string; read_seq: number; mentions: number }
@@ -481,18 +481,21 @@ function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
    the daemon's pending rows less any whose key a message now carries, and `more` from the read that
    reached the window's oldest row. */
-function merge(w: ChatWindow, page: ChatPageDTO, asked: number): ChatWindow {
+function merge(w: ChatWindow, { page, asked, root, changed }: Extract<ChatAction, { type: "chat_page" }>): ChatWindow {
   const bySeq = new Map(w.messages.map((m) => [m.seq, m]));
   for (const m of page.messages ?? []) bySeq.set(m.seq, m);
-  const messages = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  // A thread's floor applies to its root, not the reply sequence.
+  const floor = page.floor ?? 0;
+  const messages = [...bySeq.values()].filter((m) => (root ?? m.seq) >= floor).sort((a, b) => a.seq - b.seq);
   const carried = new Set(messages.map((m) => m.client_id).filter((k): k is string => !!k));
   const pending = (page.pending ?? []).filter((p) => !carried.has(p.client_id));
   const oldest = messages[0]?.seq ?? 0;
   const newest = messages[messages.length - 1]?.seq ?? 0;
   const reachedOldest = w.messages.length === 0 || (page.messages ?? []).some((m) => m.seq === oldest);
   const askedNow = Math.max(w.asked, asked);
-  return { ...w, messages, pending, oldest, newest, more: reachedOldest ? !!page.more : w.more,
-    asked: askedNow, stale: w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
+  const more = oldest > (root ? 0 : floor) && (reachedOldest ? !!page.more : w.more);
+  return { ...w, messages, pending, oldest, newest, more,
+    asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
 
 function withPending(w: ChatWindow, pending: ChatPendingDTO, gone: boolean): ChatWindow {
@@ -551,7 +554,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       if (action.gen !== state.gen || !state.convs[action.conv]) return state;
       const w = chatWindow(state, action.conv, action.root);
       if (!w || w.opened !== action.opened) return state;
-      const next = merge(w, action.page, action.asked);
+      const next = merge(w, action);
       return action.root
         ? { ...state, threads: { ...state.threads, [threadKey(action.conv, action.root)]: next } }
         : { ...state, open: { ...state.open, [action.conv]: next } };

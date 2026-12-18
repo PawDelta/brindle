@@ -68,9 +68,8 @@ const PAGE_MAX = 200;
 type Query = { before?: number; after?: number; limit?: number };
 
 /* `conv`'s window (or, with `root`, one of its threads), opened while the screen shows it and closed when
-   it stops, and read whenever the slice marks it stale: the first read takes the newest page, a later one
-   what is past its newest row. When that finds nothing new, the change was to a row already shown (an edit
-   or a delete names an older row, or moves only the head), so the rows shown are read again. A read that
+   it stops, and read whenever the slice marks it stale. A single change can include both edits to rows
+   already shown and several pages of new posts. Publish the whole read together. A read that
    fails is not asked again until the bus next names this conversation. */
 export function useChatWindow(client: DaemonClient, conv: string, root?: number): WindowHold {
   const store = useStore();
@@ -87,20 +86,48 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
   const [failedAt, setFailedAt] = useState<ChatWindow | null>(null);
   const [settled, setSettled] = useState(0);
 
-  const run = async (window: ChatWindow, reads: (ask: (query: Query, asked: number) => Promise<ChatPageDTO>) => Promise<unknown>) => {
+  const run = async (window: ChatWindow, query?: Query) => {
     const { gen } = store.getState().chat;
     const key = window.opened;
     inflight.current = key;
-    const ask = async (query: Query, asked: number) => {
-      const page = await (root ? client.chatThread(conv, root, query) : client.chatMessages(conv, query));
-      store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key });
-      return page;
-    };
+    const current = () => chatWindow(store.getState().chat, conv, root);
+    const ask = (q: Query) => root ? client.chatThread(conv, root, q) : client.chatMessages(conv, q);
     try {
-      await reads(ask);
+      let page: ChatPageDTO;
+      if (query) {
+        page = await ask(query);
+      } else {
+        const messages = [];
+        let more = window.more;
+        for (let i = 0; i < window.messages.length; i += PAGE_MAX) {
+          const limit = Math.min(PAGE_MAX, window.messages.length - i);
+          const shown = await ask({ after: window.messages[i].seq - 1, limit });
+          if (current()?.opened !== key) return;
+          if (!i) more = !!shown.more;
+          messages.push(...(shown.messages ?? []));
+        }
+        // 'more' points backwards. Advance by returned seq, since edits leave gaps in the log.
+        let after = window.newest;
+        let through: number | undefined;
+        for (;;) {
+          page = await ask({ after, limit: PAGE_MAX });
+          if (current()?.opened !== key) return;
+          const rows = page.messages ?? [];
+          messages.push(...rows);
+          const last = rows.at(-1)?.seq;
+          through ??= Math.max(window.named, page.have ?? page.head ?? 0);
+          if (!last || last <= after || last >= through) break;
+          after = last;
+        }
+        page = { ...page, messages, more };
+      }
+      if (current()?.opened !== key) return;
+      const asked = query?.before ? window.asked : window.named;
+      // A second event can name the same seq (or no seq for a thread). Keep its refresh outstanding.
+      store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window });
       setFailedAt(null);
     } catch {
-      setFailedAt(chatWindow(store.getState().chat, conv, root) ?? null);
+      if (current() === window) setFailedAt(window);
     } finally {
       if (inflight.current === key) inflight.current = null;
       setSettled((n) => n + 1);
@@ -110,17 +137,7 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
   useEffect(() => {
     const window = chatWindow(store.getState().chat, conv, root);
     if (!window || !window.stale || inflight.current === window.opened || failedAt === window) return;
-    if (window.messages.length === 0) {
-      const head = root ? 0 : store.getState().chat.convs[conv]?.head ?? 0;
-      void run(window, (ask) => ask({ limit: PAGE }, Math.max(head, window.named)));
-      return;
-    }
-    void run(window, async (ask) => {
-      const page = await ask({ after: window.newest }, window.named);
-      if (page.messages?.length) return;
-      const shown = window.messages.slice(-PAGE_MAX);
-      await ask({ after: shown[0].seq - 1, limit: shown.length }, window.named);
-    });
+    void run(window, window.messages.length ? undefined : { limit: PAGE });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [w, settled, failedAt, conv, root]);
 
@@ -130,7 +147,7 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
     older: () => {
       const window = chatWindow(store.getState().chat, conv, root);
       if (!window || !window.more || inflight.current === window.opened) return;
-      void run(window, (ask) => ask({ before: window.oldest, limit: PAGE }, window.asked));
+      void run(window, { before: window.oldest, limit: PAGE });
     },
   };
 }

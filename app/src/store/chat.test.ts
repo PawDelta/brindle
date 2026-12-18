@@ -1,8 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { afterEach, describe, expect, it } from "vitest";
+import { useChatWindow } from "../screens/Chat/useChat";
 import { FakeDaemon } from "../test/fakeDaemon";
 import type { ChatPostDTO } from "./chat";
 import { chatWindow } from "./chat";
-import { type Action, type AppState, initialState, reduce } from "./store";
+import { type Action, type AppState, createAppStore, initialState, reduce } from "./store";
+import { StoreContext } from "./useStore";
 
 const ME = { kind: "person", sub: "usr_me", handle: "me" };
 const K1 = "1".repeat(32);
@@ -19,6 +23,55 @@ function daemonWithChat(): FakeDaemon {
     pending: [], members: {}, people: [],
   } });
 }
+
+describe("chat_pages", () => {
+  afterEach(cleanup);
+
+  const conv = "c_general";
+  async function open() {
+    const daemon = daemonWithChat();
+    const client = daemon.client();
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: await client.chatState() });
+    const { result } = renderHook(() => useChatWindow(client, conv), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(StoreContext.Provider, { value: store }, children),
+    });
+    await act(async () => {});
+    expect(result.current.window?.newest).toBe(1);
+    const arrive = async (seq: number) => {
+      const message = daemon.chatArrive(conv, { seq, at: seq, by: ME, text: "new" });
+      await act(async () => { store.dispatch({ type: "stream", message }); });
+      return result.current.window!;
+    };
+    return { chat: daemon.data.chat!, arrive };
+  }
+
+  it("drains a burst beyond the page limit on one event", async () => {
+    const { chat, arrive } = await open();
+    const rows = chat.messages[conv];
+    for (let seq = 2; seq <= 220; seq++) rows.push({ seq, at: seq, by: ME, text: "burst" });
+    const window = await arrive(221);
+    expect(window.messages).toHaveLength(221);
+    expect(window.newest).toBe(221);
+    expect(window.stale).toBe(false);
+  });
+
+  it("reconciles a delete and a new post on one event", async () => {
+    const { chat, arrive } = await open();
+    chat.messages[conv] = [{ seq: 1, deleted: true }];
+    const window = await arrive(3);
+    expect(window.newest).toBe(3);
+    expect(window.messages[0].deleted).toBe(true);
+    expect(window.messages[0].text).toBeFalsy();
+  });
+
+  it("evicts cached posts below the retention floor", async () => {
+    const { chat, arrive } = await open();
+    chat.messages[conv] = [];
+    chat.state.conversations![0].floor = 2;
+    expect((await arrive(2)).messages.map((m) => m.seq)).toEqual([2]);
+  });
+});
 
 describe("the chat slice", () => {
   it("c1 a message arriving by event lands in the open channel once, and an answer for a window since left or moved from is dropped", async () => {
