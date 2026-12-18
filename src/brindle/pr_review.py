@@ -4,13 +4,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import uuid
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from brindle import agents, airgap, filelock, git, paths, private_file, tmux, workspaces
+from brindle import agents, airgap, disk, filelock, git, paths, private_file, tmux, workspaces
 from brindle.build_caches import repo_cache_dir
 from brindle.config import load_repo_config
 from brindle.db import Agent, DB, Review, Workspace
@@ -130,8 +129,10 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
     ws = None
     reviewer = None
     unconfirmed = False
+    shell = None
+    excluded: list[Path] = []
     try:
-        ws = _workspace(db, target, scratch)
+        ws = _workspace(db, target, scratch, excluded)
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
         focus = (f"{rubric}\nReview all commits with `git diff {target.base_sha}...{target.head_sha}` "
                  f"(merge base {merge_base}). Read applicable repository instructions from the "
@@ -156,6 +157,11 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
         if reviewer is None:
             raise RuntimeError("Reviewer did not start")
         private_file.write_text(owner, json.dumps([*registration, _identity(reviewer)]))
+        # ensure_session creates one plain shell alongside the reviewer.
+        for pane in _other_panes(ws, reviewer):
+            if pane.idle() and not pane.start and paths.same(pane.path, ws.path):
+                shell = (pane.id, pane.pid)
+                break
         agents.wait_for_result(db, reviewer.id, 3600)
         if git.head(ws.path) != target.head_sha or git.dirty_files(ws.path):
             raise RuntimeError("Review checkout changed during review")
@@ -165,11 +171,21 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
         raise RuntimeError("No verdict was recorded for this revision")
     finally:
         if not unconfirmed:
-            _cleanup(db, ws, target.repo_root, scratch, reviewer, folders, owner)
+            _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded)
 
 
-def _cleanup(db: DB, ws: Workspace | None, repo: str, scratch: Path,
-             reviewer: Agent | None, folders: tuple[os.stat_result, os.stat_result], owner: Path) -> None:
+def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
+    for session in tmux.session_infos(prefix=ws.tmux_session, fresh=True):
+        if session.name == ws.tmux_session:
+            if session.attached:
+                raise RuntimeError(f"Review session attached at {ws.path}")
+            return [p for p in session.panes if not p.dead and (not reviewer or p.id != reviewer.tmux_window)]
+    return []
+
+
+def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
+             reviewer: Agent | None, folders: tuple[os.stat_result, os.stat_result], owner: Path,
+             shell: tuple[str, int] | None, excluded: list[Path]) -> None:
     """If teardown fails, keep the checkout for the agent that may still own it."""
     tree = scratch / "tree"
 
@@ -177,6 +193,20 @@ def _cleanup(db: DB, ws: Workspace | None, repo: str, scratch: Path,
         if (not os.path.samestat(scratch.lstat(), folders[0])
                 or (os.path.lexists(tree) if removed else not os.path.samestat(tree.lstat(), folders[1]))):
             raise RuntimeError(f"Review checkout replaced at {tree}")
+
+    def unused(*, registered: bool, stopping: bool = False) -> None:
+        check_path()
+        if disk.live_in(db, tree, own=ws if registered else None, stops_work=registered,
+                        stopping=[reviewer.id] if stopping and reviewer else ()):
+            raise RuntimeError(f"Review checkout in use at {tree}")
+        if ws and (tmux.session_attached(ws.tmux_session) or any(
+                not registered or (p.id, p.pid) != shell or not p.idle() or not paths.same(p.path, tree)
+                for p in _other_panes(ws, reviewer if stopping else None))):
+            raise RuntimeError(f"Review session in use at {tree}")
+        # Git status can overlook a file written to a skip-worktree entry.
+        if (any(os.path.lexists(p) for p in excluded)
+                or git.head(tree) != target.head_sha or git.dirty_files(tree)):
+            raise RuntimeError(f"Review checkout changed at {tree}")
 
     if ws is not None:
         def owned() -> None:
@@ -191,26 +221,36 @@ def _cleanup(db: DB, ws: Workspace | None, repo: str, scratch: Path,
             owned()
             if reviewer and _alive(reviewer):
                 raise RuntimeError(f"Reviewer still active at {ws.path}")
+            unused(registered=True)
             owned()
 
         owned()
         if reviewer and _alive(reviewer):
+            unused(registered=True, stopping=True)
             owned()
             agents._stop(db, reviewer)
         workspaces.remove(db, ws, stop=(), guard=stopped)
         if db.get_workspace(ws.id) is not None:
             raise RuntimeError(f"Review workspace still registered at {ws.path}")
-    # The reviewer is gone even if git subsequently fails to remove its files.
-    owner.unlink(missing_ok=True)
     check_path()
+    if ws is not None or (tree / ".git").exists():
+        unused(registered=False)
+        check_path()
     if db.workspace_by_path(str(tree)) is not None:
         raise RuntimeError(f"Review checkout still registered at {tree}")
     if (tree / ".git").exists():
-        git.run(["worktree", "remove", "--force", str(tree)], repo)
+        git.run(["worktree", "remove", str(tree)], target.repo_root)
         check_path(removed=True)
         if db.workspace_by_path(str(tree)) is not None:
             raise RuntimeError(f"Review checkout registered again at {tree}")
-    shutil.rmtree(scratch)
+    elif ws is None:
+        tree.rmdir()
+    # Never recursively erase files that appeared after the last check.
+    hooks = scratch / "no-hooks"
+    if hooks.exists():
+        hooks.rmdir()
+    scratch.rmdir()
+    owner.unlink(missing_ok=True)
 
 
 def _left_out(tree: Path) -> tuple[str, ...]:
@@ -235,7 +275,7 @@ def _left_out(tree: Path) -> tuple[str, ...]:
     return (*PROJECT_CONFIG, Path(inside).parts[0])
 
 
-def _workspace(db: DB, target: Target, scratch: Path) -> Workspace:
+def _workspace(db: DB, target: Target, scratch: Path, excluded: list[Path]) -> Workspace:
     """The review's own workspace (see the module docstring), registered."""
     root = git.main_repo_root(target.repo_root)
     tree = scratch / "tree"
@@ -252,6 +292,7 @@ def _workspace(db: DB, target: Target, scratch: Path) -> Workspace:
         found = git.run([*quiet, "ls-files", "-z", "--", *specs], tree).stdout
         paths = [p for p in found.split("\0") if p]
         if paths:
+            excluded.extend(tree / p for p in paths)
             # Tracked but kept off disk, without the checkout counting as changed.
             git.run([*quiet, "update-index", "--skip-worktree", "--", *paths], tree)
         git.run([*quiet, "checkout-index", "-a", "-u"], tree)

@@ -147,7 +147,75 @@ def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, 
     with pytest.raises(RuntimeError, match="^Review incomplete") as raised:
         review(mode)
     assert SECRET not in str(raised.value)
+    if mode == "edits":
+        ws = review.seen["ws"]
+        assert _left_behind(db, repo, review.seen) == (ws, True, True)
+        assert (Path(ws.path) / "note.txt").read_text() == "x"
+        git.run(["worktree", "remove", "--force", ws.path], repo)
+        shutil.rmtree(Path(ws.path).parent)
+        return
     assert _left_behind(db, repo, review.seen) == (None, False, False)
+
+
+@pytest.mark.parametrize("change", [
+    "attach",
+    "shell",
+    pytest.param("same-session", marks=pytest.mark.variant("An extra shell shares the session being killed")),
+    "edit",
+    pytest.param("excluded", marks=pytest.mark.variant("A recreated skip-worktree file can evade git status")),
+])
+def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
+    real = pr_review._cleanup
+
+    def cleanup(*args):
+        store, ws = args[:2]
+        review.seen["owner"] = args[6]
+        if change == "attach":
+            def alive(agent):
+                monkeypatch.setattr(tmux, "session_attached", lambda name: name == ws.tmux_session)
+                return True
+
+            monkeypatch.setattr(pr_review, "_alive", alive)
+            monkeypatch.setattr(agents, "_stop", lambda *_: pytest.fail("stopped attached reviewer"))
+        elif change in ("shell", "same-session"):
+            def open_shell(*args):
+                if change == "same-session":
+                    pane = tmux.PaneInfo("%other", 42, ws.path, "bash", False, "", 0)
+                    session = tmux.SessionInfo(ws.tmux_session, False, 0, 0, None, [pane])
+                    monkeypatch.setattr(tmux, "session_infos", lambda **kw: [session])
+                    return
+                monkeypatch.setattr(tmux, "list_sessions", lambda: [("other", False)])
+                monkeypatch.setattr(tmux, "session_panes", lambda name: [(42, ws.path)] if name == "other" else [])
+
+            monkeypatch.setattr(workspaces, "_rescue_sidebar", open_shell)
+            monkeypatch.setattr(tmux, "kill_session", lambda *_: pytest.fail("killed session during use"))
+        else:
+            delete = store.delete_workspace
+
+            def edit_after_delete(workspace_id):
+                delete(workspace_id)
+                name = "AGENTS.md" if change == "excluded" else "on-pr"
+                (Path(ws.path) / name).write_text("keep")
+
+            monkeypatch.setattr(store, "delete_workspace", edit_after_delete)
+        return real(*args)
+
+    monkeypatch.setattr(pr_review, "_cleanup", cleanup)
+    try:
+        with pytest.raises(RuntimeError):
+            review("approve")
+        record, listed, present = _left_behind(db, repo, review.seen)
+        assert listed and present and review.seen["owner"].exists()
+        if change in ("edit", "excluded"):
+            name = "AGENTS.md" if change == "excluded" else "on-pr"
+            assert (Path(review.seen["ws"].path) / name).read_text() == "keep"
+        else:
+            assert record is not None
+    finally:
+        path = Path(review.seen["ws"].path)
+        if path.exists():
+            git.run(["worktree", "remove", "--force", str(path)], repo)
+            shutil.rmtree(path.parent)
 
 
 def _check_replay(review):
