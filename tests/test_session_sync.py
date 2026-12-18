@@ -615,6 +615,20 @@ def test_a_session_behind_main_gets_no_pr(db, repo, sess, other):
             pass
 
 
+def test_landing_misses_do_not_sync_a_busy_session(db, sess, other, monkeypatch):
+    before = git.head(sess.path)
+    db.set_status("lead", "processing")
+    db.conn.execute("INSERT INTO session_pr_landings (root_id, repo_root, branch, url, covers_sha, attempts)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    ("lead", sess.repo_root, sess.branch, "pr", before, session_sync.MAX_LANDING_LOOKUPS - 1))
+    monkeypatch.setattr(workspaces, "pull_request_merge_commit", lambda *a: None)
+    session_sync.resume_landing(db, "lead", sess)
+    commit(other, "hot.py", "fix\n", push=True)
+    session_sync.resume_landing(db, "lead", sess)
+    assert git.head(sess.path) == before
+    assert "lead" in session_sync.unlanded(db)
+
+
 def test_sync_head_switch_during_landing_fetch(db, sess, other, monkeypatch):
     path = Path(sess.path)
     before = git.head(path)

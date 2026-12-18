@@ -508,12 +508,14 @@ def session_checkout(db: DB, ws: Workspace) -> Workspace | None:
     return None
 
 
-def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False) -> Outcome | None:
+def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False,
+         require_landing: bool = False) -> Outcome | None:
     """Fetch ``origin/<default>`` and merge it into the session checkout
     ``ws`` (see the module doc). None when ``ws`` keeps up with nothing or
     git failed; ``busy`` while another merge into the branch holds it. With
     ``checks``, a clean merge starts the checks on the files it brought in.
-    ``idle`` uses the sweep's fetched ref and rechecks quietness under the locks."""
+    ``idle`` uses the sweep's fetched ref and rechecks quietness under the locks.
+    ``require_landing`` lets a poll trigger a merge only when it resolves a landing."""
     default = upstream(ws)
     if default is None or git.current_branch(ws.path) != ws.branch:
         return None
@@ -527,7 +529,9 @@ def sync(db: DB, ws: Workspace, *, checks: bool = True, idle: bool = False) -> O
             held.enter_context(git.checkout_lock(ws.path))
             if git.current_branch(ws.path) != ws.branch:
                 return None
-            _land_merged_prs(db, ws)
+            landed = _land_merged_prs(db, ws)
+            if require_landing and not landed:
+                return None
             if _awaiting_landing(db, ws):
                 return Outcome("pending", f"waiting to learn how {ws.branch}'s merged PR landed on origin/{default}")
             if git.current_branch(ws.path) != ws.branch:
@@ -818,7 +822,7 @@ def resume_landing(db: DB, root_id: str, ws: Workspace) -> Outcome | None:
                           (paths.sql_arg(ws.repo_root), root_id, git.current_branch(ws.path))).fetchone()
     if row:
         pr_ws = replace(ws, branch=row["branch"])
-        return sync(db, pr_ws)
+        return sync(db, pr_ws, require_landing=True)
     return None
 
 
