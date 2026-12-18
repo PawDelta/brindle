@@ -16,18 +16,36 @@ export function newClientId(): string {
   return `k${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/* The account a request was begun under (the slice's `gen`, bumped on sign-out, another organization and
+   another person): `stale()` is true once it has changed, so an answer that comes late is not applied to the
+   next account's windows, and no further call is made for the old one. */
+export function useAccountGuard(): () => () => boolean {
+  const store = useStore();
+  return () => {
+    const gen = store.getState().chat.gen;
+    return () => store.getState().chat.gen !== gen;
+  };
+}
+
 /* A composer's send, posted to `conv` (or, with `root`, its thread); its pending row goes in the window. */
 /* l2: each file goes into the outbox first (its key names it in the message), and `library` (a Library doc id)
    rides with the message; the daemon uploads the files before the message that names them. */
 export function useChatSend(client: DaemonClient, conv: string, root?: number, library?: () => string | null) {
   const store = useStore();
+  const begin = useAccountGuard();
   return async ({ text, mentions, here, files }: ComposerSend) => {
+    const stale = begin();
     const keys: string[] = [];
-    for (const f of files ?? []) keys.push((await client.chatUpload(conv, f)).file);
+    for (const f of files ?? []) {
+      if (stale()) return;
+      keys.push((await client.chatUpload(conv, f)).file);
+    }
+    if (stale()) return;
     const doc = library?.() ?? null;
     const pending = await client.chatPost(conv, { text, client_id: newClientId(), ...(root ? { root } : {}),
       ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}),
       ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) });
+    if (stale()) return;
     store.dispatch({ type: "chat_pending", pending: { ...pending, conv: pending.conv ?? conv, root: pending.root ?? root ?? null } });
   };
 }
@@ -35,6 +53,7 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
 /* One message on its way: dimmed while it waits; refused, the reason, Send again and Discard. */
 export function PendingRow({ client, pending, me }: { client: DaemonClient; pending: ChatPendingDTO; me: string }): ReactElement {
   const store = useStore();
+  const begin = useAccountGuard();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refused = pending.state === "refused";
@@ -52,11 +71,15 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
           <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-sap">
             <span>Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
             <button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
+              const stale = begin();
               const again = await client.chatSendAgain(pending.client_id);
+              if (stale()) return;
               store.dispatch({ type: "chat_pending", pending: { ...pending, ...again } });
             })}>Send again</button>
             <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
+              const stale = begin();
               await client.chatDiscard(pending.client_id);
+              if (stale()) return;
               store.dispatch({ type: "chat_pending", pending, gone: true });
             })}>Discard</button>
           </div>
