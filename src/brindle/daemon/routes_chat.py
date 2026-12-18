@@ -1146,40 +1146,119 @@ def _decide_proposal(db: DB, org: str, sub: str, link: Any, proposal: str, card:
     is made here as the person's own: a repository rule or a learning as a learned rule in their checkout,
     for them to commit; a Library item through the outbox, created in the organization's Library. A
     proposal that needs a checkout this machine lacks is refused before the server decides it."""
-    from brindle import learned_rules
-
     if want.action == "not_now":
         got = _server(link.api.act, proposal, {"action": "reject", "expect": "submitted",
                                                **({"reason": want.text} if want.text else {})})
+        db.drop_unconfirmed_chat_intent(org, sub, proposal)         # rejected: no accept is owed
         _publish(db, org, "request", request=proposal)
         return ChatDecidedDTO(decided=(got.get("request") or {}).get("state") or "rejected").to_json()
-    root = None
-    if _in_repo(card):
-        address = card.get("repo")
-        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
-        if root is None:
-            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here to "
-                                              "accept this proposal", 409)
-    got = _server(link.api.act, proposal, {"action": "accept", "expect": "submitted"})
+    from brindle.pro.chat_link import ChatError
+
+    address = card.get("repo") if _in_repo(card) and isinstance(card.get("repo"), str) else None
+    if _in_repo(card) and (address is None or _repo_roots(db, [address]).get(address) is None):
+        raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here to "
+                                          "accept this proposal", 409)
+    # What this machine owes for the accept is written down before the server settles it: the server's
+    # answer is the only one (a repeat is `request_settled`), so a stop or a failed write after it would
+    # otherwise leave an accepted request nothing here ever acts on. A later accept finds the request
+    # accepted with the intent still kept, and finishes it instead of asking the server again.
+    prior = db.chat_intent(org, sub, proposal)
+    got: dict = {}
+    intent = None
+    if prior is not None:
+        view = _server(link.api.request, proposal).get("request") or {}
+        if view.get("state") == "accepted":
+            intent, got = prior, {"request": view}
+    if intent is None:
+        guess: dict = {}
+        if address is not None:
+            guess["rule"] = {"repo": address, "text": str(card.get("text") or "")}
+        if card.get("area") == "library":
+            guess["library"] = _library_item(card, proposal, card)
+        attempt = _begin_intent(db, org, sub, proposal, guess)
+        try:
+            got = link.api.act(proposal, {"action": "accept", "expect": "submitted"})
+        except ChatError as e:
+            _abandon_intent(db, org, sub, proposal, attempt, e)
+            raise _refusal(e) from None
+        intent = {}
+        apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
+        if apply and address is not None:
+            intent["rule"] = {"repo": address, "text": str(apply.get("text") or "")}
+        made = got.get("create_in_library") if isinstance(got.get("create_in_library"), dict) else None
+        if made:
+            intent["library"] = _library_item(card, proposal, made)
+        _confirm_intent(db, org, sub, proposal, intent)
     _publish(db, org, "request", request=proposal)
-    committed = library = None
-    apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
-    if apply and root is not None:
-        committed = str(learned_rules.write_team_rule(db, root, proposal, str(apply.get("text") or "")))
-    made = got.get("create_in_library") if isinstance(got.get("create_in_library"), dict) else None
-    if made:
-        library = str(made.get("title") or card.get("title") or "Proposal")[:120]
-        lines = [f"# {library}", "", str(made.get("text") or ""), "",
-                 f"Proposed by {card.get('proposed_by') or 'an outside agent'}; accepted in Team chat.", ""]
-        # One row per proposal (its key), so a second accept that reached here queues nothing more.
-        plan_outbox.queue_chat(db, sub, f"{org}/library", (f"proposal-{proposal}", "/library", {
-            "title": library, "text": "\n".join(lines), "name": f"{made.get('what') or 'document'}.md",
-            "ref": f"proposal {proposal[:11]}"}), kind="decision")
-        link.wake("library")
+    committed, library = _apply_intent(db, org, sub, link, proposal, intent)
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=(got.get("request") or {}).get("state") or "accepted", rule=got.get("rule"),
                           committed=committed, library=library).to_json()
+
+
+def _begin_intent(db: DB, org: str, sub: str, request: str, guess: dict) -> str | None:
+    """Write down what this attempt expects to owe, before the server is asked, unless an earlier attempt's
+    record is there (it may be in flight or unfinished, and is not overwritten). The attempt's token, or
+    None when this attempt wrote nothing."""
+    attempt = uuid.uuid4().hex
+    if guess and db.claim_chat_intent(org, sub, request, {**guess, "attempt": attempt, "confirmed": False}):
+        return attempt
+    return None
+
+
+def _abandon_intent(db: DB, org: str, sub: str, request: str, attempt: str | None, e: Any) -> None:
+    """The server refused for good (a 4xx): what this attempt wrote down was never owed. A refusal that
+    leaves the outcome unknown (a server error) keeps it, and so does one that follows another attempt's."""
+    if attempt and 400 <= e.status < 500:
+        db.drop_unconfirmed_chat_intent(org, sub, request, attempt)
+
+
+def _confirm_intent(db: DB, org: str, sub: str, request: str, intent: dict) -> None:
+    """The server settled the request: what it handed back is owed here now (nothing: no record)."""
+    if intent:
+        intent["confirmed"] = True
+        db.save_chat_intent(org, sub, request, intent)
+    else:
+        db.drop_chat_intent(org, sub, request)
+
+
+def _library_item(card: dict, proposal: str, made: dict) -> dict:
+    """The Library document an accepted proposal becomes, as the outbox sends it (``title`` is also
+    what the person is told)."""
+    title = str(made.get("title") or card.get("title") or "Proposal")[:120]
+    lines = [f"# {title}", "", str(made.get("text") or ""), "",
+             f"Proposed by {card.get('proposed_by') or 'an outside agent'}; accepted in Team chat.", ""]
+    return {"title": title, "text": "\n".join(lines), "name": f"{made.get('what') or 'document'}.md",
+            "ref": f"proposal {proposal[:11]}"}
+
+
+def _apply_intent(db: DB, org: str, sub: str, link: Any, request: str, intent: dict) -> tuple[str | None, str | None]:
+    """Do what an accepted decision owes on this machine: ``(where the rule was written, the Library
+    item's title)``. Each step is safe to repeat (the rule's entry is named by the request, the Library
+    row keyed by it), and the intent is dropped only after all of them are done. The checkout is looked up
+    again now, from the repository the rule is for: if this machine has none any more, the intent stays."""
+    from brindle import learned_rules
+
+    committed = library = None
+    rule = intent.get("rule")
+    if rule:
+        address = rule["repo"]
+        root = _repo_roots(db, [address]).get(address)
+        if root is None:
+            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here to "
+                                              "finish adding the rule", 409)
+        reviews = rule.get("reviews")
+        committed = str(learned_rules.write_team_rule(db, root, request, rule["text"],
+                                                      reviews if isinstance(reviews, int) else 0))
+    made = intent.get("library")
+    if made:
+        library = made["title"]
+        # One row per proposal (its key), so a second accept that reached here queues nothing more.
+        plan_outbox.queue_chat(db, sub, f"{org}/library", (f"proposal-{request}", "/library", made), kind="decision")
+        link.wake("library")
+    db.drop_chat_intent(org, sub, request)
+    return committed, library
 
 
 PROPOSALS_SHOWN = 50       # the newest Library proposal cards whose state the board asks the server for
@@ -1210,7 +1289,8 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
             if e.status in (403, 404):        # no longer the person's to see (they left its channel)
                 continue
             raise _refusal(e) from None
-        if view.get("state") != "submitted":
+        owed = view.get("state") == "accepted" and db.chat_intent(org, sub, str(rule["proposal"])) is not None
+        if view.get("state") != "submitted" and not owed:       # decided, and nothing left to do here
             continue
         found.append(ChatProposalDTO(proposal=str(rule["proposal"]), conv=row["conv"], seq=row["seq"], at=row["at"],
                                      area="library", what=rule.get("what"), title=str(rule.get("title") or ""),
@@ -1223,32 +1303,59 @@ def chat_decide(db: DB, params: Params, body: Body) -> dict:
     rule's text, which the daemon writes as a learned rule in the person's checkout of the repository
     for them to commit (spec.md 5.17); it never commits or pushes. An outside agent's proposal card is
     decided the same way (Add accepts it, Not now rejects it): :func:`_decide_proposal`."""
-    from brindle import learned_rules
-
     org, sub, link = _account(db)
     want = ChatDecideDTO.model_validate(body)
     conv = _conv(db, org, {"conv": want.conv})["conv"]
     suggestion = params.get("suggestion", "")
+    # One decision on a card at a time, from the first look at what it owes to its last write: a second
+    # one that began meanwhile would see the first's record half made and could settle or delete it.
+    with _decision_lock((org, sub, suggestion)):
+        return _decide_locked(db, org, sub, link, want, conv, suggestion)
+
+
+_decision_locks = tuple(threading.Lock() for _ in range(64))       # striped: a card's lock is its hash's
+
+
+def _decision_lock(key: tuple[str, str, str]) -> threading.Lock:
+    return _decision_locks[hash(key) % len(_decision_locks)]
+
+
+def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, suggestion: str) -> dict:
+    from brindle.pro.chat_link import ChatError
+
     card = _suggestion_rule(db, org, conv, suggestion, "proposal")
     if card:
         return _decide_proposal(db, org, sub, link, suggestion, card, want)
     if want.action == "add" and want.scope is None:
         raise ServiceError("invalid", "adding a rule names its scope")
-    root = None
-    if want.action == "add" and want.scope == "repo":
-        address = _suggestion_rule(db, org, conv, suggestion).get("repo")
-        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
-        if root is None:
-            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
-                                              "or choose the channel or org scope", 409)
-    got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
-    committed = None
+    if not (want.action == "add" and want.scope == "repo"):
+        got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
+        db.drop_unconfirmed_chat_intent(org, sub, suggestion)    # decided another way: the mark of a repo add goes
+        if got.get("rule"):
+            _refetch_library(org)
+        return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule")).to_json()
+    address = _suggestion_rule(db, org, conv, suggestion).get("repo")
+    if not isinstance(address, str) or _repo_roots(db, [address]).get(address) is None:
+        raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
+                                          "or choose the channel or org scope", 409)
+    # As for a proposal (_decide_proposal): that a repo add was tried is written down before the server is
+    # asked, and kept when the answer is unknown (a lost reply, a server error, or a 409, which is a busy
+    # server and settles nothing). The server's add can be repeated and answers each time with the rule's
+    # text, so the work is finished by adding again, from that answer: what was written down before it is
+    # only a mark, never what is written in the checkout.
+    reviews = _suggestion_rule(db, org, conv, suggestion).get("branches")
+    shape = {"repo": address, "text": want.text or "", "reviews": reviews if isinstance(reviews, int) else 0}
+    attempt = _begin_intent(db, org, sub, suggestion, {"rule": shape})
+    try:
+        got = link.api.decide(suggestion, want.model_dump(exclude_none=True))
+    except ChatError as e:
+        if e.status != 409:
+            _abandon_intent(db, org, sub, suggestion, attempt, e)
+        raise _refusal(e) from None
     apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
-    if apply and root is not None:
-        reviews = _suggestion_rule(db, org, conv, suggestion).get("branches")
-        path = learned_rules.write_team_rule(db, root, suggestion, str(apply.get("text") or want.text or ""),
-                                             reviews if isinstance(reviews, int) else 0)
-        committed = str(path)     # the DTO is frozen: built once, with what was written
+    intent = {"rule": {**shape, "text": str(apply.get("text") or want.text or "")}} if apply else {}
+    _confirm_intent(db, org, sub, suggestion, intent)
+    committed, _library = _apply_intent(db, org, sub, link, suggestion, intent)
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=committed).to_json()
