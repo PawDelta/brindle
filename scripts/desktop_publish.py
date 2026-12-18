@@ -424,14 +424,48 @@ def _hosted(upload: Upload, bucket, hosted: Path, *, created: bool) -> str:
                        " (a rebuilt release needs a new version)")
 
 
-def _restore_aliases(tried: list[tuple[Upload, Path | None]], bucket, scratch: Path) -> str:
+def _keep_alias(bucket, upload: Upload, saved: Path | None, generation: str,
+                scratch: Path) -> tuple[Path | None, bool]:
+    """Return the original alias (None for absence) and whether an interrupted attempt moved it."""
+    prefix, name = upload.key.rsplit("/", 1)
+    key = f"{prefix}/alias-recovery/{generation}/{name}"
+    # Claim the same create-only key for either state. A rerun must never
+    # save the installer it just published as a formerly absent alias's backup.
+    marker = b"brindle: absent alias\n"
+    absent = hashlib.sha256(marker).hexdigest()
+    source = saved if saved is not None else scratch / "absent"
+    if saved is None:
+        source.write_bytes(marker)
+    digest = sha256(source)
+    if saved is not None and digest == absent:
+        raise PublishError(f"{upload.key} contains the recovery marker")
+    backup = Upload(str(source), key, digest, source.stat().st_size, NO_CACHE,
+                    upload.content_type, "backup", "create")
+    if bucket.create(backup):
+        _hosted(backup, bucket, scratch / "verified-backup", created=True)
+        return saved, False
+    original = scratch / "original"
+    if bucket.read(key, original) is None:
+        raise PublishError(f"Missing recovery copy for {upload.key}")
+    original_digest = sha256(original)
+    if digest == original_digest:
+        return saved, False
+    if saved is None or digest != upload.sha256:
+        raise PublishError(f"{upload.key} changed outside this publish")
+    if original_digest == absent:
+        return None, True
+    original.replace(saved)
+    return saved, True
+
+
+def _restore_aliases(tried: dict[Upload, Path | None], bucket, scratch: Path) -> str:
     """Put each stable name this publish tried to move back to the bytes it held before (`tried`: each
     alias and its earlier bytes, None if it had none). One is put back only while it still holds this
     release's bytes, conditionally on that, so a change another writer made meanwhile is left alone.
     What happened, for the error."""
     restored, left = [], []
     now = scratch / "restore"
-    for upload, before in tried:
+    for upload, before in tried.items():
         now.unlink(missing_ok=True)
         try:
             etag = bucket.read(upload.key, now)
@@ -492,6 +526,9 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
     ours = parse_version(pointer_version)
     if ours is None:
         raise PublishError(f"{pointer.file} names no version")
+    stable = r"[0-9]+\.[0-9]+\.[0-9]+"
+    if not pointer.key.endswith("/rc/latest.json") and not re.fullmatch(stable, pointer_version):
+        raise PublishError(f"Refusing to publish {pointer_version} on the stable channel")
     with tempfile.TemporaryDirectory() as scratch:
         hosted, current = Path(scratch) / "hosted", Path(scratch) / "current"
 
@@ -541,11 +578,10 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
             if rollback:
                 floor = manifest.get("rollback_floor")
                 parsed = parse_version(floor)
-                stable = r"[0-9]+\.[0-9]+\.[0-9]+"
                 if (parsed is None or not re.fullmatch(stable, floor) or not re.fullmatch(stable, live)
                         or precedence(parsed, theirs) < 0):
                     raise PublishError(f"unknown rollback floor in {pointer.key}")
-                if not re.fullmatch(stable, pointer_version) or precedence(ours, parsed) <= 0:
+                if precedence(ours, parsed) <= 0:
                     print(f"{pointer.key} is rolled back to {live}: only a stable release newer than {floor} may replace it")
                     return False
             elif precedence(ours, theirs) < 0:
@@ -556,16 +592,23 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
         # The stable names and then the feed. S3 can't swap them together: each stable name's bytes are
         # kept first, each is written only if unchanged since, and if any write fails the ones this
         # publish moved go back to exactly what they held (whatever release that was).
-        tried: list[tuple[Upload, Path | None]] = []
+        tried: dict[Upload, Path | None] = {}
         before = Path(scratch) / "before"
         before.mkdir()
         kept = []
-        for n, upload in enumerate(aliases):
-            saved = before / str(n)
-            kept.append((upload, bucket.read(upload.key, saved), saved))
+        # A rerun can regenerate pub_date and notes, but the versioned files are immutable.
+        generation = hashlib.sha256(f"{etag}:{pointer_version}".encode()).hexdigest()
         try:
-            for upload, was, saved in kept:
-                tried.append((upload, saved if was is not None else None))
+            for n, upload in enumerate(aliases):
+                saved = before / str(n)
+                was = bucket.read(upload.key, saved)
+                prior, moved = _keep_alias(bucket, upload, saved if was is not None else None, generation, Path(scratch))
+                if moved:
+                    # The rerun can fail before it reaches this alias again.
+                    tried[upload] = prior
+                kept.append((upload, was, prior))
+            for upload, was, prior in kept:
+                tried[upload] = prior
                 write(upload, was)
         except PublishError as failure:
             # The feed was never written: whatever it names (this version too, after a rollback to
@@ -584,6 +627,8 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
                 raise PublishError(f"{failure}; could not read {pointer.key}, so the stable names were not put"
                                    f" back: {e}") from None
             if not ours_now:
+                if now is not None and now != etag:
+                    raise PublishError(f"{failure}; the feed moved meanwhile, leaving stable names alone") from None
                 raise PublishError(f"{failure}; {_restore_aliases(tried, bucket, Path(scratch))}") from None
             verification_error = failure
         for upload in (u for u in uploads if u.phase == "record"):

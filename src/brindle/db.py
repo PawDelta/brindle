@@ -1925,6 +1925,12 @@ CREATE TABLE IF NOT EXISTS background_command_runs (
     max_progress_gap_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
+-- The refs a retained build used before its supervisor was removed.
+CREATE TABLE IF NOT EXISTS retained_plan_refs (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    base_branch TEXT
+);
 -- What a plan worker left that outlives its workspace (plan_ownership: a build given up records
 -- it): its branch, once its worker launched, and the commit its merge landed on the session branch
 -- at (a squash merge's own commit), so a worker cleaned up after merging still counts done; and
@@ -3445,6 +3451,10 @@ class DB:
     @staticmethod
     def _close_root_plans(c: sqlite3.Connection, root_id: str) -> None:
         """Close locally before removing the root so sync never sees an orphaned open plan."""
+        c.execute("INSERT OR REPLACE INTO retained_plan_refs (plan_id, branch, base_branch) "
+                  "SELECT p.id, w.branch, w.base_branch FROM plans p JOIN agents a ON a.id=p.root_id "
+                  "JOIN workspaces w ON w.id=a.workspace_id JOIN plan_shares s ON s.plan_id=p.id "
+                  "WHERE p.root_id=?", (root_id,))
         c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
                   " AND state IN ('open','redirected','writing')", (time.time(), root_id))
 

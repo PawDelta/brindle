@@ -94,6 +94,28 @@ def test_direct_completion_recovers_a_cancelled_card(db, git_session):
     assert [t.id for t in db.list_tasks()] == [task.id]
 
 
+def test_card_head_switch_during_completion(db, git_session, repo, monkeypatch):
+    from brindle import git, supervisor_recovery, visual_offers
+    from brindle.approval_sources import PERSON_IN_APP
+    from test_plans import PLAN
+
+    boss, _ = git_session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "docs", "title": "Docs"}])["id"]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+    dirty = git.dirty_files
+
+    def switch(path):
+        files = dirty(path)
+        git.run(["checkout", "-qb", "unrelated"], repo)
+        return files
+
+    monkeypatch.setattr(git, "dirty_files", switch)
+    with pytest.raises(ToolError):
+        supervisor_recovery.complete_plan_card(pid, "docs", 1, "Built docs")
+    assert not plans.direct_completions(db, pid)
+
+
 @pytest.mark.variant("a credential in a supervisor's summary is masked before storage and return")
 def test_direct_completion_masks_secrets(db, git_session):
     from brindle import supervisor_recovery, visual_offers

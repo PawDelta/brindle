@@ -15,6 +15,7 @@ import hashlib
 import importlib.util
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -185,8 +186,9 @@ def test_a_final_release_publishes_every_platform_then_its_stable_names_then_the
         *(f"brindle_0.7.0_{arch}{ext}" for arch in ("aarch64", "x86_64") for ext in (".dmg", ".app.tar.gz", ".app.tar.gz.sig")),
         *(f"brindle_0.7.0_{arch}-setup.exe{sig}" for arch in ("x64", "arm64") for sig in ("", ".sig")),
         "brindle_0.7.0_amd64.AppImage", "brindle_0.7.0_amd64.deb"}
-    assert bucket.order == [record, *versioned, *(f"{PREFIX}/{name}" for name in stable), f"{PREFIX}/latest.json",
-                            promoted]
+    recovery = [key for key in bucket.order if key.startswith(f"{PREFIX}/alias-recovery/")]
+    assert bucket.order == [record, *versioned, *recovery, *(f"{PREFIX}/{name}" for name in stable),
+                            f"{PREFIX}/latest.json", promoted]
     for name, source in stable.items():
         assert bucket.objects[f"{PREFIX}/{name}"][0] == bucket.objects[f"{PREFIX}/{VERSION}/{source}"][0]
 
@@ -268,6 +270,24 @@ def test_recover_promotion(tmp_path, recover):
     assert bucket.objects[promoted][0] == (tmp_path / "records" / "promoted.json").read_bytes()
 
 
+@pytest.mark.variant("A normal stable feed must reject beta artifacts even without an active rollback floor")
+def test_stable_version_rejects_beta_before_any_write(tmp_path, monkeypatch):
+    bucket = Bucket()
+    assert publish(hand_over(tmp_path / "original", "0.10.0"), bucket)
+    before = dict(bucket.objects)
+    bucket.order.clear()
+    uploads = dp.plan(**hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False))
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps([asdict(u) for u in uploads]), encoding="utf-8")
+    monkeypatch.setattr(dp, "AwsBucket", lambda name: bucket)
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert dp.main(["publish", "--plan", str(plan), "--bucket", "test"]) != 0
+    assert not summary.exists()
+    assert not bucket.order
+    assert bucket.objects == before
+
+
 def test_rollback_floor_only_allows_a_newer_stable_release(tmp_path):
     bucket = Bucket()
     key = f"{PREFIX}/latest.json"
@@ -276,7 +296,10 @@ def test_rollback_floor_only_allows_a_newer_stable_release(tmp_path):
     before = dict(bucket.objects)
     assert publish(hand_over(tmp_path / "late"), bucket) is False
     assert publish(hand_over(tmp_path / "rerun", "0.10.0"), bucket) is False
-    assert publish(hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False), bucket) is False
+    bucket.order.clear()
+    with pytest.raises(dp.PublishError):
+        publish(hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False), bucket)
+    assert not bucket.order
     assert {k: bucket.objects[k] for k in before} == before
     assert publish(hand_over(tmp_path / "next", "0.10.1"), bucket) is True
     assert json.loads(bucket.objects[key][0])["version"] == "0.10.1"
@@ -345,6 +368,71 @@ STABLE_NAMES = {
     "brindle_amd64.AppImage": "amd64.AppImage", "brindle_amd64.deb": "amd64.deb",
     "brindle_x64-setup.exe": "x64-setup.exe", "brindle_arm64-setup.exe": "arm64-setup.exe",
 }
+
+
+@pytest.mark.parametrize("failure_at", [
+    "write",
+    pytest.param("backup-read", marks=pytest.mark.variant("a backup GET fails after finding an already moved alias")),
+])
+def test_stable_recovery_after_runner_loss_and_second_failure(tmp_path, failure_at):
+    class Interrupted(Bucket):
+        moved = 0
+
+        def read(self, key, dest):
+            if (failure_at == "backup-read" and self.moved == 3
+                    and "/alias-recovery/" in key and key.endswith("/brindle_amd64.AppImage")):
+                raise dp.PublishError("recovery copy unavailable")
+            return super().read(key, dest)
+
+        def replace(self, upload, etag):
+            if upload.phase == "alias" and Path(upload.file).name.startswith(f"brindle_{VERSION}_"):
+                self.moved += 1
+                if self.moved == 4:
+                    raise dp.PublishError("first alias failed on rerun")
+                super().replace(upload, etag)
+                if self.moved == 3:
+                    raise KeyboardInterrupt
+                return
+            super().replace(upload, etag)
+
+    bucket = Interrupted()
+    absent = ("brindle_aarch64.dmg", "brindle.dmg")
+    for name in STABLE_NAMES:
+        if name not in absent:
+            bucket.seed(f"{PREFIX}/{name}", f"previous {name}".encode())
+    bucket.seed(f"{PREFIX}/latest.json", feed("0.6.20"))
+    original = {key: data for key, (data, _) in bucket.objects.items()}
+    handoff = hand_over(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        publish(handoff, bucket)
+    installed = {f"{PREFIX}/{name}": bucket.objects[f"{PREFIX}/{name}"] for name in absent}
+    manifest = json.loads(handoff["feed"].read_text())
+    handoff["feed"].write_text(json.dumps({**manifest, "pub_date": "later"}))
+    with pytest.raises(dp.PublishError) as failure:
+        publish(handoff, bucket)
+    assert {key: bucket.objects[key][0] for key in original} == original
+    for key, first_write in installed.items():
+        assert bucket.objects[key] == first_write
+        assert key in str(failure.value)
+
+
+@pytest.mark.variant("A rollback after a successful feed PUT must leave installers on the promoted release")
+def test_stable_recovery_respects_rollback_after_ambiguous_feed_write(tmp_path):
+    class RolledBack(Bucket):
+        def replace(self, upload, etag):
+            super().replace(upload, etag)
+            if upload.mode == "pointer":
+                self.seed(upload.key, json.dumps({"version": "0.6.20", "rollback": True,
+                                                  "rollback_floor": VERSION}).encode())
+                raise dp.PublishError("readback interrupted")
+
+    bucket = RolledBack()
+    bucket.seed(f"{PREFIX}/latest.json", feed("0.6.20"))
+    bucket.seed(f"{PREFIX}/brindle.dmg", b"previous")
+    with pytest.raises(dp.PublishError):
+        publish(hand_over(tmp_path), bucket)
+    assert bucket.objects[f"{PREFIX}/brindle.dmg"][0] == bucket.objects[
+        f"{PREFIX}/{VERSION}/brindle_{VERSION}_aarch64.dmg"][0]
 
 
 @pytest.mark.parametrize("rolled_back_to", [

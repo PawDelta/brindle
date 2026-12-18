@@ -73,6 +73,32 @@ def test_sidebars_share_one_claude_usage_run_per_refresh(monkeypatch):
     assert len(runs) == 1
 
 
+def test_pane_usage_follows_subscription_launch_with_auto_and_personal_key(tmp_path, monkeypatch):
+    import shlex
+
+    from brindle import entry
+    from brindle.profiles import Profile
+
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr(subscription_usage, "identity", lambda: "test-subscription")
+    monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
+    monkeypatch.setattr(providers, "_own_status_line", lambda *_: None)
+    profile = Profile("test", "", "claude", "", auth="subscription")
+    argv = providers.ClaudeCode().command(providers.LaunchContext("agent", profile, None, chrome_chosen=True))
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    for word in shlex.split(settings["statusLine"]["command"]):
+        if word.startswith(entry.HEX):
+            name, coded = word[len(entry.HEX):].split(":", 1)
+            monkeypatch.setenv(name, bytes.fromhex(coded).decode())
+        elif word.startswith("BRINDLE_") and "=" in word:
+            monkeypatch.setenv(*word.split("=", 1))
+    providers.status_line(json.dumps({"rate_limits": {"five_hour": {"used_percentage": 22}}}))
+    assert quota.get("claude", auth="subscription").windows[0].used == 22
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "parent-key")
+    assert quota.get("claude", auth="subscription").windows[0].used == 22
+    assert quota.get("claude") is None
+
+
 def test_claude_usage_refresh_uses_status_line_and_shared_thirty_minute_cadence(tmp_path, monkeypatch):
     from brindle import config, connections
 
