@@ -241,3 +241,48 @@ def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_a
     with pytest.raises(chat_verbs.VerbError, match="no files from sessions"):
         chat_verbs.run(db, "boss", "team_post_message", {**post, "text": "again"})
     assert len(started) == 2
+
+
+@pytest.mark.parametrize("verb", ["put", "delete"])
+@pytest.mark.parametrize(("switch_after", "sent_for_old"), [(None, 0), (1, 1)],
+                         ids=["before_the_push", "between_push_and_refresh"])
+def test_rule_account_mutation_and_refresh_are_sent_only_for_the_initiating_account(
+        monkeypatch, verb, switch_after, sent_for_old):
+    """A team rule change is sent for the person whose link started it: the store holding another
+    member's sign-in of the same org (every account check still answering the old one) sends
+    nothing, neither the push nor the library refresh after it."""
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_chat
+    from brindle.pro import credentials, license, org_profiles
+    from brindle.service.errors import ServiceError
+
+    old = FakeApi(convs={"c_old": []})
+    link = signed_in(monkeypatch, old)
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: None)
+    sent: list = []
+    record = {"refresh_token": "r", "access_token": "t", "access_expires_at": 2e12,
+              "entitlement": "old-account" if switch_after else "new-account"}
+    store = SimpleNamespace(load=lambda: dict(record))
+
+    def call(*args, **kwargs):
+        sent.append(args[:2])
+        if len(sent) == switch_after:
+            record["entitlement"] = "new-account"       # the next call finds another member's sign-in
+        return 200, {"version": 2, "items": []}
+
+    client = SimpleNamespace(base="https://pro.example", call=call)
+    monkeypatch.setattr(license, "verify", lambda token, **kwargs: SimpleNamespace(
+        org_id=old.org, sub="usr_new" if token == "new-account" else old.sub))
+    monkeypatch.setattr(credentials, "default_store", lambda: store)          # what an unpinned push reads
+    monkeypatch.setattr(org_profiles, "client_for", lambda base=None, transport=None: client)
+    real = chat_link.ChatApi(old.org, session=lambda: (client, store), device=lambda: "d1")
+    real.pinned_sub = old.sub
+    monkeypatch.setattr(link.api, "library_pin", real.library_pin)
+    with pytest.raises(ServiceError) as raised:
+        if verb == "put":
+            routes_chat.chat_put_rule(DB(), {"name": "tests"}, {"text": "run them", "scope": {"kind": "org"}})
+        else:
+            routes_chat.chat_delete_rule(DB(), {"name": "tests"}, {})
+    assert raised.value.http_status == 503
+    assert [s[0] for s in sent] == ["POST"] * sent_for_old
