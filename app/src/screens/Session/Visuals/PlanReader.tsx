@@ -81,7 +81,7 @@ type Client = PlanReaderClient;
 
 // The saved form keeps its Draft object across edits and reader remounts. A new draft
 // starts with a new object, even when the person writes the same comment again.
-const commentSubmissions = new WeakMap<Draft, { payload: string; id: string }>();
+const commentSubmissions = new WeakMap<Draft, Map<string, string>>();
 
 /* How far along a plan is: its revision, then decided or not. Revisions only grow and a decided
    revision never reopens, so a response with less progress than the one on screen is stale. */
@@ -1200,9 +1200,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     return (await write(() => {
       // draftStale already checks the source. A revision elsewhere is still the same submission.
       const payload = JSON.stringify([plan.id, anchor, text, question]);
-      const previous = commentSubmissions.get(draft);
-      const id = previous?.payload === payload ? previous.id : crypto.randomUUID();
-      commentSubmissions.set(draft, { payload, id });
+      let submissions = commentSubmissions.get(draft);
+      if (!submissions) {
+        submissions = new Map();
+        commentSubmissions.set(draft, submissions);
+      }
+      const id = submissions.get(payload) ?? crypto.randomUUID();
+      submissions.set(payload, id);
       return source.comment(plan.rev, anchor, text, question, id);
     })) && clearDraft();
   };

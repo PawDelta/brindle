@@ -258,9 +258,14 @@ def reply(db: DB, caller: Agent | None, doc_id: str, thread_id: int, text: str, 
                     (doc_id, thread_id, owner))
 
 
-def _record_delivery_failure(db: DB, plan_id: str, thread_id: int, reply_id: int | None, text: str) -> None:
-    plan_docs.comment(db, plan_id, text=text, parent=thread_id, author="system",
-                      failed_question_id=thread_id if reply_id is None else reply_id)
+def _record_delivery_failure(db: DB, plan_id: str, thread_id: int, reply_id: int | None, text: str) -> bool:
+    p = plans.get(db, plan_id)
+    item_id = thread_id if reply_id is None else reply_id
+    with db.tx():
+        if not plan_docs.claim_question(db, p, item_id):
+            return False
+        plan_docs.comment(db, plan_id, text=text, parent=thread_id, author="system", failed_question_id=item_id)
+    return True
 
 
 def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = None) -> None:
@@ -272,16 +277,21 @@ def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = Non
     otherwise the daemon's background pass does (an unsent thread is sent on
     every sync), as it does the supervisor's answer."""
     plans.require_kept_owner(db, plan_id)
-    p = plans.get(db, plan_id)
+    p = plan_docs._plan(db, plan_id)
+    item = plan_docs._thread(db, p, thread_id if reply_id is None else reply_id)
+    if item["sent_rev"] is not None:
+        return
     root = db.get_agent(p["root_id"])
     why = _unreachable(root)
     if why:
-        _record_delivery_failure(db, plan_id, thread_id, reply_id, why)
+        handled = _record_delivery_failure(db, plan_id, thread_id, reply_id, why)
     else:
-        item = plan_docs._thread(db, p, reply_id if reply_id is not None else thread_id)
-        agents.send_message(db, root.id, f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
-                            "Answer now with reply_plan_thread. This is not a change request or permission to build.")
-    sync_soon(db, plan_id)
+        body = (f"Your person asks on plan {plan_id}, thread #{thread_id}: {item['body']}\n"
+                "Answer now with reply_plan_thread. This is not a change request or permission to build.")
+        handled = agents.send_system_message_once(db, p["root_id"], body,
+                                                  lambda: plan_docs.claim_question(db, p, item["id"]))
+    if handled:
+        sync_soon(db, plan_id)
 
 
 def sync_soon(db: DB, plan_id: str) -> None:
@@ -310,9 +320,7 @@ def after_reply(*, thread_id: int, plan_id: str | None = None, doc_id: str | Non
     try:
         with spawn.after_response():
             if plan_id:
-                # Every reply about a saved question schedules this; the first to run sends it.
-                if plan_docs.claim_question(db, plan_id, reply_id if reply_id is not None else thread_id):
-                    ask_plan(db, plan_id, thread_id, reply_id=reply_id)
+                ask_plan(db, plan_id, thread_id, reply_id=reply_id)
             else:
                 dispatch(db, doc_id, thread_id, repo_root=repo_root, expected_owner=owner)
     except Exception as e:  # the thread gets a safe error, never a provider's raw output

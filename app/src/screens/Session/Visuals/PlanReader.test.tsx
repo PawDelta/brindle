@@ -275,13 +275,22 @@ const mentionRows = () => within(screen.getByTestId("mention-list")).getAllByRol
 
 it("keeps a written comment on its original passage when another passage is selected", async () => {
   const passage = "Workers run on your machine.";
-  const plan = doc(1, passage);
-  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  let plan = doc(1, passage);
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text) => (plan = { ...plan, threads: [
+      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, status: "open", at: 1 },
+    ] }),
+  };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const { box } = await commentOn(passage);
   fireEvent.change(box, { target: { value: "Which workers?" } });
   const other = await commentOn("run on your machine.");
   expect(other.box.value).toBe("Which workers?");
+  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
+  expect(plan.threads?.[0]).toMatchObject({
+    text: "Which workers?", anchor: { kind: "text", section: "summary", start: 0, quote: "Workers" },
+  });
 });
 
 it("drops the selection toolbar when the passage changes before Comment is pressed", async () => {

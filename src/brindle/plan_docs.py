@@ -52,7 +52,7 @@ import re
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 from uuid import UUID
@@ -861,21 +861,18 @@ class AlreadySubmitted(Exception):
         self.thread_id = thread_id
 
 
-def claim_question(db: DB, plan_id: str, item_id: int) -> bool:
-    """Once a reply about question ``item_id`` was written: True for exactly one
-    caller, the one that sends it to the supervisor now. The question stays
-    unclaimed until then, so a submission whose reply was lost sends it again."""
-    p = _plan(db, plan_id)
-    with db.tx() as c:
-        return c.execute("UPDATE plan_threads SET sent_rev=? WHERE id=? AND plan_id=? AND question=1"
-                         " AND sent_rev IS NULL", (p["rev"], item_id, plan_id)).rowcount == 1
+def claim_question(db: DB, p: dict, item_id: int) -> bool:
+    """Claim delivery in the transaction that queues the question or files a failure reply."""
+    assert db.conn.in_transaction
+    return db.conn.execute("UPDATE plan_threads SET sent_rev=? WHERE id=? AND plan_id=? AND question=1"
+                           " AND sent_rev IS NULL", (p["rev"], item_id, p["id"])).rowcount == 1
 
 
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
          attachments: list[dict], parent: int | None = None, after: str | None = None, question: bool = False,
          origin: str | None = None, *, failed_question_id: int | None = None,
          visual_answer: tuple[str, str] | None = None, submission_id: UUID | None = None) -> int:
-    with db.tx() as c:
+    with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         if submission_id is not None:
             # BEGIN IMMEDIATE keeps the lookup and insert together, even across daemon connections.
             origin = f"local-comment:{p['id']}:{submission_id}"

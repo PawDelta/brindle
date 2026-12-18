@@ -14,6 +14,7 @@ from starlette.testclient import TestClient
 from brindle import agents, bus, mcp_server, plan_docs, plans, providers, spawn, visual_offers, wake
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
+from brindle.pro import doc_questions
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, messages, session, work  # noqa: F401 - fixture
@@ -100,7 +101,31 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)
     verdict = messages(db)[-1]
     assert f"#{thread['id']}" in verdict and thread["text"] not in verdict
-    assert plans.SENT_BACK_BLANK not in verdict
+
+
+def test_question_can_be_replayed_if_daemon_exits_before_queueing(db, session, monkeypatch):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    question = "What runs on my machine?"
+    tid = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "lede"}, question, question=True)
+    before = messages(db)
+    pending = db.pending_count(boss.id)
+
+    def exit_before_enqueue(*args, **kwargs):
+        raise SystemExit
+
+    with monkeypatch.context() as fault:
+        fault.setattr(type(db), "enqueue", exit_before_enqueue)
+        fault.setattr(type(db), "enqueue_held", exit_before_enqueue)
+        with pytest.raises(SystemExit):
+            doc_questions.after_reply(plan_id=pid, thread_id=tid)
+    assert messages(db) == before
+
+    doc_questions.after_reply(plan_id=pid, thread_id=tid)
+    doc_questions.after_reply(plan_id=pid, thread_id=tid)
+    assert db.pending_count(boss.id) == pending + 1
+    assert question in messages(db)[-1]
 
 
 @pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")

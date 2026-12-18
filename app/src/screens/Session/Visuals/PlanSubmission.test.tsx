@@ -57,6 +57,8 @@ it("delivers each comment once when Send back loses the response and the reader 
   plan = { ...plan, rev: 2, sections: [...plan.sections, { id: "extra", title: "Extra", markdown: "More context." }] };
   open();
   await screen.findByTestId("thread-draft");
+  fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"),
+    { target: { value: "Which workers?" } });
   await sendBack();
   expect(deliveries).toEqual([["Which workers?", "Where exactly?"]]);
   expect(screen.queryByTestId("thread-draft")).toBeNull();

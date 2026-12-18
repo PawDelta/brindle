@@ -4460,7 +4460,7 @@ class DB:
         return message_id
 
     def mark_delivered(self, message_id: int) -> None:
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (time.time(), message_id))
 
     def claim_delivery(self, message_id: int, *, recipient: str | None = None) -> float | None:
@@ -4842,7 +4842,7 @@ class DB:
                      publish: bool = True) -> int:
         """Keep ``body`` for read_messages. ``publish=False``: it is only the
         full text of a message delivered as another row, so no event."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             cur = c.execute(
                 "INSERT INTO inbox (agent_id, sender_id, body, created_at, held) VALUES (?,?,?,?,1)",
                 (agent_id, sender_id, mask(body), time.time()),
@@ -4929,7 +4929,7 @@ class DB:
         None when there are none, or a notice went out within ``NOTICE_TTL``
         (one covers everything unread, so a later message adds no second one;
         after that a lost notice is sent again)."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             rows = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND held=1 AND delivered_at IS NULL ORDER BY id",
                 (agent_id,),
