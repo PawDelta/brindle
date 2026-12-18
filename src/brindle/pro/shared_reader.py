@@ -292,21 +292,58 @@ def drain_pending(db, owner, client, store, *, org_id=None):
             logging.getLogger(__name__).warning("Library plan delivery is still pending for %s", row["doc"])
         finally:
             _release_drain(key)
+    _send_saved_questions(db, owner, org_id, client, store)
+
+
+def _send_saved_questions(db: DB, owner: str, org_id: str | None, client, store) -> None:
+    """Send each question the Library has saved and no supervisor was sent: one delivered from the
+    outbox just now, or one whose daemon ended before the task its answer left behind had run."""
+    from brindle import plan_outbox
+    from brindle.pro import doc_questions
+
+    for row in plan_outbox.undelivered_questions(db, owner):
+        try:
+            if row["visual"]:
+                view = _call_design(row["doc"], "GET", "", None, client, store)
+                _answer_visual(db, row["doc"], row["item"], view, owner, org_id, client, store)
+            else:
+                doc_questions.dispatch(db, row["doc"], row["item"], repo_root=row["repo"], client=client, store=store,
+                                       expected_owner=owner)
+        except Exception as e:  # noqa: BLE001 - the next pass tries again; a provider's words can hold credentials
+            if isinstance(e, ad.Refused) and e.status in (403, 404) and e.code not in (None, "key_unavailable"):
+                # This account can't read the design any more, so no later pass could deliver it either.
+                db.conn.execute("INSERT INTO doc_questions (doc_id, thread_id, owner, state) VALUES (?,?,?,'unavailable')"
+                                " ON CONFLICT(doc_id, thread_id, owner) DO UPDATE SET state='unavailable'"
+                                " WHERE state='starting'", (row["doc"], row["item"], owner))
+            logging.getLogger(__name__).debug("A question on design %s is not sent yet (%s)", row["doc"], type(e).__name__)
 
 
 def _ask(doc_id: str, method: str, tail: str, body: dict | None, client, store) -> dict:
     from brindle import plan_outbox
 
-    if method == "POST" and tail in ("/comments", "/suggestions", "/votes", "/sign-offs") and not (body or {}).get("question"):
+    if method == "POST" and tail in ("/comments", "/suggestions", "/votes", "/sign-offs"):
         client, store = ad._session(client, store)
         me = ad.require_entitlement(store).sub
         with plan_outbox.destination() as (db, client_id, repo, legacy):
             view, items = _deliver(db, me, doc_id, client, store, item=(client_id, tail, body, repo), legacy=legacy)
+        if (body or {}).get("question"):
+            return _question_view(doc_id, view, items, me, client, store)
         if view is None:
             return {"id": doc_id, "me": me, "outbox": items}
-        names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
-        return {**_dto(doc_id, _titled(doc_id, view, client, store), me, names=names), "outbox": items}
+        return {**_write_view(doc_id, view, me, client, store), "outbox": items}
     return _asked(doc_id, lambda call: call(method, tail, body), client, store)
+
+
+def _question_view(doc_id: str, view: dict | None, items: list[dict], me: str, client, store) -> dict:
+    """The design a question was saved on, or its receipt alone: it is saved even when the design
+    the Library answered with can't be shown, and an error would have the app ask it again."""
+    receipt = {"id": doc_id, "me": me, "outbox": items}
+    if view is None:
+        return receipt
+    try:
+        return {**_write_view(doc_id, view, me, client, store), "outbox": items}
+    except (RuntimeError, ValueError):
+        return receipt
 
 
 def _call_design(doc_id: str, method: str, tail: str, body: dict | None, client, store) -> dict:
@@ -363,7 +400,7 @@ def _text(text: Any) -> str:
 
 def mark_reply_questions(design: dict, question_ids: set[int]) -> None:
     """Add the local question flag to replies in the desktop reader's DTO."""
-    for thread in design["threads"]:
+    for thread in design.get("threads") or []:
         for reply in thread.get("replies") or []:
             if reply["id"] in question_ids and reply["author"] == plan_docs.PERSON and not reply["from_supervisor"]:
                 reply["question"] = True
@@ -538,49 +575,68 @@ def comment(doc_id: str, rev: Any, anchor: Any, text: Any, *, question: bool = F
 def ask_visual(db: DB, doc_id: str, rev: Any, anchor: Any, text: Any, *,
                client=None, store=None) -> tuple[dict, Callable[[], None] | None]:
     """Answer in the Library view, with a completion callback if the reply could not be confirmed."""
+    from brindle import plan_outbox
+
     client, store = ad._session(client, store)
     ent = ad.require_entitlement(store)
-    body = _comment_body(rev, anchor, text, question=True)
-    view = _call_design(doc_id, "POST", "/comments", body, client, store)
-    thread_id = asked_thread(view, text, author=ent.sub)
-    answer = plan_docs.VISUAL_UNAVAILABLE
-    if thread_id is not None:
-        supervisor, answer = _shared_visual_answer(db, doc_id, view, body, ent)
-        try:
-            _require_question_account(store, ent.sub, ent.org_id)
-            view = _call_design(doc_id, "POST", "/comments", {
-                "rev": view["rev"], "parent": thread_id, "text": answer, "from_supervisor": supervisor,
-            }, client, store)
-        except Exception:
-            pass  # Recheck the Library after the response before posting a terminal reply.
-        else:
-            return _write_view(doc_id, view, ent.sub, client, store), None
+    body = {**_comment_body(rev, anchor, text, question=True), "visual": True}
+    with plan_outbox.destination() as (_, client_id, repo, legacy):
+        view, items = _deliver(db, ent.sub, doc_id, client, store, item=(client_id, "/comments", body, repo),
+                               legacy=legacy)
+    thread_id, finish = plan_outbox.saved_question(db, ent.sub, doc_id, client_id), None
+    if view is not None and thread_id is not None:
+        view, finish = _answer_visual(db, doc_id, thread_id, view, ent.sub, ent.org_id, client, store)
+    # Without its thread yet, or sent again after it was saved: the Library sync answers it if that is still owed.
+    return _question_view(doc_id, view, items, ent.sub, client, store), finish
 
-    # The normal Library sync can finish delivery even if the request's callback cannot run.
-    owed = db.conn.execute(
-        "INSERT INTO doc_visual_replies (doc_id, owner, org_id, thread_id, question, attempted_answer) VALUES (?,?,?,?,?,?)",
-        (doc_id, ent.sub, ent.org_id, thread_id, mask(text), answer),
-    ).lastrowid
+
+def _answer_visual(db: DB, doc_id: str, thread_id: int, view: dict, owner: str, org_id: str | None,
+                   client, store) -> tuple[dict, Callable[[], None] | None]:
+    """Answer a saved ask for a visual, once: the design as it is then, with a callback if the
+    reply could not be confirmed."""
+    from brindle.pro import doc_questions
+
+    thread = doc_questions._question(view, thread_id, owner)
+    supervisor, answer = _shared_visual_answer(db, doc_id, view, thread, owner, org_id)
+    with db.tx() as c:
+        if not c.execute("INSERT OR IGNORE INTO doc_questions (doc_id, thread_id, owner, state)"
+                         " VALUES (?,?,?,'answered')", (doc_id, thread_id, owner)).rowcount:
+            return view, None
+        # The normal Library sync can finish delivery even if the request's callback cannot run.
+        owed = c.execute(
+            "INSERT INTO doc_visual_replies (doc_id, owner, org_id, thread_id, question, attempted_answer)"
+            " VALUES (?,?,?,?,?,?)",
+            (doc_id, owner, org_id, thread_id, mask(thread.get("text") or ""), answer),
+        ).lastrowid
     finish = partial(_finish_visual_after_response, db.path, owed)
+    key = (db.path, owner, f"visual:{owed}")
+    if not _claim_drain(key):
+        return view, finish     # the sync pass has it already
     try:
-        design = _write_view(doc_id, view, ent.sub, client, store)
-    except (RuntimeError, ValueError):
-        # The question was saved even if its returned document cannot be displayed.
-        design = {"id": doc_id, "me": ent.sub}
-    return design, finish
+        _require_question_account(store, owner, org_id)
+        view = _call_design(doc_id, "POST", "/comments", {
+            "rev": view["rev"], "parent": thread_id, "text": answer, "from_supervisor": supervisor,
+        }, client, store)
+        db.conn.execute("DELETE FROM doc_visual_replies WHERE id=?", (owed,))
+        return view, None
+    except Exception:
+        return view, finish     # Recheck the Library after the response before posting a terminal reply.
+    finally:
+        _release_drain(key)
 
 
-def _shared_visual_answer(db: DB, doc_id: str, view: dict, body: dict, ent) -> tuple[bool, str]:
+def _shared_visual_answer(db: DB, doc_id: str, view: dict, thread: dict, owner: str,
+                          org_id: str | None) -> tuple[bool, str]:
     try:
         # Only the author's own share binds the Library document to a local session.
-        if ent.sub and view.get("author") == ent.sub:
-            share = sd.plan_share_for_doc(db.conn, doc_id, ent.sub, allow_retained=True)
-            if share is not None and share["org_id"] in (None, ent.org_id):
+        if owner and view.get("author") == owner:
+            share = sd.plan_share_for_doc(db.conn, doc_id, owner, allow_retained=True)
+            if share is not None and share["org_id"] in (None, org_id):
                 root = db.conn.execute("SELECT p.root_id FROM plans p JOIN agents a ON a.id=p.root_id"
                                        " WHERE p.id=?", (share["plan_id"],)).fetchone()
                 if root:
                     author, answer = plan_docs.visual_answer(db, root["root_id"], sd._readable(view),
-                                                             _anchor(body["anchor"]) or {}, body["text"])
+                                                             _anchor(thread.get("anchor")) or {}, thread["text"])
                     return author == plan_docs.SUPERVISOR, answer
     except Exception as e:
         logging.getLogger(__name__).warning("Could not look up a shared plan visual (%s)", type(e).__name__)
@@ -653,10 +709,8 @@ def _deliver_visual_reply(db: DB, pending, client, store) -> None:
 def reply(doc_id: str, rev: Any, parent: Any, text: Any, *, question: bool = False, client=None, store=None) -> dict:
     if not isinstance(parent, int):
         raise ServiceError("invalid", "a reply names its thread", 400)
-    body = {"rev": _rev(rev), "parent": parent, "text": _text(text)}
-    if question:
-        # Questions need the saved Library id to dispatch. The Library itself stores this as a reply.
-        return _asked(doc_id, lambda call: call("POST", "/comments", body), client, store)
+    # The Library itself stores a question here as a plain reply: the outbox keeps the flag.
+    body = {"rev": _rev(rev), "parent": parent, "text": _text(text), **({"question": True} if question else {})}
     return _ask(doc_id, "POST", "/comments", body, client, store)
 
 
@@ -739,17 +793,12 @@ def _rev_now(doc_id: str, client, store) -> int | None:
     return now if type(now) is int else None
 
 
-def asked_thread(design: dict, text: str, *, author: str = plan_docs.PERSON, parent: int | None = None) -> int | None:
-    """Find the saved id of this account's question in a POST response.
-
-    Reader DTOs use PERSON. Raw Library views use the account subject.
-    """
+def asked_thread(view: dict, text: str, *, author: str) -> int | None:
+    """This account's newest question with ``text`` in a Library view, for a visual reply an
+    earlier brindle still owes with no thread id. A question sent now is found by its outbox row."""
     text = mask(text)
-    threads = [t for t in design.get("threads") or [] if isinstance(t, dict)]
-    items = (t for t in threads if t.get("question") is True) if parent is None else (
-        r for t in threads if t.get("id") == parent for r in t.get("replies") or []
-        if isinstance(r, dict) and not r.get("from_supervisor"))
-    return max((t["id"] for t in items if isinstance(t.get("id"), int) and t.get("author") == author
+    return max((t["id"] for t in view.get("threads") or [] if isinstance(t, dict) and t.get("question") is True
+                and isinstance(t.get("id"), int) and t.get("author") == author
                 and mask(t.get("text") or "") == text), default=None)
 
 
