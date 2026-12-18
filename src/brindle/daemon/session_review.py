@@ -220,9 +220,8 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
     if forge_head_sha:
         info = git.run(["cat-file", "--batch-check"], ws.path, input=f"{forge_head_sha}\n")
         landed_sha = local_head_sha if info.stdout.strip() == f"{forge_head_sha} missing" else forge_head_sha
-    bases = [landed_sha] if landed_sha else []
-    if ws.base_branch:
-        bases.append(git.base_ref(ws.path, ws.base_branch))
+    base_ref = git.base_ref(ws.path, ws.base_branch) if ws.base_branch else None
+    bases = [ref for ref in (landed_sha, base_ref) if ref]
     upstream_ref = None
     if (default := session_sync.upstream(ws)) and git.remote_branch_exists(ws.path, default):
         upstream_ref = f"origin/{default}"
@@ -255,6 +254,14 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
     except ValueError as exc:
         raise git.GitError("invalid rev-list count") from exc
     if count > 0:
+        return True
+    # A matching intermediate commit may have been reverted. Check the final
+    # forge tree and both base views: the local base can already have the
+    # landed changes while the remote-tracking ref is stale.
+    if (compare_patches and forge_head_sha and upstream_ref
+            and (not base_ref or git.has_pr_changes(ws.path, base_ref, tip))
+            and git.has_pr_changes(ws.path, upstream_ref, tip)
+            and git.has_pr_changes(ws.path, forge_head_sha, tip)):
         return True
     squashes = {r["squash_sha"] for r in db.conn.execute(
         f"SELECT squash_sha FROM session_squashes WHERE {paths.sql_same('repo_root')} AND branch = ?",
@@ -955,7 +962,10 @@ def poll_merged(db: DB) -> None:
                                  (root_id, branch, url, merged.head, local_head, landed_sha))
             if recorded:
                 bus.publish_agent(db, "session.pr_merged", root_id, url=url)
-                _sync_after_merge(db, root_id, branch, url)
+                if merged.same_repo_branch == branch and merged.head:
+                    _sync_after_merge(db, root_id, branch, url, merged.head)
+                else:
+                    _sync_after_merge(db, root_id, branch, url)
                 try:   # tasks queued behind this session's work start now it has landed
                     tasks.sweep(db)
                 except Exception:  # noqa: BLE001 - a queue sweep never stops the round
@@ -964,7 +974,8 @@ def poll_merged(db: DB) -> None:
         _merge_lock.release()
 
 
-def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str | None = None) -> None:
+def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str | None = None,
+                      verified_tip: str | None = None) -> None:
     """A session PR merged (``url``; none: one merged earlier whose landing
     commit wasn't known yet): note it until how it landed is known, then pull
     the default branch back into the session (brindle.session_sync)."""
@@ -986,7 +997,11 @@ def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str 
             pr_ws = replace(ws, branch=branch)
             landed = row["landed"]
             session_sync.on_pr_merged(db, root_id, pr_ws, url, landed)
-            disk.delete_pushed_remote(pr_ws, landed)   # opt-in: delete_pushed_branches
+            if verified_tip and verified_tip == landed and db.conn.execute(
+                    "SELECT 1 FROM session_prs LEFT JOIN session_pr_heads USING (root_id, branch) "
+                    "WHERE root_id=? AND branch=? AND url=? AND merged_at IS NOT NULL "
+                    "AND (head_ref IS NULL OR head_ref=branch)", (root_id, branch, url)).fetchone():
+                disk.delete_pushed_remote(pr_ws, landed, url)
     except Exception:  # noqa: BLE001 - one session's sync never stops the round
         log.exception("brindle: couldn't sync session %s after its PR merged", root_id)
 

@@ -518,6 +518,8 @@ def test_stale_wait_of_paused_worker_is_not_alerted(db, tmp_path):
 
 
 @pytest.mark.parametrize("restart_boot", [
+    pytest.param("upgrade", id="boot_waits_upgrade", marks=pytest.mark.variant(
+        "A reboot during upgrade leaves existing waits without a previous boot marker")),
     pytest.param("local-boot", marks=pytest.mark.variant(
         "Windows cannot distinguish a reboot from a daemon restart")),
     pytest.param("first-boot-id", id="same-boot", marks=pytest.mark.variant(
@@ -534,7 +536,8 @@ def test_stale_wait_clock_after_daemon_restart(db, tmp_path, monkeypatch, restar
     monkeypatch.setattr(lifecycle.spawn, "boot_id", lambda: boot[0])
     monkeypatch.setattr(agents, "command_running", lambda *a, **k: False)
     _, _, worker = _setup_workspace(db, tmp_path, now[0])
-    lifecycle._recover_jobs()
+    if restart_boot != "upgrade":
+        lifecycle._recover_jobs()
     started = now[0]
     autopilot.wait_on(db, worker.id, note="suite", path=str(tmp_path / "done"))
     db.set_background_wait(worker.id, "run", now=started)

@@ -1415,7 +1415,14 @@ def test_pushed_branch_is_deleted_on_origin_once_its_pr_merged(repo, monkeypatch
     ws = workspaces.Workspace(id="r/s", repo_root=str(repo), name="s", kind="main",
                               branch="brindle/session-1", base_branch="main", path=str(repo),
                               port_base=None, tmux_session="x", created_at=0.0)
-    assert disk.delete_pushed_remote(ws, sha) is None   # off by default
+    pr_url = "https://example.invalid/owner/project/pull/1"
+    git.run(["remote", "set-url", "--push", "origin", "git@example.invalid:owner/project.git"], repo)
+    # Serve the verified SSH destination from the local bare repo.
+    git.run(["config", "core.sshCommand", "sh -c 'exec git receive-pack ../origin.git'"], repo)
+    git.run(["config", "ssh.variant", "ssh"], repo)
+
+    assert disk.delete_pushed_remote(ws, sha, pr_url) is None   # off by default
+    assert sh("git ls-remote --heads origin brindle/session-1", repo).split()[0] == sha
     _settings({"delete_pushed_branches": True})
     running, raced = git.run_env, []
 
@@ -1426,9 +1433,9 @@ def test_pushed_branch_is_deleted_on_origin_once_its_pr_merged(repo, monkeypatch
 
     monkeypatch.setattr(git, "run_env", someone_pushes_first)
 
-    assert disk.delete_pushed_remote(ws, sha) is None
+    assert disk.delete_pushed_remote(ws, sha, pr_url) is None
     assert sh("git ls-remote --heads origin brindle/session-1", repo).split()[0] == newer
-    assert disk.delete_pushed_remote(ws, newer)
+    assert disk.delete_pushed_remote(ws, newer, pr_url)
     assert sh("git ls-remote --heads origin brindle/session-1", repo).strip() == ""
 
 
