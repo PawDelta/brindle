@@ -1611,8 +1611,8 @@ def _rearm_waits_on_reboot(db) -> None:
             previous_boot = ""
         if previous_boot == boot:
             return
-        if previous_boot:
-            db.rearm_agent_waits()
+        # Upgrades can leave persisted waits without a marker from the previous boot.
+        db.rearm_agent_waits()
         _write_private(marker, boot + "\n")
     except OSError:
         log.warning("brindle: couldn't update the wait clock boot marker", exc_info=True)

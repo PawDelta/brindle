@@ -1140,7 +1140,7 @@ def _merged_payload(url: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state,headRefOid,commits"],
+        out = spawn.read(["gh", "pr", "view", url, "--json", "state,headRefOid,commits,headRefName,isCrossRepository"],
                          cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1152,6 +1152,7 @@ def _merged_payload(url: str, cwd: str) -> dict | None:
 class MergedPullRequest:
     head: str | None
     local_commits: tuple[str, ...] = ()
+    same_repo_branch: str | None = None
 
 
 def _local_pr_commits(cwd: str, head: str, commits: object) -> tuple[str, ...]:
@@ -1182,7 +1183,8 @@ def merged_pull_request(url: str, cwd: str) -> MergedPullRequest | None:
     if isinstance(head, str) and head.strip():
         head = head.strip()
         try:
-            return MergedPullRequest(head, _local_pr_commits(cwd, head, payload.get("commits")))
+            branch = payload.get("headRefName") if payload.get("isCrossRepository") is False else None
+            return MergedPullRequest(head, _local_pr_commits(cwd, head, payload.get("commits")), branch)
         except git.GitError:
             # Leave the PR open for the next poll if the local probe was interrupted.
             return None

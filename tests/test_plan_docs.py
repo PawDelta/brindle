@@ -5,14 +5,16 @@ person approves."""
 
 import asyncio
 import json
+from uuid import uuid4
 
 import conftest
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, mcp_server, plan_docs, plans, providers, spawn, visual_offers
+from brindle import agents, bus, mcp_server, plan_docs, plans, providers, spawn, visual_offers, wake
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
+from brindle.pro import doc_questions
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, messages, session, work  # noqa: F401 - fixture
@@ -20,12 +22,14 @@ from test_plans import AUTH, DECISIONS, PLAN, TOKEN, messages, session, work  # 
 SUMMARY = "Workers run on a machine the customer controls. Code never passes through PawDelta."
 QUOTE = "a machine the customer controls"
 REAL_IS_ALIVE = agents.is_alive   # the session fixture replaces it
+REAL_SILENT = wake.silent  # conftest disables silent delivery
 
 
-async def _post_as_uvicorn_serves(app, path: str, body: dict) -> list[dict]:
+async def _post_as_uvicorn_serves(app, path: str, body: dict, *, lost: bool = False) -> list[dict]:
     """One POST the way uvicorn serves it: once the response is complete,
     ``receive`` answers http.disconnect, so the daemon's Deadlines middleware
-    has stopped the request's deadline before a background task runs."""
+    has stopped the request's deadline before a background task runs.
+    ``lost``: writing the response body fails, as when the client went away."""
     done = asyncio.Event()
     received: list[int] = []
     sent: list[dict] = []
@@ -38,6 +42,8 @@ async def _post_as_uvicorn_serves(app, path: str, body: dict) -> list[dict]:
         return {"type": "http.disconnect"}
 
     async def send(message):
+        if lost and message["type"] == "http.response.body":
+            raise OSError("the client went away")
         sent.append(message)
         if message["type"] == "http.response.body" and not message.get("more_body"):
             done.set()
@@ -77,20 +83,54 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     monkeypatch.setattr(agents, "is_alive", REAL_IS_ALIVE)
     before = messages(db)
 
-    sent = asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), f"/v1/plans/{pid}/comments", {
-        "rev": 1, "anchor": {"kind": "section", "section": "arch"}, "text": "was this supposed to render",
-        "question": True}))
-
-    assert sent[0]["status"] == 200
-    delivered = messages(db)[len(before):]
-    assert delivered and "was this supposed to render" in delivered[-1]
+    question = {"rev": 1, "anchor": {"kind": "section", "section": "arch"}, "text": "was this supposed to render",
+                "question": True, "submission_id": str(uuid4())}
+    path = f"/v1/plans/{pid}/comments"
+    # The first reply is lost after the comment is saved: nothing is sent, and the reader's
+    # second submission delivers it.
+    with pytest.raises(OSError):
+        asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, question, lost=True))
+    assert messages(db) == before
+    assert asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, question))[0]["status"] == 200
+    delivered = messages(db)
+    assert len(delivered) > len(before) and question["text"] in delivered[-1]
+    assert asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, question))[0]["status"] == 200
+    assert messages(db) == delivered
     thread = plans.to_dto(db, plans.get(db, pid))["threads"][0]
     assert thread["question"] and not thread["replies"]
+    plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)
+    verdict = messages(db)[-1]
+    assert f"#{thread['id']}" in verdict and thread["text"] not in verdict
+
+
+def test_question_can_be_replayed_if_daemon_exits_before_queueing(db, session, monkeypatch):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    question = "What runs on my machine?"
+    tid = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "lede"}, question, question=True)
+    before = messages(db)
+    pending = db.pending_count(boss.id)
+
+    def exit_before_enqueue(*args, **kwargs):
+        raise SystemExit
+
+    with monkeypatch.context() as fault:
+        fault.setattr(type(db), "enqueue", exit_before_enqueue)
+        fault.setattr(type(db), "enqueue_held", exit_before_enqueue)
+        with pytest.raises(SystemExit):
+            doc_questions.after_reply(plan_id=pid, thread_id=tid)
+    assert messages(db) == before
+
+    doc_questions.after_reply(plan_id=pid, thread_id=tid)
+    doc_questions.after_reply(plan_id=pid, thread_id=tid)
+    assert db.pending_count(boss.id) == pending + 1
+    assert question in messages(db)[-1]
 
 
 @pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")
-@pytest.mark.parametrize("supervisor_started", [False, True], ids=["answer", "note"])
-def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, supervisor_started, monkeypatch):
+@pytest.mark.parametrize("parent_kind", ["answer", "note", "unanswered"])
+def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, parent_kind, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN)["id"]
@@ -98,11 +138,12 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
     anchor = {"kind": "section", "section": "lede"}
     people_thread = plan_docs.comment(db, pid, 1, anchor, "A note between people.",
                                       author=plan_docs.TEAMMATE + "reviewer")
-    if supervisor_started:
+    if parent_kind == "note":
         supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "A supervisor note.", author=plan_docs.SUPERVISOR)
     else:
         supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "Which orgs?", question=True)
-        plans.reply(db, boss, pid, supervisor_thread, "All of them.")
+        if parent_kind == "answer":
+            plans.reply(db, boss, pid, supervisor_thread, "All of them.")
     before = messages(db)
     pending = db.pending_count(boss.id)
 
@@ -110,17 +151,21 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
         plain = client.post(path, json={"parent": people_thread, "text": "I read the note."})
         assert plain.status_code == 200
         assert messages(db) == before
+        verdict = plan_docs.pending(db, plans.get(db, pid))
+        assert any("I read the note." in line for line in verdict[0])
 
         follow_up = "Does that include new orgs?"
         reply = client.post(path, json={"parent": supervisor_thread, "text": follow_up})
         assert reply.status_code == 200
 
     assert db.pending_count(boss.id) == pending + 1
+    assert plan_docs.pending(db, plans.get(db, pid)) == verdict
     assert any(follow_up in prompt and f"#{supervisor_thread}" in prompt and "reply_plan_thread" in prompt
                for prompt in messages(db)[len(before):])
     plans.reply(db, boss, pid, supervisor_thread, "Yes, new orgs count.")
     threads = plans.to_dto(db, plans.get(db, pid))["threads"]
     thread = next(t for t in threads if t["id"] == supervisor_thread)
+    assert thread["replies"][-2]["question"]
     assert [(r["author"], r["text"]) for r in thread["replies"][-2:]] == [
         (plan_docs.PERSON, follow_up), (plan_docs.SUPERVISOR, "Yes, new orgs count."),
     ]
@@ -131,18 +176,88 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(path, json={"parent": people_thread, "text": asked, "question": True}).status_code == 200
     assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in messages(db)[len(before):])
+    plans.reply(db, boss, pid, people_thread, "Still reviewing.")
     # It went to the supervisor now: the next Send back doesn't hand it over again.
-    assert not any(asked in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+    assert plan_docs.pending(db, plans.get(db, pid)) == verdict
 
     # As with a question thread, one the supervisor couldn't take gets a note to ask again, and
     # Send back doesn't carry it.
     monkeypatch.setattr(agents, "is_alive", lambda agent: False)
     missed = "@brindle and this one?"
+    refused = {"rev": 1, "anchor": anchor, "text": "Who owns the rollout?", "question": True,
+               "submission_id": str(uuid4())}
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(path, json={"parent": people_thread, "text": missed, "question": True}).status_code == 200
-    replies = next(t for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == people_thread)["replies"]
-    assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
-    assert not any(missed in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+        assert client.post(path, json={"parent": supervisor_thread, "text": "Any exceptions?"}).status_code == 200
+        assert client.post(path, json=refused).status_code == 200
+        # Submitted again: its refusal was its delivery, so no second note.
+        assert client.post(path, json=refused).status_code == 200
+    # Read after the replay's background work: its reply was built before that ran.
+    threads = plans.to_dto(db, plans.get(db, pid))["threads"]
+    asked = next(t for t in threads if t["text"] == refused["text"])
+    assert [r["author"] for r in asked["replies"]] == ["system"]
+    assert not asked["sent"]   # no verdict carried it
+    for tid in (people_thread, supervisor_thread):
+        replies = next(t for t in threads if t["id"] == tid)["replies"]
+        assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
+        assert replies[-1]["failed_question_id"] == replies[-2]["id"]
+        assert not replies[-2]["sent"]
+    assert plan_docs.pending(db, plans.get(db, pid)) == verdict
+
+
+@pytest.mark.variant("resolving a comment hides its unsent replies until reopened, unlike accepting a suggestion")
+def test_send_back_replies_after_resolve_and_reopen(db, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    thread = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "s1"}, "Check scope.")
+    reply = plan_docs.comment(db, pid, 1, None, "Include new orgs.", parent=thread)
+    plan_docs.comment(db, pid, 1, None, "Delivery failed.", parent=thread, author="system")
+    suggestion = plan_docs.suggest(db, pid, 1, "s1", 0, "", "Today, ")
+    follow_up = plan_docs.comment(db, pid, 1, None, "Also update the rollout.", parent=suggestion)
+    plan_docs.accept(db, pid, suggestion, 1)
+    plan = plans.get(db, pid)
+
+    plan_docs.resolve(db, pid, thread, author=plan_docs.PERSON)
+    assert plan_docs.pending(db, plan)[2] == [follow_up]
+    plan_docs.resolve(db, pid, thread, resolved=False, author=plan_docs.PERSON)
+    assert plan_docs.pending(db, plan)[2] == [thread, reply, follow_up]
+
+
+@pytest.mark.variant("a comment committed just before the verdict must reach the supervisor's wake prompt")
+def test_send_back_comments_saved_before_the_verdict(db, session, monkeypatch):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    path = f"/v1/plans/{pid}"
+    db.conn.execute("UPDATE agents SET headless=0 WHERE id=?", (boss.id,))
+    monkeypatch.setattr(wake, "silent", REAL_SILENT)
+    wake.arm_poke(boss.id)
+    feedback = "Keep the presets private to each org."
+    guard = plan_docs.revision_guard
+
+    def finish_post(db, plan_id):
+        # The comment request finishes while Send back is preparing its transaction.
+        with TestClient(build_app(TOKEN), headers=AUTH) as other:
+            posted = other.post(path + "/comments", json={
+                "rev": 1, "anchor": {"kind": "section", "section": "lede"}, "text": feedback})
+            assert posted.status_code == 200
+        return guard(db, plan_id)
+
+    first = "Explain how to migrate existing presets."
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        posted = client.post(path + "/comments", json={
+            "rev": 1, "anchor": {"kind": "section", "section": "s1"}, "text": first})
+        assert posted.status_code == 200
+        monkeypatch.setattr(plan_docs, "revision_guard", finish_post)
+        sent = client.post(path + "/decide", json={
+            "rev": 1, "approved": False, "picks": {}, "comments": [], "note": ""})
+        assert sent.status_code == 200
+    assert wake.poke_path(boss.id).read_text()
+    prompt, _ = wake.take(db, db.get_agent(boss.id))
+    assert prompt.count(first) == 1
+    assert prompt.count(feedback) == 1
+    assert [t["sent"] for t in sent.json()["threads"]] == [True, True]
 
 
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")
@@ -251,6 +366,7 @@ def test_the_person_reviews_a_design_doc_through_the_routes(db, session, tmp_pat
         assert "Does a rented VM count?" in said and "Repo first." in said
         assert providers.PROVIDERS["claude"].format_attachment(costs) in said   # the path as the CLI is told it
         assert "Label the arrows." not in said             # resolved: not carried
+        assert said in mcp_server.read_messages()
         assert [t["sent"] for t in got["threads"]][:3] == [True, False, True]
         assert got["threads"][0]["replies"][0]["sent"] is True   # the verdict carried the reply too
         assert post("/edit", rev=3, section="summary", start=0, before="Workers", after="W").status_code == 409
