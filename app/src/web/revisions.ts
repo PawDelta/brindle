@@ -40,8 +40,8 @@ export function timeline(view: View, me: string): { events: DocHistoryEntry[] } 
   }
 
   // An older Library has no such events: its request is an overview comment. Match the newest open
-  // overview comment from each reviewer whose review gate records a change request.
-  const requesting = new Set(gate(view, me).reviewers?.flatMap((r) =>
+  // overview comment from each reviewer across revisions, even when a new review is waiting.
+  const requesting = new Set(gate(view, me, "history").reviewers?.flatMap((r) =>
     r.status === "changes_requested" ? r.sub ? [r.sub] : r.changes_by ?? [] : []));
   const approved = new Map(signatures.filter((s) => s.rev === view.rev).map((s) => [s.actor, s.at]));
   const requests = new Map<string, DocHistoryEntry>();
