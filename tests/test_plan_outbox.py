@@ -140,6 +140,7 @@ def test_offline_comment_sent_once(app, lib, db, monkeypatch):
     assert len(app.get(ROUTE).json()["threads"]) == 1
 
 
+@pytest.mark.variant("real ids sent through the masking: distinct comments from one account must not share a key")
 def test_shared_writes_with_distinct_client_ids_are_saved(app, lib):
     lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (
         200, {**lib.view(), "features": ["comment_idempotency", "suggestion_idempotency"]})
