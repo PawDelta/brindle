@@ -5498,7 +5498,8 @@ class DB:
         now: float | None = None,
     ) -> bool:
         """Record a declared wait_on for ``agent_id``. A repeated declaration
-        while a wait is already active leaves the existing wait intact."""
+        while a wait is already active leaves the existing wait intact.
+        A session whose goal is done cannot declare a wait."""
         now = time.time() if now is None else now
         clean_note = (note or "").strip()[:500]
         parts = []
@@ -5524,7 +5525,9 @@ class DB:
             "alerted_at": None,
         })
         with self.tx() as c:
-            ap = c.execute("SELECT external_wait FROM autopilot WHERE root_id=?", (agent_id,)).fetchone()
+            ap = c.execute("SELECT state, external_wait FROM autopilot WHERE root_id=?", (agent_id,)).fetchone()
+            if ap is not None and ap["state"] == "done":
+                return False
             existing = c.execute("SELECT kind FROM agent_waits WHERE agent_id=?", (agent_id,)).fetchone()
             existing_mark = c.execute(
                 "SELECT 1 FROM agent_marks WHERE agent_id=? AND kind=?",

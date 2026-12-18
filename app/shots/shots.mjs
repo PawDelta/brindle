@@ -78,6 +78,10 @@ try {
         "--viewport-size", VIEWPORT,
         "--color-scheme", theme,
         "--full-page",
+        // A scene whose setup failed (preview.tsx setupFailed) never marks itself ready: the wait times out
+        // and this exits non-zero, instead of saving its parent page under the scene's name.
+        "--timeout", "30000",
+        "--wait-for-selector", "html[data-ready]",
         "--wait-for-timeout", String(SETTLE_MS),
         url, file,
       ]);

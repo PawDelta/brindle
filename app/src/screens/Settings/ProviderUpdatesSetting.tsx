@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import type { DaemonClient, ProviderUpdateMode, UserSettings } from "../../api/client";
-import { plain } from "../../api/wording";
+import { plainError } from "../../api/wording";
 import { field } from "../../components/ui";
 
 export const PROVIDER_UPDATE_CHOICES = [
@@ -20,7 +20,7 @@ export function ProviderUpdatesSetting({ client }: { client: DaemonClient }) {
     client.userSettings().then(settings => {
       if (active) setSnapshot({ client, settings });
     }, e => {
-      if (active) setError({ client, text: plain(String(e)) });
+      if (active) setError({ client, text: plainError(e) });
     });
     return () => { active = false; };
   }, [client]);
@@ -34,7 +34,7 @@ export function ProviderUpdatesSetting({ client }: { client: DaemonClient }) {
       const settings = await client.patchUserSettings({ provider_cli_updates: mode });
       setSnapshot(current => current?.client === client ? { client, settings } : current);
     } catch (e) {
-      setError({ client, text: plain(String(e)) });
+      setError({ client, text: plainError(e) });
     } finally {
       setSaving(current => current === client ? undefined : current);
     }
