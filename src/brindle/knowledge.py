@@ -323,11 +323,28 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
     from brindle.pro import chat_link, session_log
 
     link = chat_link.active()
-    if link is None or link.off:
+    if link is not None and link.off:
         return False
     if session and (session_log.row(db, session) or {}).get("private"):
         return False
-    sub = (link.me or {}).get("sub") or (chat_cache.person(db, link.org, "me") or {}).get("sub")
+    if link is not None:
+        org = link.org
+        sub = (link.me or {}).get("sub") or (chat_cache.person(db, org, "me") or {}).get("sub")
+    else:
+        # The MCP server records in its own process, where the daemon's link does not exist. The outbox
+        # is shared, and the daemon's link sends what is waiting for its account on its next pass, so
+        # queue for the account the sign-in names. Not signed in, or a sign-in that can't be read, is
+        # unknown, and nothing is queued; chat never on here (or switched off, which drops the cache)
+        # leaves no ``on_since`` mark, and nothing is queued either.
+        try:
+            account = chat_link.signed_in_account()
+        except RuntimeError:
+            return False
+        if account is None:
+            return False
+        org, sub = account
+        if chat_cache.person(db, org, "on_since") is None:
+            return False
     if not sub:
         return False
     lines = [f"# {decision['topic']}", "", decision["body"], ""]
@@ -337,10 +354,11 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
         lines += [f"Applies to: {', '.join(decision['scope'])}", ""]
     if not str(decision.get("repo_key") or "").startswith(("/", "\\")) and ":" not in str(decision.get("repo_key") or ""):
         lines += [f"Repository: {decision['repo_key']}", ""]
-    queued = plan_outbox.queue_chat(db, str(sub), f"{link.org}/library", (decision["id"], "/library", {
+    queued = plan_outbox.queue_chat(db, str(sub), f"{org}/library", (decision["id"], "/library", {
         "title": f"Decision: {decision['topic']}", "text": "\n".join(lines),
         "ref": f"decision {decision['id'][:8]}"}), kind="decision")
-    link.wake("library")
+    if link is not None:
+        link.wake("library")
     return queued
 
 

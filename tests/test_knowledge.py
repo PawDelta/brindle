@@ -159,3 +159,42 @@ def test_l2_a_recorded_decision_is_queued_for_the_library(db, monkeypatch):
     session_log.set_private(db, "quiet", True)
     knowledge.record_decision(db, "github.com/acme/search", "queue", "Use SQS", session="quiet")
     assert len(plan_outbox.chat_rows(db, "usr_me", f"{ORG}/library")) == 1
+
+
+def _mcp_process(monkeypatch, account):
+    """The stdio MCP process: no daemon link (``chat_link.active()`` is None); who is signed in is read
+    from the sign-in."""
+    from brindle.pro import chat_link
+
+    monkeypatch.setattr(chat_link, "_active", None)
+
+    def read():
+        if isinstance(account, Exception):
+            raise account
+        return account
+
+    monkeypatch.setattr(chat_link, "signed_in_account", read)
+
+
+@pytest.mark.parametrize("account, cached, private, queued", [
+    (("org_a", "usr_me"), True, False, True),                    # on here, a public session: queued for the daemon
+    (("org_a", "usr_me"), True, True, False),                    # a private session's decision never leaves
+    (("org_a", "usr_me"), False, False, False),                  # chat never came on here (or was switched off)
+    (None, True, False, False),                                  # signed out
+    ("busy", True, False, False),                                # the sign-in can't be read: unknown is not signed in
+], ids=["queued", "private", "chat-off", "signed-out", "sign-in-busy"])
+def test_mcp_decisions_are_queued_for_the_daemon_without_a_link(db, monkeypatch, account, cached, private, queued):
+    """The MCP server records in its own process, where the daemon's chat link does not exist: the
+    decision still reaches the Library through the shared outbox, for the verified signed-in owner."""
+    from brindle import chat_cache, plan_outbox
+    from brindle.pro import analysis_docs, session_log
+
+    _mcp_process(monkeypatch, analysis_docs.SignInBusy("busy") if account == "busy" else account)
+    if cached:
+        chat_cache.set_person(db, "org_a", "on_since", 1)
+    if private:
+        session_log.set_private(db, "quiet", True)
+    made, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis for the cache",
+                                        session="quiet" if private else "lead")
+    rows = plan_outbox.chat_rows(db, "usr_me", "org_a/library")
+    assert [(r["kind"], r["client_id"]) for r in rows] == ([("decision", made["id"])] if queued else [])
