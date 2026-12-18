@@ -1051,12 +1051,6 @@ export class FakeDaemon {
     for (const run of this.pendingLogins.splice(0)) run.finish();
   }
 
-  denyLogin(): void {
-    for (const { job } of this.pendingLogins.splice(0)) {
-      this.publish("job.failed", { payload: { job, job_kind: "account.login", error: { code: "access_denied", message: "login was denied" } } });
-    }
-  }
-
   /* An action terminal's command exits (with `screen` as its last words): its
      viewers' sockets close as the pane dies; the next press starts afresh. */
   exitAction(id: string, screen?: string): void {
