@@ -69,17 +69,22 @@ def test_forced_recovery_sweep_lone_claim(db, ws, monkeypatch):
 
     boss = fake_agent(db, ws, agent_id="boss")
     task_id = _waiting_task(db, ws, boss, "lone")
+    db.update_agent(boss.id, headless=True)
+    monkeypatch.setattr(agents, "is_alive", lambda a: True)
     monkeypatch.setattr(agents, "delegate", lambda *a, **kw: pytest.fail("duplicate launch"))
     with filelock.locked(os.path.realpath(db.path) + ".forced.lock"):
         assert db.claim_forced_task(task_id)
         live = db.get_task(task_id)
         assert tasks.sweep(db) == 0
         assert db.get_task(task_id) == live
+        assert not db.pending_count(boss.id)
 
     # The launcher vanished without linking a worker or releasing the claim.
     assert tasks.sweep(db) == 0
     recovered = db.get_task(task_id)
     assert recovered.state == "interrupted" and recovered.started_at == live.started_at
+    assert db.outstanding(boss.id, task_id)
+    assert tasks.sweep(db) == 0 and db.pending_count(boss.id) == 1
 
 
 def test_forced_recovery_dead_launcher(db, ws, monkeypatch):
@@ -123,14 +128,19 @@ def test_forced_recovery_partial_launch(db, ws, monkeypatch, forced):
         raise agents.AgentError
 
     monkeypatch.setattr(agents, "_count_usage", partial)
+    db.update_agent(boss.id, headless=True)
+    monkeypatch.setattr(agents, "is_alive", lambda a: True)
     if forced:
         with pytest.raises(ValueError):
             tasks.start_now(db, boss, task.id)
     else:
         assert not tasks._start_if_ready(db, db.get_task(task.id), "room", check_room=False)
+        assert db.outstanding(boss.id, task.id)
     assert db.get_task(task.id).state == "interrupted"
     assert tasks.room_duplicate(db, boss.id, ws.repo_root, task.task_text).id == task.id
     assert tasks.sweep(db) == 0 and len(db.list_agents()) == 2
+    if not forced:
+        assert db.pending_count(boss.id) == 1
     # A retained launch still belongs to this task after its worker detaches.
     worker = next(a for a in db.list_agents() if a.id != boss.id)
     db.update_agent(worker.id, parent_id=None)
@@ -139,7 +149,7 @@ def test_forced_recovery_partial_launch(db, ws, monkeypatch, forced):
 
 
 def test_forced_recovery_other_worker_registers_first(db, ws, monkeypatch):
-    from brindle import tasks
+    from brindle import policy, tasks
 
     boss = fake_agent(db, ws, agent_id="boss")
     first = _waiting_task(db, ws, boss, "first")
@@ -154,6 +164,12 @@ def test_forced_recovery_other_worker_registers_first(db, ws, monkeypatch):
         monkeypatch.setattr(agents, "delegate", delegate)
         assert not tasks._start_if_ready(db, other, "room", check_room=False)
         assert db.get_task(other.id).state == "interrupted"
+        # The interrupted worker and the first claim occupy both slots.
+        third = _waiting_task(db, ws, boss, "third")
+        monkeypatch.setattr(policy, "check_assign", lambda *a, running_workers, **kw: (
+            policy.allow() if running_workers is None or running_workers < 2 else policy.deny("full")))
+        claimed, refused = tasks._claim_admitted(db, db.get_task(third), db.claim_task)
+        assert not claimed and refused
         raise agents.AgentError
 
     monkeypatch.setattr(agents, "_launch", after_registration)

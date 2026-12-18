@@ -51,18 +51,34 @@ def coordination(db, monkeypatch):
     return SimpleNamespace(a=a, b=b, w=w, held=held, changed=changed, workspace=workspace)
 
 
-def test_interrupted_worker_merge_starts_pinned_dependent(db, coordination, monkeypatch):
+@pytest.fixture
+def interrupted_launch(db, coordination):
     c = coordination
     task = replace(c.held, id="lost", agent_id=None, branch="lost", state="pending", files=None)
     db.add_task(replace(task, id="unlinked", state="interrupted"))
     db.add_task(task)
-    db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps(["task:lost"])))
     assert db.claim_forced_task(task.id)
     ws = c.workspace("lost-ws", task.branch, "session")
     worker = replace(db.get_agent("worker"), id="registered", workspace_id=ws.id)
     db.add_agent(worker, task_id=task.id)
     db.recover_forced_start()
     assert db.get_task(task.id).state == "interrupted"
+    return task, ws, worker
+
+
+def test_sweep_recovers_interrupted_merge_without_pending_tasks(db, interrupted_launch):
+    task, ws, worker = interrupted_launch
+    db.set_merged(ws.id, "abc123")
+    assert tasks.sweep(db) == 0
+    merged = db.get_task(task.id)
+    assert (merged.state, merged.agent_id) == ("merged", worker.id)
+    assert db.get_task("unlinked").state == "interrupted"
+
+
+def test_interrupted_worker_merge_starts_pinned_dependent(db, coordination, monkeypatch, interrupted_launch):
+    c = coordination
+    task, ws, worker = interrupted_launch
+    db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps(["task:lost"])))
 
     def delegate(db, caller, caller_ws, *args, task_id, **kwargs):
         next_ws = c.workspace("next-ws", "next", "session")

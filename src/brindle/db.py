@@ -7118,16 +7118,18 @@ class DB:
                 (time.time(), task_id),
             ).rowcount == 1
 
-    def recover_forced_start(self) -> None:
+    def recover_forced_start(self) -> list[Task]:
         """Only under the database's exclusive forced-start lock. A previous
         launcher vanished at an unknown point. Retain its evidence and never
-        dispatch it again, even if it died before linking its worker."""
+        dispatch it again. Return only newly interrupted tasks for notification."""
         with self.tx() as c:
-            c.execute("UPDATE tasks SET state=CASE WHEN agent_id IS NULL THEN 'interrupted' ELSE 'started' END "
-                      "WHERE state='starting' AND forced=1")
+            rows = c.execute("UPDATE tasks SET state=CASE WHEN agent_id IS NULL THEN 'interrupted' ELSE 'started' END "
+                             "WHERE state='starting' AND forced=1 RETURNING *")
+            return [_load(Task, row) for row in rows if row["state"] == "interrupted"]
 
-    def release_failed_start(self, task_id: str, *, forced: bool = False) -> bool:
-        """Return a failed claim to pending only if no worker could have
+    def release_failed_start(self, task_id: str, *, forced: bool = False) -> str | None:
+        """Return the state written, or None if the claim was already gone.
+        Return a failed claim to pending only if no worker could have
         launched. A delegate may raise after registering its worker but
         before returning its id. Never guess which worker belongs to it."""
         with self.tx() as c:
@@ -7136,15 +7138,15 @@ class DB:
                 "WHERE id=? AND state='starting' AND COALESCE(forced, 0)=?", (task_id, forced)
             ).fetchone()
             if row is None:
-                return False
+                return None
             if row["agent_id"] is not None:
                 c.execute("UPDATE tasks SET state='started' WHERE id=?", (task_id,))
-                return False
+                return "started"
             if c.execute("SELECT 1 FROM task_launches WHERE task_id=?", (task_id,)).fetchone():
                 c.execute("UPDATE tasks SET state='interrupted' WHERE id=?", (task_id,))
-                return False
+                return "interrupted"
             c.execute("UPDATE tasks SET state='pending', forced=NULL, started_at=NULL WHERE id=?", (task_id,))
-            return True
+            return "pending"
 
     def merge_worker_tasks(self, repo_root: str, agent_id: str) -> None:
         """A confirmed merge also completes a launch interrupted after registration."""

@@ -1617,13 +1617,25 @@ def load_note(db: DB) -> str:
     return f"{spawn.why()}; brindle has {workers} workers and {checks} check runs running"
 
 
+def _notify_interrupted(db: DB, t: Task) -> None:
+    if t.caller_id:
+        with contextlib.suppress(agents.AgentError):
+            agents.send_message(
+                db, t.caller_id,
+                f"Task {t.id} launch was interrupted. A worker may already be running. "
+                "Check for an existing worker before assigning the work again.",
+                sender_id=None,
+            )
+
+
 def _take_forced_slot(db: DB, slot: contextlib.ExitStack) -> bool:
     """Recover an abandoned claim only while holding the launcher's slot."""
     try:
         slot.enter_context(filelock.locked(os.path.realpath(db.path) + ".forced.lock", blocking=False))
     except BlockingIOError:
         return False
-    db.recover_forced_start()
+    for interrupted in db.recover_forced_start():
+        _notify_interrupted(db, interrupted)
     return True
 
 
@@ -2193,13 +2205,19 @@ def on_merged(db: DB, ws: Workspace) -> None:
 def launching_workers(db: DB, repo_root: str, workers: list[Agent]) -> int:
     """How many of ``repo_root``'s tasks claimed to start ('starting') have no
     worker among ``workers`` (``policy.worker_agents``) yet: each is about to
-    be one more worker at work. A claimed task's worker is the first one of
-    its caller made since the claim (``started_at``) that no task names yet,
-    so a worker whose task is still linking it isn't counted twice."""
+    be one more worker at work. Reserve registered workers even for interrupted
+    launches before matching unregistered workers by caller and claim time."""
+    launches = dict(db.conn.execute("SELECT task_id, agent_id FROM task_launches"))
+    worker_ids = {a.id for a in workers}
     linked = {t.agent_id for t in db.list_tasks(repo_root) if t.agent_id}
+    linked.update(launches.values())
     spare = sorted((a for a in workers if a.id not in linked), key=lambda a: a.created_at)
     count = 0
     for t in db.list_tasks(repo_root, state="starting"):
+        if t.id in launches:
+            if launches[t.id] not in worker_ids:
+                count += 1
+            continue
         since = t.started_at or t.created_at
         mine = next((a for a in spare if a.parent_id == t.caller_id and a.created_at >= since), None)
         if mine is None:
@@ -2385,12 +2403,14 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
         return False
     try:
         new_worker = start_queued(db, t)
-    except agents.Cancelled:
-        # A resume stopped on the daemon's way out (agents.resume's gate): still queued, for the next resume.
-        db.release_failed_start(t.id)
-        raise
     except Exception as e:  # noqa: BLE001 - from a detached helper: its caller must hear why
-        if not db.release_failed_start(t.id):
+        state = db.release_failed_start(t.id)
+        if state == "interrupted":
+            _notify_interrupted(db, t)
+        if isinstance(e, agents.Cancelled):
+            # A stopped resume stays queued if no worker launched.
+            raise
+        if state != "pending":
             return False
         reason = str(e).strip()
         if not isinstance(e, agents.AgentError) or not reason:
@@ -2436,13 +2456,23 @@ def _launch_warnings(worker: Agent, ws: Workspace | None) -> list[str]:
 def sweep(db: DB) -> int:
     """Start every pending task whose dependencies are all merged, whatever
     stranded it (a merge run cut off before ``on_merged``, a branch merged by
-    hand). A started task whose workspace has a merge record is first marked
-    merged, as ``on_merged`` would have. Safe to repeat: ``_start_if_ready``
+    hand). Recover recorded merges even when launch was interrupted after
+    worker registration. Safe to repeat: ``_start_if_ready``
     claims each task. Returns how many started."""
     # A dead forced launcher may have left the only task in the queue.
     if any(t.forced for t in db.list_tasks(state="starting")):
         with contextlib.ExitStack() as slot:
             _take_forced_slot(db, slot)
+    # A registered worker can merge before the launcher links its task.
+    # Recover that link even if there are no dependents waiting yet.
+    launches = db.conn.execute(
+        "SELECT w.repo_root, w.id, l.agent_id FROM task_launches l "
+        "JOIN tasks t ON t.id=l.task_id JOIN agents a ON a.id=l.agent_id "
+        "JOIN workspaces w ON w.id=a.workspace_id WHERE t.state='interrupted'"
+    ).fetchall()
+    for root, workspace_id, worker_id in launches:
+        if db.merged_sha(workspace_id):
+            db.merge_worker_tasks(root, worker_id)
     pending = db.list_tasks(state="pending")
     if not pending:
         return 0
@@ -2562,7 +2592,7 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
     try:
         worker = start_queued(db, new)
     except BaseException as e:
-        if db.release_failed_start(new.id):
+        if db.release_failed_start(new.id) == "pending":
             _cancel(db, new.id, f"it could not start: {e}")
         if isinstance(e, agents.AgentError):
             raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
