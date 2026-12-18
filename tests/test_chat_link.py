@@ -1013,18 +1013,18 @@ class DailyWaits:
         self.arrived: dict[float, asyncio.Future] = {}
 
     def future(self, table: dict[float, asyncio.Future], seconds: float) -> asyncio.Future:
-        if seconds not in table or table[seconds].done():
-            table[seconds] = asyncio.get_running_loop().create_future()
-        return table[seconds]
+        """One future per wait until it is released: an arrival that came before ``parked`` is kept."""
+        return table.setdefault(seconds, asyncio.get_running_loop().create_future())
 
     async def wait(self, seconds: float) -> None:
         gate = self.future(self.gates, seconds)
-        self.future(self.arrived, seconds).set_result(None)
+        if not (arrived := self.future(self.arrived, seconds)).done():
+            arrived.set_result(None)
         await gate
 
     async def parked(self, seconds: float) -> None:
         """Until a wait of ``seconds`` is parked; a link that never makes one fails the test, not hangs it."""
-        await asyncio.wait_for(self.future(self.arrived, seconds), 5)
+        await asyncio.wait_for(asyncio.shield(self.future(self.arrived, seconds)), 5)
 
     def release(self, seconds: float) -> None:
         self.arrived.pop(seconds, None)
@@ -1037,6 +1037,7 @@ class DownApi(FakeApi):
         raise OSError("offline")
 
 
+@pytest.mark.variant("Retention must run from run() while the bootstrap keeps failing, not only after a bootstrap succeeds")
 def test_offline_cleanup_retention_sweeps_at_start_and_daily_while_the_bootstrap_fails():
     db = DB()
     clock = FakeClock()
@@ -1078,16 +1079,56 @@ class StricterApi(FakeApi):
 def test_offline_cleanup_a_stricter_bootstrap_policy_sweeps_again_after_the_start_sweep():
     db = DB()
     clock = FakeClock()
+    day = chat_link.DAY
     chat_cache.set_person(db, ORG, "retention_days", 30)
-    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "two days old")], head=1)
-    clock.now += 2 * chat_link.DAY
+    old, newer = {**message("c_general", 1, "two days old"), "at": int(clock.now - 2 * day)}, \
+        {**message("c_general", 2, "half a day old"), "at": int(clock.now - day / 2)}
+    chat_cache.apply_events(db, ORG, "c_general", [old, newer], head=2)
+    daily = DailyWaits()
 
     async def scenario() -> None:
-        link = ChatLink(StricterApi(convs={"c_general": [message("c_general", 1, "two days old")]}),
-                        FakeTransport(), clock=clock)
-        await link._retain()                        # the start sweep, from the cached 30 days
-        assert cached(db, "c_general") == [1]
+        link = ChatLink(StricterApi(convs={"c_general": [old, newer]}), FakeTransport(), clock=clock)
+        link._retain_wait = daily.wait
+        retaining = asyncio.create_task(link._retain_daily())
+        await daily.parked(day)                     # the start sweep, from the cached 30 days
+        assert cached(db, "c_general") == [1, 2]
+        clock.now += 10
         await link.refresh()                        # the server says one day: the same day's sweep runs again
+        assert cached(db, "c_general") == [2]
+        clock.now += day - 10                       # the daily tick is a day after the start, not after the refresh
+        daily.release(day)
+        await daily.parked(day)
+        assert cached(db, "c_general") == []
+        retaining.cancel()
+        await asyncio.gather(retaining, return_exceptions=True)
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.variant("A sweep that failed must not count as done: the next refresh with the same policy repeats it")
+def test_offline_cleanup_a_failed_sweep_is_repeated_by_the_next_refresh(monkeypatch):
+    db = DB()
+    clock = FakeClock()
+    chat_cache.set_person(db, ORG, "retention_days", 30)
+    old = {**message("c_general", 1, "two days old"), "at": int(clock.now - 2 * chat_link.DAY)}
+    chat_cache.apply_events(db, ORG, "c_general", [old], head=1)
+    real, failures = chat_cache.apply_retention, [OSError("the cache is locked")]
+
+    def flaky(db: DB, org: str, days: int, now: float) -> int:
+        if days == 1 and failures:
+            raise failures.pop()
+        return real(db, org, days, now)
+
+    monkeypatch.setattr(chat_cache, "apply_retention", flaky)
+
+    async def scenario() -> None:
+        link = ChatLink(StricterApi(convs={"c_general": [old]}), FakeTransport(), clock=clock)
+        await link._retain()                        # the cached 30 days keep it
+        with pytest.raises(OSError):
+            await link.refresh()                    # the stricter policy is saved, its sweep fails
+        assert cached(db, "c_general") == [1]
+        await link.refresh()                        # the same policy again, the same day
         assert cached(db, "c_general") == []
         await link.stop()
 
@@ -1112,8 +1153,8 @@ def test_offline_cleanup_a_link_made_by_a_factory_that_fails_once_is_made_by_the
         await parked
         assert acct.link is None                    # the first setup failed
         await rechecks.next()                       # the same account is checked again
-        await idle[ORG]
         assert acct.link is not None and chat_link.active() is acct.link
+        await idle[ORG]
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await acct.stop()

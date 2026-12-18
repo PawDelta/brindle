@@ -887,27 +887,28 @@ class ChatLink:
         offline restart or a quiet socket still sweeps what has expired (section 5.15)."""
         while not self._stopping:
             try:
-                await self._retain()
+                await self._retain(due=True)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - the next day's sweep tries again
                 log.debug("brindle: the chat retention sweep failed", exc_info=True)
             await self._retain_wait(DAY)
 
-    async def _retain(self) -> None:
-        """The organization's retention, at start and once a day, with no server call, and again when a
-        bootstrap changes the policy the last sweep used."""
+    async def _retain(self, *, due: bool = False) -> None:
+        """The organization's retention, with no server call. ``due`` (the daily timer) always sweeps; the
+        other callers sweep only if a day has passed or a bootstrap changed the policy the last sweep used."""
         now = self._clock()
         days = await self._db(chat_cache.person, self.org, "retention_days")
-        if self._retained_at is not None and now - self._retained_at < DAY and days == self._retained_days:
+        if (not due and self._retained_at is not None and now - self._retained_at < DAY
+                and days == self._retained_days):
             return
-        self._retained_at, self._retained_days = now, days
 
         def sweep(db: DB) -> None:
             if chat_cache.apply_retention(db, self.org, days, now):
                 self._publish(db, "message")
 
         await self._db(sweep)
+        self._retained_at, self._retained_days = now, days      # only a sweep that finished counts
 
     def _address(self, delivery: dict) -> str:
         """The delivery socket's address: the bootstrap's, made absolute on the server's own host."""
