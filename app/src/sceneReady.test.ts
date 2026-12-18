@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runScene } from "../shots/sceneReady";
 import { STEPS } from "../shots/sceneSteps";
+import { failSession, failedRoutes } from "../shots/failedScenes";
+import { REPO, data } from "../shots/fixtures";
+import { surfaceCard } from "./screens/Session/ProviderSurface";
 
 /* The settings-key scene's own entry (the one preview.tsx runs), over a page whose Claude Code row has a Replace
    button: a working one opens the key box, an inert one (disabled, or its handler gone) opens nothing. */
@@ -45,6 +48,22 @@ describe("a screenshot scene's readiness", () => {
     runScene("session-failed", STEPS["session-failed"], document.documentElement, fail);
     expect(document.documentElement.dataset.ready).toBe("1");
     expect(failures).toHaveLength(1);
+  });
+
+  /* The scenes' own routes and fixture state (shots/failedScenes.ts, what preview.tsx runs), through the card the
+     session view draws for them: session-failed is a dead supervisor, agent-failed a worker stopped on its sign-in. */
+  it.each([
+    ["session-failed", "failed", "Its supervisor stopped with an error."],
+    ["agent-failed", "failed", "Its credentials need attention."],
+  ] as const)("%s's route and fixture draw their own failed card", (scene, kind, why) => {
+    const state = structuredClone(data);
+    if (scene === "session-failed") failSession(state.sessions!);
+    const route = failedRoutes(REPO)[scene];
+    if (route.screen !== "session") throw new Error("a session route");
+    const agent = route.agent ? (state.workspaces ?? []).flatMap((w) => w.agents ?? []).find((a) => a.id === route.agent) ?? null : null;
+    const card = surfaceCard(agent, undefined, state.sessions!.find((s) => s.id === route.root)?.status, null, null);
+    expect(card).toMatchObject({ kind, why: expect.stringContaining(why) });
+    expect(Boolean(agent)).toBe(scene === "agent-failed");
   });
 
   it("stays unready after a page error even when the screen looks right", () => {
