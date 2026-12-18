@@ -142,7 +142,7 @@ def _landing_kept_once(db, repo):
 
 def _landing_lookup(db, repo, landed, ok):
     with pytest.MonkeyPatch.context() as m:
-        _git_answers(m, ok=lambda *a, **kw: ok)
+        _git_answers(m, ok=lambda *a, **kw: ok, current_branch=lambda path: "feat")
         m.setattr(workspaces, "pull_request_merge_commit", lambda url, cwd: landed)
         return session_sync._land_merged_prs(db, _sync_ws(repo))
 

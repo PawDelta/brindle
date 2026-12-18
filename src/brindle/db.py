@@ -1925,6 +1925,12 @@ CREATE TABLE IF NOT EXISTS background_command_runs (
     max_progress_gap_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
+-- The refs a retained build used before its supervisor was removed.
+CREATE TABLE IF NOT EXISTS retained_plan_refs (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    base_branch TEXT
+);
 -- What a plan worker left that outlives its workspace (plan_ownership: a build given up records
 -- it): its branch, once its worker launched, and the commit its merge landed on the session branch
 -- at (a squash merge's own commit), so a worker cleaned up after merging still counts done; and
@@ -3445,6 +3451,10 @@ class DB:
     @staticmethod
     def _close_root_plans(c: sqlite3.Connection, root_id: str) -> None:
         """Close locally before removing the root so sync never sees an orphaned open plan."""
+        c.execute("INSERT OR REPLACE INTO retained_plan_refs (plan_id, branch, base_branch) "
+                  "SELECT p.id, w.branch, w.base_branch FROM plans p JOIN agents a ON a.id=p.root_id "
+                  "JOIN workspaces w ON w.id=a.workspace_id JOIN plan_shares s ON s.plan_id=p.id "
+                  "WHERE p.root_id=?", (root_id,))
         c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
                   " AND state IN ('open','redirected','writing')", (time.time(), root_id))
 
@@ -4460,7 +4470,7 @@ class DB:
         return message_id
 
     def mark_delivered(self, message_id: int) -> None:
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (time.time(), message_id))
 
     def claim_delivery(self, message_id: int, *, recipient: str | None = None) -> float | None:
@@ -4842,7 +4852,7 @@ class DB:
                      publish: bool = True) -> int:
         """Keep ``body`` for read_messages. ``publish=False``: it is only the
         full text of a message delivered as another row, so no event."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             cur = c.execute(
                 "INSERT INTO inbox (agent_id, sender_id, body, created_at, held) VALUES (?,?,?,?,1)",
                 (agent_id, sender_id, mask(body), time.time()),
@@ -4929,7 +4939,7 @@ class DB:
         None when there are none, or a notice went out within ``NOTICE_TTL``
         (one covers everything unread, so a later message adds no second one;
         after that a lost notice is sent again)."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             rows = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND held=1 AND delivered_at IS NULL ORDER BY id",
                 (agent_id,),

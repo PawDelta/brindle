@@ -52,9 +52,10 @@ import re
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
+from uuid import UUID
 
 from brindle import bus, filelock, textdiff, visuals
 from brindle.db import DB
@@ -834,16 +835,57 @@ def _thread(db: DB, p: dict, thread_id: Any) -> dict:
 
 
 def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
-    return db.conn.execute(
-        "SELECT 1 FROM plan_threads WHERE plan_id=? AND author=? AND (id=? OR parent_id=?) LIMIT 1",
-        (plan_id, SUPERVISOR, thread_id, thread_id)).fetchone() is not None
+    """Match the reader's brindleSeesReplies, including questions awaiting their first answer."""
+    pending: dict[int, None] = {}
+    for row in db.conn.execute(
+        "SELECT id,author,question,failed_question_id FROM plan_threads"
+        " WHERE plan_id=? AND (id=? OR parent_id=?) ORDER BY id", (plan_id, thread_id, thread_id)
+    ):
+        if row["author"] == SUPERVISOR:
+            return True
+        if row["author"] == PERSON and row["question"]:
+            pending[row["id"]] = None
+        elif row["author"] == "system" and pending:
+            # Older delivery failures lacked an id and answered the oldest outstanding question.
+            pending.pop(row["failed_question_id"] or next(iter(pending)), None)
+    return bool(pending)
+
+
+class AlreadySubmitted(Exception):
+    """The local comment was saved earlier (``thread_id``), including any question
+    dispatch decision. Whether that question reached the supervisor is its own
+    state: see ``claim_question``."""
+
+    def __init__(self, thread_id: int) -> None:
+        super().__init__(thread_id)
+        self.thread_id = thread_id
+
+
+def claim_question(db: DB, p: dict, item_id: int) -> bool:
+    """Claim delivery in the transaction that queues the question or files a failure reply."""
+    assert db.conn.in_transaction
+    return db.conn.execute("UPDATE plan_threads SET sent_rev=? WHERE id=? AND plan_id=? AND question=1"
+                           " AND sent_rev IS NULL", (p["rev"], item_id, p["id"])).rowcount == 1
 
 
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
          attachments: list[dict], parent: int | None = None, after: str | None = None, question: bool = False,
          origin: str | None = None, *, failed_question_id: int | None = None,
-         visual_answer: tuple[str, str] | None = None) -> int:
-    with db.tx() as c:
+         visual_answer: tuple[str, str] | None = None, submission_id: UUID | None = None) -> int:
+    with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
+        if submission_id is not None:
+            # BEGIN IMMEDIATE keeps the lookup and insert together, even across daemon connections.
+            origin = f"local-comment:{p['id']}:{submission_id}"
+            saved = c.execute("SELECT id, anchor, author, body, attachments, question FROM plan_threads"
+                              " WHERE plan_id=? AND origin=?", (p["id"], origin)).fetchone()
+            if saved is not None:
+                # The current revision and anchor were validated by comment(). An unrelated
+                # edit since the first submission must not create another copy of this note.
+                if (json.loads(saved["anchor"]) != anchor or saved["author"] != author
+                        or saved["body"] != text or json.loads(saved["attachments"]) != attachments
+                        or saved["question"] != question):
+                    raise ServiceError("conflict", "submission_id already used for a different comment", 409)
+                raise AlreadySubmitted(saved["id"])
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
                           question=question, origin=origin, failed_question_id=failed_question_id)
         # Save the lookup result with its question so the reader never sees an unanswered visual ask.
@@ -911,7 +953,8 @@ def visual_answer(db: DB, root_id: str, cur: dict, anchor: dict, text: str) -> t
 
 def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any = None,
             attachments: Any = None, *, parent: Any = None, author: str = PERSON, question: bool = False,
-            origin: str | None = None, failed_question_id: int | None = None, show_visual: bool = False) -> int:
+            origin: str | None = None, failed_question_id: int | None = None, show_visual: bool = False,
+            submission_id: UUID | None = None) -> int:
     """A comment anchored in revision ``rev`` (the one on screen), or, with
     ``parent``, a reply to that thread. Returns the new thread or reply's id.
     ``origin``: what made it, kept with it so it can be found again (unique)."""
@@ -919,9 +962,7 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     text = visuals._text(text, "a comment", visuals.MAX_NOTE, required=True)
     visuals._refuse_secrets([("your comment", text)])
     if parent is not None:
-        # A reply that asks (it says @brindle) is a reply kept as a question: like a question
-        # thread, the route passes it on to the supervisor at once and no verdict carries it
-        # (pending). The supervisor is in the thread from then on (supervisor_in_thread).
+        # The local route marks explicit asks and follow-ups to the supervisor as questions.
         thread = _thread(db, p, parent)
         if thread["parent_id"] is not None:
             raise ServiceError("invalid", "reply to the thread, not to a reply", 400)
@@ -935,7 +976,7 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
     where = _with_cursor(replica, _anchor(p, cur, anchor))
     answer = visual_answer(db, p["root_id"], cur, where, text) if show_visual else None
     return _add(db, p, p["rev"], "comment", where, author, text, _attachments(db, p, attachments), question=question,
-                origin=origin, visual_answer=answer)
+                origin=origin, visual_answer=answer, submission_id=submission_id)
 
 
 def resolve(db: DB, plan_id: str, thread_id: Any, resolved: bool = True, *, author: str) -> None:
@@ -1394,12 +1435,13 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
     cur = revision(db, p["id"])
     message, record, ids = [], [], []
     rows = [dict(r) for r in db.conn.execute(
-        # A question, a thread or a reply, is the supervisor's at once: no verdict carries it. One
-        # it couldn't take gets a note in its thread to ask again (doc_questions.ask_plan).
-        "SELECT * FROM plan_threads WHERE plan_id=? AND author!=? AND sent_rev IS NULL AND status='open'"
-        " AND question=0 AND (parent_id IS NULL OR parent_id NOT IN"
-        " (SELECT id FROM plan_threads WHERE question=1))"
-        " ORDER BY id", (p["id"], SUPERVISOR))]
+        # Questions go directly to the supervisor. System notes about failed delivery stay on the doc.
+        # Resolving a comment hides its replies until reopened. Accepting a suggestion doesn't.
+        "SELECT * FROM plan_threads AS t WHERE plan_id=? AND (author=? OR author LIKE ?)"
+        " AND sent_rev IS NULL AND status='open' AND question=0 AND failed_question_id IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM plan_threads AS parent WHERE parent.id=t.parent_id"
+        " AND (parent.question=1 OR parent.status='resolved'))"
+        " ORDER BY id", (p["id"], PERSON, TEAMMATE + "%"))]
     for t in rows:
         files = json.loads(t["attachments"])
         teammate = (t.get("author_name") or "A teammate") if t["author"].startswith(TEAMMATE) else None
@@ -1448,17 +1490,22 @@ def mark_sent(c, ids: list[int], rev: int) -> None:
 # -- what the app shows -----------------------------------------------------------------
 
 
+def _verdict_sent(t: dict) -> bool:
+    return t["sent_rev"] is not None and not t["question"]
+
+
 def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
     out = {"id": t["id"], "kind": t["kind"], "rev": t["rev"], "author": t["author"], "text": t["body"],
            "author_name": t.get("author_name") or ("A teammate" if t["author"].startswith(TEAMMATE) else None),
            "anchor": _where(cur, _followed(replica, json.loads(t["anchor"]), span=True)), "attachments": [f["name"] for f in
                                                                           json.loads(t["attachments"])],
-           "status": t["status"], "sent": t["sent_rev"] is not None, "at": t["created_at"],
+           # A question's sent_rev is its delivery claim (claim_question): no verdict carried it.
+           "status": t["status"], "sent": _verdict_sent(t), "at": t["created_at"],
            "resolved_by": t["resolved_by"], "resolved_by_name": t["resolved_by_name"], "resolved_at": t["resolved_at"],
            "question": bool(t["question"]),
            "replies": [{"id": r["id"], "author": r["author"], "text": r["body"], "at": r["created_at"],
                         "author_name": r.get("author_name") or ("A teammate" if r["author"].startswith(TEAMMATE) else None),
-                        "sent": r["sent_rev"] is not None, "from_supervisor": bool(r["from_supervisor"]),
+                        "sent": _verdict_sent(r), "from_supervisor": bool(r["from_supervisor"]),
                         "question": bool(r["question"]), "failed_question_id": r["failed_question_id"],
                         "attachments": [f["name"] for f in json.loads(r["attachments"])]} for r in replies]}
     if t["kind"] == "suggestion":

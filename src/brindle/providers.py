@@ -1815,21 +1815,23 @@ def _short_path(path: str) -> str:
     return buffer.value if windll and windll.kernel32.GetShortPathNameW(path, buffer, len(buffer)) else path
 
 
-def _status_command() -> str | None:
+def _status_command(auth: str | None = None) -> str | None:
     """Claude Code's status line command (providers.status_line). Unlike a hook
     it is always a line for a shell. On Windows that is Git Bash or PowerShell,
     so it is only words both read alike: None when Python's path can't be one."""
     from brindle import subscription_usage
 
     name, identity = subscription_usage.STATUS_IDENTITY, subscription_usage.identity() or ""
+    binding = f"{subscription_usage.STATUS_AUTH}={'subscription' if auth == 'subscription' else 'auto'}"
     if not pidctl.WINDOWS:
-        return f"{name}={shlex.quote(identity)} " + " ".join(
+        return f"{name}={shlex.quote(identity)} {binding} " + " ".join(
             shlex.quote(a) for a in [*brindle_invocation(), "_statusline"])
     exe, *args = brindle_invocation()
     exe = (exe if " " not in exe else _short_path(exe)).replace("\\", "/")
     if not re.fullmatch(r"[\w:./~+-]+", exe):
         return None
-    return " ".join([exe, *args, entry.WITH_ENV, f"{entry.HEX}{name}:{identity.encode().hex()}", "--", "_statusline"])
+    return " ".join([exe, *args, entry.WITH_ENV, f"{entry.HEX}{name}:{identity.encode().hex()}", binding,
+                     "--", "_statusline"])
 
 
 def _credential_file_denies() -> list[str]:
@@ -2138,7 +2140,8 @@ class ClaudeCode(Provider):
             # Claude Code only tells status lines how much of the plan's usage
             # is spent. brindle's records that, then runs the person's own
             # status line, so what they see doesn't change.
-            **({"statusLine": {"type": "command", "command": status}} if (status := _status_command()) else {}),
+            **({"statusLine": {"type": "command", "command": status}}
+               if (status := _status_command(ctx.profile.auth)) else {}),
             # brindle's panes are one agent, one conversation. The agent view
             # (background sessions, "← for agents") lets a pane's foreground
             # session change, or show a task-launcher that looks like an
