@@ -3376,6 +3376,11 @@ class DB:
         with self.tx() as c:
             c.execute("UPDATE workspaces SET session_root = ? WHERE id = ?", (session_root, workspace_id))
 
+    def set_workspace_base(self, workspace_id: str, base_branch: str) -> None:
+        """Pin what ``workspace_id`` is compared against (a branch or a commit)."""
+        with self.tx() as c:
+            c.execute("UPDATE workspaces SET base_branch = ? WHERE id = ?", (base_branch, workspace_id))
+
     def get_workspace(self, ws_id: str) -> Workspace | None:
         row = self.conn.execute("SELECT * FROM workspaces WHERE id=?", (ws_id,)).fetchone()
         return _load(Workspace, row) if row else None

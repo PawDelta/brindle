@@ -11,9 +11,11 @@ health checks, read-only reviewer role and launch that every review gets.
   (``workspaces.adopt_root``) whose base is the pinned base commit. It is in
   no pipeline (no worker, so a verdict merges nothing), has no setup,
   services or copied files, and no git hook runs while it is made. The agent
-  CLIs' project files (PROJECT_CONFIG) are left out of the checkout, so the
-  PR can't give the reviewer settings, hooks, MCP servers or skills; they
-  stay readable through git and in the diff.
+  CLIs' project files (PROJECT_CONFIG), and the git hooks folder when the
+  repo's core.hooksPath points into the checkout, are left out of it, so the
+  PR can't give the reviewer settings, hooks, MCP servers or skills, or run
+  its own hook on a later git command there; they stay readable through git
+  and in the diff.
 * ``agents.request_review`` starts the reviewer there with the packaged
   ``pr_review.md`` and the exact range as its focus, pinned to the head
   (``expected_sha``). The verdict is the one ``submit_review`` stored for
@@ -30,6 +32,7 @@ raises :class:`Incomplete`, a ``RuntimeError`` whose message starts with
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from dataclasses import replace
 from importlib import resources
@@ -70,10 +73,13 @@ def run(target: "Target", db: "DB | None" = None) -> "Verdict":
     from brindle.db import DB
     from brindle.redact import mask
 
+    from brindle import agents, tmux, workspaces
+
     span = f"{str(target.base_sha)[:12]}..{str(target.head_sha)[:12]}"
     try:
         return _review(target, db or DB(), span)
-    except Incomplete as e:
+    except (Incomplete, OSError, git.GitError, tmux.TmuxError, agents.AgentError,
+            workspaces.WorkspaceError) as e:
         reason = mask(str(e))
         if len(reason) > MAX_REASON:
             reason = reason[:MAX_REASON] + "..."
@@ -100,9 +106,6 @@ its summary."""
 
 
 def _review(target: "Target", db: "DB", span: str) -> "Verdict":
-    from brindle import agents
-    from brindle.pr_review import Verdict
-
     _check_commits(target)
     try:
         merge_base = git.out(["merge-base", target.base_sha, target.head_sha], target.repo_root)
@@ -110,31 +113,47 @@ def _review(target: "Target", db: "DB", span: str) -> "Verdict":
         raise Incomplete(f"no merge base between the pinned commits: {e}") from e
     if merge_base == target.head_sha:
         raise Incomplete("the head adds nothing to the base, so there is no change to review")
-    scratch = private_file.make_temp_dir(prefix="brindle-pr-review-")
-    ws = None
+    scratch = Path(private_file.make_temp_dir(prefix="brindle-pr-review-"))
+    made: list = []     # the review's workspace, once registered
     try:
-        ws = _workspace(db, target, scratch)
-        try:
-            reviewer = agents.request_review(db, None, ws, focus=focus(target, merge_base),
-                                             expected_sha=target.head_sha)
-        except agents.AgentError as e:
-            raise Incomplete(f"no reviewer started: {e}") from e
-        if reviewer is None:
-            raise Incomplete("no reviewer started: another dispatcher holds this review")
-        try:
-            agents.wait_for_result(db, reviewer.id, WAIT_SECONDS)
-        except agents.AgentError as e:
-            raise Incomplete(f"the reviewer gave no verdict: {e}") from e
-        review = next((r for r in reversed(db.workspace_reviews(ws.id))
-                       if r.reviewer_id == reviewer.id and r.sha == target.head_sha), None)
-        if review is None:
-            raise Incomplete("the reviewer reported without a verdict for the pinned head")
-        _check_untouched(ws.path, target.head_sha)
-        word = "Approved" if review.approved else "Changes requested"
-        summary = (review.summary or "").strip()
-        return Verdict(bool(review.approved), f"{word} for {span}." + (f"\n\n{summary}" if summary else ""))
-    finally:
-        _cleanup(db, ws, target.repo_root, scratch)
+        verdict = _dispatch(db, target, scratch, merge_base, span, made)
+    except Exception as e:
+        left = _cleanup(db, made[0] if made else None, target.repo_root, scratch)
+        if left and isinstance(e, Incomplete):
+            raise Incomplete(f"{e}; {left}") from None
+        raise
+    left = _cleanup(db, made[0] if made else None, target.repo_root, scratch)
+    if left:
+        raise Incomplete(left)
+    return verdict
+
+
+def _dispatch(db: "DB", target: "Target", scratch: Path, merge_base: str, span: str,
+              made: list) -> "Verdict":
+    from brindle import agents
+    from brindle.pr_review import Verdict
+
+    ws = _workspace(db, target, scratch)
+    made.append(ws)
+    try:
+        reviewer = agents.request_review(db, None, ws, focus=focus(target, merge_base),
+                                         expected_sha=target.head_sha)
+    except agents.AgentError as e:
+        raise Incomplete(f"no reviewer started: {e}") from e
+    if reviewer is None:
+        raise Incomplete("no reviewer started: another dispatcher holds this review")
+    try:
+        agents.wait_for_result(db, reviewer.id, WAIT_SECONDS)
+    except agents.AgentError as e:
+        raise Incomplete(f"the reviewer gave no verdict: {e}") from e
+    review = next((r for r in reversed(db.workspace_reviews(ws.id))
+                   if r.reviewer_id == reviewer.id and r.sha == target.head_sha), None)
+    if review is None:
+        raise Incomplete("the reviewer reported without a verdict for the pinned head")
+    _check_untouched(scratch, target.head_sha)
+    word = "Approved" if review.approved else "Changes requested"
+    summary = (review.summary or "").strip()
+    return Verdict(bool(review.approved), f"{word} for {span}." + (f"\n\n{summary}" if summary else ""))
 
 
 def _check_commits(target: "Target") -> None:
@@ -145,41 +164,62 @@ def _check_commits(target: "Target") -> None:
             raise Incomplete(f"the {which} commit {sha} isn't in {target.repo_root}")
 
 
-def _workspace(db: "DB", target: "Target", scratch: str) -> "Workspace":
+def _no_hooks(scratch: Path) -> list[str]:
+    """For this module's own git calls in the review checkout: no hook runs."""
+    return ["-c", f"core.hooksPath={scratch / 'no-hooks'}"]
+
+
+def _left_out(tree: Path) -> tuple[str, ...]:
+    """What the checkout must not hold: the agent CLIs' project files, and the
+    hooks folder when the repo's core.hooksPath points inside the checkout
+    (as a relative path does), whose scripts the PR itself would supply. Any
+    git command in the checkout (an index write, a status refresh) would run
+    them, the reviewer's included."""
+    hooks = git.run(["config", "--get", "core.hooksPath"], tree, check=False).stdout.strip()
+    if hooks:
+        path = (tree / os.path.expanduser(hooks)).resolve()
+        if path.is_relative_to(tree.resolve()) and path != tree.resolve():
+            return (*PROJECT_CONFIG, path.relative_to(tree.resolve()).as_posix())
+    return PROJECT_CONFIG
+
+
+def _workspace(db: "DB", target: "Target", scratch: Path) -> "Workspace":
     """The review's own workspace (see the module docstring), registered."""
     from brindle import workspaces
 
     root = git.main_repo_root(target.repo_root)
-    tree = str(Path(scratch) / "tree")
-    hooks = Path(scratch) / "no-hooks"
-    hooks.mkdir()
+    tree = scratch / "tree"
+    (scratch / "no-hooks").mkdir()
     try:
-        # No hook: a hooksPath inside the repo would run the PR's own script.
-        git.run(["-c", f"core.hooksPath={hooks}", "worktree", "add", "-q", "--detach", tree,
+        git.run([*_no_hooks(scratch), "worktree", "add", "-q", "--detach", str(tree),
                  target.head_sha], root)
-        found = git.run(["ls-files", "-z", "--", *PROJECT_CONFIG], tree).stdout.split("\0")
-        paths = [p for p in found if p]
+        left_out = _left_out(tree)
+        found = git.run([*_no_hooks(scratch), "ls-files", "-z", "--", *left_out], tree).stdout
+        paths = [p for p in found.split("\0") if p]
         if paths:
             # Tracked but absent from disk, without the checkout counting as changed.
-            git.run(["update-index", "--skip-worktree", "--", *paths], tree)
+            git.run([*_no_hooks(scratch), "update-index", "--skip-worktree", "--", *paths], tree)
     except git.GitError as e:
         raise Incomplete(f"couldn't check out the head commit for review: {e}") from e
-    for name in PROJECT_CONFIG:
-        path = Path(tree) / name
+    for name in left_out:
+        path = tree / name
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
         elif path.exists() or path.is_symlink():
             path.unlink()
     # An existing checkout as far as brindle is concerned: removing it deletes no files.
     # Its base is the pinned commit, not the repo's base branch.
-    return replace(workspaces.adopt_root(db, tree), base_branch=target.base_sha)
+    ws = workspaces.adopt_root(db, str(tree))
+    db.set_workspace_base(ws.id, target.base_sha)
+    return replace(ws, base_branch=target.base_sha)
 
 
-def _check_untouched(tree: str, head: str) -> None:
+def _check_untouched(scratch: Path, head: str) -> None:
     """The review checkout is still the head commit, unchanged."""
+    tree = scratch / "tree"
     try:
-        now = git.out(["rev-parse", "HEAD"], tree)
-        dirty = git.out(["status", "--porcelain", "--untracked-files=all"], tree)
+        now = git.out([*_no_hooks(scratch), "rev-parse", "HEAD"], tree)
+        dirty = git.out([*_no_hooks(scratch), "status", "--porcelain", "--untracked-files=all"], tree)
     except git.GitError as e:
         raise Incomplete(f"couldn't confirm the review checkout afterwards: {e}") from e
     if now != head:
@@ -188,21 +228,24 @@ def _check_untouched(tree: str, head: str) -> None:
         raise Incomplete("the review checkout was changed during the review")
 
 
-def _cleanup(db: "DB", ws: "Workspace | None", repo: str, scratch: str) -> None:
+def _cleanup(db: "DB", ws: "Workspace | None", repo: str, scratch: Path) -> str | None:
     """Remove what this review made, and nothing else: its workspace
-    (workspaces.remove stops its agents, re-read now, ends its session and
-    drops its records, leaving the checkout), then its own worktree, by path,
-    with no prune (which would also drop other worktrees whose folders are
-    away for now)."""
+    (workspaces.remove stops its live agents, re-read now, ends its session
+    and drops its records, leaving the checkout), then its own worktree, by
+    path, with no prune (which would also drop other worktrees whose folders
+    are away for now). The checkout goes only once nothing of brindle's owns
+    it any more; otherwise it is kept, and what was kept is returned."""
     from brindle import agents, workspaces
 
+    tree = scratch / "tree"
     if ws is not None:
         try:
             workspaces.remove(db, ws, stop=[a for a in db.list_agents(ws.id) if agents.is_alive(a)])
-        except Exception:  # noqa: BLE001 -- the worktree still goes; what's left is logged
+        except Exception:  # noqa: BLE001 -- reported below, by what is still there
             log.warning("brindle: the PR review couldn't remove its workspace %s", ws.id, exc_info=True)
-    tree = Path(scratch) / "tree"
+        if db.get_workspace(ws.id) is not None:
+            return f"its review checkout {tree} was kept: its workspace couldn't be removed"
     if tree.exists() and not git.ok(["worktree", "remove", "--force", str(tree)], repo):
-        log.warning("brindle: the PR review couldn't remove its worktree %s", tree)
-        return      # still a worktree git knows: left in place, not deleted under it
+        return f"its review checkout {tree} was kept: git couldn't remove the worktree"
     shutil.rmtree(scratch, ignore_errors=True)
+    return None
