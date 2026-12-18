@@ -1,12 +1,44 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import type { VisualDTO } from "../../../api/client";
+import type { SharedDesign, VisualDTO } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
 import { atPhase, versionSteps } from "../../../test/planSteps";
-import type { PlanDocClient, PlansClient, VisualsClient } from "./client";
+import type { PlanDocClient, PlansClient, SharedDesignClient, VisualsClient } from "./client";
+import { sharedSource } from "./docSource";
 import { PlanReader } from "./PlanReader";
 
 afterEach(cleanup);
+
+it("a retried shared reply keeps its id", async () => {
+  const design: SharedDesign = {
+    id: "doc_reply_submission", session: "", title: "Workers", rev: 1, state: "open", markdown: "…",
+    lede: "", queued: 0, created_at: 1, split: [], sections: [], decisions: [], me: "person",
+    threads: [{ id: 1, kind: "comment", rev: 1, author: "teammate", text: "Check the setup.", status: "open", at: 1,
+      anchor: { kind: "section", section: "summary", state: "current" }, replies: [] }],
+  };
+  const saved = new Set<unknown>();
+  let responseLost = true;
+  const client: SharedDesignClient = {
+    sharedDesign: async () => design, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: async (_doc, _tail, body) => {
+      if (!body.client_id || !saved.has(body.client_id)) {
+        saved.add(body.client_id);
+        const replies = design.threads![0].replies!;
+        replies.push({ id: replies.length + 2, author: design.me, text: String(body.text), at: 2 });
+      }
+      if (responseLost) {
+        responseLost = false;
+        throw new DaemonError("unreachable", "Connection closed", 0);
+      }
+      return design;
+    },
+  };
+  const text = "Include the local setup.";
+  const id = "saved-reply-draft";
+  await expect(sharedSource(client, design.id).reply(1, 1, text, false, id)).rejects.toMatchObject({ code: "unreachable" });
+  const received = await sharedSource(client, design.id).reply(1, 1, text, false, id);
+  expect(received.threads![0].replies!.map(reply => reply.text)).toEqual([text]);
+});
 
 async function startSubmission(outcome: (text: string) => "lost" | "received" | "refused" | "unsent") {
   const visual: VisualDTO = { id: "v_submission", session: "boss", title: "Workers", by: "supervisor", kind: "plan",
