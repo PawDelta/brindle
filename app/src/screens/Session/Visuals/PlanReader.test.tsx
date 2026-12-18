@@ -340,6 +340,23 @@ it("sends the open comment before sending the plan back", async () => {
   expect(delivered).toEqual(["Which workers?"]);
 });
 
+it("stops Send back when the comment response brings in another revision", async () => {
+  const passage = "Workers run on your machine.";
+  const plan = doc(1, passage);
+  let redirected = false;
+  const client = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    commentPlan: async () => doc(2, "The plan changed."),
+    decidePlan: async () => { redirected = true; return plan; },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "Which workers?" } });
+  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
+  expect(screen.getByText("The plan changed.")).toBeTruthy();
+  expect(redirected).toBe(false);
+});
+
 it("asks brindle from a teammate's reply on a shared plan", async () => {
   let plan = { ...doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "A note.",
     kind: "comment", status: "open", anchor: { kind: "section", section: "summary", state: "current" },
