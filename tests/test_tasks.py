@@ -51,7 +51,10 @@ def coordination(db, monkeypatch):
     return SimpleNamespace(a=a, b=b, w=w, held=held, changed=changed, workspace=workspace)
 
 
-@pytest.mark.parametrize("launch", ["ordinary", "forced", "legacy"])
+@pytest.mark.parametrize("launch", [
+    pytest.param("ordinary", marks=pytest.mark.variant("A per-task lock must protect an ordinary launch during removal")),
+    "forced", "legacy",
+])
 def test_removal_before_first_sweep(db, coordination, launch):
     c = coordination
     task = replace(c.held, id="lost", agent_id=None, state="pending")
@@ -79,6 +82,34 @@ def test_removal_before_first_sweep(db, coordination, launch):
     assert db.get_task(task.id).state == "interrupted"
     assert db.conn.execute("SELECT 1 FROM task_launches WHERE task_id=? AND agent_id=?",
                            (task.id, worker.id)).fetchone()
+
+
+def test_removal_excludes_late_registration(db, coordination, monkeypatch):
+    from brindle import mcp_server, workspaces
+
+    c = coordination
+    task = replace(c.held, id="late", agent_id=None, state="pending")
+    db.add_task(task)
+    assert db.claim_task(task.id, guard="late")
+    worker = replace(db.get_agent("worker"), id="late-worker")
+    monkeypatch.setattr(mcp_server, "DB", lambda: db)
+    monkeypatch.setattr(mcp_server, "_caller", lambda db: (db.get_agent("b"), c.b))
+    attempted = []
+
+    def refuse_removal(db, ws, **kwargs):
+        # Recovery has already scanned registrations. A launch here would
+        # lose its link when the workspace's agents are deleted.
+        attempted.append(ws.id)
+        with pytest.raises(ValueError):
+            db.add_agent(worker, task_id=task.id)
+        assert db.get_agent(worker.id) is None
+        raise workspaces.WorkspaceError("dirty")
+
+    monkeypatch.setattr(workspaces, "remove", refuse_removal)
+    mcp_server.remove_workspace(c.w.id)
+    assert attempted == [c.w.id]
+    db.add_agent(worker, task_id=task.id)
+    assert db.get_agent(worker.id) is not None
 
 
 @pytest.fixture

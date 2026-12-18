@@ -306,7 +306,7 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
 
 
 @pytest.mark.parametrize(("ahead", "reused"), [
-    (0, True),
+    pytest.param(0, True, marks=pytest.mark.variant("A stale merge hides abandoned workers before their first commit")),
     pytest.param(1, True, marks=pytest.mark.variant("A retained worker must not mask later registrations")),
     pytest.param(1, False, marks=pytest.mark.variant("Later commits do not undo a registered worker's merge")),
 ])

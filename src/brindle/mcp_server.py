@@ -24,7 +24,7 @@ from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimat
 from brindle import supervisor_recovery
 from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
-from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
+from brindle.db import DB, Agent, Task, Workspace, WorkspaceLaunchError, migrated_by_newer, migration_incompatibility
 from brindle.profiles import list_profiles, load_profile
 from brindle.view import last_activity
 
@@ -2239,6 +2239,15 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
     except workspaces.WorkspaceError as e:
         return (f"Not removed: {e}. workspace accepts an agent id, workspace id, "
                 "workspace name or branch name.")
+    try:
+        with db.workspace_launch_guard(ws):
+            return _remove_workspace_locked(db, caller, ws, delete_branch, force)
+    except WorkspaceLaunchError as e:
+        return f"Not removed: {e}"
+
+
+def _remove_workspace_locked(db: DB, caller: Agent | None, ws: Workspace,
+                             delete_branch: bool | None, force: bool) -> str:
     if not force:
         # Refuse before any notification or task cancellation goes out.
         for other in db.workspaces_sharing(ws.repo_root, path=ws.path, exclude_id=ws.id):
@@ -2279,6 +2288,8 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
         # the worktree and the reviewers' rows go with the removal
         learning.capture(db, ws, worker)
     try:
+        if db.get_workspace(ws.id) != ws:
+            raise workspaces.WorkspaceError(f"Workspace {ws.id} changed or disappeared.")
         removed = workspaces.remove(db, ws, force=force, delete_branch=delete_branch)
         # Archive failure can leave the workspace records even after teardown.
         if db.get_workspace(ws.id) is not None:

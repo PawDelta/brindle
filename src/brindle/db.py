@@ -8,6 +8,7 @@ transaction.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import math
 import os
@@ -19,7 +20,7 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Callable, Iterator
@@ -2714,6 +2715,10 @@ def _file_id(path: str) -> tuple[int, int] | None:
     return st.st_dev, st.st_ino
 
 
+class WorkspaceLaunchError(ValueError):
+    """A task registration or removal could not secure its workspace."""
+
+
 class DB:
     _reads_only = False         # a DB.reader(): its connection refuses writes
     _writer: "DB | None" = None   # the plain DB a reader's writes went to, until done()
@@ -2794,6 +2799,8 @@ class DB:
         if p != ":memory:":
             Path(p).parent.mkdir(parents=True, exist_ok=True)
         self.path = p
+        if p == ":memory:":
+            self._launch_locks: dict[str, threading.Lock] = {}
         self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
                                     factory=_Connection)
         self.conn.row_factory = sqlite3.Row
@@ -3834,9 +3841,36 @@ class DB:
         row = self.conn.execute("SELECT title FROM agent_milestones WHERE agent_id=?", (agent_id,)).fetchone()
         return row["title"] if row else None
 
+    @contextmanager
+    def workspace_launch_guard(self, ws: Workspace) -> Iterator[None]:
+        """Exclude task registration during removal, even before a launch has a link."""
+        with ExitStack() as stack:
+            if self.path == ":memory:":
+                lock = self._launch_locks.setdefault(ws.id, threading.Lock())
+                if not lock.acquire(blocking=False):
+                    raise WorkspaceLaunchError(f"Workspace {ws.id} is busy.")
+                stack.callback(lock.release)
+            else:
+                key = hashlib.sha256(ws.id.encode()).hexdigest()
+                path = f"{Path(self.path).resolve()}.launch-{key}.lock"
+                try:
+                    stack.enter_context(filelock.locked(path, blocking=False))
+                except OSError as exc:
+                    raise WorkspaceLaunchError(f"Cannot lock workspace {ws.id} for launch or removal.") from exc
+            if self.get_workspace(ws.id) != ws:
+                raise WorkspaceLaunchError(f"Workspace {ws.id} changed or disappeared.")
+            yield
+
     def add_agent(self, a: Agent, *, task_id: str | None = None) -> None:
         from brindle import active_ping
 
+        if task_id is not None:
+            ws = self.get_workspace(a.workspace_id)
+            if ws is None:
+                raise WorkspaceLaunchError(f"Workspace {a.workspace_id} disappeared.")
+            guard = self.workspace_launch_guard(ws)
+        else:
+            guard = nullcontext()
         if a.tmux_server is None:
             # An agent's window goes on the tmux server brindle is using when
             # its row is made (agents._open_window re-records it on launch,
@@ -3845,7 +3879,7 @@ class DB:
             from brindle import tmux
 
             a.tmux_server = tmux.current_server()
-        with self.tx() as c:
+        with guard, self.tx() as c:
             c.execute(
                 "INSERT INTO agents (id, workspace_id, profile, provider, parent_id, mode, "
                 "status, tmux_window, result, created_at, status_since, task, session_ref, "
