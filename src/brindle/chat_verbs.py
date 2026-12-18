@@ -163,15 +163,32 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
 
     if verb not in VERBS or (verb == "team_propose" and args.get("area") not in ("library", "rules", "learnings")):
         raise VerbError(f"no Team chat verb {verb!r} runs here")
-    root_id = allowed(db, agent_id)
-    if root_id is None:
-        raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
-                        "repository isn't linked to a channel you are in, or Team chat is off")
     try:
-        org, sub, link = _account(db)
+        org, sub, link = _account(db)       # the owner first: the session's offer is checked for this account only
+        with _cache_read(db, sub, link):
+            root_id = allowed(db, agent_id)
+        if root_id is None:
+            raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
+                            "repository isn't linked to a channel you are in, or Team chat is off")
+        ctx = _Ctx(db, org, sub, link, root_id)
+        if verb not in ("team_search", "team_read", "team_list"):
+            return _DAEMON[verb](ctx, args)
+        with _cache_read(db, sub, link):        # rows read for this account are discarded if another took the cache
+            return _DAEMON[verb](ctx, args)
     except ServiceError as e:
         raise VerbError(str(e)) from None
-    return _DAEMON[verb](_Ctx(db, org, sub, link, root_id), args)
+
+
+def _cache_read(db: Any, sub: str, link: Any):
+    from brindle.daemon.routes_chat import _cache_read as owned
+
+    return owned(db, sub, link)
+
+
+def _cache_write(db: Any, sub: str, link: Any):
+    from brindle.daemon.routes_chat import _cache_write as owned
+
+    return owned(db, sub, link)
 
 
 def _data(lines: list[str]) -> str:
@@ -185,7 +202,9 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
     want = str(name or "").strip().lstrip("#")
     if not want:
         raise VerbError("name a channel (#name or its id)")
-    for row in chat_cache.convs(ctx.db, ctx.org):
+    with _cache_read(ctx.db, ctx.sub, ctx.link):        # the channel is the one of the account the verb runs for
+        rows = chat_cache.convs(ctx.db, ctx.org)
+    for row in rows:
         if row.get("ended_at"):
             continue
         try:
@@ -256,9 +275,10 @@ def _read(ctx: _Ctx, args: Args) -> str:
     name = json.loads(row.get("row") or "{}").get("name") or conv
     if root is not None:
         page = _server(ctx, ctx.link.api.thread, conv, root, chat_cache.thread_head(ctx.db, ctx.org, conv, root), 100)
-        chat_cache.apply_thread(ctx.db, ctx.org, conv, root, page)
-        found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=root, after=max(0, seq - 1), limit=1)
-        head, _ = chat_cache.window(ctx.db, ctx.org, conv, after=root - 1, limit=1)
+        with _cache_write(ctx.db, ctx.sub, ctx.link):   # the page is this account's: not applied to the next one's cache
+            chat_cache.apply_thread(ctx.db, ctx.org, conv, root, page)
+            found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=root, after=max(0, seq - 1), limit=1)
+            head, _ = chat_cache.window(ctx.db, ctx.org, conv, after=root - 1, limit=1)
         return _data([_line(conv, name, m) for m in head + found] or ["(not found)"])
     around = max(0, min(int(args.get("around") or 0), 25))
     found, _ = chat_cache.window(ctx.db, ctx.org, conv, after=max(0, seq - around - 1), limit=2 * around + 1)
@@ -316,7 +336,8 @@ def _key(args: Args) -> str:
 def _queue(ctx: _Ctx, conv: str, key: str, tail: str, payload: dict, kind: str) -> None:
     from brindle import plan_outbox
 
-    plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
+    with _cache_write(ctx.db, ctx.sub, ctx.link):       # queued only while this account still owns the outbox
+        plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
     ctx.link.wake(conv)
 
 

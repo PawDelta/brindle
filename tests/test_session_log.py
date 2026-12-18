@@ -87,7 +87,8 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
 @pytest.mark.parametrize("reopen", [
     pytest.param(False, marks=pytest.mark.variant(
         "The sender must discard a selected log batch when the session stays private")),
-    True,
+    pytest.param(True, marks=pytest.mark.variant(
+        "Reopening before delivery must not revive a transcript batch withdrawn while private")),
 ])
 def test_selected_log_is_discarded_when_session_goes_private(reopen):
     from test_chat_link import FakeTransport

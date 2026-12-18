@@ -782,6 +782,9 @@ class ChatLink:
             rows = await self._db(chat_cache.convs, self.org)
             for row in rows:
                 if row["conv"] in self.members:
+                    # A message posted before the subscription is confirmed sends no thin event here, even
+                    # when ``have`` equals the bootstrap's head: the confirmation reads once from ``have``.
+                    self._joining.add(row["conv"])
                     await self._subscribe(row["conv"], channel(self.org, row["conv"]))
             self.live = True
             await self._db(self._publish, "state")
