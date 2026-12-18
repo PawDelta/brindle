@@ -5238,8 +5238,13 @@ def _handle_report(db: DB, agent: Agent, ws: Workspace | None, result: str, firs
     if ws and agent.mode in ("handoff", "handoff_detached", "assign"):
         if first:
             pipeline.note_reported(db, ws, agent)
-        warm_checks(ws)
+        merged = db.merged_sha(ws.id)
+        if not merged or merged != _branch_head(ws):
+            warm_checks(ws)
         if forward and pipeline.on_report(db, agent, ws, forwarded, outbox_id=outbox_id):
+            row = db.outbox_get(outbox_id) if outbox_id is not None else None
+            if row and (row["delivery"] or "").startswith("message "):
+                return "result recorded and sent to your supervisor"
             return ("result recorded. brindle is having your branch reviewed; it will merge it, "
                     "or send you the review's findings to fix.")
         if forward:
@@ -6341,15 +6346,16 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     slot = pipeline._slot(_review_claim_slot(profile, slot), ws.repo_root)
     automatic = _automatic_review_pool(cfg, profile)
     parent_id = caller.id if caller else None
-    if not automatic:
-        profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
-    request_key = _review_request_key(profile, slot, automatic, second)
     # Nobody's child: the worker reporting here may be closed while the checks
     # still run, and stopping it would stop this run too, so no reviewer (#190).
     with review_dispatch_lock(ws.id):
         if not _report_current(db, ws, report):
             return None   # the checks of an earlier start for this report failed already
+        if not automatic:
+            profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
+        request_key = _review_request_key(profile, slot, automatic, second)
         sha = gates.head(ws)
+        _require_open_review(db, cfg, ws, sha)
         existing = (_live_reviewer(db, ws, sha, slot=slot) if automatic or second or slot == ""
                     else _live_reviewer(db, ws, sha, profile))
         if existing:
@@ -6515,7 +6521,7 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
             sha = gates.head(ws)
             existing = (_live_reviewer(db, ws, sha, slot=slot) if auto_profile or second or slot == ""
                         else _live_reviewer(db, ws, sha, profile))
-            if existing:
+            if existing or pipeline.review_complete_reason(db, cfg, ws, sha):
                 return None
             try:
                 # In the check queue as of the report (#186): a run restarted
@@ -6545,6 +6551,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     return None   # superseded, or its report is over: the checks failed, or a newer one came
                 if gates.head(ws) != sha:
                     continue   # moved while waiting for the lock: check the new commit
+                if pipeline.review_complete_reason(db, cfg, ws, sha):
+                    return None
                 if summary and gates.summary_failed(summary):
                     pipeline.on_checks_failed(db, ws, sha, since, text, caller)
                     return None
@@ -6572,6 +6580,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                                           second=second, slot=slot, expected_sha=sha)
                 except ReviewHeadMoved:
                     continue
+                except ReviewAlreadyComplete:
+                    return None
         pipeline.on_moved_during_checks(db, ws)
         return None
 
@@ -6625,6 +6635,17 @@ def request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | N
 
 class ReviewHeadMoved(AgentError):
     """The branch moved off the commit whose check results a review was to carry."""
+
+
+class ReviewAlreadyComplete(AgentError):
+    """The requested commit has the approvals it needs or has already merged."""
+
+
+def _require_open_review(db: DB, cfg: RepoConfig, ws: Workspace, sha: str) -> None:
+    from brindle import pipeline
+
+    if reason := pipeline.review_complete_reason(db, cfg, ws, sha):
+        raise ReviewAlreadyComplete(reason)
 
 
 def _review_claim_slot(profile: str | None, slot: str | None) -> str:
@@ -6725,6 +6746,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     sha = gates.head(ws)
     if expected_sha is not None and sha != expected_sha:
         raise ReviewHeadMoved(f"{ws.branch} moved off {expected_sha[:8]} before its reviewer started")
+    _require_open_review(db, cfg, ws, sha)
     failed = None
     for old in db.list_agents(ws.id):
         if old.mode != "review" or old.result is not None:
@@ -6891,6 +6913,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     # Automatic reviews share the primary slot even if the learner changes
     # its pick. Explicit profiles and required second reviews have their own
     # claims, so a different live holder cannot swallow the requested identity.
+    _require_open_review(db, cfg, ws, sha)
     token, holder = _claim_review(db, ws, sha, slot)
     if token is None:
         return holder
@@ -8233,6 +8256,21 @@ def _chat_turn_ended(db: DB, before: Agent, payload: dict) -> None:
         log.exception("brindle: couldn't release the chat queue at turn end")
 
 
+def _record_supervisor_turn_usage(db: DB, agent: Agent) -> None:
+    if agent.mode != "interactive" or agent.profile != SUPERVISOR:
+        return
+    from brindle import history
+
+    try:
+        # This hook may have just learned the transcript path or Codex thread ID.
+        current = db.get_agent(agent.id)
+        ws = db.get_workspace(current.workspace_id) if current else None
+        if ws is not None:
+            history.record_safely(db, ws.repo_root, "supervisor_turn", agent=current, with_usage=True)
+    except Exception:  # noqa: BLE001 -- must never break the turn-end hook
+        log.exception("brindle: couldn't record supervisor turn usage")
+
+
 def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
     if event == "codex-pre-tool":
         return _codex_pre_tool_hook(db, agent_id, payload)
@@ -8414,6 +8452,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
+        _record_supervisor_turn_usage(db, agent)
         if payload.get(TURN_ABORTED) is not True:
             turn_succeeded(db, agent)
         # A request left to the person with no PostToolUse by the end of the
@@ -8483,6 +8522,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         except OSError:
             pass
         if payload.get("type") == "agent-turn-complete":
+            _record_supervisor_turn_usage(db, agent)
             turn_succeeded(db, agent)
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):

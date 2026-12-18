@@ -479,6 +479,11 @@ def fast_path(db: DB, cfg: RepoConfig, worker: Agent) -> bool:
     return cfg.fast_path and tasks.fast_path_worker(db, worker.id)
 
 
+def _default_branch_merge_blocked(cfg: RepoConfig, ws: Workspace) -> bool:
+    return (not cfg.auto_merge_default_branch and ws.base_branch is not None
+            and ws.base_branch == git.default_branch(ws.repo_root))
+
+
 def second_profile(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace) -> str | None:
     """The reviewer profile of the second review ``cfg.second_review`` asks
     for on ``worker``'s branch, by the weight its task was sized at. This
@@ -489,23 +494,40 @@ def second_profile(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace) -> str
     return cfg.second_review.get(weight or "") or None
 
 
-def second_review_pending(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
+def second_review_pending(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace,
+                          *, sha: str | None = None) -> bool:
     """Whether a second review is required for ``ws``'s current commit and
     hasn't approved it yet (the first reviewer's approval must wait for it)."""
     profile = second_profile(db, cfg, worker, ws)
     if profile is None:
         return False
-    reviews = gates.standing_reviews(db, ws.id, gates.head(ws))   # as the merge gate counts them
-    if not reviews or not all(r.approved for r in reviews):
-        return True   # one is missing, or one asked for changes (the worker is fixing it)
+    return not {"", _slot(profile, ws.repo_root)} <= _approved_review_slots(db, ws, sha or gates.head(ws))
+
+
+def _approved_review_slots(db: DB, ws: Workspace, sha: str) -> set[str | None]:
+    reviews = gates.standing_reviews(db, ws.id, sha)
+    if any(not r.approved for r in reviews):
+        return set()   # a request for changes needs another review round
     # An approval in each slot: the commit's review ("") and the second
     # review's (its profile). Two in one slot are one review.
     # From the reviews row first: the reviewer's own row is deleted once it's closed.
-    slots = {_slot(r.review_slot if r.review_slot is not None
-                   else _review_slot(db, a) if (a := db.get_agent(r.reviewer_id)) is not None else None,
-                   ws.repo_root)
-             for r in reviews if r.reviewer_id}
-    return not {"", _slot(profile, ws.repo_root)} <= slots
+    return {_slot(r.review_slot if r.review_slot is not None
+                  else _review_slot(db, a) if (a := db.get_agent(r.reviewer_id)) is not None else None,
+                  ws.repo_root)
+            for r in reviews if r.reviewer_id}
+
+
+def review_complete_reason(db: DB, cfg: RepoConfig, ws: Workspace, sha: str) -> str | None:
+    """Why dispatch needs no reviewer for this commit, if its review is complete."""
+    if db.merged_sha(ws.id) == sha:
+        return f"{ws.branch} at {sha[:8]} already merged into {ws.base_branch}."
+    review = gates.verdict(db, ws.id, sha)
+    if review is None or not review.approved:
+        return None
+    worker = piped_worker(db, ws) if cfg.second_review else None
+    if worker is None or not second_review_pending(db, cfg, worker, ws, sha=sha):
+        return f"{ws.branch} at {sha[:8]} is already approved."
+    return None
 
 
 def _slot(slot: str | None, repo_root: str) -> str | None:
@@ -567,7 +589,21 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
         return False
     if _report_only(worker, ws):
         return False   # nothing to review or merge: the report goes straight to the supervisor
-    review = gates.verdict(db, ws.id, gates.head(ws))
+    sha = gates.head(ws)
+    if db.merged_sha(ws.id) == sha:
+        return False   # forward the report without reclaiming the merged branch
+    review = gates.verdict(db, ws.id, sha)
+    if review is not None and review.approved and not second_review_pending(db, cfg, worker, ws, sha=sha):
+        current = db.get_agent(worker.id)
+        if (current is not None and not current.pipeline and current.merge_failed
+                and not _default_branch_merge_blocked(cfg, ws)
+                and not git.dirty_files(ws.path, tracked_only=True)):
+            message = agents._report_message(db, parent, result, worker.id)
+            if db.outbox_deliver(outbox_id, message=message, agent_fields={"pipeline": "ready", "merge_failed": None}):
+                agents.drain_later(ws.repo_root, ws.base_branch)
+                agents._notify_supervisor(db, parent)
+            return True
+        return False   # preserve the current merge state and forward the report
     if review is not None and not review.approved:
         # A report without a new commit cannot resolve the review. A delivered
         # supervisor message since that verdict is already its handoff, even
@@ -702,20 +738,27 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
         second = second_profile(db, cfg, worker, ws)
         parent_id = parent.id if parent else None
         first = second_reviewer = None
+        approved_slots = set()
         if second:
+            approved_slots = _approved_review_slots(db, ws, gates.head(ws))
             preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
             first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id)
             second_reviewer = agents._review_slot_profile(db, ws, cfg, second, parent_id=parent_id,
                                                          different_from=first)
         focus = FAST_PATH_REVIEW if fast_path(db, cfg, worker) else None
-        started = agents.start_review(db, parent, ws, first, focus, cfg, slot="", report=report)
-        if second:
+        started = None
+        if "" not in approved_slots:
+            started = agents.start_review(db, parent, ws, first, focus, cfg, slot="", report=report)
+        if second and _slot(second, ws.repo_root) not in approved_slots:
             try:
                 agents.start_review(db, parent, ws, second_reviewer, None, cfg, second=True, slot=second, report=report)
             except agents.AgentError:
                 if started is not None:
                     agents.close(db, started.id)   # don't leave a lone first review running
                 raise
+    except agents.ReviewAlreadyComplete:
+        if _settled(db, ws) and still_claimed(db, ws, report):
+            db.update_agent(worker.id, pipeline=None)
     except agents.AgentError as e:
         review_start_failed(db, ws, report, str(e))
 
@@ -1098,6 +1141,9 @@ def on_reviewer_dead(db: DB, reviewer: Agent, ws: Workspace) -> bool:
             cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
         except ValueError:
             cfg = RepoConfig()
+        if review_complete_reason(db, cfg, ws, sha):
+            db.update_agent(reviewer.id, status="done")
+            return True
         error = launch_health.last_error(reviewer) or "No error text remains in the dead pane."
         # Prefer a different model after a provider failure. Availability and
         # policy still decide which alternatives can take this review.
@@ -1126,6 +1172,9 @@ def on_reviewer_dead(db: DB, reviewer: Agent, ws: Workspace) -> bool:
                         db.update_agent(reviewer.id, status="done")
                     return True
                 except agents.ReviewHeadMoved:
+                    return True
+                except agents.ReviewAlreadyComplete:
+                    db.update_agent(reviewer.id, status="done")
                     return True
                 except (agents.AgentError, tmux.TmuxError, OSError) as exc:
                     error += f" Replacement {profile} could not start: " + redact.mask(str(exc))[:1000]
@@ -1243,6 +1292,13 @@ def on_reviewer_unreported(db: DB, reviewer: Agent, ws: Workspace) -> bool:
               f"so nothing is left to review or merge. remove_workspace(\"{ws.id}\") clears "
               "its record.", reviewer.id)
         return True
+    try:
+        complete = review_complete_reason(db, cfg, ws, gates.head(ws))
+    except git.GitError:
+        complete = None
+    if complete:
+        agents.close_later(reviewer.id)
+        return True
     tried = any(a.id != reviewer.id and a.mode == "review" and a.result is None
                 and a.unreported_noted and a.review_sha == reviewer.review_sha
                 for a in db.list_agents(ws.id))
@@ -1300,6 +1356,9 @@ def on_reviewer_unreported(db: DB, reviewer: Agent, ws: Workspace) -> bool:
             slot = _review_slot(db, reviewer)
             agents.start_review(db, parent, ws, selected, focus="\n\n".join(focus_parts), cfg=cfg,
                                 second=bool(slot), slot=slot)
+            agents.close_later(reviewer.id)
+            return True
+        except agents.ReviewAlreadyComplete:
             agents.close_later(reviewer.id)
             return True
         except agents.AgentError as exc:
@@ -1588,8 +1647,7 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
             approved = False
             summary = "\n\n".join(r.summary for r in rejected)
     if approved:
-        if not cfg.auto_merge_default_branch and ws.base_branch \
-                and ws.base_branch == git.default_branch(ws.repo_root):
+        if _default_branch_merge_blocked(cfg, ws):
             db.update_agent(worker.id, pipeline=None)
             _escalate(db, ws, worker)
             _tell(db, parent_id,
