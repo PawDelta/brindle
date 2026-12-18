@@ -83,11 +83,12 @@ def _node(root: Path, d: Detected) -> None:
                               ("yarn.lock", "yarn", "yarn install --frozen-lockfile"),
                               ("bun.lockb", "bun", "bun install"),
                               ("bun.lock", "bun", "bun install"),
+                              ("npm-shrinkwrap.json", "npm", "npm ci"),
                               ("package-lock.json", "npm", "npm ci")):
         if (root / lock).is_file():
             break
     else:
-        pm, install = "npm", "npm install"
+        pm, install = "npm", "npm install --no-package-lock"
     d.stacks.append(f"Node ({pm})")
     d.setup.append(install)
     try:
