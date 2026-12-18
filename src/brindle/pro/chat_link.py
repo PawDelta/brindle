@@ -78,6 +78,75 @@ class ChatApi:
         self.org = org
         self._session = session
         self._device = device
+        self.pinned_sub: str | None = None      # the one subject this api may send for (set by its link)
+
+    def _only_pinned_account(self) -> None:
+        """Refuse to send with credentials of anyone but the pinned subject. The refusal is a 503, which
+        leaves an outbox row waiting for its owner's next sign-in instead of refusing it."""
+        from brindle.pro import analysis_docs
+
+        if self.pinned_sub is None:
+            return
+        try:
+            account = signed_in_account()
+        except analysis_docs.SignInBusy:
+            raise ChatError(503, "chat_connecting", "the sign-in could not be read") from None
+        if account != (self.org, self.pinned_sub):
+            raise ChatError(503, "account_changed", "the signed-in account is not the one this link is for")
+
+    def _record_is_pinned(self, client: Any) -> Callable[[dict], bool]:
+        """For ``auth.authed``: whether the stored record it is about to send with is the pinned subject's
+        (read from the very store it uses, so a cold store changed since the check above is caught)."""
+        def same(record: dict) -> bool:
+            from brindle.pro import license
+
+            try:
+                ent = license.verify(record.get("entitlement") or "", issuer=getattr(client, "base", None))
+            except Exception:  # noqa: BLE001 - a record whose owner can't be told is not the pinned one
+                return False
+            return (ent.org_id, ent.sub) == (self.org, self.pinned_sub)
+
+        return same
+
+    def library_pin(self) -> dict:
+        """The credentials for a Library call made for this link's person (``analysis_docs.api``'s
+        ``client``, ``store`` and ``expect``): the signed-in account is checked after they are taken, and
+        ``auth.authed`` sends only with a record that is the pinned subject's. Unpinned: nothing to add."""
+        from brindle.pro import analysis_docs
+
+        if self.pinned_sub is None:
+            return {}
+        client, store = (self._session or analysis_docs._session)()
+        self._only_pinned_account()
+        return {"client": client, "store": store, "expect": self._record_is_pinned(client)}
+
+    def bearer(self) -> tuple[str, str]:
+        """The base address and an access token for the delivery socket. Pinned, the token is the pinned
+        subject's or none: the sign-in is checked before the token is taken and again after it (warm), or
+        the record it is read from (and the one after a renewal) is, as ``_request`` does for a call."""
+        from brindle.pro import analysis_docs, auth
+
+        if self.pinned_sub is None:
+            return live_docs._bearer()
+        client, store = (self._session or analysis_docs._session)()
+        analysis_docs.require_entitlement(store)
+        self._only_pinned_account()
+        warm = auth.warm_access(client, store)
+        if warm is not None:
+            self._only_pinned_account()
+            return client.base, warm
+        same = self._record_is_pinned(client)
+        cur = store.load() or {}
+        if not same(cur):
+            raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for")
+        if not cur.get("refresh_token"):
+            raise ChatError(401, "not_logged_in", "not logged in to brindle Pro")
+        if float(cur.get("access_expires_at") or 0) <= time.time() + auth.ACCESS_SLACK:
+            auth.refresh(client, store, cur)
+            cur = store.load() or {}
+            if not same(cur):
+                raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for")
+        return client.base, cur.get("access_token") or ""
 
     def _call(self, method: str, tail: str, body: dict | None = None) -> dict:
         """``/orgs/<org>/chat<tail>`` as the signed-in account, with the device id."""
@@ -90,7 +159,15 @@ class ChatApi:
         from brindle.pro import analysis_docs, auth
 
         client, store = (self._session or analysis_docs._session)()
-        status, reply = auth.authed(client, store, method, path, form, headers={"X-Brindle-Device-Id": self._device()})
+        self._only_pinned_account()      # after the credentials are taken: they are not newer than this check
+        extra = {} if self.pinned_sub is None else {"expect": self._record_is_pinned(client)}
+        try:
+            status, reply = auth.authed(client, store, method, path, form,
+                                        headers={"X-Brindle-Device-Id": self._device()}, **extra)
+        except auth.AuthError as e:
+            if e.code != "record_changed" or self.pinned_sub is None:
+                raise
+            raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for") from None
         if status >= 400:
             code = reply.get("error") if isinstance(reply.get("error"), str) else f"http_{status}"
             raise ChatError(status, code, str(reply.get("error_description") or ""), reply)
@@ -524,7 +601,7 @@ class ChatLink:
         self.api, self.transport = api, transport
         self._upload = upload           # s2: run the session uploader (the daemon's link; a test's needn't)
         self.org = api.org
-        self.expected_sub: str | None = None  # pinned by AccountLink before the first bootstrap
+        self._expected_sub: str | None = None
         self._db_factory, self._clock, self._wait = db_factory, clock, wait
         self._cache: DB | None = None
         self._directory: dict[tuple, tuple[float, Future]] = {}
@@ -559,6 +636,18 @@ class ChatLink:
         from brindle.pro import session_log
 
         self.uploader = session_log.Uploader(db_factory)    # s2: the local sessions' status and log
+
+    @property
+    def expected_sub(self) -> str | None:
+        """The subject this link is for, pinned by AccountLink before the first bootstrap. The server
+        api is pinned to it too, so no call of this link goes out with another account's credentials."""
+        return self._expected_sub
+
+    @expected_sub.setter
+    def expected_sub(self, sub: str | None) -> None:
+        self._expected_sub = sub
+        if isinstance(self.api, ChatApi):
+            self.api.pinned_sub = sub
 
     async def _db(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """``fn(db, *args, **kwargs)`` on the link's database thread."""
@@ -1412,12 +1501,18 @@ class AccountLink:
                  wait: Callable[[float], Awaitable[None]] = live_docs._elapse,
                  db_factory: Callable[[], DB] = DB) -> None:
         self._account = account
-        self._make = make or (lambda org: ChatLink(ChatApi(org), ChatTransport(), upload=True))
+        self._make = make or (lambda org: self._chat_link(org))
         self._wait = wait
         self._db_factory = db_factory
         self.link: ChatLink | None = None
         self._identity: tuple[str, str] | None = None
         self._task: asyncio.Task | None = None
+
+    @staticmethod
+    def _chat_link(org: str) -> ChatLink:
+        """The daemon's link for ``org``: its socket takes its token from the api, which is pinned."""
+        api = ChatApi(org)
+        return ChatLink(api, ChatTransport(api.bearer), upload=True)
 
     def start(self) -> None:
         self._task = asyncio.get_running_loop().create_task(self.run())
