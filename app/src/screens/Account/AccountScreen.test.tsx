@@ -150,6 +150,8 @@ describe("account screen", () => {
     render(inTestContext(<UsagePanel />, { client, store }, { daemon: true }));
 
     fireEvent.click(screen.getByTestId("usage-logout"));
+    // A profile refresh while logout is pending can change the display name.
+    act(() => store.dispatch({ type: "account", account: { ...store.getState().account!, name: "Sam" } }));
     await waitFor(() => expect(store.getState().account?.signed_in).toBe(false));
     expect(daemon.data.account.signed_in).toBe(false);
     expect(screen.queryByTestId("usage-logout")).toBeNull();

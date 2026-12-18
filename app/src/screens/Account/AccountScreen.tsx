@@ -556,10 +556,9 @@ export function UsagePanel({ ask }: { ask?: number }) {
     setError(null);
     try {
       await client.accountLogout();
-      const current = store.getState().account;
-      if (current?.signed_in && current.subject === account.subject && current.name === account.name) {
-        store.dispatch({ type: "account", account: { signed_in: false }, began: accountTicket() });
-      }
+      const began = accountTicket();
+      const current = await client.account();
+      store.dispatch({ type: "account", account: current, began });
     } catch (e) {
       setError(message(e));
     } finally {
