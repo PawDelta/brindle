@@ -493,7 +493,10 @@ def _without_preset(db, root):
     return db.get_agent(root)
 
 
-@pytest.mark.parametrize("policy", ["on", "off"])
+@pytest.mark.parametrize("policy", [
+    pytest.param("on", marks=pytest.mark.variant("A repo with the policy on must not read the missing entry as ordinary")),
+    "off",
+])
 def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy):
     """The entry is gone but the request mark says a preset is required: no hook may fall back to the
     person's ordinary policy, which would allow what the restricted preset never does."""
@@ -512,7 +515,7 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
 
 
 @pytest.mark.parametrize("link", [
-    "live",
+    pytest.param("live", marks=pytest.mark.variant("With the link signed in the failure is queued and sent at once")),
     pytest.param("gone", marks=pytest.mark.variant("With no chat link the failure waits in the outbox for the owner")),
 ])
 def test_preset_enforcement_the_daemon_sweep_stops_a_session_whose_entry_vanished(accepting, monkeypatch, link):
