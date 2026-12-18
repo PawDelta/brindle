@@ -24,6 +24,7 @@ from contextvars import copy_context
 from functools import partial
 from typing import Any, Callable
 from urllib.parse import quote, urlencode
+from uuid import UUID
 
 from brindle import plan_docs, plans
 from brindle.db import DB
@@ -311,12 +312,24 @@ def _ask(doc_id: str, method: str, tail: str, body: dict | None, client, store) 
 def _call_design(doc_id: str, method: str, tail: str, body: dict | None, client, store) -> dict:
     """One Library call under the design. A pin an older Library rejects is sent
     again on the whole figure, so the comment itself still arrives."""
-    path = sd._path(doc_id, tail)
-    status, resp = ad._call(method, path, body, client=client, store=store)
+    path, keys = sd._path(doc_id, tail), None
+    if body and "idempotency_key" in body:
+        body = dict(body)
+        client_id = body.pop("idempotency_key")
+        try:
+            parsed = UUID(client_id) if isinstance(client_id, str) else None
+        except ValueError:
+            parsed = None
+        if parsed is None or client_id.lower() not in (parsed.hex, str(parsed)):
+            raise ad.Refused("The change needs a UUID client ID.", 422, "invalid_key")
+        # The outbox keeps this ID across attempts. Masking it would give every
+        # write the same key and cause the Library to drop distinct changes.
+        keys = {"idempotency_key": client_id}
+    status, resp = ad._call(method, path, body, client=client, store=store, keys=keys)
     pin = (body or {}).get("anchor") or {}
     if tail == "/comments" and sd._refused_pin(status, resp, pin):
         body = {**body, "anchor": {"kind": "diagram", "section": pin.get("section")}}
-        status, resp = ad._call(method, path, body, client=client, store=store)
+        status, resp = ad._call(method, path, body, client=client, store=store, keys=keys)
     if status != 200:
         raise ad.Refused.from_response(status, resp, body)
     return resp if isinstance(resp, dict) else {}
