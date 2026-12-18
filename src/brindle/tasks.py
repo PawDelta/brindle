@@ -618,15 +618,15 @@ def _queued_overlap(db: DB, ws: Workspace, files: list[str], own: set[str], *,
 def _queued_overlaps(db: DB, ws: Workspace, files: list[str], own: set[str], *,
                      inspect: bool = False, task_id: str | None = None,
                      regions: _Regions | None = None) -> Iterator[Clash]:
-    """A clash if ``files`` matches the declared files of a task queued in
-    ``ws``'s repo that hasn't started its worker yet (its request still
-    replying, waiting, or starting in the background): assign/handoff start
-    workers after replying, so two tasks on the same files would otherwise
-    both pass the check before either worker exists. Its holder is the task
+    """A clash if ``files`` matches a task's reservation in ``ws``'s repo.
+    Assign/handoff reserve files before replying and start workers afterwards.
+    An interrupted launch may already have a worker, so keep its reservation
+    until the launch is resolved. Its holder is the task
     (``task:<id>``), a dependency that resolves once it merges."""
     from brindle import autopilot
     current = db.get_task(task_id) if task_id else None
-    for t in (t for state in (UNANSWERED, *QUEUED, "starting") for t in db.list_tasks(ws.repo_root, state=state)):
+    states = (UNANSWERED, *QUEUED, "starting", "interrupted")
+    for t in (t for state in states for t in db.list_tasks(ws.repo_root, state=state)):
         # At launch only earlier reservations can hold this task, never
         # itself or a later task which may already be waiting for this one.
         if current and (t.created_at, t.id) >= (current.created_at, current.id):
@@ -635,8 +635,9 @@ def _queued_overlaps(db: DB, ws: Workspace, files: list[str], own: set[str], *,
         shared = _overlap_files(files, declared, [], ws if inspect else None, hunks=regions is not None)
         if shared:
             root = autopilot.root_of(db, t.caller_id) if t.caller_id else None
+            kind = "interrupted" if t.state == "interrupted" else "queued"
             yield _unless_stalled(db, Clash(
-                f"overlaps with queued task {t.id} ({t.branch or 'branch not cut yet'}) on "
+                f"overlaps with {kind} task {t.id} ({t.branch or 'branch not cut yet'}) on "
                 f"{', '.join(shared)}; consider depends_on or merging first",
                 f"task:{t.id}", root, root is not None and root not in own, shared), ws.repo_root, probe=inspect)
 

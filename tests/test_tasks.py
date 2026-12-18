@@ -59,15 +59,19 @@ def test_interrupted_repeat_dispatch_and_cancellation(db, coordination, monkeypa
     monkeypatch.setenv("BRINDLE_AGENT_ID", "a")
     monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
     task = replace(coordination.held, id="lost", caller_id="a", caller_ws_id="a", agent_id=None,
-                   branch="lost", state="pending", waiting="busy")
+                   branch="lost", state="pending", waiting="busy", files=tasks._dumps(["src/reserved.py"]))
     db.add_task(task)
-    db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps([task.id])))
+    db.add_task(replace(task, id="next", branch="next", files=None, depends_on=tasks._dumps([task.id])))
     assert db.claim_forced_task(task.id)
     db.recover_forced_start()
     interrupted = db.get_task(task.id)
     reply = asyncio.run(mcp_server.assign("developer", task.task_text, branch=task.branch))
     assert task.id in reply and interrupted.state in reply
     assert interrupted.state in asyncio.run(mcp_server.wait_for_worker(task.id, 0))
+    monkeypatch.setattr(mcp_server, "load_repo_config", lambda root: config.RepoConfig(overlap="block"))
+    reply = asyncio.run(mcp_server.assign("developer", "different brief", branch="other",
+                                          files=["src/reserved.py"]))
+    assert task.id in reply
     assert db.get_task(task.id) == interrupted and len(db.list_tasks("/repo")) == 3
 
     with pytest.raises(ValueError):
@@ -84,6 +88,7 @@ def test_interrupted_repeat_dispatch_and_cancellation(db, coordination, monkeypa
     db.update_task(task.id, agent_id=None)
     mcp_server.cancel_task(task.id)
     assert db.get_task(task.id).state == db.get_task("next").state == "cancelled"
+    assert tasks.declared_clash(db, coordination.a, ["src/reserved.py"], "a") is None
 
 
 def test_session_branch_visible_without_worker_and_cached_by_heads(db, session_branch_repo, monkeypatch):
