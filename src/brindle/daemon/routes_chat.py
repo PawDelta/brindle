@@ -1528,7 +1528,9 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
         check_account()
         # Both recovery paths treat the request mark as proof that all instructions are queued.
         with db.tx():
-            session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset)
+            seq = view.get("seq")
+            session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset,
+                                       seq if isinstance(seq, int) and not isinstance(seq, bool) else None, sub)
             db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
                                                     repo=launch["workspace"], branch=branch), None)
             title, text = str(view.get("title") or ""), str(view.get("text") or "")

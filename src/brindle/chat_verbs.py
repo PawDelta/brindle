@@ -320,6 +320,34 @@ def _queue(ctx: _Ctx, conv: str, key: str, tail: str, payload: dict, kind: str) 
     ctx.link.wake(conv)
 
 
+def _request_mark(ctx: _Ctx) -> dict | None:
+    """The accepted request this session works on, from the durable local mark, only while it belongs to
+    the signed-in owner and organization (a mark of another account is no authority here)."""
+    from brindle.pro import session_log
+
+    made = session_log.request_of(ctx.db, ctx.root_id)
+    if made is None or made.get("org") != ctx.org or (made.get("sub") and made["sub"] != ctx.sub):
+        return None
+    return made
+
+
+def _restrict_to_request_thread(ctx: _Ctx, conv: str, root: Any) -> None:
+    """A session accepted under a preset (section 5.12) posts only in its request's thread: the channel
+    and the root message recorded at acceptance. Checked before anything is staged or queued, and closed
+    when the mark is missing, belongs to another account, or predates the recorded root."""
+    from brindle.pro import session_log
+
+    raw = session_log.request_of(ctx.db, ctx.root_id)
+    if raw is None or not raw.get("preset"):
+        return
+    made = _request_mark(ctx)
+    if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):
+        raise VerbError("this session's accepted request isn't known here, so it can't post")
+    if conv != made["conv"] or root != made["seq"]:
+        raise VerbError("this session was started for a work request: it posts only in that request's thread "
+                        f"(thread chat:{made['conv']}:{made['seq']})")
+
+
 def _post(ctx: _Ctx, args: Args) -> str:
     kind = args.get("kind")
     if kind not in KINDS:
@@ -336,6 +364,7 @@ def _post(ctx: _Ctx, args: Args) -> str:
         if conv != row["conv"]:
             raise VerbError("thread is a message of that channel")
         payload["root"] = root or seq
+    _restrict_to_request_thread(ctx, row["conv"], payload.get("root"))
     to = args.get("to") or []
     if isinstance(to, str):
         to = [to]
@@ -381,12 +410,17 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         raise VerbError("action is question, answer, complete, fail or reject; a supervisor never accepts")
     concerns = {req.get("session"), (req.get("as") or {}).get("session") if isinstance(req.get("as"), dict) else None,
                 (req.get("from") or {}).get("session") if isinstance(req.get("from"), dict) else None}
-    if ctx.root_id not in concerns:
+    made = _request_mark(ctx)
+    # The server's request names no session for an accepted agent request: the lead that accepted it is
+    # bound by the local mark (this request, this owner and organization, this channel).
+    accepted = (made is not None and made["request"] == ident and req.get("conv") in (None, made.get("conv"))
+                and (req.get("to") or {}).get("sub", ctx.sub) == ctx.sub)
+    if ctx.root_id not in concerns and not accepted:
         raise VerbError("this session doesn't work on that request")
     field = {"question": "text", "answer": "text", "complete": "summary", "fail": "reason", "reject": "reason"}[action]
     body = {"action": action, "expect": req.get("state"), field: str(args.get(field) or args.get("text") or ""),
             "as": {"session": ctx.root_id}}
-    conv = req.get("conv") if isinstance(req.get("conv"), str) else None
+    conv = req.get("conv") if isinstance(req.get("conv"), str) else (made or {}).get("conv")
     if not conv:
         from brindle.pro import session_log
 
