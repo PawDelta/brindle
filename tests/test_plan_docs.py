@@ -172,10 +172,22 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, parent
 
     # A reply that says @brindle brings the supervisor into a thread between people.
     before = messages(db)
+    pending = db.pending_count(boss.id)
     asked = "@brindle is this settled?"
+    ask = {"parent": people_thread, "text": asked, "question": True, "submission_id": str(uuid4())}
+    with pytest.raises(OSError):
+        asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, ask, lost=True))
+    assert messages(db) == before
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
-        assert client.post(path, json={"parent": people_thread, "text": asked, "question": True}).status_code == 200
-    assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in messages(db)[len(before):])
+        assert client.post(path, json=ask).status_code == 200
+        delivered = messages(db)
+        assert db.pending_count(boss.id) == pending + 1
+        assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in delivered[len(before):])
+        replay = client.post(path, json=ask)
+        assert replay.status_code == 200
+        replies = next(t for t in replay.json()["threads"] if t["id"] == people_thread)["replies"]
+        assert sum(reply["text"] == asked for reply in replies) == 1
+    assert messages(db) == delivered
     plans.reply(db, boss, pid, people_thread, "Still reviewing.")
     # It went to the supervisor now: the next Send back doesn't hand it over again.
     assert plan_docs.pending(db, plans.get(db, pid)) == verdict
