@@ -2257,7 +2257,7 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
         except git.GitError:
             pass
     try:
-        tasks.recover_removal_starts(db, ws, force=force)
+        tasks.recover_removal_starts(db, ws)
     except ValueError as e:
         return f"Not removed: {e}"
     workspaces.settle_landed(db, ws)   # merged by hand: not abandoned
@@ -2295,7 +2295,7 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
     tasks.settle_ended_launches(db)
     if launch:   # settled by now: it may have merged during teardown, or git can't tell
         ended = db.get_task(launch["task_id"])
-        unmerged = unmerged and ended is not None and ended.state == "cancelled"
+        unmerged = ended is not None and ended.state == "cancelled"
     if unmerged or abandoned or empty:
         if unmerged:
             tasks.on_removed_unmerged(db, ws, worker=worker)

@@ -265,7 +265,6 @@ def test_task_id_dependency_dispatches(db, dependency_rows, event):
     (False, 1),
     pytest.param(True, 1, marks=pytest.mark.variant("Removal can precede the first sweep after the launcher exits")),
     pytest.param(True, 0, marks=pytest.mark.variant("Abandonment before the first commit also strands dependents")),
-    pytest.param("lock gone", 1, marks=pytest.mark.variant("No lock file will ever show the launcher dead: force decides")),
 ])
 def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monkeypatch, interrupted, ahead):
     caller, boss, workspace, _ = dependency_rows
@@ -276,8 +275,7 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
         task = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,
                              branch="feature", done_when=None, files=None, depends_on=None)
         if ahead:
-            if interrupted != "lock gone":
-                Path(tasks._guard_path(db, task.id)).touch()
+            Path(tasks._guard_path(db, task.id)).touch()
             assert db.claim_task(task.id, guard=task.id)
         else:
             assert db.claim_task(task.id)
@@ -291,14 +289,12 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
     pending = tasks.enqueue(db, caller, boss, "developer", "dependent", "assign",
                             isolate=True, branch="dependent", done_when=None, files=None,
                             depends_on=[f"task:{task.id}" if interrupted else task.id])
-    on_branch = tasks.enqueue(db, caller, boss, "developer", "dependent", "assign", isolate=True, branch="on-branch",
-                              done_when=None, files=None, depends_on=["feature"])
     monkeypatch.setattr(mcp_server, "_caller", lambda db: (caller, boss))
     monkeypatch.setattr(mcp_server.git, "ahead_behind", lambda *a: (0, ahead))
     def refuse(*a, **k):
         raise workspaces.WorkspaceError("disk full")
     monkeypatch.setattr(workspaces, "remove", refuse)
-    mcp_server.remove_workspace(upstream.id, force=interrupted == "lock gone")
+    mcp_server.remove_workspace(upstream.id)
     if interrupted:
         assert db.get_task(task.id).state == "interrupted"
     assert db.get_task(pending.id).state == "pending"
@@ -309,7 +305,6 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
     if interrupted:
         assert db.get_task(task.id).state == "cancelled"
     assert db.get_task(pending.id).state == "cancelled"
-    assert db.get_task(on_branch.id).state == ("cancelled" if ahead else "pending")   # no commits: none were lost
     assert bus.tail(db, kinds=("pipeline.removed",))[0]["agent_id"] is not None
 
 

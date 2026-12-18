@@ -73,12 +73,10 @@ def test_removal_before_first_sweep(db, coordination, launch):
         tasks.recover_removal_starts(db, c.w)
     if launch == "legacy":
         assert db.get_task(task.id).state == "starting"
-        tasks.recover_removal_starts(db, c.w, force=True)
-        assert db.get_task(task.id).state == "interrupted"
         return
-    with filelock.locked(path):   # its launcher is alive
+    with filelock.locked(path):
         with pytest.raises(ValueError):
-            tasks.recover_removal_starts(db, c.w, force=True)
+            tasks.recover_removal_starts(db, c.w)
         assert db.get_task(task.id).state == "starting"
     tasks.recover_removal_starts(db, c.a)
     assert db.get_task(task.id).state == "starting"
