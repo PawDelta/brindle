@@ -155,27 +155,34 @@ class JoiningApi(FakeApi):
 
 
 class GapConnection(FakeConnection):
-    """Posts the message into ``c_new`` as its subscription is sent, then confirms the subscription."""
+    """Posts a message into each of ``convs`` as its subscription is sent, then confirms the subscription."""
 
-    def __init__(self, api: FakeApi) -> None:
+    def __init__(self, api: FakeApi, *convs: str) -> None:
         super().__init__([])
-        self.api = api
+        self.api, self.convs = api, convs
 
     async def send(self, text: str) -> None:
         await super().send(text)
         frame = json.loads(text)
-        if frame.get("type") == "subscribe" and frame["channel"] == channel(ORG, "c_new"):
-            self.api.log["c_new"].append(message("c_new", 1, "posted in the gap"))
-            self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
+        for conv in self.convs:
+            if frame.get("type") == "subscribe" and frame["channel"] == channel(ORG, conv):
+                log = self.api.log[conv]
+                log.append(message(conv, len(log) + 1, "posted in the gap"))
+                self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
 
 
-def test_f3_a_message_posted_before_a_new_conversations_subscription_is_confirmed_is_fetched():
-    api = JoiningApi(convs={"c_general": []})
+def test_f3_initial_subscription_fetches_a_message_posted_before_it_is_confirmed():
+    """A new conversation, and one already joined and cached up to the bootstrap's head (so no catch-up
+    starts for it): a message posted before the subscription is confirmed sends no thin event here."""
+    before = [message("c_general", 1, "before")]
+    api = JoiningApi(convs={"c_general": list(before)})
     db = DB()
-    link = ChatLink(api, FakeTransport(GapConnection(api)), clock=FakeClock())
+    chat_cache.apply_events(db, ORG, "c_general", before, head=1)
+    link = ChatLink(api, FakeTransport(GapConnection(api, "c_new", "c_general")), clock=FakeClock())
     asyncio.run(link.resume())
 
     assert cached(db, "c_new") == [1]
+    assert cached(db, "c_general") == [1, 2]
 
 
 class BlockingApi(FakeApi):
@@ -680,6 +687,7 @@ def test_same_org_identity_switch_hides_the_old_cache_before_recheck_and_starts_
     asyncio.run(scenario())
 
 
+@pytest.mark.variant("A private channel created before a same-org account switch must not enter the next member's cache")
 def test_same_org_identity_late_channel_creation_does_not_enter_the_new_cache(monkeypatch):
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError

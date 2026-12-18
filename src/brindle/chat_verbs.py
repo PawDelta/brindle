@@ -163,15 +163,32 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
 
     if verb not in VERBS or (verb == "team_propose" and args.get("area") not in ("library", "rules", "learnings")):
         raise VerbError(f"no Team chat verb {verb!r} runs here")
-    root_id = allowed(db, agent_id)
-    if root_id is None:
-        raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
-                        "repository isn't linked to a channel you are in, or Team chat is off")
     try:
-        org, sub, link = _account(db)
+        org, sub, link = _account(db)       # the owner first: the session's offer is checked for this account only
+        with _cache_read(db, sub, link):
+            root_id = allowed(db, agent_id)
+        if root_id is None:
+            raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
+                            "repository isn't linked to a channel you are in, or Team chat is off")
+        ctx = _Ctx(db, org, sub, link, root_id)
+        if verb not in ("team_search", "team_read", "team_list"):
+            return _DAEMON[verb](ctx, args)
+        with _cache_read(db, sub, link):        # rows read for this account are discarded if another took the cache
+            return _DAEMON[verb](ctx, args)
     except ServiceError as e:
         raise VerbError(str(e)) from None
-    return _DAEMON[verb](_Ctx(db, org, sub, link, root_id), args)
+
+
+def _cache_read(db: Any, sub: str, link: Any):
+    from brindle.daemon.routes_chat import _cache_read as owned
+
+    return owned(db, sub, link)
+
+
+def _cache_write(db: Any, sub: str, link: Any):
+    from brindle.daemon.routes_chat import _cache_write as owned
+
+    return owned(db, sub, link)
 
 
 def _data(lines: list[str]) -> str:
@@ -185,7 +202,9 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
     want = str(name or "").strip().lstrip("#")
     if not want:
         raise VerbError("name a channel (#name or its id)")
-    for row in chat_cache.convs(ctx.db, ctx.org):
+    with _cache_read(ctx.db, ctx.sub, ctx.link):        # the channel is the one of the account the verb runs for
+        rows = chat_cache.convs(ctx.db, ctx.org)
+    for row in rows:
         if row.get("ended_at"):
             continue
         try:
@@ -256,9 +275,10 @@ def _read(ctx: _Ctx, args: Args) -> str:
     name = json.loads(row.get("row") or "{}").get("name") or conv
     if root is not None:
         page = _server(ctx, ctx.link.api.thread, conv, root, chat_cache.thread_head(ctx.db, ctx.org, conv, root), 100)
-        chat_cache.apply_thread(ctx.db, ctx.org, conv, root, page)
-        found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=root, after=max(0, seq - 1), limit=1)
-        head, _ = chat_cache.window(ctx.db, ctx.org, conv, after=root - 1, limit=1)
+        with _cache_write(ctx.db, ctx.sub, ctx.link):   # the page is this account's: not applied to the next one's cache
+            chat_cache.apply_thread(ctx.db, ctx.org, conv, root, page)
+            found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=root, after=max(0, seq - 1), limit=1)
+            head, _ = chat_cache.window(ctx.db, ctx.org, conv, after=root - 1, limit=1)
         return _data([_line(conv, name, m) for m in head + found] or ["(not found)"])
     around = max(0, min(int(args.get("around") or 0), 25))
     found, _ = chat_cache.window(ctx.db, ctx.org, conv, after=max(0, seq - around - 1), limit=2 * around + 1)
@@ -316,8 +336,39 @@ def _key(args: Args) -> str:
 def _queue(ctx: _Ctx, conv: str, key: str, tail: str, payload: dict, kind: str) -> None:
     from brindle import plan_outbox
 
-    plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
+    with _cache_write(ctx.db, ctx.sub, ctx.link):       # queued only while this account still owns the outbox
+        plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
     ctx.link.wake(conv)
+
+
+def _request_mark(ctx: _Ctx) -> dict | None:
+    """The accepted request this session works on, from the durable local mark, only while it belongs to
+    the signed-in owner and organization (a mark of another account is no authority here)."""
+    from brindle.pro import session_log
+
+    made = session_log.request_of(ctx.db, ctx.root_id)
+    if made is None or made.get("org") != ctx.org or (made.get("sub") and made["sub"] != ctx.sub):
+        return None
+    return made
+
+
+def _restrict_to_request_thread(ctx: _Ctx, conv: str, root: Any) -> None:
+    """A session accepted under a preset (section 5.12) posts only in its request's thread: the channel
+    and the root message recorded at acceptance. Checked before anything is staged or queued, and closed
+    when the mark is missing or unreadable (the session's own preset entry still says it is bound), belongs
+    to another account, or predates the recorded root."""
+    from brindle import permissions
+    from brindle.pro import session_log
+
+    raw = session_log.request_of(ctx.db, ctx.root_id)
+    if not (raw or {}).get("preset") and permissions.session_preset(ctx.root_id) is None:
+        return
+    made = _request_mark(ctx)
+    if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):
+        raise VerbError("this session's accepted request isn't known here, so it can't post")
+    if conv != made["conv"] or root != made["seq"]:
+        raise VerbError("this session was started for a work request: it posts only in that request's thread "
+                        f"(thread chat:{made['conv']}:{made['seq']})")
 
 
 def _post(ctx: _Ctx, args: Args) -> str:
@@ -336,6 +387,7 @@ def _post(ctx: _Ctx, args: Args) -> str:
         if conv != row["conv"]:
             raise VerbError("thread is a message of that channel")
         payload["root"] = root or seq
+    _restrict_to_request_thread(ctx, row["conv"], payload.get("root"))
     to = args.get("to") or []
     if isinstance(to, str):
         to = [to]
@@ -381,12 +433,21 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         raise VerbError("action is question, answer, complete, fail or reject; a supervisor never accepts")
     concerns = {req.get("session"), (req.get("as") or {}).get("session") if isinstance(req.get("as"), dict) else None,
                 (req.get("from") or {}).get("session") if isinstance(req.get("from"), dict) else None}
-    if ctx.root_id not in concerns:
+    made = _request_mark(ctx)
+    # The server's request names no session for an accepted agent request: the lead that accepted it is
+    # bound by the local mark (this request, this owner and organization, this channel).
+    to = req.get("to") if isinstance(req.get("to"), dict) else {}
+    # Positive owner evidence: at least one of the mark's owner and the request's recipient is named, and
+    # every one named is the signed-in owner (a mark written before it held an owner relies on the recipient).
+    owners = [s for s in (made.get("sub") if made else None, to.get("sub")) if s]
+    accepted = (made is not None and made["request"] == ident and req.get("conv") in (None, made.get("conv"))
+                and bool(owners) and all(s == ctx.sub for s in owners))
+    if ctx.root_id not in concerns and not accepted:
         raise VerbError("this session doesn't work on that request")
     field = {"question": "text", "answer": "text", "complete": "summary", "fail": "reason", "reject": "reason"}[action]
     body = {"action": action, "expect": req.get("state"), field: str(args.get(field) or args.get("text") or ""),
             "as": {"session": ctx.root_id}}
-    conv = req.get("conv") if isinstance(req.get("conv"), str) else None
+    conv = req.get("conv") if isinstance(req.get("conv"), str) else (made or {}).get("conv")
     if not conv:
         from brindle.pro import session_log
 
