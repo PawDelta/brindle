@@ -79,10 +79,36 @@ import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedM
 /* The author's plan, through its host's server (readerClient.ts). */
 type Client = PlanReaderClient;
 
-// The saved form keeps its Draft object across edits and reader remounts. A new draft
-// starts with a new object, even when the person writes the same comment again.
-const commentSubmissions = new WeakMap<Draft, Map<string, string>>();
-const MAX_COMMENT_SUBMISSIONS = 20;
+// Saved forms keep their identity across edits and reader remounts. A new draft
+// starts with a new identity, even when the person writes the same text again.
+const draftSubmissions = new WeakMap<object, Map<string, string>>();
+const MAX_DRAFT_SUBMISSIONS = 20;
+
+async function submitDraft(draft: object, payload: string, send: (id: string) => Promise<Plan>) {
+  let submissions = draftSubmissions.get(draft);
+  if (!submissions) {
+    submissions = new Map();
+    draftSubmissions.set(draft, submissions);
+  }
+  const id = submissions.get(payload) ?? crypto.randomUUID();
+  let keep = true;
+  try {
+    return await send(id);
+  } catch (error) {
+    keep = !(error instanceof DaemonError && (error.requestNotSent || error.status >= 300));
+    throw error;
+  } finally {
+    // A refusal on this send leaves any earlier unconfirmed send of the same payload in place.
+    if (keep) {
+      submissions.delete(payload);
+      submissions.set(payload, id);
+      if (submissions.size > MAX_DRAFT_SUBMISSIONS) {
+        const oldest = submissions.keys().next();
+        if (!oldest.done) submissions.delete(oldest.value);
+      }
+    }
+  }
+}
 
 /* How far along a plan is: its revision, then decided or not. Revisions only grow and a decided
    revision never reopens, so a response with less progress than the one on screen is stale. */
@@ -1073,7 +1099,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const actions: ThreadActions = {
     // A reply that explicitly asks @brindle goes to the person's supervisor when this reader can route it.
-    reply: (thread, text, picked) => write(() => source.reply(plan.rev, thread, text.trim(), replyQuestions && mentionsBrindle(text, picked)), threadOpen(thread)),
+    reply: (thread, draft) => {
+      const text = draft.text.trim();
+      const question = replyQuestions && mentionsBrindle(draft.text, draft.picked);
+      const payload = JSON.stringify([plan.id, thread, text, question]);
+      return write(() => submitDraft(draft.identity, payload, (id) => source.reply(plan.rev, thread, text, question, id)), threadOpen(thread));
+    },
     resolve: (thread, resolved) => write(() => source.resolve(plan.rev, thread, resolved)),
     accept: (thread) => (client ? write(() => client.acceptPlanSuggestion(plan.id, thread, plan.rev)) : Promise.resolve(false)),
     reject: (thread) => (client ? write(() => client.rejectPlanSuggestion(plan.id, thread)) : Promise.resolve(false)),
@@ -1193,38 +1224,15 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         setError("Changes can't be requested from here. What you wrote is kept.");
         return false;
       }
-      return (await reviewWrite(() => request(requestRevision, on, text))) && clearDraft();
+      const payload = JSON.stringify([plan.id, requestRevision, on, text]);
+      return (await reviewWrite(() => submitDraft(draft, payload, (id) => request(requestRevision, on, text, id)))) && clearDraft();
     }
     // A comment that says @brindle is a question for the supervisor (old drafts may say "ask").
     const question = canAskBrindle && (mentionsBrindle(drafting.text, drafting.pickedMentions) || (draft.kind as string) === "ask");
     const anchor = on.kind === "text" ? { ...on, start } : on;
-    return (await write(async () => {
-      // draftStale already checks the source. A revision elsewhere is still the same submission.
-      const payload = JSON.stringify([plan.id, anchor, text, question]);
-      let submissions = commentSubmissions.get(draft);
-      if (!submissions) {
-        submissions = new Map();
-        commentSubmissions.set(draft, submissions);
-      }
-      const id = submissions.get(payload) ?? crypto.randomUUID();
-      let keep = true;
-      try {
-        return await source.comment(plan.rev, anchor, text, question, id);
-      } catch (error) {
-        keep = !(error instanceof DaemonError && (error.requestNotSent || error.status >= 300));
-        throw error;
-      } finally {
-        // A refusal on this send leaves any earlier unconfirmed send of the same payload in place.
-        if (keep) {
-          submissions.delete(payload);
-          submissions.set(payload, id);
-          if (submissions.size > MAX_COMMENT_SUBMISSIONS) {
-            const oldest = submissions.keys().next();
-            if (!oldest.done) submissions.delete(oldest.value);
-          }
-        }
-      }
-    })) && clearDraft();
+    // draftStale already checks the source. A revision elsewhere is still the same submission.
+    const payload = JSON.stringify([plan.id, anchor, text, question]);
+    return (await write(() => submitDraft(draft, payload, (id) => source.comment(plan.rev, anchor, text, question, id)))) && clearDraft();
   };
 
   // A section's box, saved: only what changed between the text it was opened on and the box is
