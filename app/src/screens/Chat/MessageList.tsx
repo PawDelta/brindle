@@ -42,6 +42,8 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
   const host = useRef<HTMLDivElement>(null);
   const atFoot = useRef(true);
   const newest = messages[messages.length - 1]?.seq ?? 0;
+  // Older rows prepended by a page change the oldest seq, and may bring `at` into the list.
+  const oldest = messages[0]?.seq ?? 0;
   const shownAt = useRef<number | undefined>(undefined);
 
   const check = () => {
@@ -67,7 +69,7 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
     if (atFoot.current) el.scrollTop = el.scrollHeight;
     check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newest, pending.length, at]);
+  }, [newest, oldest, pending.length, at]);
 
   let lastDay = "";
   return (
