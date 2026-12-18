@@ -360,6 +360,7 @@ export interface ChatWindow {
   oldest: number;
   newest: number;
   more: boolean;
+  loaded: boolean;                           // the initial read completed, even if no rows remain
   stale: boolean;                            // a chat.changed named this window since its last read
   asked: number;                             // the newest seq a read in flight will cover
   named: number;                             // the newest seq a chat.changed named for it
@@ -452,7 +453,7 @@ function sidebarOrder(rows: ChatConvDTO[]): string[] {
 // -- the reducer -----------------------------------------------------------------------------------
 
 const EMPTY: Omit<ChatWindow, "opened"> = {
-  messages: [], pending: [], oldest: 0, newest: 0, more: false, stale: true, asked: 0, named: 0, unconfirmed: false,
+  messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, unconfirmed: false,
 };
 
 /* Every window marked stale, or only those of `conv`. `seq` (a conversation's sequence) is noted on
@@ -494,7 +495,7 @@ function merge(w: ChatWindow, { page, asked, root, changed }: Extract<ChatAction
   const reachedOldest = w.messages.length === 0 || (page.messages ?? []).some((m) => m.seq === oldest);
   const askedNow = Math.max(w.asked, asked);
   const more = oldest > (root ? 0 : floor) && (reachedOldest ? !!page.more : w.more);
-  return { ...w, messages, pending, oldest, newest, more,
+  return { ...w, messages, pending, oldest, newest, more, loaded: true,
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
 

@@ -28,28 +28,29 @@ describe("chat_pages", () => {
   afterEach(cleanup);
 
   const conv = "c_general";
-  async function open() {
+  async function open(channel = conv) {
     const daemon = daemonWithChat();
     const client = daemon.client();
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: await client.chatState() });
-    const { result } = renderHook(() => useChatWindow(client, conv), {
+    const { result } = renderHook(() => useChatWindow(client, channel), {
       wrapper: ({ children }: { children: ReactNode }) => createElement(StoreContext.Provider, { value: store }, children),
     });
     await act(async () => {});
-    expect(result.current.window?.newest).toBe(1);
+    expect(result.current.window?.stale).toBe(false);
+    expect(result.current.window?.newest).toBe(channel === conv ? 1 : 0);
     const arrive = async (seq: number) => {
-      const message = daemon.chatArrive(conv, { seq, at: seq, by: ME, text: "new" });
+      const message = daemon.chatArrive(channel, { seq, at: seq, by: ME, text: "new" });
       await act(async () => { store.dispatch({ type: "stream", message }); });
       return result.current.window!;
     };
     return { chat: daemon.data.chat!, arrive };
   }
 
-  it("drains a burst beyond the page limit on one event", async () => {
-    const { chat, arrive } = await open();
-    const rows = chat.messages[conv];
-    for (let seq = 2; seq <= 220; seq++) rows.push({ seq, at: seq, by: ME, text: "burst" });
+  it.each([conv, "c_random"])("drains a burst beyond the page limit on one event in %s", async (channel) => {
+    const { chat, arrive } = await open(channel);
+    const rows = chat.messages[channel];
+    for (let seq = rows.length + 1; seq <= 220; seq++) rows.push({ seq, at: seq, by: ME, text: "burst" });
     const window = await arrive(221);
     expect(window.messages).toHaveLength(221);
     expect(window.newest).toBe(221);

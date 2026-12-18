@@ -137,7 +137,7 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
   useEffect(() => {
     const window = chatWindow(store.getState().chat, conv, root);
     if (!window || !window.stale || inflight.current === window.opened || failedAt === window) return;
-    void run(window, window.messages.length ? undefined : { limit: PAGE });
+    void run(window, window.loaded ? undefined : { limit: PAGE });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [w, settled, failedAt, conv, root]);
 
