@@ -116,7 +116,7 @@ def _review(target: "Target", db: "DB", span: str) -> "Verdict":
     made: list = []     # the review's workspace, once registered
     try:
         verdict = _dispatch(db, target, scratch, merge_base, span, made)
-    except Exception as e:
+    except BaseException as e:      # an interrupt too: cleaned up, then raised as it was
         left = _cleanup(db, made[0] if made else None, target.repo_root, scratch)
         if left and isinstance(e, Incomplete):
             raise Incomplete(f"{e}; {left}") from None
@@ -169,17 +169,24 @@ def _no_hooks(scratch: Path) -> list[str]:
 
 
 def _left_out(tree: Path) -> tuple[str, ...]:
-    """What the checkout must not hold: the agent CLIs' project files, and the
-    hooks folder when the repo's core.hooksPath points inside the checkout
-    (as a relative path does), whose scripts the PR itself would supply. Any
-    git command in the checkout (an index write, a status refresh) would run
-    them, the reviewer's included."""
+    """What the checkout must not hold: the agent CLIs' project files, and,
+    when the repo's core.hooksPath points inside the checkout (as a relative
+    path does), the whole top-level entry it is under, whose scripts the PR
+    itself would supply: the top-level entry, so a tracked symlink on the way
+    can't lead around it. Any git command in the checkout (an index write, a
+    status refresh) would run them, the reviewer's included. Read before
+    anything is checked out, so the path is taken as written, not through
+    the PR's symlinks. A hooks path that is the checkout itself can't be
+    left out: the review stops."""
     hooks = git.run(["config", "--get", "core.hooksPath"], tree, check=False).stdout.strip()
-    if hooks:
-        path = (tree / os.path.expanduser(hooks)).resolve()
-        if path.is_relative_to(tree.resolve()) and path != tree.resolve():
-            return (*PROJECT_CONFIG, path.relative_to(tree.resolve()).as_posix())
-    return PROJECT_CONFIG
+    if not hooks:
+        return PROJECT_CONFIG
+    inside = os.path.relpath(os.path.normpath(os.path.join(tree, os.path.expanduser(hooks))), tree)
+    if inside == os.curdir:
+        raise Incomplete("core.hooksPath is the checkout itself, so the PR would supply its git hooks")
+    if inside == os.pardir or inside.startswith(os.pardir + os.sep):
+        return PROJECT_CONFIG       # outside the checkout: the person's own hooks
+    return (*PROJECT_CONFIG, Path(inside).parts[0])
 
 
 def _workspace(db: "DB", target: "Target", scratch: Path) -> "Workspace":
@@ -222,18 +229,26 @@ def _check_untouched(scratch: Path, head: str) -> None:
 
 
 def _cleanup(db: "DB", ws: "Workspace | None", repo: str, scratch: Path) -> str | None:
-    """Remove what this review made, and nothing else: its workspace
-    (workspaces.remove stops its live agents, re-read now, ends its session
-    and drops its records, leaving the checkout), then its own worktree, by
-    path, with no prune (which would also drop other worktrees whose folders
-    are away for now). The checkout goes only once nothing of brindle's owns
-    it any more; otherwise it is kept, and what was kept is returned."""
+    """Remove what this review made, and nothing else: its live agents,
+    stopped and then seen to be gone; its workspace (workspaces.remove ends
+    its session and drops its records, leaving the checkout); then its own
+    worktree, by path, with no prune (which would also drop other worktrees
+    whose folders are away for now). The checkout goes only once nothing of
+    brindle's owns or runs in it any more; otherwise it and its registration
+    are kept, and what was kept is returned."""
     from brindle import agents, workspaces
 
     tree = scratch / "tree"
     if ws is not None:
         try:
-            workspaces.remove(db, ws, stop=[a for a in db.list_agents(ws.id) if agents.is_alive(a)])
+            for agent in [a for a in db.list_agents(ws.id) if agents.is_alive(a)]:
+                agents._stop(db, agent)
+        except Exception:  # noqa: BLE001 -- reported below, by what is still running
+            log.warning("brindle: the PR review couldn't stop its reviewer", exc_info=True)
+        if any(agents.is_alive(a) for a in db.list_agents(ws.id)):
+            return f"its review checkout {tree} was kept: its reviewer is still running"
+        try:
+            workspaces.remove(db, ws, stop=())
         except Exception:  # noqa: BLE001 -- reported below, by what is still there
             log.warning("brindle: the PR review couldn't remove its workspace %s", ws.id, exc_info=True)
         if db.get_workspace(ws.id) is not None:

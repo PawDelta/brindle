@@ -64,9 +64,9 @@ def review(db, repo, tmp_path, monkeypatch):
     pin = pr_review.Target(str(repo), base, _change(repo, "on-pr"))
     git.run(["config", "core.hooksPath", ".githooks"], repo)
 
-    def run(mode):
+    def run(mode, head=None):
         seen["mode"] = mode
-        return pr_review.run_reviewer(pin)
+        return pr_review.run_reviewer(pr_review.Target(pin.repo_root, pin.base_sha, head or pin.head_sha))
 
     run.seen, run.pin = seen, pin
     return run
@@ -133,14 +133,19 @@ def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, 
     assert _left_behind(db, repo, review.seen) == (None, False, False)
 
 
-def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, review, monkeypatch):
-    def refuse(db_, agent):
-        raise agents.AgentError("can't stop it")
+def _refuse(db_, agent):
+    raise agents.AgentError("can't stop it")
 
+
+@pytest.mark.parametrize("stop", [
+    _refuse,
+    pytest.param(lambda db_, agent: None, id="returns-but-still-running"),
+])
+def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, review, monkeypatch, stop):
     def cleanup(db_, ws, repo_, scratch):
-        # From cleanup on, the reviewer is still running and won't stop.
+        # From cleanup on, the reviewer is still running, and stopping it doesn't end it.
         monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
-        monkeypatch.setattr(agents, "_stop", refuse)
+        monkeypatch.setattr(agents, "_stop", stop)
         return real(db_, ws, repo_, scratch)
 
     real = pr_review_runner._cleanup
@@ -151,6 +156,42 @@ def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, r
     assert record is not None and listed and present
     git.run(["worktree", "remove", "--force", record.path], repo)
     shutil.rmtree(Path(record.path).parent)
+
+
+def test_review_cleans_up_when_interrupted_while_waiting(db, repo, review, monkeypatch):
+    def interrupted(db_, agent_id, timeout, poll=2.0):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(agents, "wait_for_result", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        review("silent")
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+
+
+@pytest.mark.parametrize("hooks_path, completes", [
+    (".", False),        # the checkout itself: can't be left out
+    (".husky/_", True),  # under a tracked symlink to another tracked folder
+])
+def test_review_never_runs_hooks_the_pr_supplies(repo, review, tmp_path, hooks_path, completes):
+    git.run(["config", "--unset", "core.hooksPath"], repo)
+    hook = f"#!/bin/sh\npwd -P >> '{tmp_path / 'hook-ran'}'\n"
+    for name in ("post-index-change", "hooks-dir/_/post-index-change"):
+        path = Path(repo) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(hook)
+        path.chmod(0o755)
+    os.symlink("hooks-dir", Path(repo) / ".husky")
+    git.run(["add", "post-index-change", "hooks-dir", ".husky"], repo)
+    git.run(["commit", "-qm", "hooks"], repo)
+    git.run(["config", "core.hooksPath", hooks_path], repo)
+
+    if completes:
+        assert review("approve", git.head(repo)).approved
+    else:
+        with pytest.raises(RuntimeError, match="^Review incomplete"):
+            review("approve", git.head(repo))
+    ran = tmp_path / "hook-ran"
+    assert not ran.exists() or set(ran.read_text().split()) <= {str(Path(repo).resolve())}
 
 
 def test_review_stops_before_a_reviewer_starts_when_the_shared_gate_refuses(review, monkeypatch):
