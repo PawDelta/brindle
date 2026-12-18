@@ -641,6 +641,17 @@ it("with comments hidden, a comment started from a highlight is scrolled to, and
     highlight();
     const editor = await openContextSuggestion();
     await act(async () => editor.dispatch(editor.state.replaceSelection("Admins")));
+    // A new selection in source view must not replace an edit with no optional reason.
+    fireEvent.click(screen.getByRole("button", { name: /Suggesting/ }));
+    fireEvent.click(screen.getByTestId("doc-markdown-switch"));
+    const source = screen.getByTestId("doc-markdown").querySelector('[data-section="context"]')!;
+    const selection = document.createRange();
+    selection.selectNodeContents(source);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(selection);
+    fireEvent.mouseUp(doc);
+    fireEvent.click(doc.querySelector<HTMLElement>('[data-action="comment"]')!);
+    expect(screen.getByTestId("plan-suggest-box")).toBeTruthy();
     fireEvent.click(screen.getByTestId("plan-comments-button"));
     expect(screen.getByTestId("plan-page").dataset.comments).toBe("hidden");
     await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));

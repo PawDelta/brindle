@@ -872,6 +872,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         if not history.archive(db, ws, db.list_agents(ws.id), "workspace removed"):
             return Removed(False, f"existing checkout left untouched; {_UNARCHIVED}", None)
         guarded()
+        settle_landed(db, ws)
+        guarded()
         pipeline.on_workspace_cleanup(db, ws)
         guarded()
         db.delete_workspace(ws.id)
@@ -894,6 +896,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             if not keep_session:
                 _rescue_sidebar(db, ws)
                 tmux.kill_session(ws.tmux_session)
+            settle_landed(db, ws)
             return _forget(db, ws, Removed(
                 False, f"worktree kept (shared with {sharing[0].id})", None))
 
@@ -957,10 +960,11 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     else:
         git.run(["worktree", "prune"], ws.repo_root, check=False)
 
+    settle_landed(db, ws)   # as late as the branch is sure to be there: a merge can land during teardown
     deleted, note = False, None
     if delete_branch is None:
         tip = disk.tip(ws.repo_root, ws.branch)   # before judging it: only this commit goes
-        if tip and cfg.delete_merged_branches and _merged_into_base(ws, db):
+        if tip and cfg.delete_merged_branches and _landed(db, ws):
             try:
                 disk.drop_branch(ws.repo_root, ws.branch, tip)   # restorable from refs/brindle-archive/
                 return _forget(db, ws, Removed(True, f"merged branch {ws.branch} deleted", teardown, entry))
@@ -972,6 +976,35 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     else:
         note = f"branch {ws.branch} kept"
     return _forget(db, ws, Removed(deleted, note, teardown, entry))
+
+
+def settle_landed(db: DB, ws: Workspace) -> None:
+    """Right before a worker of ``ws`` is deleted: record whether its reported
+    work is in its base (merged by hand, so no merge is recorded) while the
+    branch still shows it, if its task doesn't name it yet. Once it is
+    deleted, the task would count as removed unmerged."""
+    from brindle import learning, tasks
+
+    launched = {r["agent_id"] for r in db.conn.execute("SELECT agent_id FROM task_launches")}
+    for worker in db.list_agents(ws.id):
+        if worker.id in launched and worker.result is not None:
+            # A recorded merge needs no note: the delete reads it.
+            recorded = tasks._worker_merged(db, ws.id, worker.created_at)
+            db.record_launch_landing(
+                worker.id, not recorded and not learning.produced_nothing(worker, ws) and _landed(db, ws))
+    tasks.settle_ended_launches(db)
+
+
+def _landed(db: DB, ws: Workspace) -> bool | None:
+    """``_merged_into_base``, or None when git can't tell: the repo or either
+    branch is gone, or git fails."""
+    try:
+        if _merged_into_base(ws, db):
+            return True
+        branches = [ws.branch, ws.base_branch] if ws.base_branch else []
+        return False if all(disk.tip(ws.repo_root, b) for b in branches) else None
+    except git.GitError:
+        return None
 
 
 def _drop_if_merged(ws, force: bool) -> tuple[bool, str | None]:
@@ -1150,7 +1183,7 @@ def _merged_payload(url: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state,headRefOid,commits"],
+        out = spawn.read(["gh", "pr", "view", url, "--json", "state,headRefOid,commits,headRefName,isCrossRepository"],
                          cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1162,6 +1195,7 @@ def _merged_payload(url: str, cwd: str) -> dict | None:
 class MergedPullRequest:
     head: str | None
     local_commits: tuple[str, ...] = ()
+    same_repo_branch: str | None = None
 
 
 def _local_pr_commits(cwd: str, head: str, commits: object) -> tuple[str, ...]:
@@ -1192,7 +1226,8 @@ def merged_pull_request(url: str, cwd: str) -> MergedPullRequest | None:
     if isinstance(head, str) and head.strip():
         head = head.strip()
         try:
-            return MergedPullRequest(head, _local_pr_commits(cwd, head, payload.get("commits")))
+            branch = payload.get("headRefName") if payload.get("isCrossRepository") is False else None
+            return MergedPullRequest(head, _local_pr_commits(cwd, head, payload.get("commits")), branch)
         except git.GitError:
             # Leave the PR open for the next poll if the local probe was interrupted.
             return None

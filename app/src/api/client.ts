@@ -533,7 +533,7 @@ export interface KeptVisualDTO {
 export type Plan = Omit<PlanDTO, "outbox"> & { outbox?: PlanDeliveryItem[] };
 export type PlanComment = PlanCommentDTO;
 export type PlanDeliveryItem = Omit<import("./schema").PlanDeliveryItemDTO, "body"> & {
-  body: { rev?: number; decision?: string; option?: string; parent?: number; thread_item?: number; text?: string;
+  body: { rev?: number; decision?: string; option?: string; parent?: number; thread_item?: number; text?: string; question?: boolean; maybe_threads?: number[];
     before?: string; after?: string; section?: string; request_changes?: boolean; anchor?: { section?: string; decision?: string } };
 };
 export type SharedDesign = Omit<SharedDesignDTO, "outbox"> & { outbox?: PlanDeliveryItem[] };
@@ -546,6 +546,8 @@ export type PlanVersionAction = Omit<PlanVersionActionDTO, "plan"> & { plan: Pla
 /* The person's verdict on the plan revision on screen: approve, or redirect with what to change. */
 export interface PlanVerdict {
   withdraw?: boolean;
+  /** Send new threads on a redirected revision without changing the original verdict. */
+  follow_up?: boolean;
   rev: number;
   /* The frozen live version being built, when this is a live doc. */
   version?: number;
@@ -2608,12 +2610,12 @@ export class DaemonClient {
 
   /* The design doc's writes (brindle/plan_docs.py). Each names the revision on screen where the
      engine checks it (a newer one is a 409) and answers with the plan as it is now. */
-  commentPlan(id: string, rev: number, anchor: PlanAnchor, text: string, question = false) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { rev, anchor, text, ...(question ? { question } : {}) });
+  commentPlan(id: string, rev: number, anchor: PlanAnchor, text: string, question = false, submissionId?: string) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { rev, anchor, text, ...(question ? { question } : {}), submission_id: submissionId });
   }
 
-  replyPlan(id: string, thread: number, text: string, question = false) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { parent: thread, text, ...(question ? { question } : {}) });
+  replyPlan(id: string, thread: number, text: string, question = false, submissionId?: string) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { parent: thread, text, ...(question ? { question } : {}), submission_id: submissionId });
   }
 
   /* Resolve a comment thread, or (resolved false) reopen it. */
@@ -3614,6 +3616,7 @@ export class DaemonClient {
       });
     } catch (e) {
       if (label) libraryTiming(label, started, performance.now() - started, 0, 0);
+      if (e instanceof DaemonError) throw e;
       throw new DaemonError("unreachable", e instanceof Error ? e.message : String(e), 0);
     }
     const fetched = label ? performance.now() : 0;

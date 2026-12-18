@@ -2093,7 +2093,6 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     own = plan_answers.chosen(db.conn, p, picks)     # picks that name an own answer: the verdict quotes its words
     comments = _comments(comments, set(titles))
     note = visuals._text(note, "note", visuals.MAX_NOTE)
-    doc, doc_record, threads = plan_docs.pending(db, p)
     visuals._refuse_secrets([("your note", note), *((f"your comment on {titles[c['section']]}", c["text"])
                                                     for c in comments)])
     if unconfirmed is not None:
@@ -2116,9 +2115,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     record = json.dumps(verdict)
     answer = json.dumps({"option": "approve" if approved else "redirect", "note": note, "at": at, "rev": rev})
     state = "approved" if approved else "redirected"
-    text = _message(p, approved, picks, comments, note, titles, doc, [f["ref"] for f in files],
-                    drafting=not approved and plan_docs.draft(db, p) is not None, answers=own,
-                    teammates=plan_docs.teammate_names(db, p["id"]))
+    drafting = not approved and plan_docs.draft(db, p) is not None
     held_for_signoffs = False
     approves = None         # the version this approval approves
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
@@ -2163,6 +2160,23 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                 " AND NOT EXISTS (SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND state<>?)",
                 (state, record, at, p["id"], rev, p["id"], rev, V_ASKING)).rowcount == 1
         if claimed:
+            # Comments don't advance the revision. Read them under the same write lock
+            # that marks them sent and queues the supervisor's message.
+            doc, doc_record, threads = plan_docs.pending(db, p)
+            if not approved and not doc and not comments and not note:
+                # Questions take a separate delivery path. A redirect can follow the
+                # question immediately, before its background delivery has finished.
+                questions = c.execute(
+                    "SELECT DISTINCT COALESCE(q.parent_id,q.id) AS thread FROM plan_threads q"
+                    " JOIN plan_threads t ON t.id=COALESCE(q.parent_id,q.id)"
+                    " WHERE q.plan_id=? AND q.rev=? AND q.question=1 AND t.status='open' ORDER BY thread",
+                    (p["id"], rev),
+                ).fetchall()
+                if questions:
+                    refs = ", ".join(f"#{row['thread']}" for row in questions)
+                    doc.append(f"Questions on {refs} are handled separately. Ask what to change if unclear.")
+            text = _message(p, approved, picks, comments, note, titles, doc, [f["ref"] for f in files],
+                            drafting=drafting, answers=own, teammates=plan_docs.teammate_names(db, p["id"]))
             plan_docs.record_event(c, p["id"], f"verdict:{rev}", "sign_off" if approved else "changes",
                                    plan_docs.PERSON, at, rev=rev)
             plan_docs.mark_sent(c, threads, rev)

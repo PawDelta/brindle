@@ -51,6 +51,9 @@ export function RefusalDetails({ code }: { code: PlanChange["code"] }) {
 
 export function DeliveryStatus({ item }: { item: PlanChange }) {
   const dismiss = useContext(DismissSent);
+  // A question brindle can't tell apart on the Library is never put to it, and won't be later.
+  if (item.state === "unconfirmed" && item.body.question) return <span data-state="unconfirmed" data-undelivered="question" className="text-xs text-ink-2">
+    Not delivered to brindle. You can ask again.</span>;
   if (item.state === "unconfirmed") return <span data-state="unconfirmed" className="text-xs text-ink-2">Delivery unconfirmed</span>;
   if (item.state === "refused") return <span data-state="refused" className="grid gap-1 text-xs text-ink-2">
     <strong>Not sent</strong>

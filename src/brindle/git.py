@@ -1357,7 +1357,8 @@ def unlanded_pr_commits(path: str | Path, target: str, head: str,
             (line.partition("\0") for line in log.split("\n") if line)]
 
 
-def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
+def dirty_files(path: str | Path, tracked_only: bool = False, *,
+                ignore_python_bytecode: bool = False) -> list[str]:
     # Deliberately not out(): it strips, and porcelain's status field is two
     # columns whose first is blank when a change is not staged. " M app.py"
     # arrives as "M app.py", and the three-character slice then eats the first
@@ -1365,7 +1366,13 @@ def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
     # which is why this survived.
     untracked = "no" if tracked_only else "all"
     proc = run(["status", "--porcelain", f"--untracked-files={untracked}"], path)
-    return [line[3:] for line in proc.stdout.splitlines() if line and not _bookkeeping(line)]
+    return [line[3:] for line in proc.stdout.splitlines() if line and not _bookkeeping(line)
+            and not (ignore_python_bytecode and _untracked_python_bytecode(line))]
+
+
+def _untracked_python_bytecode(line: str) -> bool:
+    # Porcelain quotes unusual paths, but keeps directory separators and the extension literal.
+    return line.startswith("?? ") and bool(re.fullmatch(r"(?:.*/)?__pycache__/[^/]+\.pyc", line[3:].strip('"')))
 
 
 # Autopilot moves a hand-written .brindle/goals.md to the session's own

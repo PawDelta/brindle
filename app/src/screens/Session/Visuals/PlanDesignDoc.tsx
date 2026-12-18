@@ -480,14 +480,14 @@ export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canRep
   thread: PlanThreadDTO; busy: boolean; canJudge: boolean; canAccept?: boolean; canReply: boolean; canResolve: boolean; actions: ThreadActions; lit: boolean;
   request?: boolean; supervisorReplying?: boolean;
 }) {
-  const { text, picked, setText, clearDraft } = useReplyDraft(t.id);
+  const { draft, text, picked, setText, clearDraft } = useReplyDraft(t.id);
   const [replying, setReplying] = useState(!!text);
   const setHovered = useContext(SetHoveredThread);
   const suggestion = t.kind === "suggestion";
   const seesReplies = useContext(Mentions).repliesReach && brindleSeesReplies(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || !(await actions.reply(t.id, text, picked))) return;
+    if (!draft?.text.trim() || !(await actions.reply(t.id, draft))) return;
     clearDraft();
     setReplying(false);
   };

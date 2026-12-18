@@ -1637,7 +1637,7 @@ describe("visuals", () => {
     await act(async () => replies[0](redirected));
     await act(async () => stale(plan));
     expect(screen.getByTestId("plan-decided").textContent).toContain("Repo file first.");
-    expect(screen.queryByTestId("plan-send-back")).toBeNull();
+    expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
     // The other order: a newer revision is read while an older verdict's reply is still out.
     // (Every verdict is followed by one more read, so the read to answer is the latest one.)
     const settled = (rev: number): Plan => ({ ...plan, rev, decisions: plan.decisions.map((d) => ({ ...d, confirmed: "org" })) });

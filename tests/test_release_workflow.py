@@ -28,7 +28,11 @@ def test_single_release_approval_precedes_credentials(workflow, gate_condition):
     approval_jobs = [name for name, job in jobs.items() if "release-gate" in job.get("environment", "")]
     assert approval_jobs == ["release-gate"]
     gate = jobs["release-gate"]
-    assert gate["if"] == gate_condition
+    if workflow == "app-release.yml":
+        assert gate["if"].startswith(gate_condition + " && ")
+        assert "cancelled()" not in gate["if"] and "always()" not in gate["if"]
+    else:
+        assert gate["if"] == gate_condition
     assert "secrets." not in yaml.safe_dump(gate)
     if workflow == "app-release.yml":
         # Only rc-automation's exact auto=true on the first attempt drops the approval; any re-run
@@ -59,6 +63,39 @@ def test_single_release_approval_precedes_credentials(workflow, gate_condition):
             assert "needs.release-gate.result == 'success'" in job["if"], name
         if "secrets." in yaml.safe_dump(job):
             assert "desktop-release" in environment or environment == "desktop-staff-release", name
+
+
+@pytest.mark.variant("partial Actions reruns reuse successful jobs and their outputs outside Python coverage")
+def test_partial_rc_rerun():
+    jobs = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/app-release.yml").read_text())["jobs"]
+    bot = "release[bot]"
+
+    def allowed(name, trigger, auto="true", event="push", ref_type="tag"):
+        # Only direct dependencies are visible in a job's if. Model a partial
+        # rerun with every prerequisite from the original tag run successful.
+        job = jobs[name]
+        needs = job["needs"]
+        values = {"github.event_name": event, "github.ref_type": ref_type,
+                  "github.actor": bot if auto == "true" else "author",
+                  "github.triggering_actor": trigger, "inputs.nightly": False}
+        for parent in [needs] if isinstance(needs, str) else needs:
+            active = parent in ("macos", "linux", "windows") or (
+                event == "push" and parent.startswith("staff-") == (ref_type == "branch"))
+            values[f"needs.{parent}.result"] = "success" if active else "skipped"
+            if "auto" in jobs[parent].get("outputs", {}):
+                values[f"needs.{parent}.outputs.auto"] = auto if active else ""
+        expr = re.sub(r"[\w-]+(?:\.[\w-]+)+", lambda m: repr(values[m[0]]), job["if"])
+        expr = expr.replace("cancelled()", "False").replace("&&", " and ").replace("||", " or ")
+        return eval(re.sub(r"!(?!=)", " not ", expr), {"__builtins__": {}})
+
+    for name in ("release-gate", "macos", "windows", "linux", "desktop-publish"):
+        assert not allowed(name, "maintainer"), name
+        assert allowed(name, bot), name
+        assert allowed(name, "maintainer", auto="false"), name
+        if name != "release-gate":
+            assert allowed(name, "maintainer", event="workflow_dispatch"), name
+        if name in ("macos", "windows"):
+            assert allowed(name, "maintainer", ref_type="branch"), name
 
 
 @pytest.mark.variant("the staff Windows build's gates and key rules are workflow shell, outside Python coverage")
