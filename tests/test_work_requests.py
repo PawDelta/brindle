@@ -544,7 +544,7 @@ def test_preset_enforcement_the_daemon_sweep_stops_a_session_whose_entry_vanishe
 
 
 @pytest.mark.parametrize("hook", [
-    "native",
+    pytest.param("native", marks=pytest.mark.variant("The native runner decides with the repo policy off and an assign")),
     pytest.param("claude", marks=pytest.mark.variant("The Claude PreToolUse hook reads the preset for its own decision")),
 ])
 def test_preset_enforcement_an_entry_removed_between_the_reads_of_one_call_still_denies(accepting, monkeypatch, hook):
