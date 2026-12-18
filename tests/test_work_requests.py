@@ -300,7 +300,8 @@ def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_not
 
 
 @pytest.mark.parametrize("pane", [
-    "none",
+    pytest.param("none", marks=pytest.mark.variant(
+        "A session row with no pane at all never ran: it must be retired, not resumed")),
     pytest.param("gated", marks=pytest.mark.variant(
         "A pane made but never opened waits forever: it must be closed and replaced by one running CLI")),
     pytest.param("gated_then_cut", marks=pytest.mark.variant(
