@@ -64,9 +64,9 @@ def review(db, repo, tmp_path, monkeypatch):
 
 
 def _left_behind(db, repo, seen):
-    """What of the review is still there: its workspace record, branch, worktree."""
+    """What of the review is still there: its workspace record, git's worktree entry, its folder."""
     ws = seen["ws"]
-    return (db.get_workspace(ws.id), git.out(["branch", "--list", ws.branch], repo),
+    return (db.get_workspace(ws.id), ws.path in git.out(["worktree", "list"], repo),
             os.path.exists(ws.path))
 
 
@@ -110,7 +110,7 @@ def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db
     assert verdict.summary.endswith("saw " + " ".join(seen["files"]))
     assert not (tmp_path / "hook-ran").exists()
     assert git.head(repo) == local
-    assert _left_behind(db, repo, seen) == (None, "", False)
+    assert _left_behind(db, repo, seen) == (None, False, False)
     listed = git.out(["worktree", "list", "--porcelain"], repo).split("\nworktree ")
     assert len(listed) == 2 and listed[1].startswith(str(away))
 
@@ -119,7 +119,7 @@ def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db
 def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, review, mode):
     with pytest.raises(RuntimeError, match="^Review incomplete"):
         review(mode)
-    assert _left_behind(db, repo, review.seen) == (None, "", False)
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
 
 
 def test_review_stops_before_a_reviewer_starts_when_the_shared_gate_refuses(review, monkeypatch):

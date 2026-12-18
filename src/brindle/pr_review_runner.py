@@ -6,9 +6,10 @@ reviewer the repository is configured with runs (Claude Code, Codex, agy,
 OpenCode, a native local model), with the selection, policy, air-gap and
 health checks, read-only reviewer role and launch that every review gets.
 
-* A temporary workspace of its own is made for the review: a worktree of a
-  new branch at the pinned head, whose base is the pinned base commit. It is
-  in no pipeline (no worker, so a verdict merges nothing), has no setup,
+* A temporary workspace of its own is made for the review: a detached
+  worktree at the pinned head, registered as an existing checkout
+  (``workspaces.adopt_root``) whose base is the pinned base commit. It is in
+  no pipeline (no worker, so a verdict merges nothing), has no setup,
   services or copied files, and no git hook runs while it is made. The agent
   CLIs' project files (PROJECT_CONFIG) are left out of the checkout, so the
   PR can't give the reviewer settings, hooks, MCP servers or skills; they
@@ -18,8 +19,8 @@ health checks, read-only reviewer role and launch that every review gets.
   (``expected_sha``). The verdict is the one ``submit_review`` stored for
   that reviewer at that head.
 * Once it has settled (a verdict, or the reviewer gone or out of time), the
-  review's own reviewer, session, worktree, branch and records are removed,
-  and nothing else.
+  review's own reviewer, session, records and worktree are removed, and
+  nothing else.
 
 Anything short of a stored verdict for the pinned head (no reviewer could
 start, it stopped without a verdict or ran out of time, the checkout moved)
@@ -30,8 +31,7 @@ from __future__ import annotations
 
 import logging
 import shutil
-import time
-import uuid
+from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -134,7 +134,7 @@ def _review(target: "Target", db: "DB", span: str) -> "Verdict":
         summary = (review.summary or "").strip()
         return Verdict(bool(review.approved), f"{word} for {span}." + (f"\n\n{summary}" if summary else ""))
     finally:
-        _cleanup(db, ws, target.repo_root, scratch, target.head_sha)
+        _cleanup(db, ws, target.repo_root, scratch)
 
 
 def _check_commits(target: "Target") -> None:
@@ -148,16 +148,14 @@ def _check_commits(target: "Target") -> None:
 def _workspace(db: "DB", target: "Target", scratch: str) -> "Workspace":
     """The review's own workspace (see the module docstring), registered."""
     from brindle import workspaces
-    from brindle.db import Workspace
 
     root = git.main_repo_root(target.repo_root)
-    branch = f"brindle/pr-review-{target.head_sha[:12]}-{uuid.uuid4().hex[:6]}"
     tree = str(Path(scratch) / "tree")
     hooks = Path(scratch) / "no-hooks"
     hooks.mkdir()
     try:
         # No hook: a hooksPath inside the repo would run the PR's own script.
-        git.run(["-c", f"core.hooksPath={hooks}", "worktree", "add", "-q", "-b", branch, tree,
+        git.run(["-c", f"core.hooksPath={hooks}", "worktree", "add", "-q", "--detach", tree,
                  target.head_sha], root)
         found = git.run(["ls-files", "-z", "--", *PROJECT_CONFIG], tree).stdout.split("\0")
         paths = [p for p in found if p]
@@ -172,12 +170,9 @@ def _workspace(db: "DB", target: "Target", scratch: str) -> "Workspace":
             shutil.rmtree(path)
         elif path.exists() or path.is_symlink():
             path.unlink()
-    slug = workspaces._db_slug(db, root)
-    name = workspaces._unique_name(db, root, branch)
-    ws = Workspace(f"{slug}/{name}", root, name, "worktree", branch, target.base_sha, tree, None,
-                   workspaces._session_name(root, name, slug), time.time())
-    db.add_workspace(ws)
-    return ws
+    # An existing checkout as far as brindle is concerned: removing it deletes no files.
+    # Its base is the pinned commit, not the repo's base branch.
+    return replace(workspaces.adopt_root(db, tree), base_branch=target.base_sha)
 
 
 def _check_untouched(tree: str, head: str) -> None:
@@ -193,50 +188,21 @@ def _check_untouched(tree: str, head: str) -> None:
         raise Incomplete("the review checkout was changed during the review")
 
 
-def _cleanup(db: "DB", ws: "Workspace | None", repo: str, scratch: str, head: str) -> None:
-    """Remove what this review made, and nothing else: its agents (re-read
-    now: one may have stopped or been replaced since), its tmux session, its
-    worktree (no prune, which would also drop other worktrees whose folders
-    are missing for now), its branch while it still points at the head, and
-    its workspace's records. Each step is tried whatever the others did."""
-    from brindle import agents, tmux, workspaces
+def _cleanup(db: "DB", ws: "Workspace | None", repo: str, scratch: str) -> None:
+    """Remove what this review made, and nothing else: its workspace
+    (workspaces.remove stops its agents, re-read now, ends its session and
+    drops its records, leaving the checkout), then its own worktree, by path,
+    with no prune (which would also drop other worktrees whose folders are
+    away for now)."""
+    from brindle import agents, workspaces
 
     if ws is not None:
-        _attempt("stop the reviewer", lambda: [agents._stop(db, a) for a in db.list_agents(ws.id)
-                                               if agents.is_alive(a)])
-        _attempt("end its session", lambda: tmux.kill_session(ws.tmux_session))
-    tree = str(Path(scratch) / "tree")
-    admin = _admin_dir(tree)
-    if Path(tree).exists():
-        git.run(["worktree", "remove", "--force", tree], repo, check=False)
-    if admin is not None and admin.is_dir():
-        # git couldn't remove it: its record under .git/worktrees is this review's alone.
-        shutil.rmtree(admin, ignore_errors=True)
-    if ws is not None:
-        # Deleted only while it still points at the head: a branch someone moved is theirs.
-        git.run(["update-ref", "-d", f"refs/heads/{ws.branch}", head], repo, check=False)
-        _attempt("forget the workspace",
-                 lambda: workspaces._forget(db, ws, workspaces.Removed(False, None, None)))
+        try:
+            workspaces.remove(db, ws, stop=[a for a in db.list_agents(ws.id) if agents.is_alive(a)])
+        except Exception:  # noqa: BLE001 -- the worktree still goes; what's left is logged
+            log.warning("brindle: the PR review couldn't remove its workspace %s", ws.id, exc_info=True)
+    tree = Path(scratch) / "tree"
+    if tree.exists() and not git.ok(["worktree", "remove", "--force", str(tree)], repo):
+        log.warning("brindle: the PR review couldn't remove its worktree %s", tree)
+        return      # still a worktree git knows: left in place, not deleted under it
     shutil.rmtree(scratch, ignore_errors=True)
-
-
-def _attempt(what: str, step) -> None:
-    try:
-        step()
-    except Exception:  # noqa: BLE001 -- cleanup goes on; what's left is logged
-        log.warning("brindle: the PR review couldn't %s", what, exc_info=True)
-
-
-def _admin_dir(tree: str) -> Path | None:
-    """The record git keeps for the worktree at ``tree`` (``.git/worktrees/<name>``),
-    from the ``gitdir:`` line of its ``.git`` file."""
-    try:
-        line = (Path(tree) / ".git").read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    if not line.startswith("gitdir:"):
-        return None
-    admin = Path(line.removeprefix("gitdir:").strip())
-    if not admin.is_absolute():     # worktree.useRelativePaths
-        admin = (Path(tree) / admin).resolve()
-    return admin if admin.parent.name == "worktrees" else None
