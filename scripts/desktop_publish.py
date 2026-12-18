@@ -424,6 +424,26 @@ def _hosted(upload: Upload, bucket, hosted: Path, *, created: bool) -> str:
                        " (a rebuilt release needs a new version)")
 
 
+def _keep_alias(bucket, upload: Upload, saved: Path, generation: str, scratch: Path) -> None:
+    """Keep the original alias across runner loss before the feed advances."""
+    prefix, name = upload.key.rsplit("/", 1)
+    key = f"{prefix}/alias-recovery/{generation}/{name}"
+    digest = sha256(saved)
+    backup = Upload(str(saved), key, digest, saved.stat().st_size, NO_CACHE,
+                    upload.content_type, "backup", "create")
+    if bucket.create(backup):
+        _hosted(backup, bucket, scratch / "verified-backup", created=True)
+    else:
+        # An earlier attempt may already have installed this version. Keep
+        # the original bytes, never an intermediate state as the new baseline.
+        original = scratch / "original"
+        if bucket.read(key, original) is None:
+            raise PublishError(f"Missing recovery copy for {upload.key}")
+        if digest not in (upload.sha256, sha256(original)):
+            raise PublishError(f"{upload.key} changed outside this publish")
+        original.replace(saved)
+
+
 def _restore_aliases(tried: list[tuple[Upload, Path | None]], bucket, scratch: Path) -> str:
     """Put each stable name this publish tried to move back to the bytes it held before (`tried`: each
     alias and its earlier bytes, None if it had none). One is put back only while it still holds this
@@ -563,9 +583,13 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
         before = Path(scratch) / "before"
         before.mkdir()
         kept = []
+        generation = hashlib.sha256(f"{etag}:{pointer.sha256}".encode()).hexdigest()
         for n, upload in enumerate(aliases):
             saved = before / str(n)
-            kept.append((upload, bucket.read(upload.key, saved), saved))
+            was = bucket.read(upload.key, saved)
+            if was is not None:
+                _keep_alias(bucket, upload, saved, generation, Path(scratch))
+            kept.append((upload, was, saved))
         try:
             for upload, was, saved in kept:
                 tried.append((upload, saved if was is not None else None))
@@ -587,6 +611,8 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
                 raise PublishError(f"{failure}; could not read {pointer.key}, so the stable names were not put"
                                    f" back: {e}") from None
             if not ours_now:
+                if now is not None and now != etag:
+                    raise PublishError(f"{failure}; the feed moved meanwhile, leaving stable names alone") from None
                 raise PublishError(f"{failure}; {_restore_aliases(tried, bucket, Path(scratch))}") from None
             verification_error = failure
         for upload in (u for u in uploads if u.phase == "record"):

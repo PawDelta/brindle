@@ -355,6 +355,52 @@ STABLE_NAMES = {
 }
 
 
+def test_stable_recovery_after_runner_loss_and_second_failure(tmp_path):
+    class Interrupted(Bucket):
+        moved = 0
+
+        def replace(self, upload, etag):
+            if upload.phase == "alias" and Path(upload.file).name.startswith(f"brindle_{VERSION}_"):
+                self.moved += 1
+                if self.moved == 3:
+                    raise dp.PublishError("second alias failed on rerun")
+                super().replace(upload, etag)
+                if self.moved == 1:
+                    raise KeyboardInterrupt
+                return
+            super().replace(upload, etag)
+
+    bucket = Interrupted()
+    for name in STABLE_NAMES:
+        bucket.seed(f"{PREFIX}/{name}", f"previous {name}".encode())
+    bucket.seed(f"{PREFIX}/latest.json", feed("0.6.20"))
+    original = {key: data for key, (data, _) in bucket.objects.items()}
+    handoff = hand_over(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        publish(handoff, bucket)
+    with pytest.raises(dp.PublishError):
+        publish(handoff, bucket)
+    assert {key: bucket.objects[key][0] for key in original} == original
+
+
+def test_stable_recovery_respects_rollback_after_ambiguous_feed_write(tmp_path):
+    class RolledBack(Bucket):
+        def replace(self, upload, etag):
+            super().replace(upload, etag)
+            if upload.mode == "pointer":
+                self.seed(upload.key, json.dumps({"version": "0.6.20", "rollback": True,
+                                                  "rollback_floor": VERSION}).encode())
+                raise dp.PublishError("readback interrupted")
+
+    bucket = RolledBack()
+    bucket.seed(f"{PREFIX}/latest.json", feed("0.6.20"))
+    bucket.seed(f"{PREFIX}/brindle.dmg", b"previous")
+    with pytest.raises(dp.PublishError):
+        publish(hand_over(tmp_path), bucket)
+    assert bucket.objects[f"{PREFIX}/brindle.dmg"][0] == bucket.objects[
+        f"{PREFIX}/{VERSION}/brindle_{VERSION}_aarch64.dmg"][0]
+
+
 @pytest.mark.parametrize("rolled_back_to", [
     pytest.param("0.6.19", marks=pytest.mark.variant(
         "names on 0.6.20 under a feed on 0.6.19: restoring from the feed's release, not the saved bytes, fails it")),
