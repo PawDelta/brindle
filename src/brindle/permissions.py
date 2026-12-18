@@ -115,7 +115,7 @@ PATH_KINDS = ("read", "write", "edit")
 DECISIONS = ("allow", "deny", "ask")
 MATCH_TYPES = ("exact", "prefix", "glob")
 BUILTIN_MATCHERS = ("tracked", "check", "git-readonly", "git-push", "git-force", "push", "worktree",
-                    "readonly-pipeline", "rm-destructive")
+                    "readonly-pipeline", "rm-destructive", "outside-own-worktree")
 SOURCES = ("preset", "repo", "user", "learned", "profile", "org")
 STORE_SOURCES = ("preset", "user", "learned")    # what the person's store holds
 # Every field a stored rule may have (Rule.to_dict, and the 0.4.7 editor's rows).
@@ -574,7 +574,11 @@ def restricted_rules(write_files: bool = False) -> list[Rule]:
         writes = [_seed("d-r-write", "write", "*", "glob", "deny"), _seed("d-r-edit", "edit", "*", "glob", "deny")]
     local_git = [rule for cmd in ("git add", "git commit")
                  for rule in (_preset("bash", cmd, "exact", "allow"), _preset("bash", f"{cmd} ", "prefix", "allow"))]
+    # A shell command's file operands and expansions are reads too (readonly_pipeline checks each
+    # against the read denies), so the worktree boundary restricted_never puts on the path tools
+    # is a read deny here as well.
     return [*ROUTINE_ALLOWS, _seed("d-r-read", "read", "a file in the worktree", "worktree", "allow"), *writes,
+            _seed("d-r-read-outside", "read", "a file outside its own worktree", "outside-own-worktree", "deny"),
             *local_git, *CREDENTIAL_DENIES, *DESTRUCTIVE_DENIES,
             _seed("d-r-push", "bash", "git push", "git-push", "deny"),
             _seed("d-r-env-write", "write", "*/.env*", "glob", "deny"),
@@ -655,6 +659,12 @@ def restricted_never(req: Request, write_files: bool) -> Decision | None:
     from brindle import permission_groups
 
     command = req.command
+    # A read-only pipeline is a file read like any path tool's: its operands and the names its
+    # patterns expand to must be in the worktree too (the d-r-read-outside deny, which makes
+    # readonly_pipeline refuse the command, is what finds them).
+    outside = _seed("d-r-read-outside", "read", "a file outside its own worktree", "outside-own-worktree", "deny")
+    if readonly_pipeline(req, []) and not readonly_pipeline(req, [outside]):
+        return never("a file outside its worktree")
     for sub, args in _git_calls(command, loose=True):
         if sub == "push":
             return never("a push")
@@ -2944,6 +2954,8 @@ def _builtin_matches(rule: Rule, req: Request, checks: list[str]) -> bool:
         return req.kind == "read" and is_tracked(req.path, session_roots(req))
     if rule.match_type == "worktree":
         return req.kind in PATH_KINDS and _in_worktree(req)
+    if rule.match_type == "outside-own-worktree":
+        return req.kind == "read" and not _own_worktree(req)
     command = (req.command or "").strip()
     if not command:
         return False

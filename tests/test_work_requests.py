@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -518,6 +519,28 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
     assert runner.permission_decision(db, root, ws, "Read", {"file_path": f"{ws.path}/README.md"}) == "deny"
     assert agents.pre_tool_decision(db, agent, read)["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert agents.permission_request_decision(db, agent, read)["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+
+
+@pytest.mark.parametrize("operand", [
+    pytest.param("{repo}/README.md", marks=pytest.mark.variant("The main checkout's file, named absolutely")),
+    pytest.param("{rel}/README.md", marks=pytest.mark.variant("The same file reached with ../ out of the worktree")),
+    pytest.param("{repo}/READ*", marks=pytest.mark.variant("A pattern the shell expands to the main checkout's file")),
+])
+def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_worktree(accepting, operand):
+    """The Read tool is denied a file of the main checkout; a plain `cat` of it must be too (it used to
+    pass the read-only pipeline, which only checked explicit read denies)."""
+    _api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    (Path(repo) / "README.md").write_text("owner's readme\n")
+    rel = os.path.relpath(repo, ws.path)
+
+    def decide(tool, tool_input):
+        payload = {"tool_name": tool, "tool_input": tool_input, "cwd": ws.path, "permission_mode": "default"}
+        return agents.pre_tool_decision(db, db.get_agent(root), payload)["hookSpecificOutput"]["permissionDecision"]
+
+    assert decide("Read", {"file_path": f"{repo}/README.md"}) == "deny"
+    assert decide("Bash", {"command": "cat " + operand.format(repo=repo, rel=rel)}) == "deny"
+    assert decide("Bash", {"command": "cat README.md"}) == "allow"       # its own worktree still reads
 
 
 @pytest.mark.parametrize("link", [
