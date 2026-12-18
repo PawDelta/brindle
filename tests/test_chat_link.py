@@ -200,6 +200,7 @@ class EditGapConnection(GapConnection):
                 self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
 
 
+@pytest.mark.variant("the read after a subscription is confirmed once applied events without the rereads catch-up does")
 def test_f3_joined_edits_in_the_subscription_gap_reread_the_cached_message():
     """An edit posted before the subscription is confirmed reaches the cache through the joined read, which
     must read the message again as a catch-up does: nothing later starts past the edit."""
