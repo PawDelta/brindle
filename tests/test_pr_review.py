@@ -50,7 +50,6 @@ def test_review_pr_cli_prints_the_pinned_diff_from_the_reviewer(repo, monkeypatc
     assert "new-file" in result.output and "already-in-base" not in result.output
 
 
-@pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="Pending shared reviewer dispatch")
 def test_review_reuses_approval_only_while_both_commits_match(repo, monkeypatch):
     base = git.head(repo)
     first = _change(repo, "first")
