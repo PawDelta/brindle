@@ -32,6 +32,7 @@ def test_numbered_review_pins_remote_pair_without_moving_checkout(repo, monkeypa
     assert git.head(repo) == local
 
 
+@pytest.mark.variant("An explicit release base must exclude changes already in that release from the reviewed diff")
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="Pending review pr CLI")
 def test_review_pr_cli_prints_the_pinned_diff_from_the_reviewer(repo, monkeypatch):
     _change(repo, "already-in-base")
@@ -73,6 +74,7 @@ def supervisor(db, session_workspace, monkeypatch):
     return session_workspace
 
 
+@pytest.mark.variant("A negative verdict in a supervisor checkout must surface findings and still allow submission")
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="Pending advisory review pr CLI")
 def test_supervisor_can_submit_after_cli_review_requests_changes(supervisor, monkeypatch):
     monkeypatch.chdir(supervisor.path)
