@@ -30,12 +30,12 @@ import { useLibraryRecords } from "../../components/useLibraryRecords";
 import type { ChatConvDTO } from "../../store/chat";
 import { lastConv } from "../../store/storage";
 import { StoreContext } from "../../store/useStore";
-import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
+import { LibraryList, type LibraryListClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
 import { useOwnership } from "../Library/PlanOwnership";
 import { useAskTeammate } from "../Library/AskTeammate";   // l2
 
-export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient
+export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & LibraryListClient
   & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>
   & Partial<Pick<DaemonClient, "chatMembers" | "chatAskTeammate">>;   // l2: Ask a teammate
 

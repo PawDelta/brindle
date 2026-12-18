@@ -206,6 +206,7 @@ def test_nudges_until_stalled_without_progress(db, root, monkeypatch):
 
 @pytest.mark.parametrize("condition", [
     pytest.param("pid", marks=pytest.mark.variant("An external process wait must suppress nudges until that process exits")),
+    pytest.param("until", marks=pytest.mark.variant("A timed wait displays a local deadline and ends when it arrives")),
     "path",
 ])
 def test_outside_wait_holds_nudges_until_job_ends(db, root, monkeypatch, condition):
@@ -219,8 +220,14 @@ def test_outside_wait_holds_nudges_until_job_ends(db, root, monkeypatch, conditi
     monkeypatch.setattr(autopilot.time, "time", lambda: clock[0])
     monkeypatch.setattr(procs, "alive", lambda pid: live[0])
     deadline = clock[0] + 10 * autopilot.NUDGE_BACKOFF
-    mcp_server.wait_on(**{"path": "", condition: {"pid": 1234, "until": deadline, "path": "training.done"}[condition]},
-                       note="GPU training")
+    summary = mcp_server.wait_on(
+        **{"path": "", condition: {"pid": 1234, "until": deadline, "path": "training.done"}[condition]},
+        note="GPU training",
+    )
+    if condition == "until":
+        local_deadline = time.strftime("%Y-%m-%d %H:%M", time.localtime(deadline))
+        assert local_deadline in summary
+        assert local_deadline in autopilot.wait_summary(db.get_agent_wait(agent.id, kind="declared"))
     saved = db.get_autopilot(agent.id).external_wait
     # Calling twice must not replace an in-flight job with a new wait.
     mcp_server.wait_on(until=clock[0], note="replacement")
@@ -802,6 +809,37 @@ def test_a_reached_goal_is_kept_with_its_milestones_and_autopilot_idles(db, tmp_
     assert autopilot.on_stop(db, agent, {}) is None and db.get_autopilot("boss").state == "done"
     with_goal(db)   # a new set_goal replaces it
     assert db.get_autopilot("boss").state == "running"
+
+
+def test_wait_cleared_when_goal_reached(db, root, monkeypatch):
+    agent, _ = root
+    cfg = RepoConfig(goal_audit=False)
+    with_goal(db)
+    autopilot.wait_on(db, agent.id, until=time.time() + 3600, note="external verdict")
+    assert db.get_autopilot(agent.id).external_wait
+    assert db.get_agent_wait(agent.id, kind="declared") is not None
+    for milestone in db.milestones(agent.id):
+        db.record_check(milestone.id, True, "", "sha", passed_sha="sha")
+    monkeypatch.setattr(autopilot, "load_repo_config", lambda _: cfg)
+
+    assert autopilot.on_stop(db, agent, {}) is None
+
+    ap = db.get_autopilot(agent.id)
+    assert ap.state == "done"
+    assert ap.external_wait is None
+    assert db.get_agent_wait(agent.id, kind="declared") is None
+    assert db.pending_count(agent.id) == 0
+
+
+def test_wait_after_goal_reached_clears(db, root):
+    agent, _ = root
+    with_goal(db)
+    db.update_autopilot(agent.id, state="done")
+
+    autopilot.wait_on(db, agent.id, until=time.time() + 3600, note="PR checks")
+
+    assert db.get_autopilot(agent.id).external_wait is None
+    assert db.get_agent_wait(agent.id, kind="declared") is None
 
 
 def _crash(*a, **k):

@@ -99,3 +99,42 @@ def test_a_release_after_a_running_report_whose_reply_was_lost_hands_its_workers
         break
     assert answers[-1] == "released", answers
     assert [c[2] for c in library if c[1] == "progress"][-1]["workers"] == [{"id": "schema", "state": "queued"}]
+
+
+@pytest.mark.variant("An older retained share can mask the current import of the same Library document")
+def test_library_opens_live_reimport_after_session_removal(db, board, monkeypatch):
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_actions, routes_read
+    from brindle.pro import shared_docs
+    from test_plan_retention_reader import reader
+
+    monkeypatch.setattr(routes_actions, "_docs_entitlement", lambda repo: SimpleNamespace(sub=board.me))
+    monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": board.me})
+    monkeypatch.setattr(shared_docs, "account", lambda: board.me)
+    first = po.build_from_board(db, DOC, 3)
+    db.delete_agent(first["session"])
+    assert po.card_tasks(db, DOC) is None
+    path = f"/v1/library/designs/{DOC}/plan"
+    with reader() as client:
+        assert client.get(path).json()["id"] == first["plan_id"]
+        second = po.build_from_board(db, DOC, 3)
+        sent = []
+
+        def progress(method, path, body=None, **kw):
+            if path.endswith("/progress"):
+                sent.append(body["session"])
+                return 200, {}
+            raise AssertionError(path)
+
+        monkeypatch.setattr(ad, "_call", progress)
+        plan_progress.sweep(db, board.me)
+        assert sent == [second["session"]]
+        assert po.card_tasks(db, DOC) is not None
+        monkeypatch.setattr(shared_docs, "account", lambda: "other")
+        assert po.card_tasks(db, DOC) is None
+        assert client.get(path).json()["id"] == second["plan_id"]
+        db.conn.execute("UPDATE plan_shares SET access_refused=1 WHERE plan_id=?", (second["plan_id"],))
+        assert client.get(path).status_code == 404
+        docs = [{"doc_id": DOC}]
+        assert routes_read._with_plan_repos(db, docs, None) == docs

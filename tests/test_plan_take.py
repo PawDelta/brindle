@@ -449,6 +449,12 @@ def test_board_build_of_a_live_plan_written_here_claims_nothing(db, board, sessi
     assert (e.value.http_status, e.value.code) == (409, po.CONFLICT)
     assert board.calls == [] and board.sessions == []
 
+    # An approved copy survives removal of the supervisor, but can't host a build.
+    db.conn.execute("UPDATE plans SET state='approved' WHERE id=?", (pid,))
+    db.delete_agent(boss.id)
+    rebuilt = po.build_from_board(db, DOC, 3)
+    assert rebuilt["plan_id"] != pid and board.sessions == [rebuilt["session"]]
+
 
 def test_build_without_a_checkout_of_the_plans_repository_claims_nothing(db, board, monkeypatch):
     monkeypatch.setattr(po, "repo_key_of", lambda root, org, **kw: "b" * 64)

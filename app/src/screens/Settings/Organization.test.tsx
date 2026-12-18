@@ -8,6 +8,17 @@ import { StoreContext } from "../../store/useStore";
 
 afterEach(cleanup);
 
+it("org_settings_error_plain", async () => {
+  const client = new DaemonClient({ baseUrl: "http://daemon", token: "t", fetch: vi.fn(async () =>
+    Response.json({ error: { code: "not_found", message: "no route /org-settings" } }, { status: 404 }),
+  ) });
+  render(<Organization client={client} />);
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("/org-settings");
+  expect(alert.textContent).not.toMatch(/^DaemonError:/);
+});
+
 it("reads the admin rows, edits one at a time and saves an enforced value", async () => {
   let state: OrgSettings = { org_id: "org_test", actor_sub: "u_admin", can_edit_org: true, can_edit_groups: true, policy: {
     switches: { share: "enforced_on", prompt_analysis: "enforced_off", store: "off", assist: "default_on", import_upload: "off" },

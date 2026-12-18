@@ -48,7 +48,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import closing, nullcontext, suppress
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from sqlite3 import Row
 from tempfile import NamedTemporaryFile
@@ -173,10 +173,12 @@ def _title(markdown: str) -> str | None:
 # -- checks ------------------------------------------------------------------------------
 
 
-def _queue_message(c, root_id: str, text: str) -> int:
+def _queue_message(c, root_id: str, text: str, *, plan_id: str | None) -> int:
     """Queue a plan update for the supervisor in the same transaction ``c``."""
-    return int(c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
-                         (root_id, redact.mask(text), time.time())).lastrowid)
+    mid = int(c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
+                        (root_id, redact.mask(text), time.time())).lastrowid)
+    c.execute("INSERT INTO plan_messages (message_id, plan_id) VALUES (?,?)", (mid, plan_id))
+    return mid
 
 
 def _strings(raw: Any, name: str, most: int, limit: int) -> list[str]:
@@ -259,7 +261,7 @@ def _split(raw: Any) -> list[dict]:
 # -- rows --------------------------------------------------------------------------------
 
 
-def _row(db: DB, plan_id: str) -> dict:
+def _row(db: DB, plan_id: str, *, check_kept_owner: bool = False) -> dict:
     row = None
     if isinstance(plan_id, str) and visuals.ID.fullmatch(plan_id):
         row = db.conn.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
@@ -269,24 +271,139 @@ def _row(db: DB, plan_id: str) -> dict:
     # Older sessions may have closed before plans were closed with them. Present those
     # documents as closed too, without rewriting their contents or shared copies.
     root = db.get_agent(p["root_id"])
-    if p["state"] in HOLDING and (root is None or root.dismissed_at is not None or root.status == "done"):
-        p["state"] = CLOSED
+    if root is None or root.dismissed_at is not None or root.status == "done":
+        if check_kept_owner and p["rev"] > 0:
+            from brindle.pro import shared_docs
+
+            account = shared_docs.account()
+            current_identity = partial(_kept_identity, cached=True)
+            if not kept_owner_ok(p["root_id"], p["owner"], account, current_identity):
+                raise ServiceError("not_found", "no such plan", 404)
+        if p["state"] in HOLDING:
+            p["state"] = CLOSED
     p["decisions"] = json.loads(p["decisions"])
     p["split"] = json.loads(p["split"])
     p["decision"] = json.loads(p["decision"]) if p["decision"] else None
     return p
 
 
-def get(db: DB, plan_id: str) -> dict:
+def get(db: DB, plan_id: str, *, check_kept_owner: bool = False) -> dict:
     """The plan and its visual's row, as ``{**plan, "visual": {...}}``, with
-    the current revision's ``lede`` and ``sections`` (brindle.plan_docs)."""
+    the current revision's ``lede`` and ``sections`` (brindle.plan_docs).
+    Set ``check_kept_owner`` when serving the local reader."""
     from brindle import plan_docs
 
-    p = _row(db, plan_id)
+    p = _row(db, plan_id, check_kept_owner=check_kept_owner)
     p["visual"] = visuals.get(db, p["id"])
     cur = plan_docs.revision(db, p["id"])
     p["lede"], p["sections"] = cur["lede"], cur["sections"]
     return p
+
+
+ENDED_SESSION_SQL = "(a.id IS NULL OR a.dismissed_at IS NOT NULL OR a.status='done')"
+
+
+def _kept_identity(*, cached: bool) -> str | None:
+    from brindle import signin_pause
+
+    with suppress(Exception):
+        got = signin_pause.check("claude", cache=cached)
+        if got is not None and got[0].kind == "ok":
+            return got[0].ident or None
+    return None
+
+
+def kept_owner_ok(root_id: str, owner: str | None, account: str | None,
+                  current_identity: Callable[[], str | None]) -> bool:
+    """Check a kept plan against its account or the session's Claude identity."""
+    from brindle import company_identity, signin_pause
+
+    if owner and owner != account:
+        return False
+    recorded = signin_pause.recorded_identity(root_id)
+    if not recorded:
+        return bool(owner) or (owner == "" and not account)
+    current = current_identity()
+    return company_identity.matches(recorded, current) if current else bool(owner)
+
+
+def hidden_kept_plans(db: DB, plan_ids: list[str], *, account: str | None = None) -> set[str]:
+    """Written plans from ended sessions hidden from the current account."""
+    from brindle.pro import shared_docs
+
+    rows = db.conn.execute(
+        "SELECT p.id, p.root_id, p.owner FROM plans p"
+        " LEFT JOIN agents a ON a.id=p.root_id"
+        " WHERE p.id IN (SELECT value FROM json_each(?)) AND p.rev>0"
+        f" AND {ENDED_SESSION_SQL}",
+        (json.dumps(plan_ids),)).fetchall()
+    if not rows:
+        return set()
+    account = account or shared_docs.account()
+
+    current_identity = cache(partial(_kept_identity, cached=True))
+    return {r["id"] for r in rows if not kept_owner_ok(r["root_id"], r["owner"], account, current_identity)}
+
+
+def require_kept_owner(db: DB, plan_id: str, *, account: str | None = None) -> None:
+    if plan_id in hidden_kept_plans(db, [plan_id], account=account):
+        raise ServiceError("not_found", "no such plan", 404)
+
+
+def _kept_for_delete(db: DB, plan_id: str) -> dict:
+    from brindle.pro import shared_docs
+
+    p = _row(db, plan_id)
+    if db.get_agent(p["root_id"]) is not None:
+        raise ServiceError("session_exists", "This plan still belongs to a session.", 409)
+    if p["rev"] == 0:
+        raise ServiceError("not_found", "no such kept plan", 404)
+    if db.conn.execute(
+            "SELECT 1 FROM plan_shares WHERE plan_id=? UNION ALL SELECT 1 FROM plan_unshares WHERE doc_id=?",
+            (plan_id, p["library_doc_id"]),
+    ).fetchone():
+        raise ServiceError("shared_plan", "This plan is shared. Unshare it first.", 409)
+    if db.conn.execute("SELECT 1 FROM plan_library_saves WHERE plan_id=? AND claimed_at>=?",
+                       (plan_id, time.time() - shared_docs.CLAIM_FOR)).fetchone():
+        raise ServiceError("plan_busy", "This plan is being saved to the Library. Try again in a moment.", 409)
+    return p
+
+
+def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, str | None], None]) -> dict:
+    """Delete a written plan and its Library copy after the session has been removed."""
+    from brindle import company_identity, identity_lock, plan_docs, signin_pause
+    from brindle.pro import shared_docs
+
+    p = _row(db, plan_id)
+    root_id = p["root_id"]
+    account = shared_docs.account()
+    current_identity = cache(partial(_kept_identity, cached=False))
+    who = signin_pause.recorded_identity(root_id)
+    if who and not company_identity.matches(who, current_identity()):
+        raise ServiceError("locked", identity_lock.message(who), 403)
+    if not kept_owner_ok(root_id, p["owner"], account, current_identity):
+        raise ServiceError("forbidden", "Only the author can delete this plan.", 403)
+    with plan_docs.revision_guard(db, plan_id, deleting=True):
+        if _kept_for_delete(db, plan_id) != p:
+            raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
+        visual = visuals.get(db, plan_id)
+        delete_library_copy(p, visual["repo_root"], account)
+        with db.tx() as c:
+            if _kept_for_delete(db, plan_id) != p:
+                raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
+            links = visuals.plan_visual_links(c, plan_id)
+            c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
+            removed = visuals.delete_kept_plan_visuals(c, p, links)
+    try:
+        for removed_visual, kept_repo in removed:
+            visuals.remove_visual_files(removed_visual, kept_repo)
+    finally:
+        plan_docs.forget_guards(db, [plan_id])
+        signin_pause.forget_removed_session(db, root_id)
+        for removed_visual, _ in removed:
+            bus.publish(db, "visual.removed", repo_root=removed_visual["repo_root"],
+                        root_id=removed_visual["root_id"], visual=removed_visual["id"])
+    return {"deleted": plan_id}
 
 
 def open_offer_id(offer: str | None) -> str | None:
@@ -319,7 +436,7 @@ def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) 
                             " AND state IN ('open','redirected','writing') RETURNING id, rev",
                             (CLOSED, at, root_id)).fetchall()
         if held:
-            queued = _queue_message(c, root_id, _cancelled_message(plan, held, None))
+            queued = _queue_message(c, root_id, _cancelled_message(plan, held, None), plan_id=plan["id"])
     if queued is not None:
         bus.publish_agent(db, "message.queued", root_id, message_id=queued, sender_id=None)
     for row in changed:
@@ -881,11 +998,63 @@ def _remove_started(db: DB, task: Task | None) -> None:
         raise ServiceError("kept", str(e), 409) from e
 
 
+def direct_completion_records(db: DB, p: dict) -> dict[str, Row]:
+    """Match direct completions from frozen splits to the work in this revision."""
+    from brindle import plan_ownership
+
+    rows = db.conn.execute(
+        "SELECT d.worker_id, d.version, d.summary, d.landed, v.rev, r.split FROM plan_card_completions d "
+        "JOIN plan_versions v USING (plan_id, version) "
+        "LEFT JOIN plan_revisions r ON r.plan_id=v.plan_id AND r.rev=v.rev "
+        "WHERE d.plan_id=? AND v.rev<=? ORDER BY d.version DESC, d.worker_id",
+        (p["id"], p["rev"])).fetchall()
+    if not rows:
+        return {}
+    keys = {w["id"]: plan_ownership._work_key(w) for w in p["split"]}
+    completed: dict[str, Row] = {}
+    renamed: dict[str, Row] = {}
+    for row in rows:
+        wid = row["worker_id"]
+        if row["rev"] == p["rev"]:
+            if wid in keys:
+                completed.setdefault(wid, row)
+            continue
+        source = {w["id"]: plan_ownership._work_key(w) for w in json.loads(row["split"] or "[]")}
+        key = source.get(wid)
+        if key is None:
+            continue
+        if keys.get(wid) == key:
+            completed.setdefault(wid, row)
+        elif list(source.values()).count(key) == 1:
+            matches = [card for card, work in keys.items() if work == key]
+            if len(matches) == 1:
+                renamed.setdefault(matches[0], row)
+    return {**renamed, **completed}
+
+
+def direct_completions(db: DB, plan_id: str) -> dict[str, str]:
+    return {wid: redact.mask(row["summary"]) for wid, row in direct_completion_records(db, _row(db, plan_id)).items()}
+
+
+def assignment_already_completed(db: DB, plan_id: str, worker_id: str) -> bool:
+    from brindle import plan_progress
+
+    p = _row(db, plan_id)
+    if worker_id in direct_completion_records(db, p):
+        return True
+    built = plan_progress._built_plan(db, p)
+    return built["rev"] != p["rev"] and worker_id in direct_completion_records(db, built)
+
+
 def _board(db: DB, p: dict) -> list[dict]:
     out = []
     milestones = db.milestones(p["root_id"])
+    completed = direct_completion_records(db, p)
     for card in p["split"]:
         w = dict(card, state="queued", test_state="not run")
+        if card["id"] in completed:
+            out.append(dict(w, state="merged"))
+            continue
         link = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
                                (p["id"], w["id"])).fetchone()
         task = db.get_task(link["task_id"]) if link else None
@@ -1197,6 +1366,12 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
 
     settled: list[int] = []
     numbered: list[bool] = []
+    owner = None
+    if not plan_id or fill:
+        from brindle.pro import shared_docs
+
+        account = db.conn.execute("SELECT owner FROM supervisor_accounts WHERE agent_id=?", (root.id,)).fetchone()
+        owner = account["owner"] if account else shared_docs.account() or ""
 
     def write(c, vid: str, visual_rev: int) -> None:
         now = time.time()
@@ -1206,12 +1381,13 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         args = (rev, markdown, json.dumps(decisions), json.dumps(split), ask, now)
         if fill:
             if not c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=?,"
-                             " state='open' WHERE id=? AND state=?", (*args, vid, WRITING)).rowcount:
+                             " owner=?, state='open' WHERE id=? AND state=?", (*args, owner, vid, WRITING)).rowcount:
                 raise ServiceError("stale", "the draft changed meanwhile; propose again", 409)
         if visual_rev == 1 or fill:
             if not fill:
                 c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, created_at,"
-                          " updated_at) VALUES (?,?,?,?,?,?,?,'open',?,?)", (vid, root.id, *args[:5], now, now))
+                          " updated_at, owner) VALUES (?,?,?,?,?,?,?,'open',?,?,?)",
+                          (vid, root.id, *args[:5], now, now, owner))
             numbered.append(doc_templates.start(c, vid, template, fmt and fmt["naming"]["reference"], now))
             # The plan now holds the session's tasks: the offer to plan first is settled
             # (an open one too: the person asked for a plan in their own words).
@@ -1310,7 +1486,7 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
         queued.append(_queue_message(
             c, root_id, f"Planning draft {vid} is open. If the person explicitly asked for a planning document "
             f"or accepted a planning offer, fill the draft with propose_plan using plan_id={vid!r}. "
-            f"If neither happened, close the draft with withdraw_plan(plan_id={vid!r})."))
+            f"If neither happened, close the draft with withdraw_plan(plan_id={vid!r}).", plan_id=vid))
 
     try:
         v = visuals.publish(db, root, "Plan", _page("Plan", "The supervisor is writing this plan."),
@@ -1632,7 +1808,7 @@ def withdraw_signoffs(c, plan_id: str, why: str, *, rev: int | None = None) -> b
                  " AND json_extract(approve_wanted,'$.signoffs')=1"
                  " AND (? IS NULL OR json_extract(approve_wanted,'$.rev')=?)", (why, plan_id, rev, rev)).rowcount:
         root = c.execute("SELECT root_id FROM plans WHERE id=?", (plan_id,)).fetchone()[0]
-        _queue_message(c, root, why)
+        _queue_message(c, root, why, plan_id=plan_id)
         return True
     return False
 
@@ -1653,7 +1829,7 @@ def _drop_held_approval(db: DB, p: dict, why: str, expected: str) -> None:
                          " WHERE plan_id=? AND approve_wanted=?", (why, p["id"], expected)).rowcount:
             return
         if json.loads(expected).get("signoffs"):
-            _queue_message(c, p["root_id"], why)
+            _queue_message(c, p["root_id"], why, plan_id=p["id"])
     plan_docs._changed(db, p, p["rev"])
 
 
@@ -1999,7 +2175,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             if not approved:
                 inbox_team.remember_handled_changes(c, p["id"])
                 visual_offers._grant(c, p["root_id"], "plan")   # the one revision the redirect asks for
-            queued = _queue_message(c, p["root_id"], text)
+            queued = _queue_message(c, p["root_id"], text, plan_id=p["id"])
     if held_for_signoffs:
         plan_docs._changed(db, p, rev)
         return get(db, plan_id)
@@ -2099,7 +2275,7 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
                 c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
                           (withdrawn_plan_changes_key(row["owner"], row["doc_id"]),))
             shared_docs.drop_share(c, row)
-        queued = _queue_message(c, root, _cancelled_message(p, held, person))
+        queued = _queue_message(c, root, _cancelled_message(p, held, person), plan_id=p["id"])
     bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=None)
     try:
         agents.flush(db, root)
@@ -2215,7 +2391,7 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
         if claimed:
             if accept:
                 visual_offers._grant(c, root_id, "plan")
-            queued = _queue_message(c, root_id, told)
+            queued = _queue_message(c, root_id, told, plan_id=None)
     if not claimed:
         raise ServiceError("stale", "this offer is no longer open", 409)
     if accept:
@@ -2443,7 +2619,7 @@ def _library_ask(db: DB, p: dict, rev: int, at: float) -> tuple[int, int | None]
         # An earlier version's freeze is not this draft's: its sign-offs must not count for a new version.
         held = f" It still has version {earlier['version']} frozen." if earlier else ""
         raise ServiceError("library_refused", f"The Library didn't freeze this draft.{held}", 409)
-    shared_docs.record_freeze(db, row["doc_id"], frozen, False, at)
+    shared_docs.record_freeze(db, row["doc_id"], frozen, False, at, plan_id=p["id"])
     try:
         shared_docs.sync(db, p["id"])
     except Exception:  # noqa: BLE001 - the freeze stands: a later sync brings the text in
@@ -2568,7 +2744,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
             c.execute("UPDATE plan_shares SET approve_wanted=NULL WHERE plan_id=?", (p["id"],))
             queued = _queue_message(c, p["root_id"], f"The person is building version {n} of plan {p['id']} "
                                     f"(r{v['rev']}): the tasks you assigned behind the plan start now; assign the "
-                                    "rest as planned.")
+                                    "rest as planned.", plan_id=p["id"])
             paused = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND state=?",
                                (p["id"], V_PAUSED)).fetchone()[0]
             archived = [r[0] for r in c.execute(

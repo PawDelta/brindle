@@ -65,16 +65,16 @@ per stage), `library-decisions` (its Decisions
 source: three decisions as cards),
 `knowledge` (three decisions as cards, two document folders),
 `knowledge-map` (Map on open: zero hosted docs in three scopes, local decisions, imported folders and indexed KB documents),
-`knowledge-record` (the record form open), `knowledge-search` (a search
-with a decision and two document passages found), `knowledge-empty` (a
-repo with no knowledge yet: how it gets there), `knowledge-add` (the add
+`knowledge-record` (the Decisions view, the record form open), `knowledge-search` (the Decisions view, a search
+with a decision and a document passage found), `knowledge-empty` (a
+repo with no knowledge yet: how it gets there), `knowledge-add` (the Imported docs view, the add
 folder form open, with the picker), `settings` (the four
 sections: this repo's settings, the person's own, keys and sign-ins as
 rows, the engine and its health list with a pending update),
-`settings-edit` (checks and workers at once edited, the save bar),
-`settings-key` (a key being set, write-only), `settings-signin` (a
-provider's browser-first sign-in card up), `settings-health` (the page
-scrolled to its foot: the sign-in rows and the engine's health list),
+`settings-edit` (the Project tab: checks and workers at once edited, the save bar),
+`settings-key` (Workers & providers: Claude Code's key being replaced, write-only), `settings-signin` (Workers & providers: Codex's
+browser-first sign-in card up), `settings-health` (the About tab: the engine's
+health list opened with Details),
 `account` (signed in on Pro: the plan's card and the spend by model),
 `account-team`, `account-enterprise`, `account-free` (signed in on the
 free plan: the pricing page's plans compared, cost reports locked by the

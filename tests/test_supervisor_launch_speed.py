@@ -29,6 +29,7 @@ def supervisor_recovery(db, tmp_path, monkeypatch):
     library.mkdir(parents=True)
     config = library.parent / "config.json"
     config.write_text('{"supervisor_profile": "new"}')
+    (library / "supervisor.md").write_text("---\nprovider: claude\nmodel: haiku\n---\n")
     (library / "other.md").write_text("---\nprovider: codex\nmodel: gpt-5.3-codex\n---\n")
     (library / "chosen.md").write_text("---\nprovider: claude\nmodel: opus\n---\n")
     (library / "changed.md").write_text("---\nprovider: claude\nmodel: sonnet\n---\n")
@@ -50,8 +51,6 @@ def supervisor_recovery(db, tmp_path, monkeypatch):
     monkeypatch.setattr(agents, "unusable", probe)
     monkeypatch.setattr(provider_health, "check", lambda provider, *, model, **kw:
                         SimpleNamespace(ok=model != "opus", reason="unavailable"))
-    monkeypatch.setattr(agents, "_base_launch_profile",
-                        lambda *a: profiles.Profile("supervisor", "", "claude", "", model="haiku"))
     monkeypatch.setattr(agents, "_shared_managed", lambda *a: None)
     monkeypatch.setattr(agents, "_with_newest_model", lambda profile, *a, **kw: profile)
     monkeypatch.setattr(agents, "_with_default_model", lambda profile, *a: profile)

@@ -564,13 +564,14 @@ def _shared_visual_answer(db: DB, doc_id: str, view: dict, body: dict, ent) -> t
     try:
         # Only the author's own share binds the Library document to a local session.
         if ent.sub and view.get("author") == ent.sub:
-            root = db.conn.execute("SELECT p.root_id FROM plans p JOIN plan_shares s ON s.plan_id=p.id"
-                                   " WHERE s.doc_id=? AND s.owner=? AND (s.org_id IS NULL OR s.org_id=?)",
-                                   (doc_id, ent.sub, ent.org_id)).fetchone()
-            if root:
-                author, answer = plan_docs.visual_answer(db, root["root_id"], sd._readable(view),
-                                                         _anchor(body["anchor"]) or {}, body["text"])
-                return author == plan_docs.SUPERVISOR, answer
+            share = sd.plan_share_for_doc(db.conn, doc_id, ent.sub, allow_retained=True)
+            if share is not None and share["org_id"] in (None, ent.org_id):
+                root = db.conn.execute("SELECT p.root_id FROM plans p JOIN agents a ON a.id=p.root_id"
+                                       " WHERE p.id=?", (share["plan_id"],)).fetchone()
+                if root:
+                    author, answer = plan_docs.visual_answer(db, root["root_id"], sd._readable(view),
+                                                             _anchor(body["anchor"]) or {}, body["text"])
+                    return author == plan_docs.SUPERVISOR, answer
     except Exception as e:
         logging.getLogger(__name__).warning("Could not look up a shared plan visual (%s)", type(e).__name__)
     return False, plan_docs.VISUAL_UNAVAILABLE

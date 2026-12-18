@@ -44,7 +44,8 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
         earlier[0]["markdown"], earlier[0]["decisions"], earlier[0]["split"], earlier[0]["ask"], earlier[0]["title"])
 
 
-def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session):
+def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session, monkeypatch):
+    monkeypatch.setattr(shared_docs, "account", lambda store=None: "owner")
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]

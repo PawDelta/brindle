@@ -91,6 +91,53 @@ def run_helper(ws, argv):
                                 **slot)
 
 
+def test_no_review_after_approved_merge(db, ws, boss, monkeypatch):
+    cfg = RepoConfig(review=True, review_profile="reviewer", auto_merge_default_branch=True)
+    queued = piped_worker(db, ws, boss, monkeypatch, cfg)
+    started = fake_spawn(monkeypatch)
+    monkeypatch.setattr(agents, "unusable", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "_notify_supervisor", lambda *a: None)
+    monkeypatch.setattr(agents, "_detach_orphan", queued.append)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", boss.id)
+    sha = gates.head(ws)
+    db.add_review(ws.id, sha, "previous-reviewer", True, "approved")
+    db.update_agent("worker", pipeline="ready")
+    agents.report_result(db, "worker", "Updated report while the approved commit awaits merge")
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer-codex"))
+    cfg.checks = ["suite"]
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer"))
+    assert started == queued == []
+    assert db.get_agent("worker").pipeline == "ready"
+
+    cfg.checks = []
+    db.update_agent("worker", pipeline=None, merge_failed="Merge failed")
+    agents.report_result(db, "worker", "The reported merge problem has cleared")
+    assert started == [] and len(queued) == 1
+    assert db.get_agent("worker").pipeline == "ready"
+    assert db.get_agent("worker").merge_failed is None
+    queued.clear()
+
+    # A squash merge keeps the worker's commit out of the base's ancestry.
+    pipeline.merge(db, boss, ws, squash=True)
+    assert db.merged_sha(ws.id) == sha
+    db.update_agent("worker", pipeline=None)
+
+    agents.report_result(db, "worker", "Updated report after the merge")
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer-codex"))
+    cfg.checks = ["suite"]
+    agents.report_result(db, "worker", "Additional details after the merge")
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer"))
+
+    assert started == queued == []
+    assert db.get_agent("worker").pipeline is None
+
+    (Path(ws.path) / "more.py").write_text("y = 2\n")
+    sh("git add more.py && git commit -qm follow-up", Path(ws.path))
+    cfg.checks = []
+    agents.report_result(db, "worker", "Follow-up commit")
+    assert [reviewer.review_sha for reviewer in started] == [gates.head(ws)]
+
+
 @pytest.mark.parametrize("checks", [
     pytest.param([], marks=pytest.mark.variant("#262: real MCP requests with a live holder of a different profile")),
     pytest.param(["suite"], marks=pytest.mark.variant("#262: real MCP requests with a live holder of a different profile")),
@@ -262,8 +309,9 @@ def test_mcp_failure_replaces_reviewer_once_per_commit(db, mcp_review, monkeypat
         agents.submit_review(db, new.id, True, "review complete")
         launch_health.recover_reviewer(db, old.id)
         assert len(started) == 2 and reports == []
-        requested = agents.request_review(db, boss, ws, profile)
-        assert requested.id not in (old.id, new.id) and len(started) == 3
+        with pytest.raises(agents.ReviewAlreadyComplete):
+            agents.request_review(db, boss, ws, profile)
+        assert len(started) == 2
         return
 
     launch_health.check_mcp(db, arm(new))

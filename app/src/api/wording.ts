@@ -23,6 +23,10 @@ export function plain(text: string): string {
   return out;
 }
 
+export function plainError(error: unknown): string {
+  return plain(error instanceof Error ? error.message : String(error));
+}
+
 /* Plan review messages can come from an engine or Library using the old copy. */
 export function planReviewMessage(text: string): string {
   return text

@@ -188,6 +188,7 @@ def test_idle_sync_worker_goes_live_before_merge(db, told, monkeypatch):
     monkeypatch.setattr(session_sync, "_remote_default", lambda root: "main")
     monkeypatch.setattr(session_sync, "fetch", lambda *args: True)
     monkeypatch.setattr(session_sync, "drift", lambda *args: session_sync.Drift("origin/main", "main-sha", 1, []))
+    monkeypatch.setattr(git, "current_branch", lambda path: sess.branch)
     monkeypatch.setattr(git, "dirty_files", lambda *args, **kwargs: [])
     monkeypatch.setattr(status_cache, "cached_status", lambda path, base: git.Status("session", base, 0, 0, [], None))
     monkeypatch.setattr(git, "out", lambda *args: "head-sha")
@@ -321,6 +322,7 @@ def sync_resolver_session(db, monkeypatch, told):
     monkeypatch.setattr(session_sync, "fetch", lambda *a: True)
     monkeypatch.setattr(session_sync, "default_branch", lambda *a: "main")
     monkeypatch.setattr(session_sync, "drift", lambda *a: session_sync.Drift("origin/main", "origin-sha", 1, []))
+    monkeypatch.setattr(git, "current_branch", lambda path: ws.branch)
     monkeypatch.setattr(git, "dirty_files", lambda *a, **kw: [])
     monkeypatch.setattr(git, "out", lambda *a: "head-sha")
     monkeypatch.setattr(git, "ok", lambda *a: False)
@@ -626,12 +628,15 @@ def test_a_squashed_session_pr_syncs_back_once_its_landing_is_known(db, repo, se
                     ("lead", "sess", url, pushed, time.time()))
     # The forge doesn't say at first, past the point where the sync stops waiting on it.
     lookups = [None] * (session_sync.MAX_LANDING_LOOKUPS + 1) + [squash]
-    monkeypatch.setattr(workspaces, "pull_request_merged", lambda u, cwd: True)
+    monkeypatch.setattr(workspaces, "merged_pull_request", lambda u, cwd: workspaces.MergedPullRequest(None))
     monkeypatch.setattr(workspaces, "pull_request_merge_commit", lambda u, cwd: lookups.pop(0))
     monkeypatch.setattr(session_review, "MERGE_POLL_SECONDS", 0.0)
 
     session_review.poll_merged(db)          # merged; how it landed isn't known: nothing merged yet
     assert not contains(path, main) and session_sync.conflict(db, sess.repo_root, "sess") is None
+    sh("git checkout -qb another", path)
+    session_review.session(db, "lead")
+    sh("git checkout -q sess", path)        # the workspace still records the other branch
     for _ in range(session_sync.MAX_LANDING_LOOKUPS + 1):
         session_review.poll_merged(db)
 

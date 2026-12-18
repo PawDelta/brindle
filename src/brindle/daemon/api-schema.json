@@ -28773,6 +28773,10 @@
       "path": "/v1/permissions/saved/{id}"
     },
     {
+      "method": "DELETE",
+      "path": "/v1/plans/{id}"
+    },
+    {
       "method": "GET",
       "path": "/v1/plans/{id}"
     },

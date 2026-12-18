@@ -12,6 +12,7 @@ import { DaemonError, toBase64, type Plan, type PlanAnchor, type PlanChange, typ
 import { createAppStore } from "../src/store/store";
 import { startSync } from "../src/store/sync";
 import { FakeDaemon } from "../src/test/fakeDaemon";
+import { atPhase, versionSteps } from "../src/test/planSteps";
 import { REPO, data } from "./fixtures";
 import "../src/styles.css";
 
@@ -402,6 +403,12 @@ if (queued) {
 
 // &live=1: the Library holds a live draft that takes no whole-revision restore, so History's Restore is off, with its reason.
 if (params.get("live") === "1") plan = { ...plan, gate: { state: "waiting", required: 0, signed: 0, live: true, live_restore: false, reviewers: [] } };
+// &phase=approved: a plan whose latest version is approved, so the author's one step is Build (blocked while the gate is shut).
+// Without a phase a plan is a draft, whose one step is Ask for approval.
+if (params.get("phase") === "approved") {
+  plan = atPhase(plan, "approved");
+  Object.assign(client, versionSteps(() => plan));
+}
 // &wrongorg=1: the shared plan opens under another org than the one this person is working in (Switch org).
 const wrongOrg = params.get("wrongorg") === "1";
 if (wrongOrg) {

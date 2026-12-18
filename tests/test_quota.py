@@ -66,7 +66,7 @@ def test_sidebars_share_one_claude_usage_run_per_refresh(monkeypatch):
     monkeypatch.setattr(spawn, "read", lambda argv, **kw: runs.append(argv) or
                         subprocess.CompletedProcess(argv, 0, answer, ""))
     monkeypatch.setattr(providers, "claude_binary", lambda *a, **k: "claude")
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     for _sidebar in range(3):
         monkeypatch.setattr(quota, "_claude_usage_at", 0.0)    # a new process: it never asked
         quota.refresh_claude_usage()
@@ -74,10 +74,14 @@ def test_sidebars_share_one_claude_usage_run_per_refresh(monkeypatch):
 
 
 def test_claude_usage_refresh_uses_status_line_and_shared_thirty_minute_cadence(tmp_path, monkeypatch):
+    from brindle import config, connections
+
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
     monkeypatch.setattr(subscription_usage, "identity", lambda: "test-subscription")
     monkeypatch.setattr(quota, "_claude_usage_identity", None)
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(providers, "_stored_key", lambda name: name == "ANTHROPIC_API_KEY")
+    assert quota.claude_usage_scope() is None
+    config.user_config_path().write_text(json.dumps({connections.KEY: {"claude": {"method": "sign_in"}}}))
     monkeypatch.setattr(providers, "claude_binary", lambda *a, **k: "claude")
     now = [1_800_000_000.0]
     monkeypatch.setattr(quota.time, "time", lambda: now[0])
@@ -87,6 +91,7 @@ def test_claude_usage_refresh_uses_status_line_and_shared_thirty_minute_cadence(
                         subprocess.CompletedProcess(argv, 0, answer, ""))
 
     assert quota.record_claude({"rate_limits": {"five_hour": {"used_percentage": 22}}})
+    assert quota.get("claude").windows[0].used == 22
     assert not quota.refresh_claude_usage()
     assert runs == []
 
@@ -115,7 +120,7 @@ def test_two_sidebars_looking_at_once_start_one_claude_usage_run(monkeypatch):
     monkeypatch.setattr(spawn, "read", lambda argv, **kw: runs.append(argv) or
                         subprocess.CompletedProcess(argv, 0, answer, ""))
     monkeypatch.setattr(providers, "claude_binary", lambda *a, **k: "claude")
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(quota, "_claude_usage_at", 0.0)
     second_looked = threading.Event()
     acquire = filelock.acquire

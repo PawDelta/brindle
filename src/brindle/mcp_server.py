@@ -21,6 +21,7 @@ from mcp.types import TextContent
 from pydantic import BaseModel, Field
 
 from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
+from brindle import supervisor_recovery
 from brindle.pro import brief_learning
 from brindle.chat_verbs import DESCRIPTIONS as _VERB_HELP
 from brindle.config import load_repo_config, normalize_weight
@@ -146,6 +147,7 @@ mcp = _Server(
     # leaves it serving the version it started with (see upgrade.py).
     lifespan=upgrade.preloaded,
 )
+supervisor_recovery.register(mcp)
 
 
 def _caller(db: DB) -> tuple[Agent | None, Workspace]:
@@ -547,7 +549,7 @@ def _plan_state(db: DB, p: dict) -> dict:
             "gate": None if gate is None else {k: gate.get(k) for k in ("state", "reason", "required", "signed",
                                                                          "waiting_on")},
             "paused": notice if notice and notice["plan_id"] == p["id"] else None,
-            "library": library}
+            "direct_completions": plans.direct_completions(db, p["id"]), "library": library}
 
 
 @mcp.tool()
@@ -557,6 +559,7 @@ def read_plan_state(plan_id: str) -> str:
     every version and its state, the build `gate` (waiting, refused, ready ...), `paused`
     (Building paused: a new draft holds version N's queued work) and `library` (its
     Library copy, if shared: `behind` the plan's text, `text_refused`, `access_refused`).
+    `direct_completions` maps cards completed by this supervisor to their summaries.
     read_plan gives the text itself."""
     from brindle.service.errors import ServiceError
 
@@ -974,6 +977,8 @@ class _Request:
             self.plan_worker = plans.assignment(db, caller, ref)
         except ServiceError as e:
             return f"Not started: {e}"
+        if plans.assignment_already_completed(db, *self.plan_worker):
+            return "Already completed directly by the supervisor."
         row = db.conn.execute("SELECT task_id FROM plan_tasks p JOIN tasks t ON t.id=p.task_id "
                               "WHERE plan_id=? AND worker_id=? AND t.state!='cancelled'",
                               self.plan_worker).fetchone()
@@ -984,16 +989,22 @@ class _Request:
         soon as the request replies, having nothing to wait on."""
         t = tasks.enqueue(db, *args, unanswered=True, alongside=self.alongside, **kwargs)
         if self.plan_worker:
+            from brindle import plans
+
             with db.tx() as c:
-                linked = c.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?) "
+                # A completion could have won since link_plan checked the card.
+                completed = plans.assignment_already_completed(db, *self.plan_worker)
+                linked = not completed and c.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?) "
                                    "ON CONFLICT(plan_id, worker_id) DO UPDATE SET task_id=excluded.task_id "
                                    "WHERE EXISTS (SELECT 1 FROM tasks WHERE id=plan_tasks.task_id AND state='cancelled')",
                                    (*self.plan_worker, t.id)).rowcount
                 existing = c.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
-                                     self.plan_worker).fetchone()["task_id"]
+                                     self.plan_worker).fetchone()
             if not linked:
                 tasks.drop_unanswered(db, [t.id])
-                return db.get_task(existing)
+                if completed:
+                    raise ToolError("Already completed directly by the supervisor.")
+                return db.get_task(existing["task_id"])
         with self._lock:
             self._queued.append(t.id)
             if start:

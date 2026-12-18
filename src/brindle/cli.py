@@ -252,7 +252,7 @@ def init(
         write_template(root, values)
         typer.secho(f"✓ wrote {path}", fg="green")
     typer.echo("")
-    results = [c for c in doctor_mod.checks(root) if c.level != doctor_mod.OK]
+    results = [c for group in doctor_mod.stream(root) for c in group if c.level != doctor_mod.OK]
     # .brindle/ is meant to be committed (the local file in it is gitignored)
     # and brindle reads it uncommitted meanwhile, so init's own output is a
     # step to take, not an uncommitted-changes warning.

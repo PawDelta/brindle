@@ -862,6 +862,7 @@ interface WireMentions {
 interface WireListedDoc {
   doc_id: string;
   draft?: LocalPlanDraft;
+  kept_plan_id?: string;
   plan_repo?: string;
   local_only?: boolean;
   version?: number;
@@ -903,6 +904,8 @@ export interface LocalPlanDraft {
 export interface AnalysisDoc {
   id: string;
   draft?: LocalPlanDraft;
+  /* The retained local plan this row can delete, including any approval record. */
+  kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
   plan_repo?: string;
   /* The plan is kept on this device and has no server copy to put in a folder. */
@@ -3375,6 +3378,10 @@ export class DaemonClient {
   /* Shared docs require `confirm` (409 shared_plan). Deletion ends sharing. */
   deleteDoc(id: string, confirm = false) {
     return this.delete<unknown>(`/analysis-docs/${encodeURIComponent(id)}`, confirm ? { confirm } : {});
+  }
+
+  deleteKeptPlan(id: string) {
+    return this.delete<{ deleted: string }>(`/plans/${encodeURIComponent(id)}`, {});
   }
 
   async bulkDocs(request: BulkDocsRequest) {

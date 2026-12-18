@@ -147,6 +147,34 @@ def link(db: DB, plan_id: str) -> dict | None:
     return None if row is None else {**dict(row), "review": json.loads(row["review"])}
 
 
+# A plan whose session is still here and whose plan is still being worked on.
+_LIVE_PLAN = ("a.id IS NOT NULL AND a.dismissed_at IS NULL AND a.status!='done'"
+              " AND p.state IN ('approved','open','redirected','writing')")
+# Which of a document's shares stands for it: a live plan, then the newest. For a query over
+# ``plan_shares s JOIN plans p ON p.id=s.plan_id LEFT JOIN agents a ON a.id=p.root_id``.
+PLAN_SHARE_ORDER = f"CASE WHEN {_LIVE_PLAN} THEN 0 ELSE 1 END, p.created_at DESC, p.rowid DESC"
+
+
+def plan_share_for_doc(conn, doc_id: str, owner: str | None, *, allow_retained: bool = False):
+    """The ``plan_shares`` row (``s.*``) of the local plan that Library document
+    ``doc_id`` stands for, shared by verified account ``owner``; None when there
+    is none, ``owner`` is unknown, or the Library refused this account.
+
+    Rebuilding a retained import gives the same document a new local plan, so
+    a live plan is chosen first, then the newest. Without ``allow_retained`` a
+    retained copy alone is no answer: relay updates belong to the plan being
+    worked on. Refusal is checked after choosing, so it can't uncover an older copy."""
+    if not owner:
+        return None
+    live = "" if allow_retained else f" AND {_LIVE_PLAN}"
+    row = conn.execute(
+        "SELECT s.* FROM plan_shares s JOIN plans p ON p.id=s.plan_id LEFT JOIN agents a ON a.id=p.root_id"
+        f" WHERE s.doc_id=? AND s.owner=?{live}"
+        f" ORDER BY {PLAN_SHARE_ORDER} LIMIT 1",
+        (doc_id, owner)).fetchone()
+    return None if row is None or row["access_refused"] else row
+
+
 def _require_team(store):
     ent = ad.require_entitlement(store)
     if TEAM_FEATURE not in ent.features:
@@ -532,9 +560,9 @@ def remember_live_state(db: DB, doc_id: str, frozen: Any, author: str, at: float
     """
     if frozen is not None and type(frozen) is not int:
         return       # a refusal can say frozen without supplying a version number
+    owner = account()
     with db.tx() as c:
-        row = c.execute("SELECT plan_id, owner, remote_rev, local_rev, review FROM plan_shares WHERE doc_id=?",
-                        (doc_id,)).fetchone()
+        row = plan_share_for_doc(c, doc_id, owner)
         if row is not None:
             _observe_frozen(c, row["plan_id"], row, frozen, author, at)
             review = json.loads(row["review"] or "{}")
@@ -562,22 +590,27 @@ def _record_signatures(c, plan_id: str, share_, view: dict) -> None:
 
 def remember_live_review(db: DB, doc_id: str, view: dict) -> None:
     """Archive signatures seen by the live channel without changing the build gate's cache."""
+    owner = account()
     with db.tx() as c:
-        row = c.execute("SELECT plan_id, owner, remote_rev, local_rev FROM plan_shares WHERE doc_id=?",
-                        (doc_id,)).fetchone()
+        row = plan_share_for_doc(c, doc_id, owner)
         if row is not None:
             _record_signatures(c, row["plan_id"], row, view)
 
 
-def record_freeze(db: DB, doc_id: str, version: int, reopen: bool, at: float) -> None:
-    """Keep an author's confirmed relay action on a locally held design.
+def record_freeze(db: DB, doc_id: str, version: int, reopen: bool, at: float, *, plan_id: str | None = None) -> None:
+    """Keep an author's confirmed relay action on a locally held design: plan ``plan_id``'s,
+    or, from the relay, which knows only the document, the signed-in account's live plan.
 
     Version numbers belong to the Library; they need not equal local revisions.
     """
     if type(version) is not int:
         return
+    owner = None if plan_id is not None else account()
     with db.tx() as c:
-        row = c.execute("SELECT plan_id, remote_rev, local_rev, review FROM plan_shares WHERE doc_id=?", (doc_id,)).fetchone()
+        if plan_id is not None:
+            row = c.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id=?", (plan_id, doc_id)).fetchone()
+        else:
+            row = plan_share_for_doc(c, doc_id, owner)
         if row is not None:
             kind = "reopen" if reopen else "freeze"
             plan_docs.record_event(c, row["plan_id"], f"{kind}:{version}", kind, plan_docs.PERSON, at,
@@ -664,7 +697,7 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
         # An older Library: its reopen, as before plan versions, withdraws the version's sign-offs.
         review_policies.ask(db, p, "POST", _path(doc_id, "/reopen"), {"rev": frozen}, document=False,
                             client=client, store=store)
-        record_freeze(db, doc_id, frozen, True, at)
+        record_freeze(db, doc_id, frozen, True, at, plan_id=p["id"])
         return "reopened"
 
 
@@ -874,6 +907,10 @@ def _claim_save(db: DB, plan_id: str, owner: str, now: float) -> dict | None:
     another save holds it (it is respected, never doubled), or when another account's
     Library holds the plan's document."""
     with db.tx() as c:
+        # A workspace can disappear after the sweep selected a pending save.
+        if not c.execute("SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=?",
+                         (plan_id,)).fetchone():
+            return None
         row = c.execute("SELECT * FROM plan_library_saves WHERE plan_id=?", (plan_id,)).fetchone()
         if row is None:
             c.execute("INSERT INTO plan_library_saves (plan_id, owner, claimed_at) VALUES (?,?,?)",
@@ -1055,6 +1092,7 @@ def save_owed(db: DB, *, client=None, store=None, now: float | None = None) -> i
     account = ...                   # read once, and only when an unshared plan owes an upload
     rows = db.conn.execute(
         "SELECT p.id, p.library_doc_id, s.local_rev, s.refused_at, sh.doc_id AS shared FROM plans p"
+        " JOIN agents a ON a.id=p.root_id"
         " LEFT JOIN plan_library_saves s ON s.plan_id=p.id LEFT JOIN plan_shares sh ON sh.plan_id=p.id"
         f" WHERE p.state IN ({','.join('?' * len(SAVED_STATES))})"
         # A document whose teams still read it until the pass unshares it waits: nothing goes in before.
@@ -1109,7 +1147,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
         doc_templates.require(db, p["id"], doc_templates.SHARE, sections, team, destination)
     cur = plan_docs.revision(db, p["id"])
     content = _content(cur)          # a plan the API would refuse takes no claim
-    with _creating_lock:
+    with plan_docs.revision_guard(db, p["id"]), _creating_lock:
         # First: a share refused because this process's create is still out must not touch its claim.
         if p["id"] in _creating:
             raise CreateInFlight("this plan is already being shared")
@@ -2799,10 +2837,16 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
     done = 0
     # An approved plan's comments keep coming back while this account owns or builds it (finding F3,
     # docs/design/plan-ownership/spec.md): the ownership block a sync stored with the share says so.
+    # A copy closed with its session can still owe the Library its owner's first sync.
     for row in db.conn.execute("SELECT s.plan_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-                               " WHERE s.doc_id IS NOT NULL AND (p.state IN ('open','redirected')"
+                               " LEFT JOIN agents a ON a.id=p.root_id"
+                               " WHERE s.doc_id IS NOT NULL AND ((a.id IS NOT NULL AND (p.state IN ('open','redirected')"
                                " OR (p.state='approved' AND ? IN (json_extract(s.review, '$.owner.id'),"
-                               " json_extract(s.review, '$.build.by.id'))))", (ent.sub,)).fetchall():
+                               " json_extract(s.review, '$.build.by.id')))))"
+                               " OR (a.id IS NULL AND p.state<>'taken' AND s.owner=?"
+                               " AND json_extract(s.review, '$.owner.id')=s.owner"
+                               " AND json_extract(s.review, '$.awaiting_owner_sync')=1))",
+                               (ent.sub, ent.sub)).fetchall():
         try_send_wanted_reviewers(db, row["plan_id"], client=client, store=store)    # still owed: the next pass asks again
         try:
             sync(db, row["plan_id"], client=client, store=store, now=now, background=True)

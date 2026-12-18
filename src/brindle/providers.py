@@ -2669,12 +2669,12 @@ def backend_label(backend: str) -> str:
     return {"keychain": "keychain", "secret-service": "secret service"}.get(backend, "key file")
 
 
-def claude_credential() -> Credential:
+def claude_credential(*, auth: str | None = None) -> Credential:
     """Which credential Claude Code uses in a brindle pane, in its own order of
     precedence: an org's managed settings, a cloud provider, ANTHROPIC_AUTH_TOKEN,
-    ANTHROPIC_API_KEY (exported, else stored with `brindle keys`), else the
+    ANTHROPIC_API_KEY (exported, else stored when auth permits it), else the
     subscription login. Names only; no value is read out."""
-    from brindle import keystore
+    from brindle import connections, keystore
 
     org = claude_org_managed()
     if org:
@@ -2684,10 +2684,17 @@ def claude_credential() -> Credential:
             return Credential("cloud", name, "environment")
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         return Credential("subscription", "CLAUDE_CODE_OAUTH_TOKEN", "environment")
+    # A profile's auth takes precedence over the saved connection. The
+    # background /usage command still sees inherited environment credentials.
+    if auth is None:
+        use_stored = (connections.saved("claude").get("method") != "sign_in"
+                      or connections.org_managed("claude"))
+    else:
+        use_stored = auth not in ("subscription", "cloud")
     for name, kind in (("ANTHROPIC_AUTH_TOKEN", "token"), ("ANTHROPIC_API_KEY", "api key")):
         if os.environ.get(name):
             return Credential(kind, name, "environment")
-        if _stored_key(name):
+        if use_stored and _stored_key(name):
             try:
                 backend = keystore.backend_name()
             except keystore.CredentialError:
@@ -2831,9 +2838,15 @@ def trust_codex_project(repo_root: str, *, override: bool = False) -> bool:
     person gave Codex is kept unless ``override`` (they chose to trust it in
     the app). Edits only that one value, and writes only when the result
     parses to exactly the old config plus it. Returns whether it's trusted
-    now; leaves a missing Codex home alone."""
+    now, or False if the Codex home is missing or the trust guard blocks
+    the operation."""
     import stat
     import tomllib
+
+    from brindle import codex_hook
+
+    if not codex_hook._can_auto_trust():
+        return False
 
     path, key = codex_config_path(), os.path.realpath(repo_root)
     if not os.path.isdir(os.path.dirname(path)):
@@ -3239,8 +3252,9 @@ class Codex(Provider):
                           r"|grant these permissions|send input to (?:the existing )?terminal)")
     ANSI_SGR = re.compile(r"\x1b\[([0-9;]*)m")
     INPUT_LINE = re.compile(r"^[ \t]*›(.*)$")
-    FOOTER = re.compile(r"^[ \t]*(?:\? for shortcuts|\d+% context left)")
+    FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
+    WARNING_ROW = re.compile(r"^\s*⚠\s+\d+ warnings? · f2 to view\s*$")
 
     def _composer_bounds(self, lines: list[str]) -> tuple[int, int]:
         prompts = [i for i, line in enumerate(lines) if self.INPUT_LINE.match(line)]
@@ -3249,11 +3263,22 @@ class Codex(Provider):
                     if self.FOOTER.match(lines[i])), len(lines))
         # Current Codex puts model/path above shortcuts, in a status block
         # separated from the draft by a blank row. Retain all other rows.
-        footer_start = end
+        block_end = end
+        while end == len(lines) and block_end > start + 1 and not lines[block_end - 1].strip():
+            block_end -= 1
+        footer_start = block_end
         while footer_start > start + 1 and lines[footer_start - 1].strip():
             footer_start -= 1
-        if end < len(lines) and footer_start < end and self.MODEL_PATH.match(lines[footer_start]):
-            end = footer_start
+        if footer_start < block_end and self.MODEL_PATH.match(lines[footer_start]):
+            # Codex hides shortcuts as soon as the delivery lead is typed.
+            # Only accept a detached final status block, never a path-like
+            # continuation followed by more draft text.
+            # Model names are configurable. Without shortcuts, require a
+            # nonempty prompt so a path-like draft can never look empty.
+            has_input = start >= 0 and lines[start].strip() != "›"
+            if (footer_start > start + 1 and (end < len(lines) or has_input)
+                    and all(self.WARNING_ROW.fullmatch(line) for line in lines[footer_start + 1:block_end])):
+                end = footer_start
         return start, end
 
     def paste_blocked(self, screen: str, interactive: bool) -> str | None:

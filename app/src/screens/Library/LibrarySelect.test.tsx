@@ -24,8 +24,12 @@ const archiveBytes = "PK\x03\x04";
 const archiveName = "selected-plans.zip";
 const repo = "/repo with spaces";
 
-async function library({ failure, hiddenShare }: { failure?: BulkDocResult; hiddenShare?: string } = {}) {
-  let remaining = docs;
+async function library({ failure, hiddenShare, kept }: { failure?: BulkDocResult; hiddenShare?: string; kept?: boolean } = {}) {
+  let remaining = kept ? [
+    ...docs,
+    { id: "approval-record", title: "Kept plan", kept_plan_id: "kept" },
+    { id: "live", title: "Live plan", draft: { repo, session: "active" } },
+  ] : docs;
   const inFolder = new Set(["first", "second"]);
   const shared = new Set(["second"]);
   const daemon = new DaemonClient({
@@ -33,6 +37,10 @@ async function library({ failure, hiddenShare }: { failure?: BulkDocResult; hidd
     token: "t",
     fetch: async (url, init) => {
       const path = new URL(String(url)).pathname;
+      if (path === "/v1/plans/kept" && init?.method === "DELETE") {
+        remaining = remaining.filter((doc) => doc.id !== "approval-record");
+        return Response.json({ deleted: "kept" });
+      }
       const body = JSON.parse(String(init?.body));
       if (body.repo !== repo) return Response.json({ error: { code: "not_found", message: "Wrong library" } }, { status: 404 });
       if (path.endsWith("/library/docs/bulk")) {
@@ -84,6 +92,7 @@ async function library({ failure, hiddenShare }: { failure?: BulkDocResult; hidd
     docExportConfig: async () => ({ google_client_id: null, google_client_secret: null, microsoft_client_id: null }),
     bulkDocs: daemon.bulkDocs.bind(daemon),
     exportDocs: daemon.exportDocs.bind(daemon),
+    deleteKeptPlan: daemon.deleteKeptPlan.bind(daemon),
   };
   await act(async () => { render(<DocsView client={client} repo={repo} />); });
 }
@@ -99,6 +108,21 @@ function confirmDelete() {
   fireEvent.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Delete" }));
   submitDelete();
 }
+
+it("deletes a kept plan from its Library row after confirmation", async () => {
+  await library({ kept: true });
+  const row = (id: string) => within(document.querySelector<HTMLElement>(`[data-doc="${id}"]`)!);
+  expect(row("live").queryByRole("button", { name: "Delete" })).toBeNull();
+  fireEvent.click(row("approval-record").getByRole("button", { name: "Delete" }));
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  fireEvent.click(row("approval-record").getByRole("button", { name: "Delete" }));
+  const confirm = within(screen.getByRole("alertdialog"));
+  expect(screen.getByText("Kept plan")).toBeTruthy();
+  fireEvent.click(confirm.getByRole("button", { name: /delete/i }));
+  await waitFor(() => expect(screen.queryByText("Kept plan")).toBeNull());
+  expect(screen.getByText("Live plan")).toBeTruthy();
+});
 
 it("shift-selects a range and confirms one bulk delete for the shared selection", async () => {
   await library();

@@ -108,6 +108,13 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
     sha = gates.head(ws)
     db.add_review(ws.id, sha, first.id, True, "approved")
     assert pipeline.second_review_pending(db, cfg, worker, ws)
+    if not checks:
+        db.set_result(first.id, "approved")
+        dead.add(second.id)
+        pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+        assert len(started) == 3
+        second = started[-1]
+        assert db.review_slot(second.id) == preferred
     db.add_review(ws.id, sha, second.id, True, "approved")
     assert not pipeline.second_review_pending(db, cfg, worker, ws)
 

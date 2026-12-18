@@ -28,15 +28,30 @@ import { ChatPaneScene } from "./chatPane";
 import { teamChatScene } from "./teamChat";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
+import { need, press, runScene } from "./sceneReady";
+import { STEPS } from "./sceneSteps";
 import "../src/styles.css";
 
-// A page that breaks still renders: the error is shown and the page marks itself ready.
+// A page that breaks still renders: the error is shown. It is never marked ready, so a capture waiting
+// for html[data-ready] fails instead of saving a page that broke part way through its scene.
 const broke = (text: string) => {
   const pre = document.createElement("pre");
   pre.style.cssText = "position:fixed;left:0;right:0;bottom:0;margin:0;padding:12px;background:#b4532a;color:#fff;font:13px/1.4 monospace;white-space:pre-wrap;z-index:9";
   pre.textContent = text;
   document.body.appendChild(pre);
-  document.documentElement.dataset.ready = "1";
+  document.documentElement.dataset.setupError = text;
+};
+/* A scene whose setup could not do its job (a button or field it presses is gone) must not look like a
+   good render of its parent page: it is left NOT ready, so shots.mjs (which waits for html[data-ready])
+   fails for that scene, and says why on the page and in the console. */
+const setupFailed = (scene: string, e: unknown) => {
+  const text = `Scene "${scene}" setup failed: ${e instanceof Error ? e.message : String(e)}`;
+  console.error(text);
+  document.documentElement.dataset.setupError = text;
+  const pre = document.createElement("pre");
+  pre.style.cssText = "position:fixed;left:0;right:0;bottom:0;margin:0;padding:12px;background:#b4532a;color:#fff;font:13px/1.4 monospace;white-space:pre-wrap;z-index:9";
+  pre.textContent = text;
+  document.body.appendChild(pre);
 };
 addEventListener("error", (e) => broke(`${e.message}\n${e.error?.stack ?? ""}`));
 addEventListener("unhandledrejection", (e) => broke(`unhandled rejection: ${e.reason?.stack ?? String(e.reason)}`));
@@ -84,12 +99,14 @@ const SCENES: Record<string, Route> = {
   "inbox-many": { screen: "inbox" },
   "inbox-thread": { screen: "inbox" },
   "session-failed": { screen: "session", root: "sup-42", repo: REPO, agent: "e9a0b6c3" },
-  "settings-key": { screen: "settings" },
-  "settings-signin": { screen: "settings" },
+  // Settings is tabs: the key and the sign-in are on Workers & providers, the health list on About.
+  "settings-key": { screen: "settings", tab: "providers" },
+  "settings-signin": { screen: "settings", tab: "providers" },
   "settings-login": { screen: "settings" },
-  "settings-health": { screen: "settings" },
+  "settings-health": { screen: "settings", tab: "about" },
   "knowledge-empty": { screen: "knowledge" },
-  "knowledge-add": { screen: "knowledge" },
+  // The Library is views picked in its sidebar: documents are on Imported, decisions on Decisions.
+  "knowledge-add": { screen: "knowledge", view: "imported" },
   "account-team": { screen: "account" },
   "account-enterprise": { screen: "account" },
   agents: { screen: "agents" },
@@ -108,8 +125,8 @@ const SCENES: Record<string, Route> = {
   "plan-versions": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42", sheet: { kind: "visual", id: "v_versions" } },
   "library-decisions": { screen: "knowledge", view: "decisions" },
   "knowledge-map": { screen: "knowledge", view: "map" },
-  "knowledge-record": { screen: "knowledge" },
-  "knowledge-search": { screen: "knowledge" },
+  "knowledge-record": { screen: "knowledge", view: "decisions" },
+  "knowledge-search": { screen: "knowledge", view: "decisions" },
   settings: { screen: "settings" },
   // Settings › Library for the Library and sharing UX review (shots/libraryUx.ts).
   "settings-library": { screen: "settings" },
@@ -117,7 +134,7 @@ const SCENES: Record<string, Route> = {
   "settings-library-locked": { screen: "settings" },
   "settings-library-admin": { screen: "settings" },
   "settings-usage": { screen: "settings", tab: "usage" },
-  "settings-edit": { screen: "settings" },
+  "settings-edit": { screen: "settings", tab: "project", repo: REPO },
   account: { screen: "account" },
   "account-free": { screen: "account" },
   "account-signed-out": { screen: "account" },
@@ -589,10 +606,7 @@ createRoot(document.getElementById("root")!).render(
    that opens it (an inbox row's sheet, a sign-in's terminal), named by its
    text or, from "css:", a selector. */
 const OPENS: Record<string, string> = {
-  "settings-key": "API keys (optional, for advanced setups)",
-  "settings-signin": "Sign in to Codex",
   "agents-make": "New agent",
-  "knowledge-record": "Record a decision",
   "new-composer": "Options ▾",
   "new-first-clone": "Clone a repository…",
   "new-projects": 'css:button[aria-label^="Project:"]',
@@ -601,20 +615,12 @@ const OPENS: Record<string, string> = {
   "new-runs-on-sub": 'css:button[aria-label^="Session runs on:"]',
   "new-conflict": 'css:button[aria-label="Other ways to start"]',
   "new-codex-only": "Options ▾",
-  "knowledge-add": "Add folder",
   "library-plan": 'css:li[data-doc="d_cloud"] button',
   "session-review-diff": "Review changes →",
   "session-review-diff-split": "Review changes →",
   "update-downloading": 'css:[data-testid="app-update-now"]',
   terminal: 'css:[data-testid="terminal-toggle"]',
   "session-native-raw": 'css:[data-testid="native-header"] button[aria-label="More actions"]',
-};
-
-const press = (label: string) => {
-  const button = label.startsWith("css:")
-    ? document.querySelector<HTMLButtonElement>(label.slice(4))
-    : [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
-  button?.click();
 };
 
 /* Some scenes show the flow a step further: the custom agent builder opened from Medium's list. */
@@ -663,7 +669,7 @@ const THEN: Record<string, () => void> = {
     daemon.data.sessions = daemon.data.sessions.filter((s) => s.id !== "sup-42");
     daemon.publish("agent.status", { agent_id: "sup-42", root_id: "sup-42", payload: { status: "paused" } });
   },
-  "session-native-raw": () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((b) => b.textContent?.trim() === "Show raw")?.click(),
+  "session-native-raw": () => need([...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((b) => b.textContent?.trim() === "Show raw"), "menu item Show raw").click(),
   "chat-empty": () => chatEditor()?.focus(),
   "chat-queued": () => chatEditor()?.focus(),
   "chat-long": () => chatTyped(LONG_MESSAGE),
@@ -688,46 +694,30 @@ const THEN: Record<string, () => void> = {
   "chat-drop": () =>
     void screenshot().then((shot) =>
       document.querySelector('[data-testid="terminal-surface"]')?.dispatchEvent(new DragEvent("dragenter", { dataTransfer: carrying(shot), bubbles: true, cancelable: true }))),
-  "settings-key": () => press('css:button[aria-label="Set GEMINI_API_KEY"]'),
   // The Inbox with the comment thread open: read it and reply without leaving.
-  "inbox-thread": () => document.querySelector<HTMLElement>('[data-testid="inbox-row"][data-kind="shared_doc_comment"] [data-testid="row-summary"]')?.click(),
-  // The settings page scrolled to its foot: the engine's health list.
-  "settings-health": () => document.getElementById("engine")?.scrollIntoView({ block: "end" }),
+  "inbox-thread": () => need(document.querySelector<HTMLElement>('[data-testid="inbox-row"][data-kind="shared_doc_comment"] [data-testid="row-summary"]'), "the comment row's summary").click(),
   // The PR diff in its Split layout.
   "session-review-diff-split": () => press("Split"),
-  // The sign-in card, up in its provider's row, brought into view.
-  "settings-signin": () => document.querySelector('[data-testid="provider-codex"]')?.scrollIntoView({ block: "center" }),
-  // A search that finds a decision and the documents' chunks alike.
-  "knowledge-search": () => {
-    const box = document.querySelector<HTMLInputElement>('input[aria-label="Search the Library"]');
-    if (!box) return;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(box, "tmux");
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-  },
-  // The settings with an edit pending: the checks gained a line, workers at once went up.
-  "settings-edit": () => {
-    const set = (el: HTMLInputElement | HTMLTextAreaElement | null, value: string) => {
-      if (!el) return;
-      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    set(document.querySelector<HTMLTextAreaElement>("#setting-checks"), "npm --prefix desktop test -- --run\nnpm --prefix desktop run build\nbash desktop/scripts/smoke_bundle.sh");
-    set(document.querySelector<HTMLInputElement>("#setting-max_agents"), "6");
-  },
 };
 
-// Ready once the first snapshot is in and the terminal has drawn its pane.
-void sync.idle().then(() =>
-  setTimeout(() => {
-    if (OPENS[scene]) press(OPENS[scene]);
-    // What the press opened is on screen by now; what THEN asks the daemon for (a search) too, after its debounce.
-    setTimeout(() => {
-      if (Object.hasOwn(THEN, scene)) THEN[scene]();
-      if (libraryUxScene(scene)) playLibraryUx(scene);
-      setTimeout(() => {
-        document.documentElement.dataset.ready = "1";
-      }, 600);
-    }, 200);
-  }, 1200),
-);
+// Ready once the first snapshot is in and the terminal has drawn its pane. A scene's setup is its entry in
+// sceneSteps.ts (the page-only scenes) or in OPENS and THEN above; sceneReady.ts runs it and marks the page ready
+// only once the scene's screen shows what it is named after.
+void sync.idle().then(() => {
+  const step = STEPS[scene] ?? {};
+  runScene(
+    scene,
+    {
+      open: OPENS[scene] ?? step.open,
+      then: () => {
+        // What the press opened is on screen by now; what THEN asks the daemon for (a search) too, after its debounce.
+        (THEN[scene] ?? step.then)?.();
+        if (libraryUxScene(scene)) playLibraryUx(scene);
+      },
+      shows: step.shows,
+    },
+    document.documentElement,
+    setupFailed,
+    (run, ms) => void setTimeout(run, ms),
+  );
+});

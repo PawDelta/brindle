@@ -1004,17 +1004,13 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
         problem = str(e)
     if problem:
         return f"{problem}, skipped {name}"
-    from brindle import connections, provider_health
+    from brindle import provider_health
 
-    try:
-        route_env = dict(connections.apply(p, repo_root).env)
-    except Exception:  # noqa: BLE001 - never fail routing over a saved connection lookup
-        route_env = dict(p.env or {})
     cli = CLI_FOR_PROVIDER.get(p.provider)
     # Use the same provider availability check as reviewer routing.
     model = resolved[1] if resolved else effective_profile_model(p, repo_root) or None
     health = provider_health.check(p.provider, model=model,
-                                   profile=name, repo_root=repo_root, env=route_env, installed=bool(cli))
+                                   profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=bool(cli))
     if health.state == provider_health.SIGNED_OUT:
         return f"{cli} isn't signed in, skipped {name}"
     if health.state == provider_health.NOT_INSTALLED:
@@ -1646,6 +1642,13 @@ def wait_on(db: DB, root_id: str, pid: int | None = None, until: float | None = 
                     pass
 
 
+def _wait_deadline(until: float) -> str:
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
+    except (OverflowError, OSError, ValueError):
+        return f"{until:g} Unix time"
+
+
 def wait_summary(ap: object) -> str | None:
     from brindle.db import AgentWait
 
@@ -1656,7 +1659,7 @@ def wait_summary(ap: object) -> str | None:
         if ap.pid is not None:
             parts.append(f"pid {ap.pid}")
         if ap.until is not None:
-            parts.append(f"until {ap.until:g}")
+            parts.append(f"until {_wait_deadline(ap.until)}")
         if ap.path:
             parts.append(f"file {ap.path}")
         label = ap.command or ap.description or "outside job"
@@ -1668,7 +1671,7 @@ def wait_summary(ap: object) -> str | None:
     if wait["pid"] is not None:
         parts.append(f"pid {wait['pid']}")
     if wait["until"] is not None:
-        parts.append(f"until {wait['until']:g}")
+        parts.append(f"until {_wait_deadline(wait['until'])}")
     if wait["path"]:
         parts.append(f"file {wait['path']}")
     return f"waiting on {wait['note'] or 'outside job'} ({', '.join(parts)})"

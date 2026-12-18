@@ -127,8 +127,9 @@ const groups = {
       await snap("bar-author-waiting", page.locator('[data-testid="plan-bar"]'));
       await snap("bar-author-waiting-page");
     }],
-    // Every decision picked, one required approval still out: Build waits on approvals alone.
-    ["doc=spine&share=1&gate=waiting", async (page, snap) => {
+    // The latest version approved but one required approval still out: Build waits on approvals alone
+    // (a plan with no phase is a draft, whose step is Ask for approval, so this one is at its approved phase).
+    ["doc=spine&share=1&gate=waiting&phase=approved", async (page, snap) => {
       await openPlan(page);
       for (const id of ["store", "loud", "reach"]) await page.click(`#plan-decision-${id} [data-testid="plan-option"]`);
       await page.locator('[data-testid="plan-build"][data-state="blocked"]').waitFor();

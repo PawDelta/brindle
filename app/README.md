@@ -480,10 +480,62 @@ inside, so the job then submits the DMG itself (`xcrun notarytool submit
 --wait`) and staples it (`xcrun stapler staple`). Before anything is kept for
 publishing, `spctl -a -vvv -t exec` on the .app and `spctl -a -vvv -t open
 --context context:primary-signature` on the DMG must both say accepted,
-`source=Notarized Developer ID`, or the job fails. Once both architectures
-have passed, the `macos-publish` job writes `latest.json` from their artifacts
-and publishes to the site's downloads (an S3 bucket the site's infrastructure
-makes; the site answers `/brindle/downloads/desktop/*` with a redirect there):
+`source=Notarized Developer ID`, or the job fails.
+
+**One publish, every platform or none.** No build job writes to the
+downloads (an S3 bucket the site's infrastructure makes; the site answers
+`/brindle/downloads/desktop/*` with a redirect there). Each hands over only
+what passed its own checks (the Macs' Gatekeeper and staple checks, each
+Windows installer's smoke tests and `signtool verify`, the Linux smoke), with
+the SHA-256 of every file it tested. The `desktop-publish` job runs only once
+both Macs, both Windows builds and the Linux build have all succeeded: one
+failed architecture publishes nothing at all. It writes `latest.json` naming
+all four updater platforms (`scripts/desktop_manifest.py --require-windows`),
+and `scripts/desktop_publish.py` refuses unless every file is there, signed
+where its platform signs and exactly as tested. Then it is the only writer.
+First the version's release record (`<version>/release.json`) and its
+versioned files (immutable), each read back from the bucket and checked
+against the tested bytes, and then each downloaded anonymously from its
+public URL under `getbrindle.io/downloads/desktop/`, the route customers use,
+and checked against the tested hash. A failure up to here leaves the stable
+names and the feed as they were. Then a final release's stable names and the
+feed. S3 can't move these together, so the job first keeps each stable name's
+current bytes and writes each only if it is unchanged since. If one of those
+writes fails, each stable name it moved that still holds this release goes
+back to exactly the bytes it held (whatever release that was, a rolled-back
+feed's included), again only if unchanged, so another writer's change is left
+alone; the run fails, naming anything it could not put back. One exception: a
+stable name that didn't exist before (say `brindle_arm64-setup.exe` on the
+first release with that build) can't be put back, because the release role
+has no `s3:DeleteObject`. It stays on the new release, and the run's error
+lists it under "left on this release". To recover, re-run `desktop-publish`
+once the cause is fixed, which finishes the promotion. If the release must
+not go out, ask someone with delete rights on the downloads bucket to remove
+that one key (`aws s3 rm s3://<bucket>/brindle/downloads/desktop/<name>`).
+Last it writes
+`<version>/promoted.json`, which rollback requires. If feed verification
+fails but a second read confirms the write, the job still records the
+promotion and reports the failure. If the marker is missing, the next
+stable publish or rollback repairs it from the live bucket feed before
+replacing that feed. A staged version alone never qualifies
+(`tests/test_desktop_release_gate.py`). A version directory that already
+holds files but no `release.json` was published before this job: the publish
+stops without writing into it, and it stays a rollback target. A version's files never
+change once published. Each is written only if absent, and one already there
+must be the same bytes.
+
+If all three OS builds succeeded and `desktop-publish` failed or was
+cancelled, fix the cause and re-run only that job. It reuses the original
+build artifacts and saves the combined artifact with the attempt number in
+its name. For other tag failures, including a run that failed to start, fix
+the cause and push a new version's tag. A full re-run can rebuild different
+bytes for an immutable version.
+
+The channel only moves forward. An older release publishing after a
+newer one keeps its versioned files but leaves the stable names and the feed
+(`latest.json`, or `rc/latest.json`) on the newer one, and the feed is written
+conditionally on what was read, so a publish that moved it meanwhile stops
+this one. One tag publish per channel runs at a time. What it publishes for macOS:
 
 - `<version>/brindle_<version>_aarch64.dmg` and
   `<version>/brindle_<version>_x86_64.dmg`; the latest of each as
@@ -491,8 +543,9 @@ makes; the site answers `/brindle/downloads/desktop/*` with a redirect there):
   Apple Silicon one, under the stable name the universal build used)
 - `<version>/brindle_<version>_<arch>.app.tar.gz` and its `.sig` for each
   architecture (the updater bundles)
-- `latest.json` (the updater's manifest: `darwin-aarch64` and `darwin-x86_64`,
-  each with its own bundle and signature), written last
+- `latest.json` (the updater's manifest: `darwin-aarch64`, `darwin-x86_64`,
+  `windows-x86_64` and `windows-aarch64`, each with its own bundle and
+  signature), written last
 
 Each piece is skipped cleanly when its secrets are missing: without the
 Developer ID the builds are unsigned, and without notarization or the bucket
@@ -516,11 +569,29 @@ that doesn't start with `v`. App downloads live only on the site.
 **Release candidates.** A tag `app-v<X.Y.Z>-rc<N>` (with `package.json` at
 the same version, e.g. `0.2.0-rc.1` for `app-v0.2.0-rc.1`) builds and
 gates exactly like a release but publishes under `rc/<version>/` only: its
-DMGs, updater bundles and its own `rc/<version>/latest.json`, then copies that
-manifest to `rc/latest.json`, the rc channel. It never writes or overwrites
-the top-level `latest.json` that stable apps read, nor the stable
-`brindle*.dmg`, `brindle_amd64.AppImage` and `brindle_amd64.deb` names. Only
-a final `app-v<X.Y.Z>` tag updates those.
+DMGs, Windows installers, Linux bundles, updater bundles and its own
+`rc/<version>/latest.json`, then copies that manifest to `rc/latest.json`, the
+rc channel. It never writes or overwrites the top-level `latest.json` that
+stable apps read, nor the stable `brindle*.dmg`, `brindle_*-setup.exe`,
+`brindle_amd64.AppImage` and `brindle_amd64.deb` names. Only a final
+`app-v<X.Y.Z>` tag updates those.
+
+**Automated release candidates.** A release candidate tag that the RC
+automation's GitHub App pushes skips the `release-gate` reviewer; nothing
+else does. The workflow's `rc-automation` job (`scripts/desktop_release_gate.py`,
+no secrets, no environment) runs first on every pushed `app-v*` tag and lets
+`release-gate` run outside its protected environment on the first attempt
+if the push's sender is exactly `<DESKTOP_RC_APP_SLUG>[bot]` (a Bot), that
+same bot started the run, the push created the tag and did not move it, the
+tag is canonical
+`app-v<X.Y.Z>-rc.<N>` (no leading zeros, `N` from 1) and equals `package.json`'s
+version, and the tagged commit is the tag's and on `main`. A tag anyone else
+pushes waits for a reviewer, as does a stable tag or any re-run of the
+`release-gate` job. Re-running only `desktop-publish` uses the completed gate
+and builds. An invalid tag pushed by the bot fails `rc-automation` before
+anything builds or publishes. With `DESKTOP_RC_APP_SLUG` unset every tag
+needs a reviewer. [Automatic desktop release candidate setup](docs/automatic-desktop-rc.md)
+covers the App and its protected environment.
 
 **The rc channel.** An rc build (its version has an `-rc` pre-release tag)
 never updates by itself (owner decision): it makes no check at launch.
@@ -549,8 +620,8 @@ it takes a few minutes, most of them the approval.
    "Use workflow from", pick a release tag (`app-v*`, usually the bad
    release's own): the job runs in `desktop-release`, which admits only
    `app-v*` tags, and the tag's commit must be on `main`. The tag must
-   carry this workflow's `release-gate` job; use a release made after the
-   approval split landed.
+   carry both the `release-gate` job and the rollback workflow that records
+   `rollback_floor`.
 2. Enter the version to go back to (`X.Y.Z`, a stable release published under
    `<X.Y.Z>/`, normally the one before the bad release) and run it.
 3. Approve the run in the `release-gate` environment, as for a stable
@@ -562,13 +633,51 @@ for both Macs from the site, and the release's Windows installers
 (`brindle_<X.Y.Z>_<x64|arm64>-setup.exe` and `.sig`) where it has them.
 `scripts/feed_rollback.mjs` checks each against its signature and the
 production updater key in `tauri.conf.json` (refusing a version that isn't
-published, isn't `X.Y.Z`, or doesn't verify). A Windows architecture the
-release has no signed installer for is left out with a warning, and the Macs
-still roll back. It then writes `latest.json` with the same role and
+published, isn't `X.Y.Z`, or doesn't verify). A version `desktop-publish`
+wrote has `release.json` and, once its feed went live, `promoted.json`. The
+job reads both from the bucket with the release role, never through the
+site, and fails on records it can't read or that disagree. It refuses a
+version with the first and not the second (a publish that stopped part-way,
+perhaps after both Mac bundles, or one the feed never took), and one of those
+releases must have both Windows installers. A release from before
+`desktop-publish` has neither record: a Windows architecture it has no signed
+installer for is left out with a warning, and the Macs still roll back. It then writes `latest.json` with the same role and
 credentials as the stable publish (`AWS_DESKTOP_RELEASE_ROLE_ARN`,
 `DESKTOP_DOWNLOADS_BUCKET`): those bundles, `"rollback": true` and the notes
-"Rolled back to X.Y.Z". The run's summary names the version the feed named
-before. A failed run can be run again: it only ever writes that one file.
+"Rolled back to X.Y.Z". The job reads the current feed from the bucket and
+writes only if its ETag still matches. If the feed changed, check the new
+version before running again. Each rollback preserves the highest stable
+version in `rollback_floor`. Only a release above that version can end the
+rollback. If a legacy rollback has no floor, both rollback and stable
+promotion stop until the feed is repaired.
+
+For that one-time repair, have an operator with read and write access to the
+stable feed recover the highest **previously live stable** version from
+archived feed versions or release records that prove what went live before
+the rollback. If that history is unavailable, leave the feed in place.
+Set `BUCKET` to `DESKTOP_DOWNLOADS_BUCKET` and `FLOOR` to the verified version.
+Run the following in a clean working directory. The conditional write
+preserves the rollback and its bundle entries. If S3 reports that the ETag
+changed, inspect the current feed before trying again.
+
+```bash
+(
+  set -euo pipefail
+  key=brindle/downloads/desktop/latest.json
+  etag="$(aws s3api get-object --bucket "$BUCKET" --key "$key" \
+    --query ETag --output text current.json)"
+  jq -e --arg floor "$FLOOR" '
+    def stable: type == "string" and test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$");
+    def parts: split(".") | map(tonumber);
+    select(.rollback == true and .rollback_floor == null
+      and (.version | stable) and ($floor | stable)
+      and ((.version | parts) <= ($floor | parts)))
+    | .rollback_floor = $floor
+  ' current.json > repaired.json
+  aws s3api put-object --bucket "$BUCKET" --key "$key" --body repaired.json \
+    --if-match "$etag" --cache-control no-cache --content-type application/json
+)
+```
 
 Installed apps newer than X.Y.Z then see "brindle X.Y.Z is available
 (rollback)" at their next look (at launch, every 6 hours, or About's Check
@@ -692,7 +801,8 @@ a publishing failure. Fix build failures with a new promotion/run.
 
 Configure the secret-free `release-gate` environment to admit only `app-v*`
 tags and require owner approval. The `release-gate` job verifies each pushed
-tag's commit is on `main` before any tag build runs. Configure `desktop-release`
+tag's commit is on `main` before any tag build runs (and runs outside that
+environment only for an automated release candidate, above). Configure `desktop-release`
 to admit release tags (`v*` / `app-v*`) with no required reviewers: downstream
 jobs retain its secrets and OIDC subject after the single approval.
 Configure `desktop-staff-release` to admit
@@ -707,18 +817,28 @@ build is unsigned and the feed stays Mac-only. Set
 `AWS_DESKTOP_STAFF_RELEASE_ROLE_ARN` in that environment to `StaffRoleArn`
 from `deploy/aws/desktop-release.json`.
 
+`desktop-publish` reads every object back and reads each channel's feed
+before moving it (as rollback reads a version's records), so that stack's
+`ProductionRole` grants `s3:GetObject` on
+`brindle/downloads/desktop/*` and `s3:ListBucket` only for that prefix
+(`automatic-desktop-rc.md` has the rollout). A
+denied read counts as "not there" only when listing that exact key shows no
+such object; anything else stops the publish. It checks this before writing
+anything, so with a stack that can't read, nothing is published until the
+stack is updated (then re-run `desktop-publish`).
+
 ### Linux
 
 The same tag also runs the workflow's `linux` job on ubuntu-22.04 (x86_64):
 `scripts/smoke_bundle.sh --linux` builds the AppImage and the `.deb` and
-checks them, and they go to the same downloads under the same gate (a pushed
-tag and the bucket set; Linux bundles need no OS signing, so there is no
-signing check):
+checks them, and hands both over to `desktop-publish`, which publishes them
+with the rest of the release (Linux bundles need no OS signing, so there is
+no signing check; a release without both publishes nothing):
 
 - `<version>/brindle_<version>_amd64.AppImage` and `brindle_amd64.AppImage`
 - `<version>/brindle_<version>_amd64.deb` and `brindle_amd64.deb`
 
-There is no Linux updater bundle yet: `latest.json` lists the Macs only, so a
+There is no Linux updater bundle yet: `latest.json` lists the Macs and Windows only, so a
 Linux install updates by downloading the new AppImage or `.deb`.
 
 What a Linux machine needs to run the app:
@@ -738,19 +858,24 @@ What a Linux machine needs to run the app:
 
 ### Windows
 
+Download the [Windows x64 or ARM64 installer](https://getbrindle.io/downloads/).
+Both include a bundled engine, Python and psmux. Native desktop sessions run
+without WSL or a separate CLI installation.
+
 The same tag runs the workflow's `windows` job, which builds an NSIS installer
 per architecture: `brindle_<version>_x64-setup.exe` on `windows-latest` and
 `brindle_<version>_arm64-setup.exe` natively on `windows-11-arm` (staff
 builds: x64 only). The ARM64 installer's app and psmux are native ARM64; its
 engine's Python is x86_64, run under Windows' emulation, because loro has no
-`win_arm64` wheel (`scripts/build_engine_windows.py`, `ARCHES`). Each
-architecture is published, and named in `latest.json` (`windows-x86_64`,
-`windows-aarch64`), on its own: one that fails leaves the other and the Macs.
-With the Azure Artifact Signing secrets
+`win_arm64` wheel (`scripts/build_engine_windows.py`, `ARCHES`). For a tag
+both architectures are required: each is named in `latest.json`
+(`windows-x86_64`, `windows-aarch64`), and one that fails stops the whole
+release's publish (a staff build is x64 only, and its feed leaves out an
+installer that wasn't handed over). With the Azure Artifact Signing secrets
 set (table below; `azure/login` through GitHub's OIDC, no client secret)
 Tauri's `signCommand` (signtool with the Azure dlib) signs the app exe and the installer, and `signtool verify
-/pa` must accept both or the job fails. Under the same gate as the other
-platforms (a pushed tag, the bucket set) the signed installer is published as
+/pa` must accept both or the job fails. Only then is the installer handed
+over, and `desktop-publish` publishes it with the rest of the release as
 `<version>/brindle_<version>_<x64|arm64>-setup.exe` and
 `brindle_x64-setup.exe` / `brindle_arm64-setup.exe`
 (a release candidate only under `rc/<version>/`). Without the secrets the
@@ -765,11 +890,11 @@ else in WSL when WSL has a distribution, else natively (the first run installs
 it). The choice stands once a daemon was found, until the app restarts.
 
 Natively it starts `brindle daemon --idle-exit`: the engine in `engine\` beside
-the app's executable (nothing builds one for Windows yet), else `$BRINDLE_BIN`,
+the app's executable, else `$BRINDLE_BIN`,
 else the first `brindle.exe` on PATH, in uv's tool directory or in
 `%USERPROFILE%\.local\bin`. It reads the port and token from
 `%USERPROFILE%\.brindle\daemon.json`, and uses them only while the process
-named there runs and began when the file says. The first run installs uv,
+named there runs and began when the file says. For a native build without a bundled engine or an existing CLI, first run installs uv,
 psmux 3.4.0 (with winget; one already installed is kept, whatever its version)
 and brindle through PowerShell.
 `scripts/windows/check_app.py` type-checks the Windows code on another OS, with
@@ -793,8 +918,9 @@ and requires reviewer approval once for pushed tags. Every production build
 and publish job depends on its success. Staff builds
 use the `desktop-staff-release` environment for staff updater signing and
 publishing; configure its secrets and AWS role for the staff feed. `macos`
-selects the environment by ref; `macos-publish`, `linux` and `windows` use
-production, and `release-publish` uses staff.
+and `windows` select the environment by ref; `desktop-publish`, the only job
+with the production bucket's role, uses production, `linux` reads no secrets,
+and `release-publish` uses staff.
 Downloads bucket and region variables may be repository variables (Secrets
 and variables → Actions):
 
