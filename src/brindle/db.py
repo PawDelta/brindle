@@ -8,7 +8,6 @@ transaction.
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import math
 import os
@@ -20,8 +19,8 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field, fields, replace
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -2781,22 +2780,6 @@ def _file_id(path: str) -> tuple[int, int] | None:
     return st.st_dev, st.st_ino
 
 
-def _with_path_keys(ws: Workspace) -> Workspace:
-    return replace(ws, repo_root=paths.key(ws.repo_root), path=paths.key(ws.path))
-
-
-class WorkspaceLaunchError(ValueError):
-    """A task registration or removal could not secure its workspace."""
-
-
-class WorkspaceBusy(WorkspaceLaunchError):
-    """The workspace is still there, held or changed by someone else: try again later."""
-
-    def __init__(self, workspace_id: str, why: str) -> None:
-        super().__init__(why)
-        self.workspace_id = workspace_id
-
-
 class DB:
     _reads_only = False         # a DB.reader(): its connection refuses writes
     _writer: "DB | None" = None   # the plain DB a reader's writes went to, until done()
@@ -2877,8 +2860,6 @@ class DB:
         if p != ":memory:":
             Path(p).parent.mkdir(parents=True, exist_ok=True)
         self.path = p
-        if p == ":memory:":
-            self._launch_locks: dict[str, threading.Lock] = {}
         self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
                                     factory=_Connection)
         self.conn.row_factory = sqlite3.Row
@@ -3581,7 +3562,6 @@ class DB:
                 self._close_root_plans(c, root_id)
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
             c.execute("DELETE FROM workspaces WHERE id=?", (ws_id,))
-        self._drop_launch_lock(ws_id)
         if ws:
             if roots:
                 from brindle import visuals
@@ -3924,51 +3904,9 @@ class DB:
         row = self.conn.execute("SELECT title FROM agent_milestones WHERE agent_id=?", (agent_id,)).fetchone()
         return row["title"] if row else None
 
-    def _launch_lock_path(self, ws_id: str) -> str:
-        return f"{Path(self.path).resolve()}.launch-{hashlib.sha256(ws_id.encode()).hexdigest()}.lock"
-
-    def _drop_launch_lock(self, ws_id: str) -> None:
-        """Delete a deleted workspace's launch lock file. Safe even while it is
-        held: its id is never used again, and the guard refuses a missing workspace."""
-        if self.path != ":memory:" and self.get_workspace(ws_id) is None:
-            with suppress(OSError):
-                os.unlink(self._launch_lock_path(ws_id))
-
-    @contextmanager
-    def workspace_launch_guard(self, ws: Workspace, *, shared: bool = False) -> Iterator[None]:
-        """Exclude task registration during removal, even before a launch has a link.
-        Registrations only exclude a removal, not each other (``shared``)."""
-        with ExitStack() as stack:
-            if self.path == ":memory:":
-                lock = self._launch_locks.setdefault(ws.id, threading.Lock())
-                if not lock.acquire(blocking=False):
-                    raise WorkspaceBusy(ws.id, f"Workspace {ws.id} is busy.")
-                stack.callback(lock.release)
-            else:
-                # After the lock is let go: Windows can't delete an open file.
-                stack.callback(self._drop_launch_lock, ws.id)
-                try:
-                    stack.enter_context(filelock.locked(self._launch_lock_path(ws.id), shared=shared, blocking=False))
-                except OSError as exc:
-                    raise WorkspaceBusy(ws.id, f"Cannot lock workspace {ws.id} for launch or removal.") from exc
-            now = self.get_workspace(ws.id)
-            if now is None:
-                raise WorkspaceLaunchError(f"Workspace {ws.id} disappeared.")
-            # The row has its folders as paths.native spells them, whatever the caller's spelling.
-            if _with_path_keys(now) != _with_path_keys(ws):
-                raise WorkspaceBusy(ws.id, f"Workspace {ws.id} changed.")
-            yield
-
     def add_agent(self, a: Agent, *, task_id: str | None = None) -> None:
         from brindle import active_ping
 
-        if task_id is not None:
-            ws = self.get_workspace(a.workspace_id)
-            if ws is None:
-                raise WorkspaceLaunchError(f"Workspace {a.workspace_id} disappeared.")
-            guard = self.workspace_launch_guard(ws, shared=True)
-        else:
-            guard = nullcontext()
         if a.tmux_server is None:
             # An agent's window goes on the tmux server brindle is using when
             # its row is made (agents._open_window re-records it on launch,
@@ -3977,7 +3915,7 @@ class DB:
             from brindle import tmux
 
             a.tmux_server = tmux.current_server()
-        with guard, self.tx() as c:
+        with self.tx() as c:
             c.execute(
                 "INSERT INTO agents (id, workspace_id, profile, provider, parent_id, mode, "
                 "status, tmux_window, result, created_at, status_since, task, session_ref, "

@@ -40,7 +40,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from brindle import agents, bus, conflicts, filelock, git, paths, savings, spawn
-from brindle.db import DB, Agent, AlreadyRequeued, Task, Workspace, WorkspaceBusy, WorkspaceLaunchError
+from brindle.db import DB, Agent, AlreadyRequeued, Task, Workspace
 
 CLAUDE_CONSENT_WAIT = "Claude Code consent"
 
@@ -1731,9 +1731,7 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
         try:
             worker = start_queued(db, t)
         except BaseException as e:
-            if (_release_failed_start(db, t, forced=True) == "pending" and isinstance(e, WorkspaceBusy)
-                    and _after_removal(db, t, e, FORCED)):
-                return f"Task {t.id} started: the removal that held its workspace is over."
+            _release_failed_start(db, t, forced=True)
             if isinstance(e, agents.AgentError):
                 raise ValueError(f"It could not start: {e}") from e
             raise
@@ -1991,8 +1989,7 @@ def start_with_room_now(db: DB, t: Task) -> bool:
 
 def start_with_room(db: DB) -> int:
     """Start every task waiting only for room that can start now, in case
-    its helper died (the cull sweep calls this) or a removal held its
-    workspace (``_after_removal``). Returns how many started."""
+    its helper died (the cull sweep calls this). Returns how many started."""
     return sum(start_with_room_now(db, t) for t in db.list_tasks(state="pending") if t.waiting is not None)
 
 
@@ -2495,8 +2492,7 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
     The task is claimed first, so a second call (a sweep racing a
     merge) finds it taken. A dependency that can never merge cancels it; a
     start that fails cancels it too, with the reason sent to its caller
-    (``requeue`` makes a new one). One whose workspace a removal holds stays
-    queued until that lets go (``_after_removal``). Returns whether it started."""
+    (``requeue`` makes a new one). Returns whether it started."""
     from brindle import session_sync
 
     if session_sync.resolver_wait(db, t.id):
@@ -2541,8 +2537,6 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
                 raise
             if state != "pending":
                 return False
-            if isinstance(e, WorkspaceBusy):
-                return _after_removal(db, t, e, dep_ref)
             reason = str(e).strip()
             if not isinstance(e, agents.AgentError) or not reason:
                 reason = f"{type(e).__name__}: {reason}" if reason else type(e).__name__
@@ -2570,26 +2564,6 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
         except agents.AgentError:
             pass
     return True
-
-
-def _after_removal(db: DB, t: Task, busy: WorkspaceBusy, dep_ref: str) -> bool:
-    """``t`` is pending again: a removal held the workspace it launches in.
-    The removal starts the waiting tasks once it lets go
-    (``mcp_server.remove_workspace``). If it already has, that may have been
-    before ``t`` was back, so start ``t`` here. Returns whether it started."""
-    with db.tx() as c:   # the helper it had may have ended at the claim: the next look without room starts one
-        c.execute("UPDATE tasks SET waiting=?, waiting_since=NULL WHERE id=? AND state='pending'", (str(busy), t.id))
-    ws = db.get_workspace(busy.workspace_id)
-    if ws is not None:
-        try:
-            with db.workspace_launch_guard(ws, shared=True):
-                pass
-        except WorkspaceBusy:
-            return False
-        except WorkspaceLaunchError:
-            pass   # removed just now: the launch makes a new one
-    now = db.get_task(t.id)
-    return now is not None and now.state == "pending" and _start_if_ready(db, now, dep_ref)
 
 
 def _launch_warnings(worker: Agent, ws: Workspace | None) -> list[str]:
@@ -2784,10 +2758,6 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
             worker = start_queued(db, new)
         except BaseException as e:
             if _release_failed_start(db, new) == "pending":
-                if isinstance(e, WorkspaceBusy):
-                    if _after_removal(db, new, e, label):
-                        return f"Requeued {label} as {new.id}, and it started."
-                    return f"Requeued {label} as {new.id}. It starts on its own once its workspace is free: {e}"
                 _cancel(db, new.id, f"it could not start: {e}")
             if isinstance(e, agents.AgentError):
                 raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e

@@ -86,54 +86,6 @@ def test_removal_before_first_sweep(db, coordination, launch):
                            (task.id, worker.id)).fetchone()
 
 
-@pytest.mark.variant("A launch that registers once removal has looked for launches would lose its link")
-def test_removal_excludes_late_registration(db, coordination, monkeypatch):
-    from brindle import mcp_server, workspaces
-
-    c = coordination
-    task = replace(c.held, id="late", agent_id=None, state="pending")
-    db.add_task(task)
-    assert db.claim_task(task.id, guard="late")
-    worker = replace(db.get_agent("worker"), id="late-worker")
-    monkeypatch.setattr(mcp_server, "DB", lambda: db)
-    monkeypatch.setattr(mcp_server, "_caller", lambda db: (db.get_agent("b"), c.b))
-    attempted = []
-
-    def refuse_removal(db, ws, **kwargs):
-        # Recovery has already scanned registrations. A launch here would
-        # lose its link when the workspace's agents are deleted.
-        attempted.append(ws.id)
-        with pytest.raises(ValueError):
-            db.add_agent(worker, task_id=task.id)
-        assert db.get_agent(worker.id) is None
-        raise workspaces.WorkspaceError("dirty")
-
-    monkeypatch.setattr(workspaces, "remove", refuse_removal)
-    mcp_server.remove_workspace(c.w.id)
-    assert attempted == [c.w.id]
-
-    # As on Windows: another spelling of a folder is the same one, and a file in use can't be deleted.
-    unlink = os.unlink
-
-    def windows_unlink(path, **kwargs):
-        if ".launch-" in str(path):
-            with filelock.locked(path, blocking=False):
-                pass
-        unlink(path, **kwargs)
-
-    monkeypatch.setattr(paths, "windows", lambda: True)
-    monkeypatch.setattr(os, "unlink", windows_unlink)
-    spelled = replace(c.w, repo_root="\\repo", path="\\repo\\w")
-    with db.workspace_launch_guard(spelled, shared=True):   # another worker registering in the same checkout
-        db.add_agent(worker, task_id=task.id)
-        with pytest.raises(ValueError), db.workspace_launch_guard(spelled):
-            pass
-    assert db.get_agent(worker.id) is not None
-    with db.workspace_launch_guard(spelled):
-        db.delete_workspace(c.w.id)
-    assert not list(Path(db.path).resolve().parent.glob("*.launch-*.lock"))
-
-
 @pytest.fixture
 def interrupted_launch(db, coordination):
     c = coordination
