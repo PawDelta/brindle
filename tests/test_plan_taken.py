@@ -381,7 +381,7 @@ def library(monkeypatch):
 
     monkeypatch.setattr(ad, "_call", call)
     # Signed in, as the replayed Library's answers say: a build given up checks that before it stops anything.
-    monkeypatch.setattr(po, "_signed_in_first", lambda client=None, store=None: None, raising=False)
+    monkeypatch.setattr(po, "_signed_in_first", lambda client=None, store=None: "me")
     return calls
 
 
@@ -390,18 +390,39 @@ def taken_events(db, pid) -> int:
                            (pid,)).fetchone()[0]
 
 
+def test_release_owner_switch_cannot_stop_retained_worker(db, session, library, checkout, monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    worker = launch(db, pid, "schema", checkout)
+    db.delete_agent(boss.id)
+    monkeypatch.setattr(po, "_signed_in_first", lambda *args: "another")
+    with pytest.raises(ServiceError):
+        po.release(db, "doc", stop_workers=True)
+    assert db.get_workspace(worker.id) and not library
+
+
 @pytest.mark.variant("retained builds still check local work and send progress and handover details")
-@pytest.mark.parametrize("action", ["release", "assign"])
+@pytest.mark.parametrize("action", ["release", "assign", "draft_claim", "retain_ref"])
 def test_board_can_give_up_a_retained_build(db, session, library, checkout, action):
     boss, _ = session
     pid = built_here(db, boss, [{"id": w, "title": w} for w in "abcd"])
     a, b, c = (launch(db, pid, w, checkout) for w in "abc")
     merge_and_clean_up(db, a, "a")
-    sh(f"git push -q origin main && git push -q origin {c.branch}", checkout)
+    if action == "retain_ref":
+        sh("git push -q origin main:feature/foo", checkout)
+    else:
+        sh("git push -q origin main", checkout)
+    sh(f"git push -q origin {c.branch}", checkout)
     merge_and_clean_up(db, b, "b")
+    if action == "retain_ref":
+        sh("git checkout -qb feature/foo", checkout)
+        db.conn.execute("UPDATE workspaces SET branch='feature/foo' WHERE id=?", (boss.workspace_id,))
     assert plan_progress.publish_progress(db, pid)
+    if action == "draft_claim":
+        plans.start_draft(db, pid, author="person")
     db.delete_agent(boss.id)
 
+    action = "assign" if action == "assign" else "release"
     give_up = po.assign if action == "assign" else po.release
     args = ("doc", "u_jon") if action == "assign" else ("doc",)
     with pytest.raises(ServiceError) as refused:

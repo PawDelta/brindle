@@ -204,7 +204,6 @@ def assign(db, doc_id: str, to: str, *, stop_workers: bool = False, push: bool |
     body = {"to": to, "expected_owner": expected_owner}
     pid = _synced_first(db, doc_id, client=client, store=store)
     if pid is not None and _holds_build(db, pid) and to != _share_owner(db, pid):
-        _signed_in_first(client, store)     # before any worker is stopped for it
         return _give_up(db, pid, ASSIGN, body, stop_workers=stop_workers, push=push, members=members,
                         take_over=take_over, client=client, store=store)
     block = _server(ASSIGN, doc_id, body, client=client, store=store)
@@ -223,7 +222,6 @@ def release(db, doc_id: str, note: str | None = None, *, stop_workers: bool = Fa
     _refuse_secret_note(note)
     pid = _synced_first(db, doc_id, client=client, store=store)
     if pid is not None and _holds_build(db, pid):
-        _signed_in_first(client, store)     # before any worker is stopped for it
         return release_build(db, pid, note, stop_workers=stop_workers, push=push, expected_owner=expected_owner,
                              take_over=take_over, client=client, store=store)
     block = _server(RELEASE, doc_id, {"note": note, "expected_owner": expected_owner}, client=client, store=store)
@@ -231,7 +229,7 @@ def release(db, doc_id: str, note: str | None = None, *, stop_workers: bool = Fa
     return _reply(block)
 
 
-def _signed_in_first(client=None, store=None) -> None:
+def _signed_in_first(client=None, store=None) -> str:
     """Refused as the Library's own calls refuse it (``_call``: no sign-in held or no Library on the
     plan, the sign-in busy) before a build given up stops anything: a signed-out Release or Assign
     leaves its workers running, where its request would be refused only once they were stopped."""
@@ -242,7 +240,7 @@ def _signed_in_first(client=None, store=None) -> None:
 
     try:
         _, store = ad._session(client, store)
-        ad.require_entitlement(store)
+        return ad.require_entitlement(store).sub
     except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
         raise upstream_error(e) from e
 
@@ -802,6 +800,13 @@ def share_account(db, doc_id: str) -> tuple[str, str] | None:
     return (row["owner"], row["org_id"]) if row is not None and row["org_id"] else None
 
 
+def _retained_build(db, plan_id: str, state: str) -> bool:
+    """Closing a draft on session removal does not give up its paused build."""
+    from brindle import plan_progress
+
+    return state == "closed" and any(v["state"] in plan_progress.BUILDING for v in db.plan_versions(plan_id))
+
+
 def _holds_build(db, plan_id: str) -> bool:
     """Whether this machine holds plan ``plan_id``'s build: its share's account is the stored
     claim's builder and the copy is still live."""
@@ -809,7 +814,7 @@ def _holds_build(db, plan_id: str) -> bool:
 
     row = db.conn.execute("SELECT s.owner, s.review, p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
                           " WHERE s.plan_id=?", (plan_id,)).fetchone()
-    if row is None or row["state"] not in LIVE:
+    if row is None or (row["state"] not in LIVE and not _retained_build(db, plan_id, row["state"])):
         return False
     review = _loads(row["review"])
     return plan_progress.builder_of(review) == row["owner"] and plan_progress.claim_of(review) is not None
@@ -1616,6 +1621,9 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     from brindle import plans
 
     plans._row(db, plan_id)
+    account = _signed_in_first(client, store)
+    if not account or account != _share_owner(db, plan_id):
+        raise ServiceError(NOT_FOUND, "No such plan for this account.", 404)
     token = _begin(db, plan_id, action, take_over)
     try:
         got = _give_up_steps(db, plan_id, action, body, token, stop_workers=stop_workers, push=push,
@@ -1659,11 +1667,13 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
     ws = db.get_workspace(root.workspace_id) if root else None
     repo_root = ws.repo_root if ws else visuals.get(db, plan_id)["repo_root"]
     where = _where(ws) if ws else repo_root
-    base = ws.base_branch if ws else None
+    retained = None if ws else db.conn.execute(
+        "SELECT branch, base_branch FROM retained_plan_refs WHERE plan_id=?", (plan_id,)).fetchone()
+    base = ws.base_branch if ws else retained["base_branch"] if retained else None
     if where and _git_says(git.has_remote, where):
         git.background_fetch(where, ["--prune", "origin"], git.QUICK_FETCH_SECONDS)
         base = base or git.default_branch(repo_root)
-    remote_branches = (ws.branch if ws else None, base)
+    remote_branches = (ws.branch if ws else retained["branch"] if retained else None, base)
     done, unpushed = _merges(db, p, where, remote_branches, work)
     if unpushed and push is None:
         raise ServiceError(UNPUSHED, "Some merged work hasn't been pushed, so the next builder can't see it: push "
@@ -1846,7 +1856,7 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
             return
         owner, root = _owner_id(block), p["root_id"]
         last = block.get("last_release") if isinstance(block.get("last_release"), dict) else {}
-        if owner != share["owner"] and p["state"] in LIVE:
+        if owner != share["owner"] and (p["state"] in LIVE or _retained_build(db, plan_id, p["state"])):
             since = (block["owner"] or {}).get("since") if owner else last.get("at")
             by = owner or ((last.get("by") or {}).get("id") if isinstance(last.get("by"), dict) else None)
             actor = plan_docs.PERSON if by in (None, share["owner"]) else plan_docs.TEAMMATE + by
