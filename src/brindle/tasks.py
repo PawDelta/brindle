@@ -2347,6 +2347,43 @@ def _guarded_claim(db: DB, t: Task) -> Iterator[tuple[bool, str | None, str | No
                 os.unlink(path)
 
 
+def recover_removal_starts(db: DB, ws: Workspace) -> None:
+    """Settle abandoned launches before removal deletes their registrations."""
+    def registrations() -> list:
+        return db.conn.execute(
+            "SELECT t.id, t.forced, g.token FROM task_launches l "
+            "JOIN agents a ON a.id=l.agent_id JOIN tasks t ON t.id=l.task_id "
+            "LEFT JOIN task_start_guards g ON g.task_id=t.id "
+            "WHERE a.workspace_id=? AND t.state='starting'", (ws.id,),
+        ).fetchall()
+
+    for claim in registrations():
+        task_id, forced, token = claim
+        if not token or bool(forced) != (token == "forced"):
+            raise ValueError(f"Cannot verify the launcher for task {task_id}.")
+        path = os.path.realpath(db.path) + ".forced.lock" if forced else _guard_path(db, token)
+        try:
+            # A missing lock gives no evidence that the launcher has exited.
+            with open(path, "r+b") as guard, filelock.held(guard, blocking=False):
+                # The forced slot can already belong to a different workspace.
+                if claim not in registrations():
+                    continue
+                if forced:
+                    interrupted = db.recover_forced_start()
+                else:
+                    recovered = db.recover_guarded_start(token)
+                    interrupted = [recovered] if recovered else []
+        except OSError as exc:
+            raise ValueError(f"Cannot remove workspace while task {task_id} may be starting.") from exc
+        if not forced:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        for task in interrupted:
+            _notify_interrupted(db, task)
+    if registrations():
+        raise ValueError("Cannot remove workspace while a worker is starting.")
+
+
 def _recover_guarded_starts(db: DB) -> None:
     for token, in db.conn.execute("SELECT token FROM task_start_guards").fetchall():
         path = _guard_path(db, token)

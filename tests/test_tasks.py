@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import config, gates, git, tasks
+from brindle import config, filelock, gates, git, tasks
 from brindle.db import Agent, Task, Workspace
 
 
@@ -49,6 +49,36 @@ def coordination(db, monkeypatch):
     monkeypatch.setattr(git, "merged_into", lambda *args, **kwargs: False)
     monkeypatch.setattr(git, "paths", lambda *args, **kwargs: [f"src/file{i}.py" for i in range(30)])
     return SimpleNamespace(a=a, b=b, w=w, held=held, changed=changed, workspace=workspace)
+
+
+@pytest.mark.parametrize("launch", ["ordinary", "forced", "legacy"])
+def test_removal_before_first_sweep(db, coordination, launch):
+    c = coordination
+    task = replace(c.held, id="lost", agent_id=None, state="pending")
+    db.add_task(task)
+    if launch != "ordinary":
+        assert db.claim_forced_task(task.id, guarded=launch == "forced")
+        path = str(db.path) + ".forced.lock"
+    else:
+        assert db.claim_task(task.id, guard="lost")
+        path = tasks._guard_path(db, "lost")
+    worker = replace(db.get_agent("worker"), id="registered")
+    db.add_agent(worker, task_id=task.id)
+    with pytest.raises(ValueError):
+        tasks.recover_removal_starts(db, c.w)
+    if launch == "legacy":
+        assert db.get_task(task.id).state == "starting"
+        return
+    with filelock.locked(path):
+        with pytest.raises(ValueError):
+            tasks.recover_removal_starts(db, c.w)
+        assert db.get_task(task.id).state == "starting"
+    tasks.recover_removal_starts(db, c.a)
+    assert db.get_task(task.id).state == "starting"
+    tasks.recover_removal_starts(db, c.w)
+    assert db.get_task(task.id).state == "interrupted"
+    assert db.conn.execute("SELECT 1 FROM task_launches WHERE task_id=? AND agent_id=?",
+                           (task.id, worker.id)).fetchone()
 
 
 @pytest.fixture
