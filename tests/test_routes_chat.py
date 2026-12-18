@@ -743,3 +743,87 @@ def test_attachment_approval_refuses_a_parent_swapped_for_a_symlink_just_before_
                        {"channel": CONV, "kind": "update", "text": "cfg", "files": ["docs/config"]})
     assert started == [] and asked == []
     assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
+
+
+def _verb_session(db, tmp_path, monkeypatch, events, thread=(), cached=None):
+    """An offered lead 'boss' in channel ``#shared``: the server holds ``events`` (and, for root 1, ``thread``),
+    this machine's cache ``cached`` (default: all of them)."""
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    conv = "c" * 32
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    api = ThreadApi(convs={conv: list(events)})
+    api.threads[(conv, 1)] = list(thread)
+    signed_in(monkeypatch, api)
+    synced(db, conv, events if cached is None else cached)
+    chat_cache.keep_conv(db, ORG, conv, {"conv": conv, "type": "channel", "name": "shared"})
+    session_log.note_offered(db, "boss", ORG, conv)
+    return conv
+
+
+BEA = {"kind": "person", "sub": "usr_bea", "handle": "bea"}
+
+
+@pytest.mark.parametrize(("filters", "found"), [
+    ({"sender": "usr_bea"}, [(None, 3)]),           # another sender's message only, by sub
+    ({"sender": "@bea"}, [(None, 3)]),              # or by the handle a result line shows
+    ({"after": 300}, [(None, 3)]),
+    ({"after": "1970-01-01T00:06:40+00:00"}, []),   # an ISO time is read as that instant (400 s)
+    ({"before": 200}, [(None, 1)]),
+    ({"thread": "only", "sender": "usr_bea"}, []),  # a reply of a thread, but not by that sender: out of range
+    ({"thread": "only"}, [(1, 1)]),
+    ({"thread": "none", "before": 300}, [(None, 2), (None, 1)]),
+])
+def test_verb_selection_chat_search_honors_the_filters_it_exposes(db, tmp_path, monkeypatch, filters, found):
+    from brindle import chat_verbs
+
+    events = [{"t": "message", "seq": s, "id": f"c:{s}", "at": s * 100, "by": BEA if s == 3 else ME,
+               "text": f"warm {s}"} for s in (1, 2, 3)]
+    conv = _verb_session(db, tmp_path, monkeypatch, events)
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [
+        {"t": "message", "seq": 1, "id": "c:1:1", "at": 250, "by": ME, "text": "warm reply"}]})
+
+    text = chat_verbs.run(db, "boss", "team_search", {"area": "chat", "query": "warm", **filters})
+
+    got = [line.split()[0] for line in text.splitlines() if line.startswith("chat:")]
+    assert got == [f"chat:{conv}:{r}:{s}" if r else f"chat:{conv}:{s}" for r, s in found]
+
+
+@pytest.mark.parametrize("filters", [{"thread": "sideways"}, {"after": "last tuesday"}, {"before": "-5"},
+                                     {"cursor": "next"}])
+def test_verb_selection_chat_search_refuses_a_filter_it_cannot_apply(db, tmp_path, monkeypatch, filters):
+    from brindle import chat_verbs
+
+    conv = _verb_session(db, tmp_path, monkeypatch, [])
+    assert conv
+    with pytest.raises(chat_verbs.VerbError):
+        chat_verbs.run(db, "boss", "team_search", {"area": "chat", "query": "warm", **filters})
+
+
+@pytest.mark.parametrize(("ident", "around", "gone", "lines"), [
+    ("chat:{c}:2", 0, (2,), []),            # expired: the next message (3) is not it
+    ("chat:{c}:4", 0, (), []),              # a thread pointer, not a message: not the message after it
+    ("chat:{c}:2", 1, (2,), []),            # a missing target is not shown as the context around it
+    ("chat:{c}:2", 1, (), [1, 2, 3]),       # a target that is there comes with its context
+    ("chat:{c}:3", 1, (2,), [3]),           # and context is only what lies within the range
+    ("chat:{c}:1:2", 0, (), []),            # a reply that is on neither side: not the reply after it
+    ("chat:{c}:1:3", 0, (), ["1", "1:3"]),  # a reply, with its root
+    ("chat:{c}:1:3", 0, (1,), ["1:3"]),     # its root never reached this copy: the next message is not its head
+])
+def test_verb_selection_read_returns_only_the_requested_item(db, tmp_path, monkeypatch, ident, around, gone, lines):
+    from brindle import chat_verbs
+
+    events = [{"t": "message", "seq": s, "id": f"c:{s}", "at": s, "by": ME, "text": f"m{s}"} for s in (1, 2, 3, 5)]
+    events.insert(3, {"t": "thread", "seq": 4, "at": 4, "by": ME, "root": 1, "thread_seq": 3})
+    replies = [{"t": "message", "seq": s, "id": f"c:1:{s}", "root": 1, "at": 9, "by": ME, "text": f"r{s}"}
+               for s in (1, 3)]
+    conv = _verb_session(db, tmp_path, monkeypatch, events, thread=replies)
+    for seq in gone:                    # what the cache no longer holds
+        db.conn.execute("DELETE FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq=?", (ORG, conv, seq))
+
+    text = chat_verbs.run(db, "boss", "team_read", {"id": ident.format(c=conv), "around": around})
+
+    assert [t.split()[0] for t in text.splitlines() if t.startswith("chat:")] == [f"chat:{conv}:{x}" for x in lines]

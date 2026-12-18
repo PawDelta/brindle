@@ -22,6 +22,7 @@ import os
 import re
 import threading
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -234,6 +235,32 @@ def _line(conv: str, name: str, item: dict) -> str:
     return f"{ident} #{name} {_who(m.get('by'))}{kind}: {text[:2000]}"
 
 
+def _instant(args: Args, name: str) -> int | None:
+    """A search date filter as epoch seconds: given as seconds or as an ISO 8601 date or time (no zone: UTC)."""
+    raw = str(args.get(name) or "").strip()
+    if not raw:
+        return None
+    if raw.isdigit():
+        return int(raw)
+    try:
+        when = datetime.fromisoformat(raw)
+    except ValueError:
+        raise VerbError(f"{name} is epoch seconds or an ISO 8601 date or time, not {raw!r}") from None
+    return int((when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp())
+
+
+def _sender(ctx: _Ctx, sender: Any) -> str | None:
+    """The ``by.sub`` a ``sender`` filter names: a sub as it is, or a handle (``maya``, as a result line
+    shows it) as the cached messages carry it."""
+    want = str(sender or "").strip()
+    if not want:
+        return None
+    handle = want.lstrip("@").partition(".")[0]
+    row = ctx.db.conn.execute("SELECT by_sub FROM chat_messages WHERE org=? AND by_sub!='' AND by_sub!=? "
+                              "AND json_extract(message, '$.by.handle')=? LIMIT 1", (ctx.org, want, handle)).fetchone()
+    return row[0] if row else want
+
+
 def _search(ctx: _Ctx, args: Args) -> str:
     from brindle import chat_cache
 
@@ -243,9 +270,15 @@ def _search(ctx: _Ctx, args: Args) -> str:
     if area != "chat":
         hits = _server(ctx, ctx.link.api.search, {k: v for k, v in args.items() if k in SCHEMAS["team_search"]})
         return _data([f"{h.get('id')}: {h.get('snippet')}" for h in hits.get("hits") or [] if isinstance(h, dict)])
+    if args.get("cursor"):
+        raise VerbError("chat search has no pages: narrow it with channel, sender, after, before or thread")
     conv = _channel(ctx, args["channel"])["conv"] if args.get("channel") else None
     limit = max(1, min(int(args.get("limit") or 10), 20))
-    hits = chat_cache.search(ctx.db, ctx.org, query, conv=conv, limit=limit)
+    thread = str(args.get("thread") or "").strip() or None
+    if thread is not None and thread not in chat_cache.SEARCH_THREAD:
+        raise VerbError(f"thread is one of {', '.join(chat_cache.SEARCH_THREAD)}")
+    hits = chat_cache.search(ctx.db, ctx.org, query, conv=conv, sender=_sender(ctx, args.get("sender")), limit=limit,
+                             after=_instant(args, "after"), before=_instant(args, "before"), thread=thread)
     lines = [f"chat:{h['conv']}:{h['root']}:{h['seq']}" if h.get("root") else f"chat:{h['conv']}:{h['seq']}"
              for h in hits]
     found = [f"{ident} {_who(h['by'])}: {h['snippet']}" for ident, h in zip(lines, hits, strict=True)]
@@ -281,10 +314,14 @@ def _read(ctx: _Ctx, args: Args) -> str:
             chat_cache.apply_thread(ctx.db, ctx.org, conv, root, page)
             found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=root, after=max(0, seq - 1), limit=1)
             head, _ = chat_cache.window(ctx.db, ctx.org, conv, after=root - 1, limit=1)
-        return _data([_line(conv, name, m) for m in head + found] or ["(not found)"])
+        found = [m for m in found if m["seq"] == seq]           # the window gives the next one when this is gone
+        head = [m for m in head if m["seq"] == root]            # a root not cached is not the message after it
+        return _data([_line(conv, name, m) for m in head + found] if found else ["(not found)"])
     around = max(0, min(int(args.get("around") or 0), 25))
     found, _ = chat_cache.window(ctx.db, ctx.org, conv, after=max(0, seq - around - 1), limit=2 * around + 1)
-    return _data([_line(conv, name, m) for m in found] or ["(not in this machine's copy yet)"])
+    if not any(m["seq"] == seq for m in found):                 # expired, or an event that is not a message
+        return _data(["(not in this machine's copy: it expired, is not a message, or has not synced yet)"])
+    return _data([_line(conv, name, m) for m in found if abs(m["seq"] - seq) <= around])
 
 
 def _list(ctx: _Ctx, args: Args) -> str:
