@@ -1426,12 +1426,12 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
             except Exception:
                 pass
         if gate:
-            # Recorded before the release, so a stop at any point after it is known to have maybe
-            # let the CLI run; no record for this launch means its pane is still waiting (a
-            # failure here still discards the unopened pane, as above).
-            db.set_mark(agent.id, GATE_RELEASING, f"{getattr(target, 'launch', '')}:{gate}")
             stage = "startup gate release"
             tmux.open_gate(gate)
+            # Proof the signal reached tmux (which keeps it for a shell not yet waiting, so it must
+            # never be sent twice): a recovery that finds this record for the pane's launch leaves the
+            # gate alone and lets the CLI run; one that finds none can't tell, and replaces the pane.
+            db.set_mark(agent.id, GATE_SENT, f"{getattr(target, 'launch', '')}:sent")
     except Exception:
         if target is None:
             raise
@@ -4319,7 +4319,7 @@ def kept_unread(agent: Agent) -> bool:
 
 
 KEPT_UNSEEN = "kept-unseen"   # mark: the pane settle_panes kept running, its CLI never stopped
-GATE_RELEASING = "gate-releasing"   # mark: "<launch>:<gate channel>", written just before a gated pane's CLI is let run
+GATE_SENT = "gate-sent"   # mark: "<launch>:sent", written once a gated pane's release signal reached tmux
 
 
 def kept_unseen(db: DB, agent: Agent) -> bool:

@@ -392,3 +392,23 @@ def test_location_carries_the_switches_that_need_the_servers(admin, lock, remote
             assert admin not in remote.switches          # the locked switch is left alone, never set
         elif lock == "enforced_on":
             assert remote.switches[admin] == "on"        # set with the move to the servers, kept by the move back
+
+
+def test_kept_listing_without_an_entitlement_still_translates_a_refusal_for_now(monkeypatch):
+    """No account to keep a last list under: a listing refused for now answers as the service error it is,
+    never the private carrier _for_now raised it as."""
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_actions, routes_read
+    from brindle.service.errors import ServiceError
+
+    def not_entitled(repo, store=None):
+        raise ServiceError("not_entitled", "no plan", 402)
+
+    def server_down():
+        raise routes_read._RefusedForNow(ServiceError("unavailable", "down", 503))
+
+    monkeypatch.setattr(routes_actions, "_docs_entitlement", not_entitled)
+    with pytest.raises(ServiceError) as refused:
+        routes_read._kept_listing(SimpleNamespace(query_params={}), ("", ()), server_down)
+    assert refused.value.code == "unavailable"

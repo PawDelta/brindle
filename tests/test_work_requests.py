@@ -217,6 +217,25 @@ class Cut(BaseException):
     """The daemon stopping at an exact point, as a crash would."""
 
 
+class TmuxGate:
+    """One ``tmux wait-for`` channel as tmux's cmd-wait-for.c keeps it: a signal sent while nobody waits
+    is remembered for the next wait, and a second one with nobody waiting finds it remembered and removes
+    the channel, so the wait after it never returns."""
+
+    def __init__(self) -> None:
+        self.woken = False
+        self.signals = 0
+
+    def signal(self) -> None:
+        self.signals += 1
+        self.woken = not self.woken
+
+    def wait(self) -> bool:
+        """Whether a shell that starts waiting now is let through."""
+        passed, self.woken = self.woken, False
+        return passed
+
+
 def _queue_accept(db, api, repo):
     plan_outbox.queue_chat(db, api.sub, f"{api.org}/{CONV}",
                            ("act-accept-req_1", "/requests/req_1/act", {"action": "accept", "expect": "submitted"}),
@@ -316,9 +335,9 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     db = DB()
     _queue_accept(db, api, repo)
     panes: list[tmux.AgentPane] = []
-    opened: list[str] = []
+    gate = TmuxGate()
     monkeypatch.setattr(tmux, "agent_panes", lambda: list(panes))
-    monkeypatch.setattr(tmux, "open_gate", opened.append)
+    monkeypatch.setattr(tmux, "open_gate", lambda channel: gate.signal())
     monkeypatch.setattr(tmux, "mark_launched", lambda target: panes.__setitem__(
         slice(None), [replace(p, launched=True) if p.pane == target else p for p in panes]))
 
@@ -341,7 +360,8 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
         db.update_agent(reserved, tmux_window="%9")
         panes.append(tmux.AgentPane("%9", reserved, True, pane == "running", "a" * 12))
     if pane == "released":      # the launch recorded the release, then was cut off before it finished
-        db.set_mark(reserved, agents.GATE_RELEASING, f"{'a' * 12}:chan-1")
+        gate.signal()           # the launch's own signal, sent while its shell was not yet waiting
+        db.set_mark(reserved, agents.GATE_SENT, f"{'a' * 12}:sent")
     if pane == "gated_then_cut":
         settle = agents.settle_panes
 
@@ -359,7 +379,9 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     if pane in ("running", "released"):
         assert not launched and session_log.session_for_request(db, "req_1") == reserved
         assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (reserved,)).fetchone()[0] == 2
-        assert opened == (["chan-1"] if pane == "released" else []) and all(p.launched for p in panes)
+        assert all(p.launched for p in panes)
+        if pane == "released":      # recovery signalled nothing more, so the shell, waiting now, is let through
+            assert gate.signals == 1 and gate.wait()
         return
     root, = launched
     assert root != reserved and db.get_agent(reserved).status == "failed" and not panes

@@ -1393,26 +1393,29 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
 
     try:
         ent = _docs_entitlement(_repo(request))
+        key = (ent.sub, ent.org_id, *key)
     except ServiceError:
-        # Not entitled, or not signed in: no account to keep a last list under, and none to answer
-        # with. The read answers or refuses as it always did (this Mac's plans stand in for it).
-        return read()
-    key = (ent.sub, ent.org_id, *key)
+        # Not entitled or not signed in, or the lookup failed for now: no account to keep a last list
+        # under or answer with, so the read below is the whole answer, its refusals translated as ever
+        # (and this Mac's plans stand in for it, in analysis_docs). The lookup is made once, before the
+        # read, so an account that changes while it runs never has its list kept under another's.
+        key = None
     try:
         got = read()
     except (ServiceError, _RefusedForNow) as e:
         error = e.error if isinstance(e, _RefusedForNow) else e
         with _listings_lock:
-            kept = _listings.get(key)
+            kept = _listings.get(key) if key else None
         if kept is None or not refused_for_now(error):
             raise error  # noqa: B904 - the refusal itself, as the server gave it
         log.info("library listing refused for now (%s): answered with the last one", error.code)
         return copy.deepcopy(kept)
-    with _listings_lock:
-        _listings.pop(key, None)
-        _listings[key] = copy.deepcopy(got)
-        while len(_listings) > LISTINGS_KEPT:
-            _listings.pop(next(iter(_listings)))
+    if key:
+        with _listings_lock:
+            _listings.pop(key, None)
+            _listings[key] = copy.deepcopy(got)
+            while len(_listings) > LISTINGS_KEPT:
+                _listings.pop(next(iter(_listings)))
     return got
 
 
