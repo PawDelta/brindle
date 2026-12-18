@@ -1157,7 +1157,8 @@ def _resolve_dependency(
     task, and workspace once.
 
     Exact task IDs use the retained task row, including after its worker
-    and workspace have been removed. Exact worker/agent IDs use task.agent_id matches
+    and workspace have been removed. Exact worker IDs use the launch record
+    during registration, then task.agent_id matches
     regardless of whether the live agent row still exists (e.g. after
     workspace cleanup). Branch names use local-name precedence (checking
     caller_ws.repo_root for either a task or workspace first), then search
@@ -1178,6 +1179,13 @@ def _resolve_dependency(
         agent = db.get_agent(task.agent_id) if task.agent_id else None
         return task.repo_root, task, db.get_workspace(agent.workspace_id) if agent else None
     agent = db.get_agent(dep)
+    # Starting a task atomically replaces its launch record with tasks.agent_id.
+    # Read the temporary link first so a concurrent start cannot hide both.
+    launch = db.conn.execute("SELECT task_id FROM task_launches WHERE agent_id=?", (dep,)).fetchone()
+    if launch:
+        task = db.get_task(launch[0])
+        if task is not None:
+            return task.repo_root, task, db.get_workspace(agent.workspace_id) if agent else None
     agent_tasks = [t for t in db.list_tasks(caller_ws.repo_root) if t.agent_id == dep]
     if not agent_tasks:
         agent_tasks = [t for t in db.list_tasks() if t.agent_id == dep]

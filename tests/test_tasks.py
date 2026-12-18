@@ -80,10 +80,15 @@ def test_sweep_recovers_interrupted_merge_without_pending_tasks(db, interrupted_
     assert db.get_task("unlinked").state == "interrupted"
 
 
-def test_interrupted_worker_merge_starts_pinned_dependent(db, coordination, monkeypatch, interrupted_launch):
+@pytest.mark.parametrize("dependency", ["task:lost", "registered"])
+def test_interrupted_worker_merge_starts_pinned_dependent(
+    db, coordination, monkeypatch, interrupted_launch, dependency,
+):
     c = coordination
     task, ws, worker = interrupted_launch
-    db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps(["task:lost"])))
+    db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps([dependency])))
+    # The new worker's branch is still at HEAD, so ancestry alone would release next.
+    monkeypatch.setattr(git, "ok", lambda args, path: args == ["merge-base", "--is-ancestor", ws.branch, "HEAD"])
     # The started worker also reused a workspace from a previous merge.
     db.conn.execute("UPDATE agents SET created_at=? WHERE id=?", (worker.created_at, c.held.agent_id))
     db.conn.execute("INSERT INTO merges (workspace_id, sha, merged_at) VALUES (?, ?, ?)",
