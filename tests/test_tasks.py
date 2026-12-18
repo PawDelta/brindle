@@ -86,6 +86,7 @@ def test_removal_before_first_sweep(db, coordination, launch):
                            (task.id, worker.id)).fetchone()
 
 
+@pytest.mark.variant("A launch that registers once removal has looked for launches would lose its link")
 def test_removal_excludes_late_registration(db, coordination, monkeypatch):
     from brindle import mcp_server, workspaces
 

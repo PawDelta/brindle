@@ -4,6 +4,7 @@ workspace is removed unmerged instead); list_tasks(full=true), requeue, and
 assign/handoff's dry_run."""
 
 import asyncio
+import contextlib
 import os
 import re
 import shutil
@@ -413,18 +414,28 @@ def test_a_worker_goes_and_its_task_stays_when_git_cannot_tell_if_it_merged(db, 
     assert db.get_agent("w1") is None and (by == "kill" or db.get_workspace(ws.id) is None)
     tasks.sweep(db)
     assert (db.get_task(task.id).state, db.get_task(dependent.id).state) == ("interrupted", "pending")
-    tasks.cancel(db, caller, task.id)   # the way out
-    assert db.get_task(task.id).state == "cancelled"
+    # A newer worker of the caller's, not this task's.
+    db.add_agent(Agent("w2", boss.id, "developer", "claude", "boss", "assign", "processing", "", None, time.time()))
+    tasks.cancel(db, caller, task.id)   # the way out, for the dependent too
+    tasks.sweep(db)
+    assert (db.get_task(task.id).state, db.get_task(dependent.id).state) == ("cancelled", "cancelled")
 
 
-@pytest.mark.parametrize("how", [
-    pytest.param("queued", marks=pytest.mark.variant("A dispatch from the queue")),
-    pytest.param("requeued", marks=pytest.mark.variant("requeue starts its replacement itself")),
+@pytest.mark.parametrize(("how", "then"), [
+    pytest.param("queued", "refused", marks=pytest.mark.variant("A dispatch from the queue")),
+    pytest.param("requeued", "refused", marks=pytest.mark.variant("requeue starts its replacement itself")),
+    pytest.param("forced", "refused", marks=pytest.mark.variant("start_now claims and releases on its own")),
+    pytest.param("queued", "no room", marks=pytest.mark.variant("The helper it had is over: it needs one again")),
+    pytest.param("queued", "over first", marks=pytest.mark.variant("The removal's sweep came before it was back")),
+    pytest.param("requeued", "over first", marks=pytest.mark.variant("The same gap in requeue")),
+    pytest.param("forced", "over first", marks=pytest.mark.variant("The same gap in start_now")),
 ])
-def test_a_launch_that_meets_a_refused_removal_stays_queued(db, repo, boss, monkeypatch, how):
+def test_a_launch_that_meets_a_removal_starts_once_it_is_over(db, repo, boss, monkeypatch, how, then):
     quiet_removal(monkeypatch)
     monkeypatch.setattr(mcp_server, "DB", lambda: db)
-    monkeypatch.setattr(tasks, "room_wait", lambda *a: None)
+    room = [None]
+    monkeypatch.setattr(tasks, "room_wait", lambda *a: room[0])
+    monkeypatch.setattr(tasks, "task_wait", lambda *a: room[0])
     monkeypatch.setattr(tasks, "_launch_warnings", lambda *a: [])
     helpers, spawned = [], []
     monkeypatch.setattr(tasks, "_wait_in_background", helpers.append)
@@ -439,57 +450,58 @@ def test_a_launch_that_meets_a_refused_removal_stays_queued(db, repo, boss, monk
     caller = db.get_agent("boss")
     ws = workspaces.create(db, str(repo), "feat-x", run_setup=False).workspace
     (Path(ws.path) / "local-edit").write_text("keep")
-
-    def enqueue(branch, deps=None):
-        return tasks.enqueue(db, caller, boss, "developer", branch, "assign", isolate=True, branch=branch,
-                             done_when=None, files=None, depends_on=deps)
-
-    old = enqueue(ws.branch)
+    old = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True, branch=ws.branch,
+                        done_when=None, files=None, depends_on=None)
     if how == "requeued":
         tasks.cancel(db, caller, old.id)
     else:   # it waited for room before, and that helper is over
         tasks.wait_for_room(db, old, "machine busy")
         old = db.get_task(helpers.pop())
 
-    class LooksAgain(Exception):
-        pass
+    def launch():
+        if how == "queued":
+            tasks._start_if_ready(db, old, "queued")
+        elif how == "requeued":
+            tasks.requeue(db, caller, boss, old.id)
+        else:
+            with contextlib.suppress(ValueError):
+                tasks.start_now(db, caller, old.id)
 
-    class Pause:
-        def wait(self, poll):
-            raise LooksAgain
+    if then == "over first":
+        release = tasks._release_failed_start
+        with contextlib.ExitStack() as removal:
+            removal.enter_context(db.workspace_launch_guard(ws))
 
-    def helper_looks_again(task_id):
-        with monkeypatch.context() as clock:
-            clock.setattr(tasks, "threading", SimpleNamespace(Event=Pause))
-            with pytest.raises(LooksAgain):
-                tasks.start_when_room(db, task_id)
+            def put_back_late(*args, **kwargs):
+                removal.close()
+                tasks.start_with_room(db)
+                return release(*args, **kwargs)
 
-    dirty_files, launched = workspaces.git.dirty_files, []
+            monkeypatch.setattr(tasks, "_release_failed_start", put_back_late)
+            launch()
+    else:
+        dirty_files, met = workspaces.git.dirty_files, []
 
-    def launch_meanwhile(path, *args, **kwargs):
-        if not launched:
-            launched.append(True)
-            if how == "queued":
-                assert not tasks._start_if_ready(db, old, "queued")
-            else:
-                tasks.requeue(db, caller, boss, old.id)
-            helper_looks_again(helpers[0])   # the removal still holds the workspace
-        return dirty_files(path, *args, **kwargs)
+        def launch_meanwhile(path, *args, **kwargs):
+            if not met:
+                met.append(True)
+                launch()
+                assert spawned == [] and helpers == []
+                room[0] = "machine busy" if then == "no room" else None
+            return dirty_files(path, *args, **kwargs)
 
-    with monkeypatch.context() as removing:
-        removing.setattr(workspaces.git, "dirty_files", launch_meanwhile)
-        assert mcp_server.remove_workspace(ws.id).startswith("Not removed")
-    assert launched and db.get_workspace(ws.id) is not None
+        with monkeypatch.context() as removing:
+            removing.setattr(workspaces.git, "dirty_files", launch_meanwhile)
+            assert mcp_server.remove_workspace(ws.id).startswith("Not removed")
+        assert met and db.get_workspace(ws.id) is not None
     [task] = [t for t in db.list_tasks() if t.state != "cancelled"]
-    assert task.state == "pending" and spawned == [] and helpers == [task.id]
-    assert db.claim_task(task.id)   # another dispatch, which meets another removal
-    helper_looks_again(task.id)
-    assert db.release_failed_start(task.id) == "pending"
-    dependent = enqueue("next", [f"task:{task.id}"])
-    assert tasks.start_when_room(db, task.id, poll=0)
+    if then == "no room":
+        assert task.state == "pending" and helpers == [task.id]
+        room[0] = None
+        assert tasks.start_when_room(db, helpers.pop())
+    assert db.get_task(task.id).agent_id in spawned and helpers == []
     tasks.sweep(db)
-    assert db.get_task(task.id).agent_id == spawned[0] and len(spawned) == 1
-    assert db.get_task(dependent.id).state == "pending"
+    assert len(spawned) == 1
 
 
 @pytest.mark.parametrize(("ahead", "reused"), [

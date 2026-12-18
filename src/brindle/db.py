@@ -2792,6 +2792,10 @@ class WorkspaceLaunchError(ValueError):
 class WorkspaceBusy(WorkspaceLaunchError):
     """The workspace is still there, held or changed by someone else: try again later."""
 
+    def __init__(self, workspace_id: str, why: str) -> None:
+        super().__init__(why)
+        self.workspace_id = workspace_id
+
 
 class DB:
     _reads_only = False         # a DB.reader(): its connection refuses writes
@@ -3938,7 +3942,7 @@ class DB:
             if self.path == ":memory:":
                 lock = self._launch_locks.setdefault(ws.id, threading.Lock())
                 if not lock.acquire(blocking=False):
-                    raise WorkspaceBusy(f"Workspace {ws.id} is busy.")
+                    raise WorkspaceBusy(ws.id, f"Workspace {ws.id} is busy.")
                 stack.callback(lock.release)
             else:
                 # After the lock is let go: Windows can't delete an open file.
@@ -3946,13 +3950,13 @@ class DB:
                 try:
                     stack.enter_context(filelock.locked(self._launch_lock_path(ws.id), shared=shared, blocking=False))
                 except OSError as exc:
-                    raise WorkspaceBusy(f"Cannot lock workspace {ws.id} for launch or removal.") from exc
+                    raise WorkspaceBusy(ws.id, f"Cannot lock workspace {ws.id} for launch or removal.") from exc
             now = self.get_workspace(ws.id)
             if now is None:
                 raise WorkspaceLaunchError(f"Workspace {ws.id} disappeared.")
             # The row has its folders as paths.native spells them, whatever the caller's spelling.
             if _with_path_keys(now) != _with_path_keys(ws):
-                raise WorkspaceBusy(f"Workspace {ws.id} changed.")
+                raise WorkspaceBusy(ws.id, f"Workspace {ws.id} changed.")
             yield
 
     def add_agent(self, a: Agent, *, task_id: str | None = None) -> None:
@@ -7394,6 +7398,13 @@ class DB:
                           "SELECT task_id, agent_id, ? FROM task_launches WHERE agent_id=?",
                           (1 if landed else -1, agent_id))
 
+    def abandon_unknown_launch(self, task_id: str) -> None:
+        """``task_id``'s caller gives up on it: its deleted worker's work,
+        which may have merged (record_launch_landing), counts as unmerged."""
+        with self.tx() as c:
+            c.execute("UPDATE task_launch_ends SET merged=0 WHERE task_id=? AND merged<0 "
+                      "AND task_id NOT IN (SELECT task_id FROM task_launches)", (task_id,))
+
     def ended_launches(self) -> list[tuple[Task, str, bool]]:
         """(task, worker, whether its work had merged) of each launch whose
         registered worker is deleted or its work landed, left out while its
@@ -7431,7 +7442,7 @@ class DB:
                 f"UPDATE tasks SET state='cancelled' WHERE id=? AND {_INTERRUPTED} "
                 "AND caller_id IS ? AND repo_root=? AND agent_id IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id) "
-                "AND NOT EXISTS (SELECT 1 FROM task_launch_ends WHERE task_id=tasks.id AND merged>=0) AND NOT EXISTS ("
+                "AND NOT EXISTS (SELECT 1 FROM task_launch_ends WHERE task_id=tasks.id) AND NOT EXISTS ("
                 "SELECT 1 FROM agents a LEFT JOIN workspaces w ON w.id=a.workspace_id "
                 "WHERE a.parent_id IS tasks.caller_id AND a.created_at>=COALESCE(tasks.started_at, tasks.created_at) "
                 f"AND (w.id IS NULL OR {_same_path('w.repo_root')}) "

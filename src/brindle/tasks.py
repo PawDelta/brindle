@@ -40,7 +40,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from brindle import agents, bus, conflicts, filelock, git, paths, savings, spawn
-from brindle.db import DB, Agent, AlreadyRequeued, Task, Workspace, WorkspaceBusy
+from brindle.db import DB, Agent, AlreadyRequeued, Task, Workspace, WorkspaceBusy, WorkspaceLaunchError
 
 CLAUDE_CONSENT_WAIT = "Claude Code consent"
 
@@ -1379,6 +1379,7 @@ def cancel(db: DB, caller: Agent | None, task_id: str, reason: str = "") -> str:
         raise ValueError(f"Task {task_id} isn't yours to cancel: only its caller or its session root can.")
     reason = reason or "cancelled by its caller"
     if t.state == "interrupted":
+        db.abandon_unknown_launch(t.id)
         settle_ended_launches(db)   # its worker may be gone already, its work merged
         t = db.get_task(task_id) or t
         if t.state == "cancelled":
@@ -1730,7 +1731,9 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
         try:
             worker = start_queued(db, t)
         except BaseException as e:
-            _release_failed_start(db, t, forced=True)
+            if (_release_failed_start(db, t, forced=True) == "pending" and isinstance(e, WorkspaceBusy)
+                    and _after_removal(db, t, e, FORCED)):
+                return f"Task {t.id} started: the removal that held its workspace is over."
             if isinstance(e, agents.AgentError):
                 raise ValueError(f"It could not start: {e}") from e
             raise
@@ -1759,12 +1762,11 @@ def room_duplicate(db: DB, caller_id: str | None, repo_root: str, task_text: str
                  if t.caller_id == caller_id and t.task_text == task_text and t.branch == branch), None)
 
 
-def wait_for_room(db: DB, t: Task, why: str, *, busy: bool = False) -> None:
+def wait_for_room(db: DB, t: Task, why: str) -> None:
     """Keep pending task ``t`` queued until there's room, with ``why`` as
     the reason list_tasks shows; the first time, start the helper that
-    starts it then. ``busy``: its workspace is held by a removal. The helper
-    it had for another reason may be over; one that waits on this stays."""
-    first = t.waiting_since is None or (busy and t.waiting != why)
+    starts it then."""
+    first = t.waiting_since is None
     # Only while it is still pending: a task claimed meanwhile (started, forced) is left as it is.
     if db.set_task_waiting(t.id, why, time.time()) and first:
         _wait_in_background(t.id)
@@ -1789,18 +1791,12 @@ def start_when_room(db: DB, task_id: str, poll: float = ROOM_POLL) -> bool:
     pause = threading.Event()
     while True:
         t = db.get_task(task_id)
-        if t is None or t.state not in ("pending", "starting") or held(db, t):
+        if t is None or t.state != "pending" or held(db, t):
             return False
-        if t.state == "starting":    # by someone else, who may have to put it back
-            pause.wait(poll)
-            continue
         why = task_wait(db, t)
         if why is None:
-            try:
-                # Unless a dependency added since holds it: merging that starts it.
-                return _start_if_ready(db, t, "room on the machine", check_room=False, helper=True)
-            except WorkspaceBusy as e:
-                why = str(e)
+            # Unless a dependency added since holds it: merging that starts it.
+            return _start_if_ready(db, t, "room on the machine", check_room=False)
         if why != t.waiting:
             db.set_task_waiting(t.id, why, time.time())   # list_tasks shows the machine as it is now
         _note_long_wait(db, t, why)
@@ -1995,7 +1991,8 @@ def start_with_room_now(db: DB, t: Task) -> bool:
 
 def start_with_room(db: DB) -> int:
     """Start every task waiting only for room that can start now, in case
-    its helper died (the cull sweep calls this). Returns how many started."""
+    its helper died (the cull sweep calls this) or a removal held its
+    workspace (``_after_removal``). Returns how many started."""
     return sum(start_with_room_now(db, t) for t in db.list_tasks(state="pending") if t.waiting is not None)
 
 
@@ -2491,7 +2488,7 @@ def _launch_overlap(db: DB, t: Task, caller_ws: Workspace) -> tuple[bool, str | 
     return proceed, clash.warning
 
 
-def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True, *, helper: bool = False) -> bool:
+def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> bool:
     """Start pending task ``t`` if every dependency is merged and the
     machine has room for it (else it waits for room: ``wait_for_room``),
     and tell its caller why it started.
@@ -2499,8 +2496,7 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True, *, h
     merge) finds it taken. A dependency that can never merge cancels it; a
     start that fails cancels it too, with the reason sent to its caller
     (``requeue`` makes a new one). One whose workspace a removal holds stays
-    queued; ``helper`` (``start_when_room``, which looks again) gets the
-    ``WorkspaceBusy``. Returns whether it started."""
+    queued until that lets go (``_after_removal``). Returns whether it started."""
     from brindle import session_sync
 
     if session_sync.resolver_wait(db, t.id):
@@ -2545,11 +2541,8 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True, *, h
                 raise
             if state != "pending":
                 return False
-            if isinstance(e, WorkspaceBusy):   # a removal holds it, and may yet be refused
-                if helper:
-                    raise
-                wait_for_room(db, t, str(e), busy=True)
-                return False
+            if isinstance(e, WorkspaceBusy):
+                return _after_removal(db, t, e, dep_ref)
             reason = str(e).strip()
             if not isinstance(e, agents.AgentError) or not reason:
                 reason = f"{type(e).__name__}: {reason}" if reason else type(e).__name__
@@ -2577,6 +2570,26 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True, *, h
         except agents.AgentError:
             pass
     return True
+
+
+def _after_removal(db: DB, t: Task, busy: WorkspaceBusy, dep_ref: str) -> bool:
+    """``t`` is pending again: a removal held the workspace it launches in.
+    The removal starts the waiting tasks once it lets go
+    (``mcp_server.remove_workspace``). If it already has, that may have been
+    before ``t`` was back, so start ``t`` here. Returns whether it started."""
+    with db.tx() as c:   # the helper it had may have ended at the claim: the next look without room starts one
+        c.execute("UPDATE tasks SET waiting=?, waiting_since=NULL WHERE id=? AND state='pending'", (str(busy), t.id))
+    ws = db.get_workspace(busy.workspace_id)
+    if ws is not None:
+        try:
+            with db.workspace_launch_guard(ws, shared=True):
+                pass
+        except WorkspaceBusy:
+            return False
+        except WorkspaceLaunchError:
+            pass   # removed just now: the launch makes a new one
+    now = db.get_task(t.id)
+    return now is not None and now.state == "pending" and _start_if_ready(db, now, dep_ref)
 
 
 def _launch_warnings(worker: Agent, ws: Workspace | None) -> list[str]:
@@ -2772,7 +2785,9 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
         except BaseException as e:
             if _release_failed_start(db, new) == "pending":
                 if isinstance(e, WorkspaceBusy):
-                    return wait(str(e))
+                    if _after_removal(db, new, e, label):
+                        return f"Requeued {label} as {new.id}, and it started."
+                    return f"Requeued {label} as {new.id}. It starts on its own once its workspace is free: {e}"
                 _cancel(db, new.id, f"it could not start: {e}")
             if isinstance(e, agents.AgentError):
                 raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e

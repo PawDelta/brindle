@@ -2244,6 +2244,12 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
             return _remove_workspace_locked(db, caller, ws, delete_branch, force)
     except WorkspaceLaunchError as e:
         return f"Not removed: {e}"
+    finally:
+        # Its lock is free: start the launches that met it (tasks._after_removal).
+        try:
+            tasks.start_with_room(db)
+        except Exception:  # noqa: BLE001 - the removal's own outcome stands
+            log.exception("brindle: couldn't start the waiting tasks")
 
 
 def _remove_workspace_locked(db: DB, caller: Agent | None, ws: Workspace,
