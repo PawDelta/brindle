@@ -2789,6 +2789,10 @@ class WorkspaceLaunchError(ValueError):
     """A task registration or removal could not secure its workspace."""
 
 
+class WorkspaceBusy(WorkspaceLaunchError):
+    """The workspace is still there, held or changed by someone else: try again later."""
+
+
 class DB:
     _reads_only = False         # a DB.reader(): its connection refuses writes
     _writer: "DB | None" = None   # the plain DB a reader's writes went to, until done()
@@ -3934,7 +3938,7 @@ class DB:
             if self.path == ":memory:":
                 lock = self._launch_locks.setdefault(ws.id, threading.Lock())
                 if not lock.acquire(blocking=False):
-                    raise WorkspaceLaunchError(f"Workspace {ws.id} is busy.")
+                    raise WorkspaceBusy(f"Workspace {ws.id} is busy.")
                 stack.callback(lock.release)
             else:
                 # After the lock is let go: Windows can't delete an open file.
@@ -3942,11 +3946,13 @@ class DB:
                 try:
                     stack.enter_context(filelock.locked(self._launch_lock_path(ws.id), shared=shared, blocking=False))
                 except OSError as exc:
-                    raise WorkspaceLaunchError(f"Cannot lock workspace {ws.id} for launch or removal.") from exc
+                    raise WorkspaceBusy(f"Cannot lock workspace {ws.id} for launch or removal.") from exc
             now = self.get_workspace(ws.id)
+            if now is None:
+                raise WorkspaceLaunchError(f"Workspace {ws.id} disappeared.")
             # The row has its folders as paths.native spells them, whatever the caller's spelling.
-            if now is None or _with_path_keys(now) != _with_path_keys(ws):
-                raise WorkspaceLaunchError(f"Workspace {ws.id} changed or disappeared.")
+            if _with_path_keys(now) != _with_path_keys(ws):
+                raise WorkspaceBusy(f"Workspace {ws.id} changed.")
             yield
 
     def add_agent(self, a: Agent, *, task_id: str | None = None) -> None:
@@ -7377,10 +7383,17 @@ class DB:
                 (root, agent_id),
             )
 
+    def record_landed_launch(self, agent_id: str) -> None:
+        """The work of a worker its task doesn't name yet is in its base:
+        the launch ends merged, whatever deletes the worker, and when."""
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO task_launch_ends (task_id, agent_id, merged) "
+                      "SELECT task_id, agent_id, 1 FROM task_launches WHERE agent_id=?", (agent_id,))
+
     def ended_launches(self) -> list[tuple[Task, str, bool]]:
         """(task, worker, whether its work had merged) of each launch whose
-        registered worker is deleted, left out while its launcher is at work:
-        interrupted, or recorded as started with that worker."""
+        registered worker is deleted or its work landed, left out while its
+        launcher is at work: interrupted, or recorded as started with that worker."""
         rows = self.conn.execute(
             "SELECT e.* FROM task_launch_ends e JOIN tasks t ON t.id=e.task_id "
             "LEFT JOIN task_interruptions i ON i.task_id=t.id "
@@ -7388,16 +7401,19 @@ class DB:
         return [(t, r["agent_id"], bool(r["merged"])) for r in rows if (t := self.get_task(r["task_id"]))]
 
     def settle_ended_launch(self, task_id: str, worker_id: str, merged: bool) -> bool:
-        """Finish ``task_id``, whose only worker ``worker_id`` is deleted: True
-        for the one caller that did. Cancelled, it names no worker, so it can
-        be requeued."""
+        """Finish ``task_id``, whose only worker ``worker_id`` is deleted or
+        landed: True for the one caller that did. Cancelled, it names no
+        worker, so it can be requeued."""
         with self.tx() as c:
-            return c.execute(
+            settled = c.execute(
                 "UPDATE tasks SET state=?, agent_id=? WHERE id=? "
                 f"AND (({_INTERRUPTED}) OR (state='started' AND agent_id=?)) "
                 "AND id IN (SELECT task_id FROM task_launch_ends WHERE agent_id=?)",
                 ("merged" if merged else "cancelled", worker_id if merged else None, task_id, worker_id, worker_id),
             ).rowcount == 1
+            if settled:
+                c.execute("DELETE FROM task_launches WHERE task_id=?", (task_id,))
+            return settled
 
     def cancel_interrupted_task(self, task: Task) -> bool:
         """Only abandon the same owner's interrupted claim if no worker
@@ -7406,7 +7422,8 @@ class DB:
             return c.execute(
                 f"UPDATE tasks SET state='cancelled' WHERE id=? AND {_INTERRUPTED} "
                 "AND caller_id IS ? AND repo_root=? AND agent_id IS NULL "
-                "AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id) AND NOT EXISTS ("
+                "AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id) "
+                "AND NOT EXISTS (SELECT 1 FROM task_launch_ends WHERE task_id=tasks.id) AND NOT EXISTS ("
                 "SELECT 1 FROM agents a LEFT JOIN workspaces w ON w.id=a.workspace_id "
                 "WHERE a.parent_id IS tasks.caller_id AND a.created_at>=COALESCE(tasks.started_at, tasks.created_at) "
                 f"AND (w.id IS NULL OR {_same_path('w.repo_root')}) "

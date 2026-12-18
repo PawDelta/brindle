@@ -491,6 +491,7 @@ def _forget(db: DB, s: Session) -> None:
             worktrees[ws.id] = ws
     member_ids = {a.id for a in s.members}
     for ws in worktrees.values():
+        workspaces.settle_landed(db, ws)   # its workers go below, even if it stays
         if any(a.id not in member_ids for a in db.list_agents(ws.id)):
             continue  # someone else still works here
         if os.path.isdir(ws.path) and git.dirty_files(ws.path):

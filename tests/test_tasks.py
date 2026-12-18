@@ -239,6 +239,8 @@ def test_a_removed_worker_never_strands_its_interrupted_task(db, coordination, i
     if removed == "merged":
         db.set_merged(ws.id, "abc123")
         db.delete_workspace(ws.id)
+        with pytest.raises(ValueError):   # its work is in: too late to cancel it, or what waits on it
+            tasks.cancel(db, db.get_agent("b"), task.id)
     else:
         db.delete_agent(worker.id)
     if removed == "mid-launch":

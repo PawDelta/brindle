@@ -6,6 +6,7 @@ assign/handoff's dry_run."""
 import asyncio
 import os
 import re
+import shutil
 import threading
 import time
 from contextlib import contextmanager
@@ -16,7 +17,7 @@ import pytest
 
 from conftest import full_text, sh
 from fast_repo import build_repo, copy_tree, moved, no_screen_gap, repo, repo_template, scratch_db  # noqa: F401
-from brindle import agents, bus, mcp_server, tasks, workspaces
+from brindle import agents, bus, cull, filelock, mcp_server, tasks, view, workspaces
 from brindle.db import DB, Agent, Workspace
 from test_merge_order import fake_spawn, quiet_removal
 
@@ -308,6 +309,9 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
 @pytest.mark.parametrize("by", [
     pytest.param("person", marks=pytest.mark.variant("The app and CLI remove a workspace without the MCP handler")),
     pytest.param("supervisor", marks=pytest.mark.variant("The MCP handler must not judge landed work abandoned")),
+    pytest.param("before a sweep", marks=pytest.mark.variant("The dead launcher's claim is not marked interrupted yet")),
+    pytest.param("prune", marks=pytest.mark.variant("A workspace whose folder is gone never reaches workspaces.remove")),
+    pytest.param("kill", marks=pytest.mark.variant("Only the worker's row goes")),
 ])
 def test_work_merged_by_hand_is_not_cancelled_with_its_interrupted_launch(db, repo, boss, monkeypatch, by):
     quiet_removal(monkeypatch)
@@ -316,20 +320,85 @@ def test_work_merged_by_hand_is_not_cancelled_with_its_interrupted_launch(db, re
     ws = workspaces.create(db, str(repo), "feat-x", run_setup=False).workspace
     task = tasks.enqueue(db, db.get_agent("boss"), boss, "developer", "work", "assign", isolate=True,
                          branch="feat-x", done_when=None, files=None, depends_on=None)
-    assert db.claim_task(task.id)
-    db.add_agent(Agent("w1", ws.id, "developer", "claude", "boss", "assign", "done", "", "done", time.time()),
-                 task_id=task.id)
-    assert db.release_failed_start(task.id) == "interrupted"
+    with filelock.locked(tasks._guard_path(db, "dead")):
+        assert db.claim_task(task.id, guard="dead")
+        db.add_agent(Agent("w1", ws.id, "developer", "claude", "boss", "assign", "done", "", "done", time.time()),
+                     task_id=task.id)
+    if by != "before a sweep":
+        assert db.release_failed_start(task.id) == "interrupted"
     commit_file(Path(ws.path), "x.py")
     sh("git merge -q --no-ff -m land feat-x", repo)
     dependent = tasks.enqueue(db, db.get_agent("boss"), boss, "developer", "next", "assign", isolate=True,
                               branch="next", done_when=None, files=None, depends_on=["w1"])
-    if by == "person":
-        workspaces.remove(db, ws)
-    else:
+    if by == "supervisor":
         mcp_server.remove_workspace(ws.id)
+    elif by == "prune":
+        shutil.rmtree(ws.path)
+        monkeypatch.setattr(cull.tmux, "list_panes", lambda: None)
+        monkeypatch.setattr(view, "live_agents", lambda *a: set())
+        cull.prune_retired(db)
+    elif by == "kill":
+        monkeypatch.setattr(agents, "_stop", lambda *a: None)
+        agents.kill(db, "w1")
+    else:
+        workspaces.remove(db, ws)
+    tasks._recover_guarded_starts(db)
     tasks.settle_ended_launches(db)
     assert db.get_agent("w1") is None and db.get_task(task.id).state == "merged"
+    assert db.get_task(dependent.id).state == "pending"
+
+
+@pytest.mark.parametrize("how", [
+    pytest.param("queued", marks=pytest.mark.variant("A dispatch from the queue")),
+    pytest.param("requeued", marks=pytest.mark.variant("requeue starts its replacement itself")),
+])
+def test_a_launch_that_meets_a_refused_removal_stays_queued(db, repo, boss, monkeypatch, how):
+    quiet_removal(monkeypatch)
+    monkeypatch.setattr(mcp_server, "DB", lambda: db)
+    monkeypatch.setattr(tasks, "room_wait", lambda *a: None)
+    monkeypatch.setattr(tasks, "_launch_warnings", lambda *a: [])
+    helpers, spawned = [], []
+    monkeypatch.setattr(tasks, "_wait_in_background", helpers.append)
+
+    def spawn(db, ws, profile, *, parent_id, mode, task_id, **kw):
+        worker = Agent(agents.new_id(), ws.id, profile, "claude", parent_id, mode, "processing", "", None, time.time())
+        db.add_agent(worker, task_id=task_id)
+        spawned.append(worker.id)
+        return worker
+
+    monkeypatch.setattr(agents, "spawn", spawn)
+    caller = db.get_agent("boss")
+    ws = workspaces.create(db, str(repo), "feat-x", run_setup=False).workspace
+    (Path(ws.path) / "local-edit").write_text("keep")
+
+    def enqueue(branch, deps=None):
+        return tasks.enqueue(db, caller, boss, "developer", branch, "assign", isolate=True, branch=branch,
+                             done_when=None, files=None, depends_on=deps)
+
+    old = enqueue(ws.branch)
+    if how == "requeued":
+        tasks.cancel(db, caller, old.id)
+    dirty_files, launched = workspaces.git.dirty_files, []
+
+    def launch_meanwhile(path, *args, **kwargs):
+        if not launched:
+            launched.append(True)
+            if how == "queued":
+                assert not tasks._start_if_ready(db, old, "queued")
+            else:
+                tasks.requeue(db, caller, boss, old.id)
+        return dirty_files(path, *args, **kwargs)
+
+    with monkeypatch.context() as removing:
+        removing.setattr(workspaces.git, "dirty_files", launch_meanwhile)
+        assert mcp_server.remove_workspace(ws.id).startswith("Not removed")
+    assert launched and db.get_workspace(ws.id) is not None
+    [task] = [t for t in db.list_tasks() if t.state != "cancelled"]
+    assert task.state == "pending" and spawned == [] and helpers == [task.id]
+    dependent = enqueue("next", [f"task:{task.id}"])
+    assert tasks.start_when_room(db, task.id, poll=0)
+    tasks.sweep(db)
+    assert db.get_task(task.id).agent_id == spawned[0] and len(spawned) == 1
     assert db.get_task(dependent.id).state == "pending"
 
 

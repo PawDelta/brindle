@@ -40,7 +40,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from brindle import agents, bus, conflicts, filelock, git, paths, savings, spawn
-from brindle.db import DB, Agent, AlreadyRequeued, Task, Workspace
+from brindle.db import DB, Agent, AlreadyRequeued, Task, Workspace, WorkspaceBusy
 
 CLAUDE_CONSENT_WAIT = "Claude Code consent"
 
@@ -1378,6 +1378,11 @@ def cancel(db: DB, caller: Agent | None, task_id: str, reason: str = "") -> str:
         raise ValueError(f"Task {task_id} isn't yours to cancel: only its caller or its session root can.")
     reason = reason or "cancelled by its caller"
     if t.state == "interrupted":
+        settle_ended_launches(db)   # its worker may be gone already, its work merged
+        t = db.get_task(task_id) or t
+        if t.state == "cancelled":
+            return f"Cancelled task {task_id}: its worker was already removed."
+    if t.state == "interrupted":
         if caller is None or not db.cancel_interrupted_task(t):
             raise ValueError(f"Cannot cancel interrupted task {task_id}. Check its owner and any possible "
                              "worker in list_agents before trying again.")
@@ -2530,6 +2535,9 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
                 raise
             if state != "pending":
                 return False
+            if isinstance(e, WorkspaceBusy):   # a removal holds it, and may yet be refused
+                wait_for_room(db, t, str(e))
+                return False
             reason = str(e).strip()
             if not isinstance(e, agents.AgentError) or not reason:
                 reason = f"{type(e).__name__}: {reason}" if reason else type(e).__name__
@@ -2731,15 +2739,18 @@ def _alongside_of(db: DB, task_id: str) -> tuple[str, str] | None:
 def start_requeued(db: DB, new: Task, label: str) -> str:
     """Start ``new``, the pending replacement of ``label``, or leave it waiting
     for room. Says which; raises ``ValueError`` if it can't start."""
+    def wait(why: str) -> str:
+        wait_for_room(db, new, why)
+        return (f"Requeued {label} as {new.id}, waiting for room: {why}. "
+                "It starts on its own when there's room.")
+
     why = room_wait(new.repo_root)
     with contextlib.ExitStack() as slot:
         claimed, refused = False, None
         if not why:
             claimed, refused, why = slot.enter_context(_guarded_claim(db, new))
         if why:
-            wait_for_room(db, new, why)
-            return (f"Requeued {label} as {new.id}, waiting for room: {why}. "
-                    "It starts on its own when there's room.")
+            return wait(why)
         if not claimed:
             reason = f"the repo's policy refused it: {refused}" if refused else "it was started or cancelled meanwhile"
             _cancel(db, new.id, reason)
@@ -2748,6 +2759,8 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
             worker = start_queued(db, new)
         except BaseException as e:
             if _release_failed_start(db, new) == "pending":
+                if isinstance(e, WorkspaceBusy):
+                    return wait(str(e))
                 _cancel(db, new.id, f"it could not start: {e}")
             if isinstance(e, agents.AgentError):
                 raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
