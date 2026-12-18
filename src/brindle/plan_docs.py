@@ -1392,12 +1392,13 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
     cur = revision(db, p["id"])
     message, record, ids = [], [], []
     rows = [dict(r) for r in db.conn.execute(
-        # A question, a thread or a reply, is the supervisor's at once: no verdict carries it. One
-        # it couldn't take gets a note in its thread to ask again (doc_questions.ask_plan).
-        "SELECT * FROM plan_threads WHERE plan_id=? AND author!=? AND sent_rev IS NULL AND status='open'"
-        " AND question=0 AND failed_question_id IS NULL AND (parent_id IS NULL OR parent_id NOT IN"
-        " (SELECT id FROM plan_threads WHERE question=1))"
-        " ORDER BY id", (p["id"], SUPERVISOR))]
+        # Questions go directly to the supervisor. System notes about failed delivery stay on the doc.
+        # Resolving a comment hides its replies until reopened. Accepting a suggestion doesn't.
+        "SELECT * FROM plan_threads AS t WHERE plan_id=? AND (author=? OR author LIKE ?)"
+        " AND sent_rev IS NULL AND status='open' AND question=0 AND failed_question_id IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM plan_threads AS parent WHERE parent.id=t.parent_id"
+        " AND (parent.question=1 OR parent.status='resolved'))"
+        " ORDER BY id", (p["id"], PERSON, TEAMMATE + "%"))]
     for t in rows:
         files = json.loads(t["attachments"])
         teammate = (t.get("author_name") or "A teammate") if t["author"].startswith(TEAMMATE) else None
