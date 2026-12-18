@@ -251,15 +251,16 @@ def _path(org_id: str) -> str:
     return f"/orgs/{urllib.parse.quote(org_id, safe='')}/profiles"
 
 
-def fetch_library(org_id: str, client=None, store=None) -> Library:
-    """Fetch, verify and cache the org's library."""
+def fetch_library(org_id: str, client=None, store=None, expect=None) -> Library:
+    """Fetch, verify and cache the org's library. ``expect``: see ``auth.authed``."""
     from brindle.pro import auth, credentials
 
     store = store or credentials.default_store()
     if client is None:
         client = client_for((store.load() or {}).get("base_url"))
     try:
-        status, body = auth.authed(client, store, "GET", _path(org_id))
+        status, body = auth.authed(client, store, "GET", _path(org_id),
+                                   **({} if expect is None else {"expect": expect}))
     except auth.AuthError as e:
         raise LibraryUnavailable(e.code) from e
     if status != 200:
@@ -444,16 +445,19 @@ def read_item(path: str | Path, kind: str, *, name: str | None = None, pinned: b
     return {"kind": kind, "name": name, "text": text, "pinned": bool(pinned)}
 
 
-def push(client, store, org_id: str, *, publish: list[dict] = (), delete: list[dict] = ()) -> dict:
+def push(client, store, org_id: str, *, publish: list[dict] = (), delete: list[dict] = (),
+         expect=None) -> dict:
     """Publish and delete library items (``POST /orgs/{org_id}/profiles``,
-    admin+); the answer is the library's new version and its items."""
+    admin+); the answer is the library's new version and its items. ``expect``: see ``auth.authed``
+    (the push is sent only with a record it holds for)."""
     from brindle.pro import auth
 
     for it in publish:
         if it.get("kind") == "profile":
             _refuse_literal_credential(str(it.get("text", "")), f"profile {it.get('name')!r}")
     status, body = auth.authed(client, store, "POST", _path(org_id),
-                               auth.JSONBody({"publish": list(publish), "delete": list(delete)}))
+                               auth.JSONBody({"publish": list(publish), "delete": list(delete)}),
+                               **({} if expect is None else {"expect": expect}))
     if status != 200:
         raise auth._error(status, body)
     clear_memo()

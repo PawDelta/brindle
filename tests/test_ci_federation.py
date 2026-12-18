@@ -290,6 +290,30 @@ def test_proxy_refuses_anything_but_the_run_secret(proxy, upstream):
     assert upstream.requests == []
 
 
+@pytest.mark.brindle_ci_guard
+@pytest.mark.variant("A successful client read can hide an unread POST body that resets the 401 on Windows")
+def test_proxy_drains_a_rejected_post_before_closing():
+    from io import BytesIO
+
+    class Denied:
+        def authorized(self, authorization):
+            return False
+
+    class RejectedPost(ci_federation._Handler):
+        proxy = Denied()
+
+        def setup(self):
+            self.rfile = BytesIO(b"POST /v1/messages HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
+            self.wfile = BytesIO()
+
+        def finish(self):
+            # Windows can reset the connection and lose the 401 if the body is still arriving.
+            assert self.rfile.read() == b""
+            assert self.wfile.getvalue().startswith(b"HTTP/1.1 401 ")
+
+    RejectedPost(None, ("127.0.0.1", 0), None)
+
+
 def test_proxy_uses_the_current_token(proxy, upstream):
     p, tokens = proxy
     tokens["current"] = "sk-ant-oat01-rotated"
