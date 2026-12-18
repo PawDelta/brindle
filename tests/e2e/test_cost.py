@@ -140,6 +140,29 @@ def test_cost_counts_turns_after_merge(db, root, tmp_path):
     assert cost.summary(db, root).total.tokens == 3_720_000
 
 
+@pytest.mark.variant("reviewer and audit agents start their transcript before the first usage mark; supervisors don't")
+def test_cost_counts_reviewer_first_turns(db, root, tmp_path):
+    ws = workspaces.adopt_root(db, root)
+    reviewer = Agent("reviewer", ws.id, "reviewer", "claude", None, "review", "processing", "",
+                     None, time.time())
+    db.add_agent(reviewer)
+    first = tmp_path / "first.jsonl"
+    first.write_text(assistant("first", {"input": 930, "cache_creation": 78_000}))
+    agents.handle_hook(db, reviewer.id, "stop", {"transcript_path": str(first)})
+
+    # Accounting at verdict time can only see the current transcript.
+    final = tmp_path / "final.jsonl"
+    final.write_text(assistant("verdict", {"input": 2_000, "cache_read": 151_000}))
+    db.update_agent(reviewer.id, transcript_path=str(final))
+    agents.report_result(db, reviewer.id, "Approved", forward=False, docs_checked=True)
+    with final.open("a") as f:
+        f.write(assistant("final", {"output": 838}))
+    agents.handle_hook(db, reviewer.id, "stop", {})
+    agents.handle_hook(db, reviewer.id, "stop", {})
+
+    assert cost.summary(db, root).total.tokens == 232_768
+
+
 # -- pricing --------------------------------------------------------------------------------------
 
 
