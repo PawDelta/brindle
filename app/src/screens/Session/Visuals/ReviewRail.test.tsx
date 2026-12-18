@@ -82,7 +82,7 @@ it("requests changes against open feedback including the saved draft only while 
       await hold;
       const id = (plan.threads?.length ?? 0) + 1;
       plan = { ...plan, gate: { ...gate!, change_request_threads: body.request_changes ? [id] : [] },
-        threads: [...(plan.threads ?? []), { id, at: 2, rev: plan.rev, author: "person", kind: "comment", status: "open",
+        threads: [...(plan.threads ?? []), { id, at: 2, rev: Number(body.rev), author: "person", kind: "comment", status: "open",
         question: false, text: String(body.text), anchor: body.anchor as { kind: "decision"; decision: string } }] };
       return plan;
     } };
@@ -111,13 +111,17 @@ it("requests changes against open feedback including the saved draft only while 
   expect(sent).toEqual(["comments:Why HTTP?", "comments:Why HTTP, not gRPC?"]);
   expect(screen.queryByTestId("thread-draft")).toBeNull();
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
+  // An earlier round's open comments cannot stand in for a new review.
+  await act(async () => fireEvent.click(request));
+  const panel = within(screen.getByTestId("request-changes-panel"));
+  fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
   // The returned plan includes the new comment before the reader has rendered it.
   fireEvent.click(within(screen.getByTestId("plan-decision")).getByRole("button", { name: "Comment" }));
   fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Cover rollback." } });
   await act(async () => fireEvent.click(request));
   expect(plan.gate?.change_request_threads).toEqual([4]);
   expect(plan.threads).toHaveLength(4);
-  expect(plan.threads![3].text.match(/#\d+/g)).toContain("#3");
+  expect(plan.threads![3].text.match(/#\d+/g)).toEqual(["#3"]);
   expect(plan.threads![3].text).not.toContain("Cover rollback.");
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
   expect(request).toHaveProperty("disabled", true);

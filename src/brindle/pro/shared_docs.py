@@ -1651,8 +1651,13 @@ def _tell_change_requests(db: DB, plan_id: str) -> int | None:
         if not requests:
             return None
         lines, _, ids = plan_docs.pending(db, p)
+        # Open threads from a previous round can still be unsent. They stay in
+        # the margin, but aren't part of this request. Replies have their own IDs.
         authors = {r["id"]: r["author"] for r in c.execute(
-            f"SELECT id, author FROM plan_threads WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
+            "SELECT id, author FROM plan_threads WHERE id IN (SELECT value FROM json_each(?))"
+            " AND id NOT IN (SELECT s.local_id FROM plan_share_threads s JOIN plan_shares p USING (plan_id)"
+            " WHERE s.plan_id=? AND s.remote_id IN (SELECT value FROM json_each(p.review, '$.earlier_threads')))",
+            (json.dumps(ids), plan_id))}
         names, told = plan_docs.teammate_names(db, plan_id), []
         for thread in requests:
             reviewer = authors.get(thread)

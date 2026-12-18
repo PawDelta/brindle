@@ -1933,12 +1933,15 @@ def test_a_library_change_request_notifies_session_once(db, parts):
          "status": "open", "at": 9, "anchor": anchor, "replies": []},
         {"id": 93, "rev": lib.rev, "author": "u_b", "kind": "comment", "text": "Looks fine to me.",
          "status": "open", "at": 9, "anchor": anchor, "replies": []},
+        {"id": 94, "rev": lib.rev - 1, "author": "u_a", "kind": "comment", "text": "Earlier review.",
+         "status": "open", "at": 7, "anchor": anchor, "replies": []},
     ]
     before, plan = len(messages(db)), plans.get(db, pid)
     sd.sync(db, pid, **net)
     told = messages(db)[before:]
     assert len(told) == 1
     assert "Cover rollback." in told[0] and "Name the regions." in told[0] and "Looks fine" not in told[0]
+    assert "Earlier review." not in told[0]
     after = plans.get(db, pid)
     # Only a notice: no verdict, no new revision, and the gate still waits on the owner's next one.
     assert (after["state"], after["rev"], after["decision"]) == (plan["state"], plan["rev"], plan["decision"])
@@ -1950,6 +1953,7 @@ def test_a_library_change_request_notifies_session_once(db, parts):
     # With only the request's comments open, the person sends the live draft back writing nothing more:
     # the redirect points the supervisor at the request it was told of, not at an empty send-back.
     lib.threads[2]["status"] = "resolved"
+    lib.threads[3]["status"] = "resolved"
     sd.sync(db, pid, **net)
     request = plans.to_dto(db, after)["gate"]["change_request_threads"]
     plans.decide(db, pid, after["rev"], False, approval=PERSON_IN_APP)

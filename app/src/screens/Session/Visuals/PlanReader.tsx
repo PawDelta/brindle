@@ -1748,9 +1748,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const saved = hasDraft ? await sendDraft() : plan;
     if (!saved || !alive.current || requestNow.current !== requestOn || !stillApplies(plan, saved) ||
         !keepsRights(plan, saved) || ownRequestState(saved, requestRevision)) return;
-    const feedback = saved.threads?.filter(t => t.status === "open" && (
-      (t.author === "person" && !t.question) ||
-      t.replies?.some(r => r.author === "person" && !r.question && !r.from_supervisor)
+    // A new review keeps old threads visible. Only a fresh reply on an older
+    // thread can make it feedback for this round.
+    const started = saved.revisions?.find(r => r.rev === requestRevision)?.at;
+    const feedback = saved.threads?.filter(t => t.status === "open" && !t.question && (
+      (t.author === "person" && (!t.rev || t.rev === requestRevision)) ||
+      t.replies?.some(r => r.author === "person" && !r.question && !r.from_supervisor &&
+        (!t.rev || t.rev === requestRevision || (started && r.at >= started)))
     ));
     if (!feedback?.length) return startRequest();
     const text = `Please address my feedback in Library ${feedback.length === 1 ? "thread" : "threads"} ${feedback.map(t => `#${t.id}`).join(", ")}.`;
