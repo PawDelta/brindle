@@ -165,7 +165,7 @@ def test_sweep_recovers_interrupted_merge_without_pending_tasks(db, interrupted_
 
 @pytest.mark.parametrize("dependency", [
     pytest.param("task:lost", marks=pytest.mark.variant("A pinned task must resume even if its worker never linked")),
-    "registered",
+    pytest.param("registered", marks=pytest.mark.variant("An unlinked worker's id must not be judged by its branch")),
 ])
 def test_interrupted_worker_merge_starts_pinned_dependent(
     db, coordination, monkeypatch, interrupted_launch, dependency,
