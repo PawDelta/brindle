@@ -163,12 +163,13 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
 
     if verb not in VERBS or (verb == "team_propose" and args.get("area") not in ("library", "rules", "learnings")):
         raise VerbError(f"no Team chat verb {verb!r} runs here")
-    root_id = allowed(db, agent_id)
-    if root_id is None:
-        raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
-                        "repository isn't linked to a channel you are in, or Team chat is off")
     try:
-        org, sub, link = _account(db)
+        org, sub, link = _account(db)       # the owner first: the session's offer is checked for this account only
+        with _cache_read(db, sub, link):
+            root_id = allowed(db, agent_id)
+        if root_id is None:
+            raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
+                            "repository isn't linked to a channel you are in, or Team chat is off")
         ctx = _Ctx(db, org, sub, link, root_id)
         if verb not in ("team_search", "team_read", "team_list"):
             return _DAEMON[verb](ctx, args)

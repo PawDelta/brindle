@@ -511,6 +511,7 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     ("team_list", {"area": "chat"}, "convs"),
     ("team_search", {"area": "chat", "query": "secret"}, "search"),
     ("team_post_message", {"channel": "shared", "kind": "update", "text": "hi"}, "convs"),
+    ("team_list", {"area": "chat"}, "allowed"),                    # B took the cache just after A's offer was checked
 ])
 def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_took_the_cache(
         db, tmp_path, monkeypatch, verb, args, hook):
@@ -541,7 +542,8 @@ def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_
         signed_in(monkeypatch, api_b)
         synced(db, conv, api_b.log[conv])
         chat_cache.keep_conv(db, ORG, conv, {"conv": conv, "type": "channel", "name": "shared"})
-        session_log.note_offered(db, "boss", ORG, conv)
+        if hook != "allowed":       # B never offered this session
+            session_log.note_offered(db, "boss", ORG, conv)
 
     def then_switch(read):
         def wrapped(*a, **kw):
@@ -552,6 +554,8 @@ def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_
 
     if hook == "thread":
         monkeypatch.setattr(api_a, "thread", then_switch(api_a.thread))
+    elif hook == "allowed":
+        monkeypatch.setattr(chat_verbs, "allowed", then_switch(chat_verbs.allowed))
     else:
         monkeypatch.setattr(chat_cache, hook, then_switch(getattr(chat_cache, hook)))
     args = {k: v.format(conv=conv) if isinstance(v, str) else v for k, v in args.items()}
@@ -560,7 +564,8 @@ def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_
         chat_verbs.run(db, "boss", verb, args)
     assert "A secret reply" not in str(refused.value)
     assert chat_cache.messages(db, ORG, conv, thread=1) == []                           # not applied to B's cache
-    assert plan_outbox.chat_rows(db, api_b.sub, f"{ORG}/{conv}") == []                  # nor queued for B
+    for sub in (api_a.sub, api_b.sub):                                                  # nor queued for either
+        assert plan_outbox.chat_rows(db, sub, f"{ORG}/{conv}") == []
 
 
 @pytest.mark.variant("The session GET must return its persisted chat tag before any rename")
