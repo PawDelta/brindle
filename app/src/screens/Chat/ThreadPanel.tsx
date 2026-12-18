@@ -8,7 +8,7 @@ import type { DaemonClient } from "../../api/client";
 import { CloseIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import { useAppState } from "../../store/useStore";
-import { chatWindow } from "../../store/chat";
+import { chatDraftKey, chatWindow } from "../../store/chat";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
 import { RailShell } from "../Session/Visuals/ReviewRail";
 import { MessageList } from "./MessageList";
@@ -29,7 +29,8 @@ export function ThreadPanel({ client, conv, root, onClose, folded = false, navig
   const hold = useChatWindow(client, conv, root);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
   const me = useAppState((s) => s.chat.me?.sub ?? "");
-  const [text, setText] = useDraftText(`chat:${conv}:${root}`);
+  const draftKey = useAppState((s) => chatDraftKey(s.chat, conv, root));
+  const [text, setText] = useDraftText(draftKey);
   const send = useChatSend(client, conv, root);
   const w = hold.window;
   return (
@@ -63,7 +64,7 @@ export function ThreadPanel({ client, conv, root, onClose, folded = false, navig
         empty={w && !w.stale && <p className="px-4 py-3 text-[12.5px] text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-3 pb-3">
-        <Composer value={text} onText={setText} onSend={send} placeholder="Reply in thread" draftKey={`chat:${conv}:${root}`} attach={false} testId="thread-composer" />
+        <Composer value={text} onText={setText} onSend={send} placeholder="Reply in thread" draftKey={draftKey} attach={false} testId="thread-composer" />
       </div>
     </RailShell>
   );
