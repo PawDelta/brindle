@@ -40,7 +40,7 @@ def workflow_runs(repo: str, workflow: str, sha: str):
     query = urlencode({"branch": "main", "event": "push", "head_sha": sha, "per_page": 100})
     pages = json.loads(subprocess.check_output(
         ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/workflows/{workflow}/runs?{query}"],
-        text=True,
+        text=True, env={**os.environ, "GH_TOKEN": os.environ.get("ACTIONS_READ_TOKEN") or os.environ["GH_TOKEN"]},
     ))
     return (run for page in pages for run in page["workflow_runs"])
 
@@ -80,6 +80,8 @@ def push_tag(tag: str, sha: str, slug: str) -> None:
         raise RuntimeError(f"{sha} is no longer an eligible version-change commit on main")
     ref = f"refs/tags/{tag}"
     if remote_tag_matches(ref, sha):
+        return
+    if ready_tag(os.environ["GITHUB_REPOSITORY"], sha) != tag:
         return
     bot = f"{slug}[bot]"
     git("-c", f"user.name={bot}", "-c", f"user.email={bot}@users.noreply.github.com",

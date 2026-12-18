@@ -615,6 +615,43 @@ def test_a_session_behind_main_gets_no_pr(db, repo, sess, other):
             pass
 
 
+@pytest.mark.variant("Exhausting landing lookups must not move a busy checkout when upstream advances")
+def test_landing_misses_do_not_sync_a_busy_session(db, sess, other, monkeypatch):
+    before = git.head(sess.path)
+    db.set_status("lead", "processing")
+    db.conn.execute("INSERT INTO session_pr_landings (root_id, repo_root, branch, url, covers_sha, attempts)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    ("lead", sess.repo_root, sess.branch, "pr", before, session_sync.MAX_LANDING_LOOKUPS - 1))
+    monkeypatch.setattr(workspaces, "pull_request_merge_commit", lambda *a: None)
+    session_sync.resume_landing(db, "lead", sess)
+    commit(other, "hot.py", "fix\n", push=True)
+    session_sync.resume_landing(db, "lead", sess)
+    assert git.head(sess.path) == before
+    assert "lead" in session_sync.unlanded(db)
+
+
+def test_sync_head_switch_during_landing_fetch(db, sess, other, monkeypatch):
+    path = Path(sess.path)
+    before = git.head(path)
+    landed = commit(other, "hot.py", "fix\n", push=True)
+    sh("git fetch -q origin main", path)  # The landing lookup already has its commit.
+    db.conn.execute("INSERT INTO session_pr_landings (root_id, repo_root, branch, url, covers_sha)"
+                    " VALUES (?, ?, ?, ?, ?)", ("lead", sess.repo_root, sess.branch, "pr", before))
+    monkeypatch.setattr(workspaces, "pull_request_merge_commit", lambda *a: landed)
+    fetch = session_sync.fetch
+
+    def switch(*args):
+        result = fetch(*args)
+        if git.current_branch(path) == sess.branch:
+            sh("git checkout -qb another", path)
+        return result
+
+    monkeypatch.setattr(session_sync, "fetch", switch)
+    session_sync.resume_landing(db, "lead", sess)
+    assert git.current_branch(path) == "another" and git.head(path) == before
+    assert "lead" in session_sync.unlanded(db)
+
+
 def test_a_squashed_session_pr_syncs_back_once_its_landing_is_known(db, repo, sess, other, monkeypatch):
     path, url = Path(sess.path), "https://github.com/o/r/pull/7"
     pushed = commit(path, "app.py", "v1\n")
