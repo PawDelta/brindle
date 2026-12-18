@@ -178,11 +178,14 @@ def _mcp_process(monkeypatch, account):
 
 @pytest.mark.parametrize("account, cached, private, queued", [
     (("org_a", "usr_me"), True, False, True),                    # on here, a public session: queued for the daemon
-    (("org_a", "usr_me"), True, True, False),                    # a private session's decision never leaves
-    (("org_a", "usr_me"), False, False, False),                  # chat never came on here (or was switched off)
-    (None, True, False, False),                                  # signed out
+    pytest.param(("org_a", "usr_me"), True, True, False, id="private", marks=pytest.mark.variant(
+        "a private session's decision must not leave through the no-link path either")),
+    pytest.param(("org_a", "usr_me"), False, False, False, id="chat-off", marks=pytest.mark.variant(
+        "chat never on here, or switched off: the dropped cache means nothing is queued for a dead org")),
+    pytest.param(None, True, False, False, id="signed-out", marks=pytest.mark.variant(
+        "signed out: no owner to queue for")),
     ("busy", True, False, False),                                # the sign-in can't be read: unknown is not signed in
-], ids=["queued", "private", "chat-off", "signed-out", "sign-in-busy"])
+])
 def test_mcp_decisions_are_queued_for_the_daemon_without_a_link(db, monkeypatch, account, cached, private, queued):
     """The MCP server records in its own process, where the daemon's chat link does not exist: the
     decision still reaches the Library through the shared outbox, for the verified signed-in owner."""
