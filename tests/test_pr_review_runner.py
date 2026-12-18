@@ -71,7 +71,8 @@ def _left_behind(db, repo, seen):
 
 
 @pytest.mark.parametrize("profile, approved", [
-    ("review.gpt", False),
+    pytest.param("review.gpt", False,
+                 marks=pytest.mark.variant("a Codex reviewer's findings come back as a negative verdict")),
     pytest.param("review.gemini", True, marks=pytest.mark.variant("an agy reviewer goes through the same path")),
     pytest.param("review.opencode", True,
                  marks=pytest.mark.variant("an OpenCode reviewer goes through the same path")),
