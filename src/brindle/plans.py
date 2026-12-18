@@ -2163,6 +2163,18 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             # Comments don't advance the revision. Read them under the same write lock
             # that marks them sent and queues the supervisor's message.
             doc, doc_record, threads = plan_docs.pending(db, p)
+            if not approved and not doc and not comments and not note:
+                # Questions take a separate delivery path. A redirect can follow the
+                # question immediately, before its background delivery has finished.
+                questions = c.execute(
+                    "SELECT DISTINCT COALESCE(q.parent_id,q.id) AS thread FROM plan_threads q"
+                    " JOIN plan_threads t ON t.id=COALESCE(q.parent_id,q.id)"
+                    " WHERE q.plan_id=? AND q.rev=? AND q.question=1 AND t.status='open' ORDER BY thread",
+                    (p["id"], rev),
+                ).fetchall()
+                if questions:
+                    refs = ", ".join(f"#{row['thread']}" for row in questions)
+                    doc.append(f"Questions on {refs} are handled separately. Ask what to change if unclear.")
             text = _message(p, approved, picks, comments, note, titles, doc, [f["ref"] for f in files],
                             drafting=drafting, answers=own, teammates=plan_docs.teammate_names(db, p["id"]))
             plan_docs.record_event(c, p["id"], f"verdict:{rev}", "sign_off" if approved else "changes",

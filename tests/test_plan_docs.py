@@ -87,6 +87,10 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     assert delivered and "was this supposed to render" in delivered[-1]
     thread = plans.to_dto(db, plans.get(db, pid))["threads"][0]
     assert thread["question"] and not thread["replies"]
+    plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)
+    verdict = messages(db)[-1]
+    assert f"#{thread['id']}" in verdict and thread["text"] not in verdict
+    assert plans.SENT_BACK_BLANK not in verdict
 
 
 @pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")
