@@ -21,7 +21,9 @@ class Verdict:
 
 def resolve_target(path: str, number: int | None = None, base: str | None = None) -> Target:
     """Pin the checkout or numbered PR without switching branches. An explicit base wins."""
-    raise NotImplementedError("PR target resolution")
+    from brindle import pr_review_target
+
+    return pr_review_target.resolve_target(path, number, base)
 
 
 def run_reviewer(target: Target) -> Verdict:
@@ -33,12 +35,3 @@ def run_reviewer(target: Target) -> Verdict:
     from brindle import pr_review_runner
 
     return pr_review_runner.run(target)
-
-
-def review(target: Target) -> Verdict:
-    """Share in-flight work and reuse approvals only for this repository and commit pair.
-
-    Delegate new work to run_reviewer. Findings and launch failures are advisory
-    at submission time and must never count as approvals.
-    """
-    raise NotImplementedError("PR review dispatch")

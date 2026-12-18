@@ -228,6 +228,16 @@ or publishing anything. From a terminal in the repository, use
 to choose the target, or `brindle review pr 123` to inspect a published PR.
 Commit local edits first so the review includes them.
 
+The default base is the last fetched remote default branch when available.
+Fetch before reviewing if that reference may be stale. A numbered review
+uses GitHub's published commits and leaves your current branch in place.
+For unpublished work on an existing PR, use the local command with
+`--base` pointing at the PR's target.
+
+Brindle uses the repository's configured reviewer and gives it the shared
+whole-PR instructions and a temporary checkout. The command
+returns 0 for approval, 1 for findings and 2 if the review could not finish.
+
 The supervisor also runs this review before opening a PR or pushing an
 update. One reviewer traces the integrated change through its callers,
 checks repository rules, and looks for conflicting settings, changes in
