@@ -21,7 +21,9 @@ class Verdict:
 
 def resolve_target(path: str, number: int | None = None, base: str | None = None) -> Target:
     """Pin the checkout or numbered PR without switching branches. An explicit base wins."""
-    raise NotImplementedError("PR target resolution")
+    from brindle import pr_review_target
+
+    return pr_review_target.resolve_target(path, number, base)
 
 
 def run_reviewer(target: Target) -> Verdict:
