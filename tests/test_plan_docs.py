@@ -5,6 +5,7 @@ person approves."""
 
 import asyncio
 import json
+from uuid import uuid4
 
 import conftest
 import pytest
@@ -78,13 +79,14 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     monkeypatch.setattr(agents, "is_alive", REAL_IS_ALIVE)
     before = messages(db)
 
-    sent = asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), f"/v1/plans/{pid}/comments", {
-        "rev": 1, "anchor": {"kind": "section", "section": "arch"}, "text": "was this supposed to render",
-        "question": True}))
-
-    assert sent[0]["status"] == 200
-    delivered = messages(db)[len(before):]
-    assert delivered and "was this supposed to render" in delivered[-1]
+    question = {"rev": 1, "anchor": {"kind": "section", "section": "arch"}, "text": "was this supposed to render",
+                "question": True, "submission_id": str(uuid4())}
+    path = f"/v1/plans/{pid}/comments"
+    assert asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, question))[0]["status"] == 200
+    delivered = messages(db)
+    assert len(delivered) > len(before) and question["text"] in delivered[-1]
+    assert asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, question))[0]["status"] == 200
+    assert messages(db) == delivered
     thread = plans.to_dto(db, plans.get(db, pid))["threads"][0]
     assert thread["question"] and not thread["replies"]
     plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)
@@ -94,8 +96,8 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
 
 
 @pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")
-@pytest.mark.parametrize("supervisor_started", [False, True], ids=["answer", "note"])
-def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, supervisor_started, monkeypatch):
+@pytest.mark.parametrize("parent_kind", ["answer", "note", "unanswered"])
+def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, parent_kind, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN)["id"]
@@ -103,11 +105,12 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, superv
     anchor = {"kind": "section", "section": "lede"}
     people_thread = plan_docs.comment(db, pid, 1, anchor, "A note between people.",
                                       author=plan_docs.TEAMMATE + "reviewer")
-    if supervisor_started:
+    if parent_kind == "note":
         supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "A supervisor note.", author=plan_docs.SUPERVISOR)
     else:
         supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "Which orgs?", question=True)
-        plans.reply(db, boss, pid, supervisor_thread, "All of them.")
+        if parent_kind == "answer":
+            plans.reply(db, boss, pid, supervisor_thread, "All of them.")
     before = messages(db)
     pending = db.pending_count(boss.id)
 
