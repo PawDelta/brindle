@@ -21,6 +21,7 @@ from threading import Lock
 from time import monotonic
 from typing import Any
 from urllib.parse import quote
+from uuid import UUID
 
 from starlette.requests import Request
 from starlette.background import BackgroundTask
@@ -666,8 +667,17 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
     # Save the same decision we use for immediate delivery so the verdict won't send it again.
     question = question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent))
-    tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), text,
-                           _get(body, "attachments", list), parent=parent, question=question, show_visual=show_visual)
+    submission = _get(body, "submission_id") if parent is None else None
+    try:
+        submission_id = UUID(submission) if submission is not None else None
+    except ValueError:
+        raise ServiceError("invalid", "submission_id must be a UUID", 400) from None
+    try:
+        tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), text,
+                                _get(body, "attachments", list), parent=parent, question=question,
+                                show_visual=show_visual, submission_id=submission_id)
+    except plan_docs.AlreadySubmitted:
+        return _plan_now(db, plan_id)
     if question and not show_visual:
         from brindle.pro import doc_questions
 
