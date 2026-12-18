@@ -33,6 +33,10 @@ def test_numbered_review_excludes_unpublished_local_work(repo, monkeypatch):
     assert result.exit_code == 0 and "on-pr" in result.output and "local-only" not in result.output
     assert git.head(repo) == local
 
+    monkeypatch.setenv("BRINDLE_AIRGAP", "1")
+    monkeypatch.setattr(workspaces, "gh_pr_view", lambda *_: pytest.fail("outbound lookup"))
+    assert CliRunner().invoke(cli.app, ["review", "pr", "42"]).exit_code == 2
+
 
 @pytest.mark.variant("An explicit release base must exclude changes already in that release from the reviewed diff")
 def test_integrated_review_against_explicit_base(repo, monkeypatch):

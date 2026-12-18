@@ -4,6 +4,7 @@ from brindle import git, workspaces
 from brindle.pr_review import resolve_target
 
 
+@pytest.mark.variant("A local main ahead of origin must not hide unpublished changes")
 def test_local_review_uses_remote_base_even_when_local_main_is_ahead(repo):
     remote = git.head(repo)
     git.run(["commit", "--allow-empty", "-qm", "unpushed"], repo)

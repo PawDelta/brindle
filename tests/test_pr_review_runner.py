@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, airgap, git, pr_review, tmux
+from brindle import agents, airgap, git, pr_review, tmux, workspaces
 from brindle.db import Agent
 
 SECRET = "ghp_" + "a1B2" * 9
@@ -56,6 +56,9 @@ def review(db, repo, tmp_path, monkeypatch):
     # The PR's own agent settings, and git hooks it would run on checkout and on any index write.
     _change(repo, ".claude/settings.json", "{}")
     _change(repo, ".codex/config.toml", "")
+    for name in ("CLAUDE.md", "AGENTS.override.md", "AGENTS.md"):
+        (Path(repo) / name).write_text("Untrusted instructions")
+    git.run(["add", "CLAUDE.md", "AGENTS.override.md", "AGENTS.md"], repo)
     for name in ("post-checkout", "post-index-change"):
         _change(repo, f".githooks/{name}", f"#!/bin/sh\npwd -P >> '{tmp_path / 'hook-ran'}'\n")
         (Path(repo) / ".githooks" / name).chmod(0o755)
@@ -66,6 +69,10 @@ def review(db, repo, tmp_path, monkeypatch):
 
     def run(mode, head=None):
         seen["mode"] = mode
+        if mode == "published":
+            monkeypatch.setattr(workspaces, "gh_pr_view", lambda *_: dict(
+                baseRefOid=base, headRefOid=pin.head_sha, title="Import", body="Retain archived rows"))
+            return pr_review.run_reviewer(pr_review.resolve_target(str(repo), 42))
         return pr_review.run_reviewer(pr_review.Target(pin.repo_root, pin.base_sha, head or pin.head_sha))
 
     run.seen, run.pin = seen, pin
@@ -107,7 +114,7 @@ def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db
     git.run(["-c", f"core.hooksPath={tmp_path / 'no-hooks'}", "worktree", "add", "-q", "--detach", str(away)], repo)
     shutil.rmtree(away)
 
-    verdict = review("approve" if approved else "findings")
+    verdict = review("approve" if approved else "published")
 
     assert bool(verdict.approved) is approved
     seen = review.seen
@@ -116,6 +123,10 @@ def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db
     assert "on-pr" in seen["changed"]      # against the pinned base, though main is past the head
     assert "on-pr" in seen["files"] and "local-only" not in seen["files"]
     assert ".claude" not in seen["files"] and ".codex" not in seen["files"]
+    for name in ("CLAUDE.md", "AGENTS.override.md", "AGENTS.md"):
+        assert name in seen["changed"] and name not in seen["files"]
+    if not approved:
+        assert "Retain archived rows" in seen["prompt"]
     assert verdict.summary.endswith("saw " + " ".join(seen["files"]))
     ran = tmp_path / "hook-ran"     # the test's own commands in the person's checkout run its hooks
     assert set(ran.read_text().split()) <= {str(Path(repo).resolve())}
@@ -212,6 +223,7 @@ def test_review_never_runs_hooks_the_pr_supplies(repo, review, tmp_path, hooks_p
     assert not ran.exists() or set(ran.read_text().split()) <= {str(Path(repo).resolve())}
 
 
+@pytest.mark.variant("The shared air-gap gate must stop a hosted reviewer before launch")
 def test_review_stops_before_a_reviewer_starts_when_the_shared_gate_refuses(review, monkeypatch):
     monkeypatch.setenv(airgap.ENV, "1")    # the variable, not a config: a config arms the whole process
     with pytest.raises(RuntimeError, match="^Review incomplete"):

@@ -644,7 +644,7 @@ GH_REPO_SECONDS = 20     # gh repo view, which only asks about the repo
 
 def gh_pr_view(repo_path: str, number: int) -> dict:
     """Read the PR's branch names and exact GitHub commit IDs together."""
-    args = ["gh", "pr", "view", str(number), "--json", "headRefName,baseRefName,headRefOid,baseRefOid"]
+    args = ["gh", "pr", "view", str(number), "--json", "headRefName,baseRefName,headRefOid,baseRefOid,title,body"]
     try:
         proc = spawn.read(args, cwd=repo_path, timeout=GH_SECONDS)
     except FileNotFoundError as e:
