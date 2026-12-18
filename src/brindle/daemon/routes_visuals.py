@@ -681,8 +681,10 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
         tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), text,
                                 _get(body, "attachments", list), parent=parent, question=question,
                                 show_visual=show_visual, submission_id=submission_id)
-    except plan_docs.AlreadySubmitted:
-        return _plan_now(db, plan_id)
+    except plan_docs.AlreadySubmitted as saved:
+        # Saved with the same question decision. If the first reply was never written, its
+        # question was never claimed: this reply sends it (after_reply claims it once).
+        tid = saved.thread_id
     if question and not show_visual:
         from brindle.pro import doc_questions
 

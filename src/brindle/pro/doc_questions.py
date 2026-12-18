@@ -310,7 +310,9 @@ def after_reply(*, thread_id: int, plan_id: str | None = None, doc_id: str | Non
     try:
         with spawn.after_response():
             if plan_id:
-                ask_plan(db, plan_id, thread_id, reply_id=reply_id)
+                # Every reply about a saved question schedules this; the first to run sends it.
+                if plan_docs.claim_question(db, plan_id, reply_id if reply_id is not None else thread_id):
+                    ask_plan(db, plan_id, thread_id, reply_id=reply_id)
             else:
                 dispatch(db, doc_id, thread_id, repo_root=repo_root, expected_owner=owner)
     except Exception as e:  # the thread gets a safe error, never a provider's raw output
