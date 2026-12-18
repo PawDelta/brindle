@@ -517,6 +517,13 @@ def person(db: DB, org: str, name: str) -> Any:
     return json.loads(row[0]) if row and row[0] else None
 
 
+def chat_on_orgs(db: DB) -> set[str]:
+    """The organizations Team chat has come on for here and not been switched off (``on_since`` is
+    kept until ``forget_org``): a local read, so a caller outside the daemon can rule chat out before
+    it reads the sign-in."""
+    return {r[0] for r in db.conn.execute("SELECT org FROM chat_person WHERE name='on_since'")}
+
+
 def set_person(db: DB, org: str, name: str, value: Any) -> None:
     with db.tx() as c:
         _set(c, org, name, value)

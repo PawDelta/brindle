@@ -461,6 +461,163 @@ def test_a3_a_missing_preset_entry_stops_the_session(accepting):
     assert json.loads(fail[0]) == {"action": "fail", "expect": "working", "reason": session_log.PRESET_MISSING}
 
 
+def _accepted(client, repo):
+    """The root of the restricted session accept starts, and its workspace."""
+    db = DB()
+    root = client.post("/v1/chat/requests/req_1/act",
+                       json={"action": "accept", "expect": "submitted", "repo": repo}).json()["session"]
+    return db, root, db.get_workspace(db.get_agent(root).workspace_id)
+
+
+@pytest.mark.parametrize("tool,args", [
+    pytest.param("Bash", {"command": "git push origin main"}, marks=pytest.mark.variant(
+        "A native lead with the repo policy off must be denied a push its preset forbids")),
+    pytest.param("assign", {"task": "ship it"}, marks=pytest.mark.variant(
+        "A supervisor's own tool is auto-permitted by the native profile, so only the policy can stop it")),
+])
+def test_preset_enforcement_native_lead_with_the_repo_policy_off_is_still_restricted(accepting, monkeypatch, tool, args):
+    """spec 5.12: the preset rules whatever the repo's permission_policy says (as agents._pre_tool_policy)."""
+    from brindle.config import set_local
+    from brindle.db import Agent
+    from brindle.native import runner
+
+    _api, _launched, client, repo = accepting
+    monkeypatch.setattr(sessions, "usable_providers", lambda repo_root: ["native"])    # a native supervisor leads
+    db, root, ws = _accepted(client, repo)
+    assert db.get_agent(root).provider == "native"
+    set_local(ws.repo_root, "permission_policy", "off")
+    assert runner.permission_decision(db, root, ws, tool, args) == "deny"
+    # A session with no preset keeps the repo's own setting: off leaves the call to its profile.
+    db.add_agent(Agent("plain", ws.id, "developer", "native", None, "handoff", "idle", "", None, 1.0))
+    assert runner.permission_decision(db, "plain", ws, "Bash", {"command": "git status"}) is None
+
+
+def _without_preset(db, root):
+    with permissions.editing() as store:
+        del store.session_presets[root]
+    return db.get_agent(root)
+
+
+@pytest.mark.parametrize("policy", [
+    pytest.param("on", marks=pytest.mark.variant("A repo with the policy on must not read the missing entry as ordinary")),
+    pytest.param("off", marks=pytest.mark.variant(
+        "With the repo policy off, a gone preset must deny in every hook, not fall to the ordinary ask")),
+])
+def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy):
+    """The entry is gone but the request mark says a preset is required: no hook may fall back to the
+    person's ordinary policy, which would allow what the restricted preset never does."""
+    from brindle.config import set_local
+    from brindle.native import runner
+
+    _api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    set_local(ws.repo_root, "permission_policy", policy)
+    agent = _without_preset(db, root)
+    read = {"tool_name": "Read", "tool_input": {"file_path": f"{ws.path}/README.md"}, "cwd": ws.path,
+            "permission_mode": "default"}
+    assert runner.permission_decision(db, root, ws, "Read", {"file_path": f"{ws.path}/README.md"}) == "deny"
+    assert agents.pre_tool_decision(db, agent, read)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert agents.permission_request_decision(db, agent, read)["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+
+
+@pytest.mark.parametrize("link", [
+    pytest.param("live", marks=pytest.mark.variant("With the link signed in the failure is queued and sent at once")),
+    pytest.param("gone", marks=pytest.mark.variant("With no chat link the failure waits in the outbox for the owner")),
+])
+def test_preset_enforcement_the_daemon_sweep_stops_a_session_whose_entry_vanished(accepting, monkeypatch, link):
+    from brindle import cull
+
+    _api, _launched, client, repo = accepting
+    db, root, _ws = _accepted(client, repo)
+    assert session_log.request_of(db, root)["preset"] == "restricted"
+    assert session_log.sweep_presets(db) == [] and db.get_agent(root).status == "idle"    # its entry is there
+    _without_preset(db, root)
+    if link == "gone":
+        monkeypatch.setattr(chat_link, "active", lambda: None)
+    cull.sweep(db, now=1e10)
+    stopped = db.get_agent(root)
+    assert stopped.status == "failed" and stopped.failed_why == session_log.FAILED_PRESET
+    fail = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()
+    assert json.loads(fail[0])["action"] == "fail"
+    first = db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()[0]
+    cull.sweep(db, now=1e10)           # once: the sweep's other steps may move the root on, never fail it twice
+    again = db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()[0]
+    assert (first, again) == (1, 1)
+
+
+@pytest.mark.parametrize("hook", [
+    pytest.param("native", marks=pytest.mark.variant("The native runner decides with the repo policy off and an assign")),
+    pytest.param("claude", marks=pytest.mark.variant("The Claude PreToolUse hook reads the preset for its own decision")),
+])
+def test_preset_enforcement_an_entry_removed_between_the_reads_of_one_call_still_denies(accepting, monkeypatch, hook):
+    """The mandatory check passes, then the entry goes before the policy looks it up: with the repo policy off
+    that read used to find no preset and the call fell to the profile (an assign, auto-permitted)."""
+    from brindle.config import set_local
+    from brindle.native import runner
+
+    _api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    set_local(ws.repo_root, "permission_policy", "off")
+    real = permissions.session_preset
+
+    def vanishing(session):
+        found = real(session)
+        with permissions.editing() as store:       # gone right after this read
+            store.session_presets.pop(str(session), None)
+        return found
+
+    monkeypatch.setattr(permissions, "session_preset", vanishing)
+    if hook == "native":
+        assert runner.permission_decision(db, root, ws, "assign", {"task": "ship it"}) == "deny"
+    else:
+        payload = {"tool_name": "Read", "tool_input": {"file_path": f"{ws.path}/README.md"}, "cwd": ws.path,
+                   "permission_mode": "default"}
+        assert agents.pre_tool_decision(db, db.get_agent(root), payload)["hookSpecificOutput"][
+            "permissionDecision"] == "deny"
+
+
+def test_preset_enforcement_a_stop_that_fails_is_retried_and_overlapping_stops_queue_one_fail(accepting, monkeypatch):
+    import sqlite3
+
+    _api, _launched, client, repo = accepting
+    db, root, _ws = _accepted(client, repo)
+    _without_preset(db, root)
+
+    def disk_full(*args, **kwargs):
+        raise sqlite3.OperationalError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plan_outbox, "queue_chat", disk_full)
+        with pytest.raises(sqlite3.OperationalError):
+            session_log.stop_without_preset(db, root)
+    # Nothing was half done: not failed, not marked stopped, so the next pass takes it up.
+    assert db.get_agent(root).status != "failed" and not session_log.request_of(db, root).get("stopped")
+
+    db.set_status(root, "idle")      # as if still running, so the next stop pauses it first
+    pause, inner = agents.pause, []
+
+    def pause_while_another_pass_stops(*args, **kwargs):
+        if not inner:       # a second trigger (a resume) reaches the session before this one commits
+            inner.append(None)
+            inner[0] = session_log.stop_without_preset(DB(), root)
+        return pause(*args, **kwargs)
+
+    monkeypatch.setattr(agents, "pause", pause_while_another_pass_stops)
+    assert session_log.stop_without_preset(db, root) is False and inner == [True]
+    waiting = db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'")
+    assert waiting.fetchone()[0] == 1 and db.get_agent(root).failed_why == session_log.FAILED_PRESET
+
+
+def test_preset_enforcement_resuming_a_paused_session_whose_entry_vanished_starts_nothing(accepting):
+    api, launched, client, repo = accepting
+    db, root, _ws = _accepted(client, repo)
+    db.set_status(root, "paused")
+    _without_preset(db, root)
+    assert agents.resume(db, root) == []
+    assert launched == [root] and db.get_agent(root).status == "failed"     # no second launch
+    assert db.get_agent(root).failed_why == session_log.FAILED_PRESET
+
+
 def _accepted_lead(accepting) -> tuple[RequestsApi, str]:
     """req_1 accepted: the restricted session that was started for it, offered to the request's channel."""
     api, _launched, client, repo = accepting

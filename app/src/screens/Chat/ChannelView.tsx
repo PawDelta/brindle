@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { quiet } from "../../components/ui";
-import type { ChatConvDTO, ChatHitDTO, ChatNotice } from "../../store/chat";
+import { chatDraftKey, type ChatConvDTO, type ChatHitDTO, type ChatNotice } from "../../store/chat";
 import { saveLastConv } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftText, type ComposerSend } from "../Session/Chat/Composer";
@@ -45,6 +45,8 @@ function Channel({ client, conv, thread, at, work, navigate }: ChannelViewProps)
   const row = useAppState((s) => s.chat.convs[conv]);
   const chat = useAppState((s) => s.chat.on);
   const whyOff = useAppState((s) => s.chat.whyOff);
+  // Another person or organization signing in directly gets a fresh view: its windows were dropped by the store.
+  const account = useAppState((s) => chatDraftKey(s.chat, ""));
   const { setHost, folded } = useRailWidth();
 
   if (!row) {
@@ -57,7 +59,7 @@ function Channel({ client, conv, thread, at, work, navigate }: ChannelViewProps)
   }
   return (
     <div ref={setHost} className={`flex min-h-0 min-w-0 flex-1 ${folded ? "flex-col" : "flex-row"}`} data-testid="channel-view" data-state="open">
-      <Open client={client} row={row} thread={thread} at={at} work={work} navigate={navigate} folded={folded} />
+      <Open key={account} client={client} row={row} thread={thread} at={at} work={work} navigate={navigate} folded={folded} />
     </div>
   );
 }
@@ -68,7 +70,8 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   const me = useAppState((s) => s.chat.me?.sub ?? "");
   const hold = useChatWindow(client, conv);
   const w = hold.window;
-  const [text, setText] = useDraftText(`chat:${conv}`);
+  const draftKey = useAppState((s) => chatDraftKey(s.chat, conv));
+  const [text, setText] = useDraftText(draftKey);
   const [linked, setLinked] = useState<AnalysisDoc | null>(null);   // l2: the Library document the next message links
   const post = useChatSend(client, conv, undefined, () => linked?.id ?? null);
   const send = async (s: ComposerSend) => { await post(s); setLinked(null); };
@@ -175,7 +178,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
         />
         <div className="shrink-0 px-4 pb-4">
           <Composer value={text} onText={setText} onSend={send} placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}`}
-            draftKey={`chat:${conv}`} busy={row.state === "archived"} people={people}
+            draftKey={draftKey} busy={row.state === "archived"} people={people}
             addSlot={<LibraryLink client={client} linked={linked} onLink={setLinked} disabled={row.state === "archived"} />} />
         </div>
       </section>

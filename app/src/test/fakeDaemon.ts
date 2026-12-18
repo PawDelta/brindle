@@ -3549,10 +3549,11 @@ export class FakeDaemon {
       const after = Number(query.after) || 0;
       const limit = Number(query.limit) || 50;
       const window = rows.filter((m) => m.seq < before && m.seq > after);
-      const shown = after ? window.slice(0, limit) : window.slice(-limit);
+      const shown = query.after !== undefined ? window.slice(0, limit) : window.slice(-limit);
+      const floor = convs.find((c) => c.conv === conv)?.floor ?? 0;
       return { messages: shown.map((m) => chatPostOut(m, me)), more: (shown[0]?.seq ?? Infinity) > (rows[0]?.seq ?? Infinity),
         pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root).map(chatPendingOut),
-        have: head, head, floor: 0, stale: false };
+        have: head, head, floor, stale: false };
     };
     const queued = (pending: ChatPendingDTO) => {
       if (!chat.pending.some((p) => p.client_id === pending.client_id)) chat.pending.push(pending);

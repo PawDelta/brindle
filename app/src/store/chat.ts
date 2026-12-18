@@ -360,6 +360,7 @@ export interface ChatWindow {
   oldest: number;
   newest: number;
   more: boolean;
+  loaded: boolean;                           // the initial read completed, even if no rows remain
   stale: boolean;                            // a chat.changed named this window since its last read
   asked: number;                             // the newest seq a read in flight will cover
   named: number;                             // the newest seq a chat.changed named for it
@@ -390,7 +391,7 @@ export type ChatAction =
   | { type: "chat_state"; state: ChatStateDTO }
   | { type: "chat_conv"; conv: string; row: ChatConvDTO | null }
   | { type: "chat_open"; conv: string; root?: number }
-  | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number }
+  | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number; changed?: boolean }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; gone?: boolean }
   | { type: "chat_read"; conv: string; read_seq: number; mentions: number }
@@ -452,7 +453,7 @@ function sidebarOrder(rows: ChatConvDTO[]): string[] {
 // -- the reducer -----------------------------------------------------------------------------------
 
 const EMPTY: Omit<ChatWindow, "opened"> = {
-  messages: [], pending: [], oldest: 0, newest: 0, more: false, stale: true, asked: 0, named: 0, unconfirmed: false,
+  messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, unconfirmed: false,
 };
 
 /* Every window marked stale, or only those of `conv`. `seq` (a conversation's sequence) is noted on
@@ -481,18 +482,21 @@ function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
    the daemon's pending rows less any whose key a message now carries, and `more` from the read that
    reached the window's oldest row. */
-function merge(w: ChatWindow, page: ChatPageDTO, asked: number): ChatWindow {
+function merge(w: ChatWindow, { page, asked, root, changed }: Extract<ChatAction, { type: "chat_page" }>): ChatWindow {
   const bySeq = new Map(w.messages.map((m) => [m.seq, m]));
   for (const m of page.messages ?? []) bySeq.set(m.seq, m);
-  const messages = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  // A thread's floor applies to its root, not the reply sequence.
+  const floor = page.floor ?? 0;
+  const messages = [...bySeq.values()].filter((m) => (root ?? m.seq) >= floor).sort((a, b) => a.seq - b.seq);
   const carried = new Set(messages.map((m) => m.client_id).filter((k): k is string => !!k));
   const pending = (page.pending ?? []).filter((p) => !carried.has(p.client_id));
   const oldest = messages[0]?.seq ?? 0;
   const newest = messages[messages.length - 1]?.seq ?? 0;
   const reachedOldest = w.messages.length === 0 || (page.messages ?? []).some((m) => m.seq === oldest);
   const askedNow = Math.max(w.asked, asked);
-  return { ...w, messages, pending, oldest, newest, more: reachedOldest ? !!page.more : w.more,
-    asked: askedNow, stale: w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
+  const more = oldest > (root ? 0 : floor) && (reachedOldest ? !!page.more : w.more);
+  return { ...w, messages, pending, oldest, newest, more, loaded: true,
+    asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
 
 function withPending(w: ChatWindow, pending: ChatPendingDTO, gone: boolean): ChatWindow {
@@ -503,6 +507,11 @@ function withPending(w: ChatWindow, pending: ChatPendingDTO, gone: boolean): Cha
   return { ...w, pending: [...rest, pending] };
 }
 
+/* The key an unsent draft is kept under: the account (organization and person) first, so a second person
+   signing in on this machine never finds, or sends, the first one's text in a shared conversation. */
+export const chatDraftKey = (chat: Pick<ChatState, "org" | "me">, conv: string, root?: number): string =>
+  `chat:${encodeURIComponent(chat.org ?? "")}:${encodeURIComponent(chat.me?.sub ?? "")}:${conv}${root === undefined ? "" : `:${root}`}`;
+
 export function reduceChat(state: ChatState, action: ChatAction | { type: string }): ChatState {
   if (action.type === "stream") return applyStream(state, (action as { type: "stream"; message: StreamMessage }).message);
   if (!isChatAction(action)) return state;
@@ -512,8 +521,11 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const org = s.org ?? null;
       const rows = s.on ? (s.conversations ?? []).filter((r) => !r.ended_at) : [];
       const convs = Object.fromEntries(rows.map((r) => [r.conv, r]));
-      // Signed out, chat turned off, or another organization: nothing read before is this one's.
-      const reset = (state.on && !s.on) || (state.org !== null && org !== state.org);
+      // Signed out, chat turned off, another organization or another person (a direct switch, with no
+      // sign-out between): nothing read before is this one's.
+      const sub = s.me?.sub ?? null;
+      const reset = (state.on && !s.on) || (state.org !== null && org !== state.org)
+        || (state.me?.sub != null && sub !== null && sub !== state.me.sub);
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return { ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
@@ -543,7 +555,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       if (action.gen !== state.gen || !state.convs[action.conv]) return state;
       const w = chatWindow(state, action.conv, action.root);
       if (!w || w.opened !== action.opened) return state;
-      const next = merge(w, action.page, action.asked);
+      const next = merge(w, action);
       return action.root
         ? { ...state, threads: { ...state.threads, [threadKey(action.conv, action.root)]: next } }
         : { ...state, open: { ...state.open, [action.conv]: next } };
