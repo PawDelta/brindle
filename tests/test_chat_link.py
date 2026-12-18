@@ -986,6 +986,81 @@ def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
     asyncio.run(scenario())
 
 
+def test_offline_cleanup_a_signed_out_cold_start_deletes_the_cache_an_earlier_run_left():
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "hi")], head=1)
+    assert chat_cache.orgs(db) == [ORG]
+    rechecks = Rechecks()
+
+    async def scenario() -> None:
+        parked = rechecks._parked = asyncio.get_running_loop().create_future()
+        acct = AccountLink(account=lambda: None, wait=rechecks.wait)     # the daemon was stopped before the sign-out
+        task = asyncio.create_task(acct.run())
+        await parked                    # the first check answered: definitively signed out
+        assert acct.link is None and chat_cache.orgs(db) == []
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+class DailyWaits:
+    """A link's injected wait: each wait parks until released, and ``parked`` says which one is waiting."""
+
+    def __init__(self) -> None:
+        self.gates: dict[float, asyncio.Future] = {}
+        self.arrived: dict[float, asyncio.Future] = {}
+
+    def future(self, table: dict[float, asyncio.Future], seconds: float) -> asyncio.Future:
+        if seconds not in table or table[seconds].done():
+            table[seconds] = asyncio.get_running_loop().create_future()
+        return table[seconds]
+
+    async def wait(self, seconds: float) -> None:
+        gate = self.future(self.gates, seconds)
+        self.future(self.arrived, seconds).set_result(None)
+        await gate
+
+    async def parked(self, seconds: float) -> None:
+        """Until a wait of ``seconds`` is parked; a link that never makes one fails the test, not hangs it."""
+        await asyncio.wait_for(self.future(self.arrived, seconds), 5)
+
+    def release(self, seconds: float) -> None:
+        self.arrived.pop(seconds, None)
+        self.gates.pop(seconds).set_result(None)
+
+
+class DownApi(FakeApi):
+    def bootstrap(self) -> dict:
+        self.calls.append(("bootstrap",))
+        raise OSError("offline")
+
+
+def test_offline_cleanup_retention_sweeps_at_start_and_daily_while_the_bootstrap_fails():
+    db = DB()
+    clock = FakeClock()
+    chat_cache.set_person(db, ORG, "retention_days", 1)
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "old")], head=1)
+    clock.now += 2 * chat_link.DAY                  # the device was off for two days; its cache is past retention
+    waits = DailyWaits()
+
+    async def scenario() -> None:
+        link = ChatLink(DownApi(), FakeTransport(), clock=clock, retain_wait=waits.wait)
+        link.start()
+        await waits.parked(chat_link.DAY)           # the start sweep is done, the bootstrap has failed meanwhile
+        assert ("bootstrap",) in link.api.calls and not link.live
+        assert cached(db, "c_general") == []        # nothing readable or searchable stays past retention
+
+        chat_cache.apply_events(db, ORG, "c_general", [{**message("c_general", 2, "new"), "at": int(clock.now)}], head=2)
+        clock.now += 2 * chat_link.DAY
+        waits.release(chat_link.DAY)
+        await waits.parked(chat_link.DAY)           # the daily sweep ran with the bootstrap still failing
+        assert cached(db, "c_general") == []
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.variant("Switching organizations must evict the old cache even when the subject stays the same")
 def test_hold659_an_org_switch_stops_the_old_link_deletes_its_cache_and_starts_the_new_orgs():
     db = DB()

@@ -597,8 +597,10 @@ class ChatLink:
 
     def __init__(self, api: ChatApi, transport: Any, *, db_factory: Callable[[], DB] = DB,
                  clock: Callable[[], float] = time.time,
-                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse, upload: bool = False) -> None:
+                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse, upload: bool = False,
+                 retain_wait: Callable[[float], Awaitable[None]] = live_docs._elapse) -> None:
         self.api, self.transport = api, transport
+        self._retain_wait = retain_wait     # the daily retention sweep's own clock, apart from the reconnect backoff
         self._upload = upload           # s2: run the session uploader (the daemon's link; a test's needn't)
         self.org = api.org
         self._expected_sub: str | None = None
@@ -619,6 +621,7 @@ class ChatLink:
         self._again: set[str] = set()                # conversations whose head rose during a catch-up
         self._gate: tuple[Any, asyncio.Semaphore] | None = None
         self._person: asyncio.Task | None = None
+        self._retention: asyncio.Task | None = None
         self._person_again = False
         self._tasks: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
@@ -734,6 +737,8 @@ class ChatLink:
         """Connect, live, drop, wait, connect again. A refusal the server names is not a drop: the link
         waits ``RECHECK`` and checks again, and never gives up until the daemon stops."""
         self._loop = asyncio.get_running_loop()
+        # Not in ``_tasks``: a connection's end waits for those, and this one outlives every connection.
+        self._retention = self._loop.create_task(self._retain_daily())
         failures = 0
         while not self._stopping:
             refused = False
@@ -875,6 +880,18 @@ class ChatLink:
             await self._db(chat_cache.set_person, self.org, "device_registered", marker)
         except Exception:  # noqa: BLE001 - the next connect registers it
             log.debug("brindle: the chat device isn't registered yet", exc_info=True)
+
+    async def _retain_daily(self) -> None:
+        """Retention from the cached setting at start and once a day, whatever the network does: an
+        offline restart or a quiet socket still sweeps what has expired (section 5.15)."""
+        while not self._stopping:
+            try:
+                await self._retain()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the next day's sweep tries again
+                log.debug("brindle: the chat retention sweep failed", exc_info=True)
+            await self._retain_wait(DAY)
 
     async def _retain(self) -> None:
         """The organization's retention, at start and once a day, with no server call."""
@@ -1444,7 +1461,8 @@ class ChatLink:
                 await conn.close(live_docs.CLOSE_CLEAN)
             except OSError:
                 pass
-        tasks = [t for t in (self._task, self._person, *self._catching.values(), *self._tasks) if t and not t.done()]
+        tasks = [t for t in (self._task, self._person, self._retention, *self._catching.values(), *self._tasks)
+                 if t and not t.done()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1491,6 +1509,9 @@ def signed_in_org() -> str | None:
     return account[0] if account else None
 
 
+_UNCHECKED = object()       # AccountLink hasn't yet read who is signed in
+
+
 class AccountLink:
     """The daemon's chat link (``state.chat_link``): every ``RECHECK`` seconds it reads who is signed
     in and runs one ``ChatLink`` for that person and organization. A sign-out or change of either
@@ -1505,7 +1526,9 @@ class AccountLink:
         self._wait = wait
         self._db_factory = db_factory
         self.link: ChatLink | None = None
-        self._identity: tuple[str, str] | None = None
+        # ``_UNCHECKED`` until a check gives a definitive answer: None means checked and signed out, so
+        # the first answer, signed out or not, always cleans up what an earlier run left behind.
+        self._identity: tuple[str, str] | None | object = _UNCHECKED
         self._task: asyncio.Task | None = None
 
     @staticmethod
@@ -1535,17 +1558,19 @@ class AccountLink:
         """Retire the previous link and clear foreign caches before publishing the new link."""
         global _active
         old, link = self._identity, self.link
+        old_org = old[0] if isinstance(old, tuple) else None
         if link is not None:
-            self.link, self._identity = None, None
+            self.link, self._identity = None, _UNCHECKED    # unfinished: the next check switches again
             if _active is link:
                 _active = None
             await link.stop()
-        await asyncio.to_thread(self._forget, old[0] if old else None, identity)
+        await asyncio.to_thread(self._forget, old_org, identity)
+        self._identity = identity
         if identity:
             org, sub = identity
             link = self._make(org)
             link.expected_sub = sub
-            self.link, self._identity = link, identity
+            self.link = link
             _active = link
             link.start()
 
