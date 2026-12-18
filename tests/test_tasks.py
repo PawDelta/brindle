@@ -57,7 +57,7 @@ def interrupted_launch(db, coordination):
     task = replace(c.held, id="lost", agent_id=None, branch="lost", state="pending", files=None)
     db.add_task(replace(task, id="unlinked", state="interrupted"))
     db.add_task(task)
-    assert db.claim_forced_task(task.id)
+    assert db.claim_forced_task(task.id, guarded=True)
     ws = c.workspace("lost-ws", task.branch, "session")
     worker = replace(db.get_agent("worker"), id="registered", workspace_id=ws.id,
                      created_at=db.get_task(task.id).started_at)
@@ -128,7 +128,7 @@ def test_interrupted_repeat_dispatch_and_cancellation(db, coordination, monkeypa
                    branch="lost", state="pending", waiting="busy", files=tasks._dumps(["src/reserved.py"]))
     db.add_task(task)
     db.add_task(replace(task, id="next", branch="next", files=None, depends_on=tasks._dumps([task.id])))
-    assert db.claim_forced_task(task.id)
+    assert db.claim_forced_task(task.id, guarded=True)
     db.recover_forced_start()
     interrupted = db.get_task(task.id)
     reply = asyncio.run(mcp_server.assign("developer", task.task_text, branch=task.branch))

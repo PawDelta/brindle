@@ -7166,18 +7166,22 @@ class DB:
             ).fetchone()
             return _load(Task, row) if row and row["state"] == "interrupted" else None
 
-    def claim_forced_task(self, task_id: str) -> bool:
+    def claim_forced_task(self, task_id: str, *, guarded: bool = False) -> bool:
         """Move a pending task to 'starting' and mark it ``forced`` (a
         supervisor starts it despite the load), unless another forced task is
         'starting': one statement, so of two processes racing for the single
         forced-start slot only one wins. ``forced`` is its own column: no
-        write of the waiting reason can erase it."""
+        write of the waiting reason can erase it. Only the holder of the
+        database's forced-start lock may set guarded."""
         with self.tx() as c:
-            return c.execute(
+            claimed = c.execute(
                 "UPDATE tasks SET state='starting', forced=1, started_at=? WHERE id=? AND state='pending' "
                 "AND NOT EXISTS (SELECT 1 FROM tasks WHERE state='starting' AND forced=1)",
                 (time.time(), task_id),
             ).rowcount == 1
+            if claimed and guarded:
+                c.execute("INSERT INTO task_start_guards (task_id, token) VALUES (?, 'forced')", (task_id,))
+            return claimed
 
     def recover_forced_start(self) -> list[Task]:
         """Only under the database's exclusive forced-start lock. A previous
@@ -7185,7 +7189,8 @@ class DB:
         dispatch it again. Return only newly interrupted tasks for notification."""
         with self.tx() as c:
             rows = c.execute("UPDATE tasks SET state=CASE WHEN agent_id IS NULL THEN 'interrupted' ELSE 'started' END "
-                             "WHERE state='starting' AND forced=1 RETURNING *")
+                             "WHERE state='starting' AND forced=1 "
+                             "AND id=(SELECT task_id FROM task_start_guards WHERE token='forced') RETURNING *")
             return [_load(Task, row) for row in rows if row["state"] == "interrupted"]
 
     def release_failed_start(self, task_id: str, *, forced: bool = False) -> str | None:

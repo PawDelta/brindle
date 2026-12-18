@@ -64,21 +64,44 @@ def test_forced_recovery_git_error(db, ws, monkeypatch):
     assert db.cancelled_hold(first) == "plan"
 
 
+def test_forced_recovery_preserves_legacy_launcher(db, ws, monkeypatch):
+    from brindle import tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    first = _waiting_task(db, ws, boss, "legacy")
+    # Older launchers claim the slot without taking the OS lock.
+    assert db.claim_forced_task(first)
+    live = db.get_task(first)
+    monkeypatch.setattr(agents, "delegate", lambda *a, **kw: pytest.fail("duplicate launch"))
+    assert tasks.sweep(db) == 0
+    assert db.get_task(first) == live
+    second = _waiting_task(db, ws, boss, "second")
+    with pytest.raises(ValueError):
+        tasks.start_now(db, boss, second)
+    with pytest.raises(ValueError):
+        tasks.cancel(db, boss, first)
+    assert db.get_task(first) == live and db.get_task(second).state == "pending"
+
+
 def test_forced_recovery_sweep_lone_claim(db, ws, monkeypatch):
-    from brindle import filelock, tasks
+    from brindle import tasks
 
     boss = fake_agent(db, ws, agent_id="boss")
     task_id = _waiting_task(db, ws, boss, "lone")
     db.update_agent(boss.id, headless=True)
     monkeypatch.setattr(agents, "is_alive", lambda a: True)
     monkeypatch.setattr(agents, "delegate", lambda *a, **kw: pytest.fail("duplicate launch"))
-    with filelock.locked(os.path.realpath(db.path) + ".forced.lock"):
-        assert db.claim_forced_task(task_id)
+
+    def abandon_launch(db, task):
         live = db.get_task(task_id)
+        assert live.state == "starting"
         assert tasks.sweep(db) == 0
         assert db.get_task(task_id) == live
         assert not db.pending_count(boss.id)
 
+    monkeypatch.setattr(tasks, "start_queued", abandon_launch)
+    tasks.start_now(db, boss, task_id)
+    live = db.get_task(task_id)
     # The launcher vanished without linking a worker or releasing the claim.
     assert tasks.sweep(db) == 0
     recovered = db.get_task(task_id)
@@ -96,7 +119,7 @@ def test_forced_recovery_dead_launcher(db, ws, monkeypatch):
     second = _waiting_task(db, ws, boss, "second")
     db.set_cancelled_hold(first, "plan")
     # A launcher died after committing its claim. No process holds the slot.
-    assert db.claim_forced_task(first)
+    assert db.claim_forced_task(first, guarded=True)
     orphan = db.get_task(first)
     normal = _waiting_task(db, ws, owner, "ordinary")
     assert db.claim_task(normal)

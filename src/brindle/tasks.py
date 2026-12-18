@@ -1705,7 +1705,7 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
         if not _take_forced_slot(db, slot):
             raise ValueError("Another worker was just started despite the load and is still starting; "
                              "try again once it is up, or let this one wait for room.")
-        claimed, refused = _claim_admitted(db, t, db.claim_forced_task)
+        claimed, refused = _claim_admitted(db, t, lambda key: db.claim_forced_task(key, guarded=True))
         if refused:
             raise ValueError(f"Task {task_id} can't start now: the repo's policy refused it: {refused}")
         if not claimed:
