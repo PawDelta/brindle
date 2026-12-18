@@ -79,6 +79,10 @@ import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedM
 /* The author's plan, through its host's server (readerClient.ts). */
 type Client = PlanReaderClient;
 
+// The saved form keeps its Draft object across edits and reader remounts. A new draft
+// starts with a new object, even when the person writes the same comment again.
+const commentSubmissions = new WeakMap<Draft, { payload: string; id: string }>();
+
 /* How far along a plan is: its revision, then decided or not. Revisions only grow and a decided
    revision never reopens, so a response with less progress than the one on screen is stale. */
 /* The live editor brings CodeMirror and Loro's WebAssembly: loaded when a section is first edited live. */
@@ -1190,7 +1194,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     }
     // A comment that says @brindle is a question for the supervisor (old drafts may say "ask").
     const question = canAskBrindle && (mentionsBrindle(drafting.text, drafting.pickedMentions) || (draft.kind as string) === "ask");
-    return (await write(() => source.comment(plan.rev, on.kind === "text" ? { ...on, start } : on, text, question))) && clearDraft();
+    const anchor = on.kind === "text" ? { ...on, start } : on;
+    return (await write(() => {
+      const payload = JSON.stringify([plan.rev, anchor, text, question]);
+      const previous = commentSubmissions.get(draft);
+      const id = previous?.payload === payload ? previous.id : crypto.randomUUID();
+      commentSubmissions.set(draft, { payload, id });
+      return source.comment(plan.rev, anchor, text, question, id);
+    })) && clearDraft();
   };
 
   // A section's box, saved: only what changed between the text it was opened on and the box is

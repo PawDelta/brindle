@@ -96,8 +96,8 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
 
 
 @pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")
-@pytest.mark.parametrize("supervisor_started", [False, True], ids=["answer", "note"])
-def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, supervisor_started, monkeypatch):
+@pytest.mark.parametrize("parent_kind", ["answer", "note", "unanswered"])
+def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, parent_kind, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN)["id"]
@@ -105,11 +105,12 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, superv
     anchor = {"kind": "section", "section": "lede"}
     people_thread = plan_docs.comment(db, pid, 1, anchor, "A note between people.",
                                       author=plan_docs.TEAMMATE + "reviewer")
-    if supervisor_started:
+    if parent_kind == "note":
         supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "A supervisor note.", author=plan_docs.SUPERVISOR)
     else:
         supervisor_thread = plan_docs.comment(db, pid, 1, anchor, "Which orgs?", question=True)
-        plans.reply(db, boss, pid, supervisor_thread, "All of them.")
+        if parent_kind == "answer":
+            plans.reply(db, boss, pid, supervisor_thread, "All of them.")
     before = messages(db)
     pending = db.pending_count(boss.id)
 
