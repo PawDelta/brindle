@@ -95,7 +95,7 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
     from brindle.pro import doc_questions
 
     boss, _ = session
-    account = SimpleNamespace(sub="author", features=())
+    account = SimpleNamespace(sub="author", org_id="org_test", features=(ad.FEATURE,), in_grace=False)
     monkeypatch.setattr(license, "current", lambda **kwargs: account)
     monkeypatch.setattr(routes_read, "_own_docs", lambda *args, **kwargs: [])
     doc_questions.remember_session(db, boss)
