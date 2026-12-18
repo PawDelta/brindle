@@ -475,22 +475,18 @@ def _message_rows(db, api) -> list[dict]:
             if r["tail"] == "/messages"]
 
 
-@pytest.mark.parametrize("post", [
-    {"channel": OTHER, "thread": f"chat:{OTHER}:3"},
-    {"channel": CONV},
-    {"channel": CONV, "thread": f"chat:{CONV}:9"},
-    {"channel": CONV, "thread": f"chat:{CONV}:9:12"},
-])
-def test_request_authority_a_restricted_lead_posts_only_in_its_accepted_request_thread(accepting, post):
+def test_request_authority_a_restricted_lead_posts_only_in_its_accepted_request_thread(accepting):
     """Spec 5.12: another channel, a top-level message and another thread are refused before anything is
     queued; the request's own thread (its root message, or a reply in it) is queued under that root."""
     from brindle import chat_verbs
 
     api, root = _accepted_lead(accepting)
     db = DB()
-    asked = {"text": "progress", "kind": "update", **post}
-    with pytest.raises(chat_verbs.VerbError):
-        chat_verbs.run(db, root, "team_post_message", asked)
+    asked = {"text": "progress", "kind": "update"}
+    for post in ({"channel": OTHER, "thread": f"chat:{OTHER}:3"}, {"channel": CONV},
+                 {"channel": CONV, "thread": f"chat:{CONV}:9"}, {"channel": CONV, "thread": f"chat:{CONV}:9:12"}):
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, root, "team_post_message", {**asked, **post})
     assert _message_rows(db, api) == []
     chat_verbs.run(db, root, "team_post_message", {**asked, "channel": CONV, "thread": f"chat:{CONV}:3"})
     chat_verbs.run(db, root, "team_post_message", {**asked, "channel": CONV, "thread": f"chat:{CONV}:3:7"})
