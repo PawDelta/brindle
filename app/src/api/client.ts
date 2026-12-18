@@ -3616,6 +3616,7 @@ export class DaemonClient {
       });
     } catch (e) {
       if (label) libraryTiming(label, started, performance.now() - started, 0, 0);
+      if (e instanceof DaemonError) throw e;
       throw new DaemonError("unreachable", e instanceof Error ? e.message : String(e), 0);
     }
     const fetched = label ? performance.now() : 0;
