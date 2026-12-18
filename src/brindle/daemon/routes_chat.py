@@ -583,6 +583,10 @@ def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
     row = _outbox_row(db, org, sub, params["client_id"])
     conv = row["doc"].split("/", 1)[1]
     if row["state"] == "refused":
+        if plan_outbox.missing_files(db, sub, row["doc"], row["client_id"]):
+            # A refused file's copy is gone: nothing moves; the person attaches the file again.
+            raise ServiceError("file_missing", "a file this message names is no longer on this machine; attach it again",
+                               409)
         plan_outbox.resend_chat(db, sub, row["doc"], row["client_id"])
         row = {**row, "state": "waiting", "code": None}
     _publish(db, org, "pending", conv=conv, client_id=row["client_id"])

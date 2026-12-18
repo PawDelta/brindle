@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -432,10 +433,37 @@ def discard_chat(db, owner, doc, client_id):
                            "AND state='refused'", (owner, doc, client_id)).rowcount > 0
 
 
+def _refused_files(db, owner, doc, client_id):
+    """The refused ``file`` rows the refused row ``client_id`` names, as ``(client_id, path)``."""
+    row = db.conn.execute("SELECT payload FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' "
+                          "AND state='refused'", (owner, doc, client_id)).fetchone()
+    named = json.loads(row["payload"]).get("files") if row else None
+    if not isinstance(named, list) or not named:
+        return []
+    marks = ",".join("?" * len(named))
+    rows = db.conn.execute(f"SELECT client_id, payload FROM plan_outbox WHERE owner=? AND doc=? AND kind='file' "
+                           f"AND state='refused' AND client_id IN ({marks})", (owner, doc, *map(str, named)))
+    return [(r["client_id"], str(json.loads(r["payload"]).get("path") or "")) for r in rows]
+
+
+def missing_files(db, owner, doc, client_id):
+    """The refused files the refused message ``client_id`` names whose copy is gone from this machine:
+    they cannot be sent again, so the message cannot either until the person attaches them anew."""
+    return [f for f, path in _refused_files(db, owner, doc, client_id) if not (path and os.path.isfile(path))]
+
+
 def resend_chat(db, owner, doc, client_id):
-    """The person sends a refused row again: it waits its turn, with the same key. Whether one moved."""
+    """The person sends a refused row again: it waits its turn, with the same key. A message's refused
+    files wait with it (in one statement), since a refused file refuses the message that names it again
+    at once; if one's copy is gone nothing moves. Whether one moved."""
+    if missing_files(db, owner, doc, client_id):
+        return False
+    files = [f for f, _ in _refused_files(db, owner, doc, client_id)]
+    marks = ",".join("?" * len(files))
     return db.conn.execute("UPDATE plan_outbox SET state='waiting', code=NULL WHERE owner=? AND doc=? AND "
-                           "client_id=? AND kind!='plan' AND state='refused'", (owner, doc, client_id)).rowcount > 0
+                           "kind!='plan' AND state='refused' AND (client_id=? "
+                           f"OR (kind='file' AND client_id IN ({marks})))",
+                           (owner, doc, client_id, *files)).rowcount > 0
 
 
 def confirmed_launches(db, owner, doc):

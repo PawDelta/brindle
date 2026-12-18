@@ -466,3 +466,37 @@ def test_hold659_a_row_refused_without_a_code_does_not_block_the_rows_after_it(d
     rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
     assert sent == ["k2", "k3"]
     assert [(r["client_id"], r["state"]) for r in rows] == [("k1", "refused")]
+
+
+@pytest.mark.parametrize("bytes_kept", [
+    True, pytest.param(False, marks=pytest.mark.variant("a refused file whose copy is gone must keep its message refused"))])
+def test_file_resend_retries_the_refused_file_before_its_message(db, tmp_path, bytes_kept):
+    doc, copy = "org_a/c_general", tmp_path / "f1-note.txt"
+    copy.write_bytes(b"hello")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("f1", "/files", {"name": "note.txt", "path": str(copy)}), kind="file")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m1", "/messages", {"text": "see", "files": ["f1"]}))
+    forbidden = analysis_docs.Refused("no", 403, "forbidden")
+    sent = []
+
+    def send(tail, body):
+        if tail == "/files" and not sent:
+            sent.append("denied")
+            raise forbidden
+        sent.append(tail)
+        return {"id": "srv1"} if tail == "/files" else {}
+
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
+        ("f1", "refused", "forbidden"), ("m1", "refused", "file_refused")]
+
+    # Permissions are restored; the person sends the message again.
+    if not bytes_kept:
+        copy.unlink()
+    moved = plan_outbox.resend_chat(db, "usr_me", doc, "m1")
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
+    if bytes_kept:
+        assert moved and sent == ["denied", "/files", "/messages"]
+        assert rows == []
+    else:
+        assert not moved and plan_outbox.missing_files(db, "usr_me", doc, "m1") == ["f1"]
+        assert [(r["client_id"], r["state"]) for r in rows] == [("f1", "refused"), ("m1", "refused")]
