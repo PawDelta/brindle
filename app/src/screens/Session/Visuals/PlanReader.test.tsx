@@ -388,7 +388,7 @@ it("asks brindle from a teammate's reply on a shared plan", async () => {
   expect.soft(mentionRows().some((row) => row.dataset.mention === "brindle")).toBe(true);
   fireEvent.change(reply, { target: { value: "@brindle is this settled?" } });
   await act(async () => fireEvent.submit(reply.closest("form")!));
-  expect.soft(written).toEqual([{ rev: 1, parent: 1, text: "@brindle is this settled?", question: true }]);
+  expect.soft(written).toEqual([{ rev: 1, parent: 1, text: "@brindle is this settled?", question: true, client_id: expect.any(String) }]);
   expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
 });
 
