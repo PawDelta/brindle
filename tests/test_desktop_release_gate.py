@@ -268,6 +268,14 @@ def test_recover_promotion(tmp_path, recover):
     assert bucket.objects[promoted][0] == (tmp_path / "records" / "promoted.json").read_bytes()
 
 
+def test_stable_version_rejects_beta_before_any_write(tmp_path):
+    bucket = Bucket()
+    assert publish(hand_over(tmp_path / "original", "0.10.0"), bucket)
+    before = dict(bucket.objects)
+    assert publish(hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False), bucket) is False
+    assert bucket.objects == before
+
+
 def test_rollback_floor_only_allows_a_newer_stable_release(tmp_path):
     bucket = Bucket()
     key = f"{PREFIX}/latest.json"

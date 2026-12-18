@@ -492,6 +492,10 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
     ours = parse_version(pointer_version)
     if ours is None:
         raise PublishError(f"{pointer.file} names no version")
+    stable = r"[0-9]+\.[0-9]+\.[0-9]+"
+    if not pointer.key.endswith("/rc/latest.json") and not re.fullmatch(stable, pointer_version):
+        print(f"Refusing to publish {pointer_version} on the stable channel")
+        return False
     with tempfile.TemporaryDirectory() as scratch:
         hosted, current = Path(scratch) / "hosted", Path(scratch) / "current"
 
@@ -541,11 +545,10 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
             if rollback:
                 floor = manifest.get("rollback_floor")
                 parsed = parse_version(floor)
-                stable = r"[0-9]+\.[0-9]+\.[0-9]+"
                 if (parsed is None or not re.fullmatch(stable, floor) or not re.fullmatch(stable, live)
                         or precedence(parsed, theirs) < 0):
                     raise PublishError(f"unknown rollback floor in {pointer.key}")
-                if not re.fullmatch(stable, pointer_version) or precedence(ours, parsed) <= 0:
+                if precedence(ours, parsed) <= 0:
                     print(f"{pointer.key} is rolled back to {live}: only a stable release newer than {floor} may replace it")
                     return False
             elif precedence(ours, theirs) < 0:
