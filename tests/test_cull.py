@@ -853,19 +853,25 @@ def test_handoff_read_during_its_send_is_not_sent_or_put_back(db, peer_mail, mon
 @pytest.mark.variant("A Stop's reminder during a failed send must not make the handoff look reminded of")
 def test_failed_send_leaves_handoff_recoverable_after_a_stop_reminder(db, peer_mail, monkeypatch):
     mid = queue_stranded_peer_mail(db)
+    with db.tx() as c:   # older than the time between reminders
+        c.execute("UPDATE inbox SET created_at=? WHERE id=?", (time.time() - 2 * db.NOTICE_TTL, mid))
     db.update_agent("boss", provider="claude")
     sent = []
 
     def fail_as_a_stop_reminds(agent, text, **kwargs):
         monkeypatch.setattr(inbox, "send", lambda a, text, **k: sent.append(text) or True)
         agents.handle_hook(db, "boss", "stop", {})
+        monkeypatch.setattr(inbox, "send", fail_as_a_stop_reminds)
         return False
 
     monkeypatch.setattr(inbox, "usable", lambda a: a.id == "boss")
     monkeypatch.setattr(inbox, "send", fail_as_a_stop_reminds)
-    cull.sweep(db)
+    for _ in range(3):   # each retry fails, and the reminders stay spaced out
+        db.set_status("boss", "idle")
+        cull.sweep(db)
     assert len(sent) == 1 and "read_messages" in sent.pop()
     assert not db.message_delivered(mid)
+    monkeypatch.setattr(inbox, "send", lambda a, text, **k: sent.append(text) or True)
     db.set_status("boss", "idle")
     cull.sweep(db)
     assert len(sent) == 1 and "branch ready" in sent[0]

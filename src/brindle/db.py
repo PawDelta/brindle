@@ -4518,7 +4518,9 @@ class DB:
         row = self.conn.execute(
             "SELECT m.* FROM inbox m JOIN agents a ON a.id=m.agent_id JOIN agents s ON s.id=m.sender_id "
             "WHERE m.agent_id=? AND m.held=1 AND m.delivered_at IS NULL AND m.noticed_at IS NULL "
-            "AND m.created_at<=? AND m.created_at>COALESCE(a.stop_reminded_at,0) "
+            "AND m.created_at<=? AND (m.created_at>COALESCE(a.stop_reminded_at,0) OR EXISTS "
+            "(SELECT 1 FROM agent_marks k WHERE k.agent_id=a.id AND k.kind='handoff-retry' "
+            "AND k.value=CAST(m.id AS TEXT))) "
             "AND s.id<>a.id AND s.mode='interactive' AND s.parent_id IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM inbox q WHERE q.agent_id=a.id AND q.delivered_at IS NULL "
             "AND COALESCE(q.held,0)=0 AND ((q.noticed_at IS NULL AND q.sender_id IS NULL) "
@@ -4557,6 +4559,7 @@ class DB:
                           (agent_id, f"{INBOX_SEND}{msg.id}", json.dumps({"at": now})))
             else:
                 c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, held.id))
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='handoff-retry'", (agent_id,))
                 if pane_mark is not None:
                     c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) "
                               "VALUES (?,'pane-delivery',?)", (agent_id, pane_mark(msg)))
@@ -4568,13 +4571,15 @@ class DB:
         with self.tx() as c:
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL",
                       (time.time(), original.id))
-            c.execute("DELETE FROM agent_marks WHERE kind=?", (f"{INBOX_SEND}{msg.id}",))
+            c.execute("DELETE FROM agent_marks WHERE kind=? OR (agent_id=? AND kind='handoff-retry')",
+                      (f"{INBOX_SEND}{msg.id}", msg.agent_id))
 
     def withdraw_resent(self, msg: Message, original: Message) -> None:
         """Undo a ``resend_stranded`` whose send failed: the original is held
         unread again (unless it was read meanwhile), and nothing stays queued
         ahead of other mail. A Stop's reminder given since the claim doesn't
-        count as covering it, so it is still a ``stranded_handoff``. One partly
+        count as covering it: a mark keeps it a ``stranded_handoff``, leaving
+        the time that spaces out reminders alone. One partly
         typed into the pane stays its mark's to finish, like any other."""
         with self.tx() as c:
             self._drop_unwritten_pane_mark(c, msg.agent_id, msg.id)
@@ -4584,8 +4589,9 @@ class DB:
             c.execute("DELETE FROM inbox WHERE id=?", (msg.id,))
             c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
                       (original.id, msg.created_at))
-            c.execute("UPDATE agents SET stop_reminded_at=? WHERE id=? AND stop_reminded_at>=?",
-                      (math.nextafter(original.created_at, 0), msg.agent_id, original.created_at))
+            c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) "
+                      "SELECT id, 'handoff-retry', ? FROM agents WHERE id=? AND stop_reminded_at>=?",
+                      (str(original.id), msg.agent_id, original.created_at))
 
     # -- permission requests left to the person (brindle.permissions) --
 
