@@ -479,7 +479,7 @@ const aside = "inline-flex items-center gap-1.5 whitespace-nowrap font-sans text
 const show = (el: Element | null | undefined, block: ScrollLogicalPosition = "start") => el?.scrollIntoView?.({ block, behavior: "smooth" });
 
 /* What a highlight offers, where it was made: a range of a section's text, or a diagram. */
-type Picked = { x: number; y: number } & ({ kind: "text"; section: string; start: number; quote: string } | { kind: "diagram"; section: string });
+type Picked = { x: number; y: number; below: boolean } & ({ kind: "text"; section: string; start: number; quote: string } | { kind: "diagram"; section: string });
 
 /* brindle's own sign-in, for a plan the Library can't confirm until it is renewed. */
 function LibrarySignIn({ signIn, onSignedIn }: { signIn(): Promise<Job>; onSignedIn?(): void }) {
@@ -1080,9 +1080,17 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const selection = window.getSelection();
     if (!root || !selection || selection.rangeCount === 0 || selection.isCollapsed || (!canComment && !canSuggest)) return setPicked(null);
     const range = selection.getRangeAt(0);
-    const rect = range.getClientRects?.()[0];
     const host = root.getBoundingClientRect();
-    const at = { x: Math.max(8, Math.min((rect?.left ?? host.left) - host.left + root.scrollLeft, root.clientWidth - 320)), y: (rect?.top ?? host.top) - host.top + root.scrollTop };
+    const rect = Array.from(range.getClientRects?.() ?? []).find(r => r.bottom > host.top && r.top <= host.bottom);
+    // Leave room for the bar above the line, or put it below at the top of the scroll pane.
+    const barSpace = 40;
+    const below = !rect || rect.top - host.top < barSpace;
+    const lineBottom = (rect?.bottom ?? host.top) - host.top;
+    const at = {
+      x: root.scrollLeft + Math.max(8, Math.min((rect?.left ?? host.left) - host.left, root.clientWidth - 320)),
+      y: root.scrollTop + (below ? Math.min(lineBottom + 6, Math.max(0, host.height - barSpace)) : rect.top - host.top),
+      below,
+    };
     const text = selectedRange(root, selection);
     if (text) {
       const quote = bodyOf(text.section).slice(text.start, text.end);
@@ -1114,6 +1122,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const offer = (kind: "comment" | "suggest") => {
     if (!picked) return;
+    // The comment margin and inline suggestion editor live on the rendered page.
+    if (raw) setRaw(false);
     if (picked.kind === "diagram") return commentOnDiagram({ kind: "diagram", section: picked.section });
     const { section, start, quote } = picked;
     if (kind === "suggest") return suggestAt(section, start, quote);
@@ -1249,8 +1259,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const drafts = Object.fromEntries(plan.decisions.flatMap((d) => (drafted(d) ? [[d.id, drafted(d)!]] : [])));
   /* Send back: the person's picks and threads go to the supervisor, who writes the next revision.
      Approving and building are their own steps (runStep). */
+  const sendBackOn = JSON.stringify([plan.id, plan.rev, reviewVersion, frozen?.id, open, builds, !!historical]);
+  const sendBackNow = useRef(sendBackOn);
+  sendBackNow.current = sendBackOn;
   const sendBackVerdict = async () => {
     if (historical || readOnly || !client?.decidePlan) return;
+    // The verdict collects posted threads. Finish the open comment first, only on this version.
+    if (draft?.kind === "comment" && drafting?.text.trim() &&
+        (!(await sendDraft()) || !alive.current || sendBackNow.current !== sendBackOn)) return;
     failedControl.current = "changes";
     setSending("changes");
     const version = reviewVersion;
@@ -1765,7 +1781,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   );
   // What a highlight offers, over the words.
   const highlightBar = picked && !historical && (
-    <div role="toolbar" aria-label="For the highlighted text" className="absolute z-10 inline-flex -translate-y-[calc(100%+6px)] gap-0.5 rounded-md border border-line-strong bg-canvas-2 p-[3px] font-sans text-xs shadow-lg" style={{ left: picked.x, top: picked.y }}
+    <div role="toolbar" aria-label="For the highlighted text" className={`absolute z-10 inline-flex ${picked.below ? "" : "-translate-y-[calc(100%+6px)]"} gap-0.5 rounded-md border border-line-strong bg-canvas-2 p-[3px] font-sans text-xs shadow-lg`} style={{ left: picked.x, top: picked.y }}
       onMouseDown={(e) => e.preventDefault()} onMouseUp={(e) => e.stopPropagation()}>
       {canComment && <button type="button" data-action="comment" className="cursor-pointer rounded-[3px] bg-branch-soft px-[9px] py-0.5 font-medium text-branch" onClick={() => offer("comment")}>Comment</button>}
       {picked.kind === "text" && plan.state !== "approved" && canSuggest && <button type="button" data-action="suggest" className="cursor-pointer rounded-[3px] px-[9px] py-0.5 text-ink-2 hover:bg-surface-2" onClick={() => offer("suggest")}>Suggest edit</button>}
