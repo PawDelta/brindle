@@ -163,7 +163,7 @@ def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, 
     "shell",
     pytest.param("same-session", marks=pytest.mark.variant("An extra shell shares the session being killed")),
     "failed-inventory",
-    "edit",
+    pytest.param("edit", marks=pytest.mark.variant("A tracked edit after DB deletion requires a fresh status check")),
     pytest.param("ignored", marks=pytest.mark.variant("Git status omits ignored additions")),
     pytest.param("interrupt", marks=pytest.mark.variant("Deletion commits before cleanup is interrupted")),
     pytest.param("excluded", marks=pytest.mark.variant("A recreated skip-worktree file can evade git status")),
@@ -395,6 +395,7 @@ def test_review_cleans_up_when_interrupted_while_waiting(db, repo, review, monke
     assert _left_behind(db, repo, review.seen) == (None, False, False)
 
 
+@pytest.mark.variant("A failed Git config read must not be treated as an absent hooks path")
 def test_hooks_lookup_failure_stops_checkout(repo):
     (repo / ".git" / "config").write_text("[invalid")
     with pytest.raises(RuntimeError):
