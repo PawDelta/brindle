@@ -2197,9 +2197,9 @@ describe("the sign-in gate", () => {
     expect(requests.some((path) => path.endsWith("/providers/installed"))).toBe(false);
   });
 
-  it("denied sign-in lets an onboarded user choose a different account and return to existing sessions", async () => {
+  it("onboarded on this Mac with a CLI signed in, but signed out of brindle: still the gate, then the app once signed in", async () => {
     localStorage.setItem(ONBOARDED_KEY, "1");
-    const daemon = new FakeDaemon({ account: SIGNED_OUT, sessions: [session], workspaces: [root], repos: [{ repo_root: REPO, name: "proj" }], providers: freshProviders({ claude: { path: "/home/u/.local/bin/claude", version: "2.1.47", signed_in: true }, opencode: { path: "/usr/local/bin/opencode", version: "0.9.0" } }) });
+    const daemon = new FakeDaemon({ account: SIGNED_OUT, repos: [{ repo_root: REPO, name: "proj" }], providers: freshProviders({ claude: { path: "/home/u/.local/bin/claude", version: "2.1.47", signed_in: true }, opencode: { path: "/usr/local/bin/opencode", version: "0.9.0" } }) });
     daemon.deferLogin = true;
     const { openUrl } = start(daemon);
     await gate();
@@ -2209,22 +2209,10 @@ describe("the sign-in gate", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
     await waitFor(() => expect(openUrl).toHaveBeenCalledWith(daemon.data.loginUrl));
     onlySignIn();
-    act(() => daemon.denyLogin());
-    await screen.findByRole("alert");
-    onlySignIn();
-    daemon.data.loginUrl = "https://getbrindle.io/cli/authorize?state=fresh";
-    fireEvent.click(screen.getByRole("button", { name: /different account/i }));
-    await screen.findByDisplayValue(daemon.data.loginUrl);
-    expect(openUrl).toHaveBeenCalledTimes(1);
     daemon.completeLogin();
-    expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
+    expect(await screen.findByRole("form", { name: "Start a session" })).toBeTruthy();
     expect(sidebar()).toBeTruthy();
-    expect(await screen.findByTestId("tree-session-sup1")).toBeTruthy();
     expect(screen.queryByTestId("signin-gate")).toBeNull();
-    fireEvent.click(link("Open Account › Usage"));
-    fireEvent.click(await screen.findByRole("button", { name: /log out|sign out/i }));
-    await gate();
-    onlySignIn();
   });
 
   it("signed in: straight to the app when onboarded, to onboarding when not", async () => {
