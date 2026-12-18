@@ -101,19 +101,19 @@ def _key_billed(profile) -> bool:
 
 
 def limited_until(provider: str, now: float, model: str | None = None, *,
-                  repo_root: str | None = None, env: dict[str, str] | None = None) -> float | None:
+                  repo_root: str | None = None, env: dict[str, str] | None = None,
+                  auth: str | None = None) -> float | None:
     """When ``provider`` (running ``model``) can take a supervisor again, or
     None while it can now: ``provider_health.limit``, the definition routing
     and the reviewer check use too (limited, closing, rate limited or
-    erroring, each until it lifts). An API-key Claude
-    (``quota._key_billed``) is never out of quota, though it can still be
-    rate limited or erroring."""
+    erroring, each until it lifts). An API-key Claude can hit a recorded
+    limit on its own route."""
     if provider not in SUPERVISOR_PROVIDERS:
         return None
     from brindle import provider_health
 
     sweep = _current_sweep.get()
-    health = provider_health.limit(provider, model, now=now, repo_root=repo_root, env=env,
+    health = provider_health.limit(provider, model, now=now, repo_root=repo_root, env=env, auth=auth,
                                    observe_quota=sweep.observe_quota if sweep else None)
     if sweep:
         sweep.observe(health.until)
@@ -122,36 +122,25 @@ def limited_until(provider: str, now: float, model: str | None = None, *,
     return None if health.ok else health.until
 
 
-def _supervisor_profile(provider: str, repo_root: str | None, name: str | None = None):
-    """The profile a supervisor launched on ``provider`` would use: the
-    configured supervisor choice, on that provider."""
+def _supervisor_route(provider: str, repo_root: str | None,
+                      name: str | None = None) -> tuple[dict[str, str] | None, str | None]:
+    """The supervisor's connection environment and auth from its profile."""
     from brindle import agents
-    from brindle.profiles import load_profile
-
-    profile = load_profile(name or agents.SUPERVISOR, repo_root)
-    if repo_root:
-        profile = agents._with_supervisor_choice(profile, provider, repo_root)
-    return replace(profile, provider=provider)
-
-
-def _supervisor_env(provider: str, repo_root: str | None, name: str | None = None) -> dict[str, str] | None:
-    """The profile/connection env a supervisor on ``provider`` runs with, or None."""
-    from brindle import connections
 
     try:
-        profile = connections.apply(_supervisor_profile(provider, repo_root, name), repo_root)
+        profile = agents.supervisor_launch_profile(provider, repo_root, name)
     except Exception:  # noqa: BLE001 - never fail switch checks over a missing profile
-        return None
-    return dict(profile.env) if profile.env else None
+        return None, None
+    return dict(profile.env) if profile.env else None, profile.auth
 
 
 def _supervisor_model(provider: str, repo_root: str | None, name: str | None = None) -> str | None:
     """The model a supervisor on ``provider`` runs, for one-model caps; None
     when it can't be told."""
-    from brindle import autopilot
+    from brindle import agents, autopilot
 
     try:
-        profile = _supervisor_profile(provider, repo_root, name)
+        profile = agents.supervisor_launch_profile(provider, repo_root, name)
     except (KeyError, OSError, ValueError):
         return None
     return autopilot.effective_profile_model(profile, repo_root) or None
@@ -167,7 +156,7 @@ def usable(provider: str, repo_root: str | None) -> bool:
 
 def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
     """Eligible targets, ordered by headroom with a stable provider tie break."""
-    from brindle import airgap, autopilot, connections, policy
+    from brindle import agents, airgap, autopilot, policy
     from brindle.config import load_repo_config
     from brindle.pro import managed_models
     from brindle.service.routing import RoutingPolicy
@@ -184,14 +173,14 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
             continue
         # Judge the identity a supervisor launched with this provider would use,
         # including a configured supervisor choice and the org's managed route.
-        profile = _supervisor_profile(provider, repo_root)
+        profile = agents.supervisor_launch_profile(provider, repo_root)
         if gate.managed is not None:
             if managed_models.refusal(gate.managed, profile):
                 continue
             profile = managed_models.apply_profile(gate.managed, profile)
-        profile = connections.apply(profile, repo_root)
         route_env = dict(profile.env) if profile.env else None
-        if not allow_limited and limited_until(provider, now, repo_root=repo_root, env=route_env) is not None:
+        route = {"repo_root": repo_root, "env": route_env, "auth": profile.auth}
+        if not allow_limited and limited_until(provider, now, **route) is not None:
             continue
         if quota_switch() == "auto" and (managed_models.has_org_key(gate.managed, provider)
                                           or _key_billed(profile)):
@@ -199,7 +188,7 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
         model = autopilot.effective_profile_model(profile, repo_root) or None
         if not gate.access.allows_profile(profile.name, provider, model):
             continue
-        if not allow_limited and model and limited_until(provider, now, model, repo_root=repo_root, env=route_env) is not None:
+        if not allow_limited and model and limited_until(provider, now, model, **route) is not None:
             continue    # a cap on the model this supervisor would run
         if cfg is not None:
             info = policy.AssignInfo(repo_root=repo_root, profile=profile.name,
@@ -207,15 +196,10 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
             decision = policy._decide("delegation", cfg, repo_root, lambda p: p.check_assign(info))
             if not decision.allowed:
                 continue
-        if quota._non_subscription_route(provider, repo_root=repo_root, env=route_env):
+        if quota._non_subscription_route(provider, **route):
             q = None
         else:
-            q_kw = {}
-            if repo_root is not None:
-                q_kw["repo_root"] = repo_root
-            if route_env is not None:
-                q_kw["env"] = route_env
-            q = quota.get(provider, **q_kw)
+            q = quota.get(provider, **{key: value for key, value in route.items() if value is not None})
         window = quota.fullest(q, now=now) if q else None
         if q and (sweep := _current_sweep.get()):
             sweep.observe_quota(q)
@@ -276,7 +260,8 @@ def pick_target(current: str, repo_root: str | None, now: float) -> str | None:
 
 
 def confirmed_until(provider: str, now: float, model: str | None = None, *,
-                    repo_root: str | None = None, env: dict[str, str] | None = None) -> float | None:
+                    repo_root: str | None = None, env: dict[str, str] | None = None,
+                    auth: str | None = None) -> float | None:
     """When ``provider``'s confirmed limit lifts, or None while there is
     none: a recorded limit, or a full account window (or a full one-model
     cap on ``model``). Only this moves a supervisor away. A forecast
@@ -288,7 +273,7 @@ def confirmed_until(provider: str, now: float, model: str | None = None, *,
     from brindle import provider_health
 
     sweep = _current_sweep.get()
-    until = provider_health.limited_until(provider, model, now=now, repo_root=repo_root, env=env,
+    until = provider_health.limited_until(provider, model, now=now, repo_root=repo_root, env=env, auth=auth,
                                           observe_quota=sweep.observe_quota if sweep else None)
     if sweep:
         sweep.observe(until)
@@ -316,8 +301,8 @@ def out_of_quota(db: DB, root_id: str, now: float, *, recheck: bool = False) -> 
     if sweep and not recheck:
         return sweep.confirmed(*route)
     model = sweep.model(*route) if sweep else _supervisor_model(*route)
-    env = sweep.env(*route) if sweep else _supervisor_env(*route)
-    return confirmed_until(root.provider, now, model, repo_root=repo_root, env=env)
+    env, auth = sweep.route(*route) if sweep else _supervisor_route(*route)
+    return confirmed_until(root.provider, now, model, repo_root=repo_root, env=env, auth=auth)
 
 
 # -- offers ----------------------------------------------------------------------
@@ -455,7 +440,7 @@ class _Sweep:
         self.now = now
         self.next_check = float("inf")
         self.model = cache(_supervisor_model)
-        self.env = cache(_supervisor_env)
+        self.route = cache(_supervisor_route)
         self.targets = cache(_targets)
         self._limits: dict[tuple[str, str | None, str], float | None] = {}
         self.changed_offers: set[str] = set()
@@ -463,8 +448,9 @@ class _Sweep:
     def confirmed(self, provider: str, repo_root: str | None, profile: str) -> float | None:
         route = (provider, repo_root, profile)
         if route not in self._limits:
+            env, auth = self.route(*route)
             self._limits[route] = confirmed_until(provider, self.now, self.model(*route),
-                                                  repo_root=repo_root, env=self.env(*route))
+                                                  repo_root=repo_root, env=env, auth=auth)
         return self._limits[route]
 
     def observe(self, when: float | None) -> None:
@@ -614,9 +600,11 @@ def _run_sweep(db: DB, current: _Sweep, roots: tuple, automatic: bool) -> list[O
             if offer.kind == "back":
                 back_root = db.get_agent(offer.root_id)
                 back_ws = db.get_workspace(back_root.workspace_id) if back_root else None
-                model = current.model(offer.to_provider, back_ws.repo_root if back_ws else None,
-                                      agents.SUPERVISOR)
-                if limited_until(offer.to_provider, now, model) is not None:
+                repo_root = back_ws.repo_root if back_ws else None
+                route = (offer.to_provider, repo_root, agents.SUPERVISOR)
+                model = current.model(*route)
+                env, auth = current.route(*route)
+                if limited_until(offer.to_provider, now, model, repo_root=repo_root, env=env, auth=auth) is not None:
                     continue
             try:
                 switch(db, offer.id, now, automatic=True)

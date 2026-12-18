@@ -717,8 +717,11 @@ def spawn(
     session_root = pilot.root_of(db, parent_id) if parent_id else None
     if session_root:
         db.set_workspace_session_root(ws.id, session_root)
-    profile = (compose(agent_name, profile_name, ws.repo_root) if agent_name
-               else load_profile(profile_name, ws.repo_root))
+    if profile_name == SUPERVISOR and mode == "interactive" and provider_name and provider_name != "native":
+        profile = supervisor_launch_profile(provider_name, ws.repo_root, agent_name=agent_name)
+    else:
+        profile = (compose(agent_name, profile_name, ws.repo_root) if agent_name
+                   else load_profile(profile_name, ws.repo_root))
     if (profile.name == "coordinator") != (mode == "coordinator"):
         # Only the sweep starts a coordinator (brindle.coordinator.wake).
         raise AgentError("the coordinator profile only runs as the repo's coordinator, which "
@@ -945,6 +948,8 @@ def _pause_when_done(agent_id: str, argv: list[str]) -> list[str]:
 def _load_agent_profile(agent: Agent, repo_root: str | None):
     from brindle.profiles import compose
 
+    if agent.profile == SUPERVISOR and agent.mode == "interactive" and agent.provider != "native":
+        return supervisor_launch_profile(agent.provider, repo_root, agent_name=agent.agent)
     return compose(agent.agent, agent.profile, repo_root) if agent.agent else load_profile(agent.profile, repo_root)
 
 
@@ -1010,7 +1015,7 @@ def supervisor_choice(repo_root: str):
             return why
         with _launch_step("profile_supervisor_routing_health_s"):
             health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
-                                           profile=name, repo_root=repo_root, env=p.env, installed=False)
+                                           profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=False)
         return None if health.ok else health.reason
 
     pinned = bool(cfg.routing_locked.get("supervisor"))
@@ -1057,6 +1062,31 @@ def _with_supervisor_choice(profile, provider: str, repo_root: str):
     return replace(profile, provider=choice.provider, model=choice.model, effort=choice.effort)
 
 
+def supervisor_launch_profile(provider: str, repo_root: str | None, name: str | None = None, *,
+                              agent_name: str | None = None):
+    """Resolve a CLI supervisor on its destination before applying its connection."""
+    from copy import deepcopy
+    from dataclasses import replace
+
+    from brindle import profiles
+
+    name = name or SUPERVISOR
+
+    def load():
+        return (profiles.compose_sources(agent_name, name, repo_root) if agent_name
+                else profiles.load_sources(name, repo_root))
+
+    if _shared_checks.get() is None:
+        profile, explicit_auth = load()
+    else:
+        profile, explicit_auth = deepcopy(_shared_profile_input(
+            "profile_supervisor", (repo_root, agent_name, name), load))
+    if repo_root:
+        with _launch_step("profile_supervisor_choice_s"):
+            profile = _with_supervisor_choice(profile, provider, repo_root)
+    return profiles.launch_profile((replace(profile, provider=provider), explicit_auth), repo_root)
+
+
 def _with_kind_overrides(db: DB, profile, agent: Agent, repo_root: str):
     """``profile`` with the effort and instructions the owner set for the kind
     of work ``agent`` does (its task's weight, a review, or the supervisor chat)."""
@@ -1099,6 +1129,8 @@ def _profile_inputs(agent: Agent, ws: Workspace):
 def _base_launch_profile(agent: Agent, ws: Workspace):
     from brindle import profiles
 
+    if agent.profile == SUPERVISOR and agent.mode == "interactive" and agent.provider != "native":
+        return _load_agent_profile(agent, ws.repo_root)
     if not agent.agent:
         return _named_launch_profile(agent, ws, agent.profile)
     if _shared_checks.get() is None:
@@ -1188,7 +1220,7 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     from brindle.native import supervisor as native_supervisor
 
     recorded = native_supervisor.recorded_route(db, agent, profile) is not None
-    if agent.profile == SUPERVISOR and agent.mode == "interactive" and not recorded:
+    if agent.profile == SUPERVISOR and agent.mode == "interactive" and agent.provider == "native" and not recorded:
         with _launch_step("profile_supervisor_choice_s"):
             choice = getattr(agent, "_native_choice", None)    # session start's explicit pick
             profile = (native_supervisor.supervisor_profile(profile, choice) if choice is not None
@@ -1668,9 +1700,12 @@ def model_problem(profile_name: str, ws: Workspace, *, agent: Agent | None = Non
         m = managed(ws.repo_root)
     resolve_version = profile is None
     if profile is None:
-        profile = guardrails.effective(load_profile(profile_name, ws.repo_root))
         if profile_name == SUPERVISOR and agent is not None and agent.mode == "interactive":
-            profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+            profile = guardrails.effective(_base_launch_profile(agent, ws))
+            if agent.provider == "native":
+                profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+        else:
+            profile = guardrails.effective(load_profile(profile_name, ws.repo_root))
         why = managed_models.refusal(m, profile) if m is not None else None
         if why:
             route_health.record(ws.repo_root, agent=profile.provider,
@@ -3966,6 +4001,12 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     identity_lock.ensure(agent)
     if person:
         _note_person_message(db, agent, body, fold_visuals=fold_visuals)
+    elif sender_id and sender_id != agent.id and agent.mode == "interactive" and agent.parent_id is None:
+        # A peer's handoff must reach the session even when an unrelated
+        # notice is outstanding. Keep the agent attribution and queue guards.
+        sender = db.get_agent(sender_id)
+        if sender and sender.mode == "interactive" and sender.parent_id is None:
+            return _send_message(db, agent, body, sender_id, reported_at=reported_at)
     if not person and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
@@ -4601,7 +4642,7 @@ def _deliver_to_inbox(db: DB, agent: Agent, message_id: int, text: str,
 
     if not inbox.usable(agent):
         return False
-    claimed = db.claim_delivery(message_id)
+    claimed = db.claim_delivery(message_id, recipient=agent.id)
     if claimed is None:
         # Delivered by another path, or a pane delivery owns it: the caller's
         # flush resumes that one, which delivers it there and nowhere else.
@@ -5197,8 +5238,13 @@ def _handle_report(db: DB, agent: Agent, ws: Workspace | None, result: str, firs
     if ws and agent.mode in ("handoff", "handoff_detached", "assign"):
         if first:
             pipeline.note_reported(db, ws, agent)
-        warm_checks(ws)
+        merged = db.merged_sha(ws.id)
+        if not merged or merged != _branch_head(ws):
+            warm_checks(ws)
         if forward and pipeline.on_report(db, agent, ws, forwarded, outbox_id=outbox_id):
+            row = db.outbox_get(outbox_id) if outbox_id is not None else None
+            if row and (row["delivery"] or "").startswith("message "):
+                return "result recorded and sent to your supervisor"
             return ("result recorded. brindle is having your branch reviewed; it will merge it, "
                     "or send you the review's findings to fix.")
         if forward:
@@ -6178,7 +6224,7 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
     model = launch.model if launch else effective_profile_model(chosen, ws.repo_root) or None
     health = provider_health.check(chosen.provider, model=model,
                                    profile=name,
-                                   repo_root=ws.repo_root, env=chosen.env, installed=False)
+                                   repo_root=ws.repo_root, env=chosen.env, auth=chosen.auth, installed=False)
     if not health.ok:
         from brindle import limit_report
 
@@ -6300,15 +6346,16 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     slot = pipeline._slot(_review_claim_slot(profile, slot), ws.repo_root)
     automatic = _automatic_review_pool(cfg, profile)
     parent_id = caller.id if caller else None
-    if not automatic:
-        profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
-    request_key = _review_request_key(profile, slot, automatic, second)
     # Nobody's child: the worker reporting here may be closed while the checks
     # still run, and stopping it would stop this run too, so no reviewer (#190).
     with review_dispatch_lock(ws.id):
         if not _report_current(db, ws, report):
             return None   # the checks of an earlier start for this report failed already
+        if not automatic:
+            profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
+        request_key = _review_request_key(profile, slot, automatic, second)
         sha = gates.head(ws)
+        _require_open_review(db, cfg, ws, sha)
         existing = (_live_reviewer(db, ws, sha, slot=slot) if automatic or second or slot == ""
                     else _live_reviewer(db, ws, sha, profile))
         if existing:
@@ -6474,7 +6521,7 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
             sha = gates.head(ws)
             existing = (_live_reviewer(db, ws, sha, slot=slot) if auto_profile or second or slot == ""
                         else _live_reviewer(db, ws, sha, profile))
-            if existing:
+            if existing or pipeline.review_complete_reason(db, cfg, ws, sha):
                 return None
             try:
                 # In the check queue as of the report (#186): a run restarted
@@ -6504,6 +6551,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     return None   # superseded, or its report is over: the checks failed, or a newer one came
                 if gates.head(ws) != sha:
                     continue   # moved while waiting for the lock: check the new commit
+                if pipeline.review_complete_reason(db, cfg, ws, sha):
+                    return None
                 if summary and gates.summary_failed(summary):
                     pipeline.on_checks_failed(db, ws, sha, since, text, caller)
                     return None
@@ -6531,6 +6580,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                                           second=second, slot=slot, expected_sha=sha)
                 except ReviewHeadMoved:
                     continue
+                except ReviewAlreadyComplete:
+                    return None
         pipeline.on_moved_during_checks(db, ws)
         return None
 
@@ -6584,6 +6635,17 @@ def request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | N
 
 class ReviewHeadMoved(AgentError):
     """The branch moved off the commit whose check results a review was to carry."""
+
+
+class ReviewAlreadyComplete(AgentError):
+    """The requested commit has the approvals it needs or has already merged."""
+
+
+def _require_open_review(db: DB, cfg: RepoConfig, ws: Workspace, sha: str) -> None:
+    from brindle import pipeline
+
+    if reason := pipeline.review_complete_reason(db, cfg, ws, sha):
+        raise ReviewAlreadyComplete(reason)
 
 
 def _review_claim_slot(profile: str | None, slot: str | None) -> str:
@@ -6684,6 +6746,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     sha = gates.head(ws)
     if expected_sha is not None and sha != expected_sha:
         raise ReviewHeadMoved(f"{ws.branch} moved off {expected_sha[:8]} before its reviewer started")
+    _require_open_review(db, cfg, ws, sha)
     failed = None
     for old in db.list_agents(ws.id):
         if old.mode != "review" or old.result is not None:
@@ -6850,6 +6913,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     # Automatic reviews share the primary slot even if the learner changes
     # its pick. Explicit profiles and required second reviews have their own
     # claims, so a different live holder cannot swallow the requested identity.
+    _require_open_review(db, cfg, ws, sha)
     token, holder = _claim_review(db, ws, sha, slot)
     if token is None:
         return holder
@@ -8142,25 +8206,19 @@ def turn_succeeded(db: DB, agent: Agent) -> None:
     try:
         if not quota.recorded_limit(agent.provider):
             return
-        from brindle import connections, limit_report
-        from brindle.profiles import load_profile
+        from brindle import limit_report
 
         ws = db.get_workspace(agent.workspace_id)
         repo_root = ws.repo_root if ws else None
-        try:
-            # model_of and the route env read the profile and swallow a
-            # failure, which would read as the subscription route on the CLI's
-            # default model: an unreadable profile proves nothing.
-            connections.apply(load_profile(agent.profile, repo_root), repo_root)
-        except Exception:  # noqa: BLE001
-            log.debug("brindle: %s's profile is unreadable; its turn lifts no limit", agent.id, exc_info=True)
-            return
+        profile = limit_report._agent_route_profile(agent, ws)
+        if profile is None:
+            return  # An unreadable profile proves nothing about a recorded route.
         # status_since: when it last went into "processing", no earlier than
         # the turn began (a permission prompt in between moves it later, past
         # the model calls that resumed the turn).
         quota.note_success(agent.provider, began_at=agent.status_since,
                            model=limit_report.model_of(agent, ws) or None,
-                           repo_root=repo_root, env=limit_report._agent_route_env(agent, ws))
+                           repo_root=repo_root, env=profile.env or None, auth=profile.auth)
     except Exception:  # noqa: BLE001 - a hook never fails over lifting a limit
         log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
 
@@ -8196,6 +8254,21 @@ def _chat_turn_ended(db: DB, before: Agent, payload: dict) -> None:
         processes.detach([*brindle_invocation(), "_chat-turn-end", agent.id, chat.turn_id(before, payload)])
     except Exception:  # noqa: BLE001 -- must never break the Stop hook
         log.exception("brindle: couldn't release the chat queue at turn end")
+
+
+def _record_supervisor_turn_usage(db: DB, agent: Agent) -> None:
+    if agent.mode != "interactive" or agent.profile != SUPERVISOR:
+        return
+    from brindle import history
+
+    try:
+        # This hook may have just learned the transcript path or Codex thread ID.
+        current = db.get_agent(agent.id)
+        ws = db.get_workspace(current.workspace_id) if current else None
+        if ws is not None:
+            history.record_safely(db, ws.repo_root, "supervisor_turn", agent=current, with_usage=True)
+    except Exception:  # noqa: BLE001 -- must never break the turn-end hook
+        log.exception("brindle: couldn't record supervisor turn usage")
 
 
 def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
@@ -8379,6 +8452,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
+        _record_supervisor_turn_usage(db, agent)
         if payload.get(TURN_ABORTED) is not True:
             turn_succeeded(db, agent)
         # A request left to the person with no PostToolUse by the end of the
@@ -8448,6 +8522,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         except OSError:
             pass
         if payload.get("type") == "agent-turn-complete":
+            _record_supervisor_turn_usage(db, agent)
             turn_succeeded(db, agent)
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):
@@ -8528,10 +8603,11 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
 
             ws = db.get_workspace(agent.workspace_id)
             cfg = load_repo_config(ws.repo_root) if ws else RepoConfig()
-            route_env = limit_report._agent_route_env(agent, ws)
+            profile = limit_report._agent_route_profile(agent, ws)
             _note_health(quota.record_limit, agent.provider, cfg,
                          until=quota.parse_limit_reset(raw_err),
-                         repo_root=ws.repo_root if ws else None, env=route_env,
+                         repo_root=ws.repo_root if ws else None,
+                         env=profile.env or None if profile else None, auth=profile.auth if profile else None,
                          model=limit_report.model_of(agent, ws) or None)
             try:
                 provider_switch.sweep(db, time.time())

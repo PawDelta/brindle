@@ -119,15 +119,17 @@ def _target(db: DB, doc_id: str, owner: str, view: dict, repo_root: str | None) 
     # A shared plan is also a trusted, pre-existing binding of its author to
     # this exact root. Never use that binding for a teammate or another login.
     if view.get("author") == owner:
-        row = db.conn.execute("SELECT p.root_id FROM plans p JOIN plan_shares s ON s.plan_id=p.id"
-                              " LEFT JOIN supervisor_accounts a ON a.agent_id=p.root_id"
-                              " WHERE s.doc_id=? AND s.owner=? AND (a.owner IS NULL OR a.owner=s.owner)",
-                              (doc_id, owner)).fetchone()
-        if row:
-            root = db.get_agent(row["root_id"])
-            if not _live(root):
-                raise ServiceError("unavailable", "the plan's supervisor is not running", 409)
-            return root
+        share = sd.plan_share_for_doc(db.conn, doc_id, owner, allow_retained=True)
+        if share is not None:
+            row = db.conn.execute("SELECT p.root_id FROM plans p"
+                                  " LEFT JOIN supervisor_accounts a ON a.agent_id=p.root_id"
+                                  " WHERE p.id=? AND (a.owner IS NULL OR a.owner=?)",
+                                  (share["plan_id"], owner)).fetchone()
+            root = db.get_agent(row["root_id"]) if row else None
+            if root is not None:
+                if not _live(root):
+                    raise ServiceError("unavailable", "the plan's supervisor is not running", 409)
+                return root
     if repo_root and owner:
         for row in db.conn.execute("SELECT a.id FROM agents a JOIN supervisor_accounts s ON s.agent_id=a.id"
                                " JOIN workspaces w ON w.id=a.workspace_id"
@@ -269,6 +271,7 @@ def ask_plan(db: DB, plan_id: str, thread_id: int, *, reply_id: int | None = Non
     a shared plan the Library copy follows: this sync sends it if it can, and
     otherwise the daemon's background pass does (an unsent thread is sent on
     every sync), as it does the supervisor's answer."""
+    plans.require_kept_owner(db, plan_id)
     p = plans.get(db, plan_id)
     root = db.get_agent(p["root_id"])
     why = _unreachable(root)
@@ -311,7 +314,7 @@ def after_reply(*, thread_id: int, plan_id: str | None = None, doc_id: str | Non
             else:
                 dispatch(db, doc_id, thread_id, repo_root=repo_root, expected_owner=owner)
     except Exception as e:  # the thread gets a safe error, never a provider's raw output
-        if plan_id:
+        if plan_id and not (isinstance(e, ServiceError) and e.code == "not_found"):
             _record_delivery_failure(db, plan_id, thread_id, reply_id, _undelivered(e))
     finally:
         db.conn.close()

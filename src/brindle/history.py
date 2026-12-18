@@ -1,8 +1,8 @@
 """Durable, append-only history of what agents did: a worker's report, a
 reviewer's verdict, a successful merge, and a milestone check. Written at
 ``report_result``, ``submit_review``, ``merge_workspace`` success, and
-``check_milestone``, plus a ``learned_rules`` row for each grouping call of
-``brindle.learned_rules`` (so its tokens count with the rest).
+``check_milestone``, and at supervisor turn end. Each grouping call of
+``brindle.learned_rules`` also records its usage.
 
 Session pruning (sessions.py) deletes agent rows (and cascades reviews and
 milestones with them) to keep disk use bounded; history has no foreign keys
@@ -12,8 +12,8 @@ agent here, and the full rows in brindle's local ``archive/`` folder.
 
 A row's tokens are what its agent used since that agent's previous row (see
 ``_delta``), so summing any set of rows never double counts. Milestone and
-check rows carry no tokens: the supervisor that ran them is already counted
-by its merge rows and so on. The mark that tracks "since its previous row" is
+check rows carry no tokens. Supervisor usage goes on merge and turn rows.
+The mark that tracks "since its previous row" is
 keyed to the transcript it was taken from (``db.add_history``'s ``mark``): if
 the agent's current transcript is a different one (e.g. /clear started a new
 one), there's nothing to subtract and the row starts a fresh baseline.
@@ -48,7 +48,7 @@ RESULT_CHARS = 2000
 CAP_PER_REPO = 5000
 
 KINDS = ("worker_result", "review", "merge", "check", "milestone", "permission", "learned_rules",
-         "escape", "graph_query", "archived", "coordinator")
+         "escape", "graph_query", "archived", "coordinator", "supervisor_turn")
 
 # Agent columns left out of the archive: live plumbing, and the inbox token,
 # which is a credential.
@@ -107,6 +107,8 @@ def record(db: DB, repo_root: str, kind: str, *, agent_id: str | None = None,
     the updated mark are written together, so a mark never moves without
     the row that earned it actually landing."""
     delta, mark = _delta(db, agent_id, transcript_path, usage)
+    if kind == "supervisor_turn" and (delta is None or not delta.total):
+        return
     db.add_history(
         repo_root, kind, agent_id=agent_id, branch=branch, profile=profile,
         task=_trim(task, TASK_CHARS), result=_trim(result, RESULT_CHARS),

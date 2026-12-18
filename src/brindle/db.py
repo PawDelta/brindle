@@ -849,6 +849,17 @@ CREATE TABLE IF NOT EXISTS session_prs (
     merged_at REAL,                 -- when gh first reported the PR merged (session_review.poll_merged)
     PRIMARY KEY (root_id, branch)
 );
+-- The forge can change a PR's head after the session pushes. Keep its final
+-- head, any locally known fallback, and the landing boundary in the session's history.
+CREATE TABLE IF NOT EXISTS session_pr_merge_heads (
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    url TEXT NOT NULL,
+    forge_head_sha TEXT NOT NULL,
+    local_head_sha TEXT,
+    landed_sha TEXT,
+    PRIMARY KEY (root_id, branch)
+);
 -- A durable claim prevents overlapping daemons from merging the same PR twice.
 -- Keep failed attempts for the Inbox; only poll_merged records an actual merge.
 CREATE TABLE IF NOT EXISTS session_pr_merges (
@@ -1308,7 +1319,7 @@ CREATE TABLE IF NOT EXISTS kept_visuals (
 );
 -- Planning docs (brindle.plans): a plan is a visuals row of kind 'plan' with
 -- this row beside it. While one is open or redirected, the session's queued
--- tasks wait; the person's approval releases them. Deleted with the session.
+-- tasks wait; the person's approval releases them. Written plans survive workspace removal.
 CREATE TABLE IF NOT EXISTS plans (
     id TEXT PRIMARY KEY,           -- the plan's visual id
     root_id TEXT NOT NULL,         -- the session (its root agent)
@@ -1322,9 +1333,26 @@ CREATE TABLE IF NOT EXISTS plans (
     updated_at REAL NOT NULL,
     ask TEXT,                      -- the person's request restated by the supervisor, if given
     approval_notice TEXT,          -- author inbox notice retained after a cancelled share is removed
-    library_doc_id TEXT            -- the plan's one Library document, private or shared
+    library_doc_id TEXT,           -- the plan's one Library document, private or shared
+    owner TEXT                     -- Brindle account, empty if signed out, NULL for unknown legacy owners
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
+-- A plan-first answer can precede the plan itself. Keep the association
+-- with the original inbox row so recovery never guesses from message text.
+CREATE TABLE IF NOT EXISTS plan_messages (
+    message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE,
+    plan_id TEXT REFERENCES plans(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS plan_messages_plan ON plan_messages(plan_id, message_id);
+CREATE TABLE IF NOT EXISTS plan_card_completions (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    worker_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    completed_at REAL NOT NULL,
+    landed TEXT,
+    PRIMARY KEY (plan_id, version, worker_id)
+);
 CREATE TABLE IF NOT EXISTS plan_reply_holds (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
     lease TEXT NOT NULL
@@ -2972,6 +3000,10 @@ class DB:
         merge_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merges)")}
         if "owner" not in merge_cols:
             self.conn.execute("ALTER TABLE session_pr_merges ADD COLUMN owner TEXT")
+        if "landed_sha" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merge_heads)")}:
+            with self.tx() as c:
+                if "landed_sha" not in {r["name"] for r in c.execute("PRAGMA table_info(session_pr_merge_heads)")}:
+                    c.execute("ALTER TABLE session_pr_merge_heads ADD COLUMN landed_sha TEXT")
         if "boot" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_releases)")}:
             self.conn.execute("ALTER TABLE plan_releases ADD COLUMN boot TEXT")
         input_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_input_state)")}
@@ -2998,6 +3030,8 @@ class DB:
             self.conn.execute("ALTER TABLE plan_revisions ADD COLUMN title TEXT")
         if "handed_on" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_task_work)")}:
             self.conn.execute("ALTER TABLE plan_task_work ADD COLUMN handed_on TEXT")
+        if "landed" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_card_completions)")}:
+            self.conn.execute("ALTER TABLE plan_card_completions ADD COLUMN landed TEXT")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}
         for col, kind in (("org_id", "TEXT"), ("lapsed_at", "REAL"), ("unconfirmed", "TEXT"),
                           ("approve_wanted", "TEXT"), ("approve_refused", "TEXT"), ("access_refused", "TEXT"),
@@ -3190,6 +3224,7 @@ class DB:
             # JSON (plan_ownership.Origin): where a plan this machine built from the Library board came
             # from; NULL for a plan written here.
             self.conn.execute("ALTER TABLE plans ADD COLUMN origin TEXT")
+        self._migrate_plan_owners()
         try:   # only brindle.kb needs FTS5: a SQLite built without it still opens
             if not self._has_schema_object("kb_fts"):
                 self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5("
@@ -3209,6 +3244,21 @@ class DB:
                 c.execute("ALTER TABLE visual_grants ADD COLUMN scope TEXT NOT NULL DEFAULT 'visual'")
                 c.execute("DELETE FROM visual_grants")
             adopt_visual_grants(c)
+
+    def _migrate_plan_owners(self) -> None:
+        def has_owner(c: sqlite3.Connection) -> bool:
+            return any(row["name"] == "owner" for row in c.execute("PRAGMA table_info(plans)"))
+
+        if has_owner(self.conn):
+            return
+        with self.tx() as c:
+            if has_owner(c):
+                return
+            c.execute("ALTER TABLE plans ADD COLUMN owner TEXT")
+            c.execute("UPDATE plans SET owner=COALESCE("
+                      " (SELECT owner FROM supervisor_accounts WHERE agent_id=plans.root_id),"
+                      " (SELECT owner FROM plan_library_saves WHERE plan_id=plans.id),"
+                      " (SELECT owner FROM plan_shares WHERE plan_id=plans.id)) WHERE rev>0")
 
     def _has_schema_object(self, name: str) -> bool:
         """Whether table or index ``name`` exists, asked by a read: a CREATE ... IF NOT
@@ -3392,20 +3442,29 @@ class DB:
         ).fetchone()
         return _load(Workspace, row) if row else None
 
+    @staticmethod
+    def _close_root_plans(c: sqlite3.Connection, root_id: str) -> None:
+        """Close locally before removing the root so sync never sees an orphaned open plan."""
+        c.execute("UPDATE plans SET state='closed', updated_at=? WHERE root_id=?"
+                  " AND state IN ('open','redirected','writing')", (time.time(), root_id))
+
     def delete_workspace(self, ws_id: str) -> None:
-        ws = self.get_workspace(ws_id)
-        # The sessions this workspace is home to go with it, and their visuals.
-        roots = [r[0] for r in self.conn.execute(
-            "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
         kept = self._goal_archive_extras(self._GOALS_IN_WORKSPACE, (ws_id,))
         with self.tx() as c:
+            ws = self.get_workspace(ws_id)
+            # Capture the roots under the same write lock as the cascade. Their
+            # written plans survive, but no longer have a session to act on them.
+            roots = [r[0] for r in c.execute(
+                "SELECT id FROM agents WHERE workspace_id=? AND parent_id IS NULL", (ws_id,))]
+            for root_id in roots:
+                self._close_root_plans(c, root_id)
             self._archive_goals(kept)   # before the cascade (workspace -> agents -> autopilot) takes them
             c.execute("DELETE FROM workspaces WHERE id=?", (ws_id,))
         if ws:
             if roots:
                 from brindle import visuals
 
-                visuals.forget_sessions(self, ws.repo_root, roots)
+                visuals.forget_sessions(self, ws.repo_root, roots, keep_plans=True)
             bus.publish_ws(self, "workspace.removed", ws, branch=ws.branch)
 
     # -- attached repos (brindle.repos) ---------------------------------------
@@ -4313,6 +4372,8 @@ class DB:
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
         with self.tx() as c:
             self._archive_goals(kept)   # before the cascade from agents takes the goal
+            # Session retention may drop just the supervisor, keeping its workspace.
+            self._close_root_plans(c, agent_id)
             c.execute("DELETE FROM agents WHERE id=?", (agent_id,))
             c.execute("DELETE FROM agent_marks WHERE agent_id=?", (agent_id,))
             c.execute("DELETE FROM report_outbox WHERE agent_id=?", (agent_id,))
@@ -4402,7 +4463,7 @@ class DB:
         with self.tx() as c:
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (time.time(), message_id))
 
-    def claim_delivery(self, message_id: int) -> float | None:
+    def claim_delivery(self, message_id: int, *, recipient: str | None = None) -> float | None:
         """Mark one queued message delivered before a transport sends it, so no
         other path (read_messages, the waiter, a pane delivery) takes it too.
         Returns the claim's time, or None if another path already had it: one
@@ -4413,9 +4474,10 @@ class DB:
         flight (_deliveries_in_flight), so no restart stops the recipient under it."""
         now = time.time()
         with self.tx() as c:
-            row = c.execute("SELECT agent_id FROM inbox WHERE id=? AND delivered_at IS NULL",
+            row = c.execute("SELECT agent_id, held FROM inbox WHERE id=? AND delivered_at IS NULL",
                             (message_id,)).fetchone()
-            if (row is None or _pane_delivery_message(c, row["agent_id"]) == message_id
+            if (row is None or (recipient is not None and (row["agent_id"] != recipient or row["held"]))
+                    or _pane_delivery_message(c, row["agent_id"]) == message_id
                     or _restart_holds(c, row["agent_id"], now)):
                 return None
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, message_id))
@@ -5027,7 +5089,6 @@ class DB:
         question_fields = {k: fields[k] for k in fields.keys() & {"state", "note", "question"}}
         if update_asker:
             question_fields["asked_by"] = asked_by
-        cols = ", ".join(f"{k}=?" for k in fields)
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             nudged_time = fields.get("nudged_time")
             if isinstance(nudged_time, (int, float)) and nudged_time < 0:
@@ -5036,6 +5097,8 @@ class DB:
                 before = c.execute("SELECT ap.state, ap.note, ap.question, asker.asked_by FROM autopilot ap "
                                    "LEFT JOIN inbox_question_askers asker ON asker.root_id=ap.root_id "
                                    "WHERE ap.root_id=?", (root_id,)).fetchone()
+                if before and before["state"] != "done" and fields.get("state") == "done":
+                    fields["external_wait"] = None
                 if before and any(value != before[key] for key, value in question_fields.items()):
                     c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?,1) "
                               "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
@@ -5052,6 +5115,7 @@ class DB:
                     c.execute("INSERT INTO goal_summaries (root_id, summary) VALUES (?,?) "
                               "ON CONFLICT(root_id) DO UPDATE SET summary=excluded.summary", (root_id, summary))
             if fields:
+                cols = ", ".join(f"{k}=?" for k in fields)
                 c.execute(f"UPDATE autopilot SET {cols} WHERE root_id=?", (*fields.values(), root_id))
             if "external_wait" in fields:
                 ext = fields["external_wait"]

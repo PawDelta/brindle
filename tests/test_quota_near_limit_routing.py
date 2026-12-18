@@ -19,7 +19,7 @@ def claude(db, repo, monkeypatch):
     now = [NOW]
     monkeypatch.setattr(time, "time", lambda: now[0])
     monkeypatch.setattr(subscription_usage, "identity", lambda: "subscriber")
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
 
     def unavailable(provider, env=None):
         return None if provider == "claude" else "not installed"

@@ -163,7 +163,7 @@ def _readiness_slow_gh_is_parallel_and_bounded(db, monkeypatch, caplog):
     for (future, _, _), result in zip(scheduled, results, strict=True):
         future.set_result(result)
     for future in review._merge_checks.values():
-        assert future.result() is False
+        assert future.result() is None
     assert not any(record.exc_info for record in caplog.records)
 
 

@@ -11,7 +11,10 @@ import type { KeptVisualsClient } from "../Session/Visuals/client";
 import { ReaderChrome } from "../Session/Visuals/VisualReader";
 
 const repoName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-const ago = (at: number) => formatAge(Math.max(0, Date.now() / 1000 - at));
+const ago = (at: number) => {
+  const age = formatAge(Math.max(0, Date.now() / 1000 - at));
+  return age === "just now" ? age : `${age} ago`;
+};
 
 export function KeptVisuals({ client, onOpenChange }: { client: KeptVisualsClient; onOpenChange?(open: boolean): void }) {
   const [kept, setKept] = useState<KeptVisualDTO[] | null>(null);
@@ -42,7 +45,7 @@ export function KeptVisuals({ client, onOpenChange }: { client: KeptVisualsClien
         <ReaderChrome
           title={open.title}
           source={{ kind: "kept", id: open.id }}
-          meta={`kept ${ago(open.kept_at)} ago · from ${open.from_session_name}`}
+          meta={`kept ${ago(open.kept_at)} · from ${open.from_session_name}`}
           bleed
           onBack={() => setOpen(null)}
           backLabel="Kept docs"
@@ -78,7 +81,7 @@ export function KeptVisuals({ client, onOpenChange }: { client: KeptVisualsClien
               <button type="button" className="flex w-full flex-col items-start gap-0.5 px-s1 py-s1 text-left hover:bg-surface-2" data-testid={`kept-${k.id}`} onClick={() => setOpen(k)}>
                 <span className="text-sm font-medium text-ink">{k.title}</span>
                 <span className="text-xs text-ink-3">
-                  {k.from_session_name} · {repoName(k.repo)} · kept {ago(k.kept_at)} ago
+                  {k.from_session_name} · {repoName(k.repo)} · kept {ago(k.kept_at)}
                   {k.answer && ` · answered ${k.answer.option}`}
                 </span>
               </button>

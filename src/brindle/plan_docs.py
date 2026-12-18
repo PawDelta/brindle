@@ -495,8 +495,8 @@ def _on_screen(p: dict, rev: Any) -> None:
 
 
 @contextmanager
-def revision_guard(db: DB, plan_id: str, *, restoring: bool = False):
-    """Keep a restore exclusive across processes without holding a SQLite transaction over the Library call."""
+def revision_guard(db: DB, plan_id: str, *, restoring: bool = False, deleting: bool = False):
+    """Keep restores and deletions exclusive across processes while calling the Library."""
     if not isinstance(plan_id, str) or not visuals.ID.fullmatch(plan_id):
         raise ServiceError("not_found", "no such plan", 404)
     guards = _guard_dir(db)
@@ -508,8 +508,10 @@ def revision_guard(db: DB, plan_id: str, *, restoring: bool = False):
             forget_guards(db, [plan_id])
             raise ServiceError("not_found", "no such plan", 404)
         try:
-            filelock.acquire(guard, shared=not restoring, blocking=False)
+            filelock.acquire(guard, shared=not (restoring or deleting), blocking=False)
         except BlockingIOError as e:
+            if deleting:
+                raise ServiceError("plan_busy", "This plan is being updated. Try again in a moment.", 409) from e
             if not restoring:
                 raise ServiceError("restore_in_progress",
                                    "A restore is in progress. Read the new revision before changing the plan.",

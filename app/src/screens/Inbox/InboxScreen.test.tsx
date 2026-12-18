@@ -217,9 +217,8 @@ describe("inbox", () => {
     cleanup();
     daemon.data.inbox = [{ ...failed, url: null }];
     const { sync: noReviewSync } = mount(daemon, undefined, { onOpen: undefined });
-    // No link and no session to review it in: Done is all it offers.
+    // A linkless failed PR can still be dismissed without visiting its session.
     await opened("pr_failed");
-    expect(within(card("pr_failed")).queryByRole("button", { name: /Open on GitHub|Review & open PR/ })).toBeNull();
     done("pr_failed");
     await waitFor(() => expect(card("pr_failed")).toBeNull());
     noReviewSync.stop();

@@ -66,7 +66,7 @@ def test_sidebars_share_one_claude_usage_run_per_refresh(monkeypatch):
     monkeypatch.setattr(spawn, "read", lambda argv, **kw: runs.append(argv) or
                         subprocess.CompletedProcess(argv, 0, answer, ""))
     monkeypatch.setattr(providers, "claude_binary", lambda *a, **k: "claude")
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     for _sidebar in range(3):
         monkeypatch.setattr(quota, "_claude_usage_at", 0.0)    # a new process: it never asked
         quota.refresh_claude_usage()
@@ -120,7 +120,7 @@ def test_two_sidebars_looking_at_once_start_one_claude_usage_run(monkeypatch):
     monkeypatch.setattr(spawn, "read", lambda argv, **kw: runs.append(argv) or
                         subprocess.CompletedProcess(argv, 0, answer, ""))
     monkeypatch.setattr(providers, "claude_binary", lambda *a, **k: "claude")
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    monkeypatch.setattr(quota, "_key_billed", lambda provider, *, auth=None: False)
     monkeypatch.setattr(quota, "_claude_usage_at", 0.0)
     second_looked = threading.Event()
     acquire = filelock.acquire
