@@ -5,10 +5,13 @@
    Stop is the message box's (ChatBox onStop). The terminal pane is still
    there behind "Show raw" in the ⋯ menu. */
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { DaemonClient } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
+import { DaemonError } from "../../../api/errors";
 import type { AgentDTO, InboxItemDTO } from "../../../api/schema";
+import type { ChatState } from "../../../store/chat";
+import { StoreContext } from "../../../store/useStore";
 import { quiet } from "../../../components/ui";
 import type { Recovery } from "../useContinue";
 import { Conversation } from "./Conversation";
@@ -32,9 +35,51 @@ export interface NativeSurfaceProps {
    (`via`). Its uploaded log (masked on the owner's machine) is drawn as the owner sees it, read-only: no
    answer buttons, no keys, none of brindle's behind-the-scenes messages (the lead's view). The log is read
    in pages from the server until it has no more; Refresh reads what came after. */
-export function ReadOnlySurface({ client, owner, device, session, via, title }: { client: DaemonClient; owner: string; device: string; session: string; via: string; title: string }) {
+interface ReadOnlyProps { client: DaemonClient; owner: string; device: string; session: string; via: string; title: string }
+
+const noUnsubscribe = () => () => {};
+
+/* Who is reading, and whether the channel still lets them: "" once the reader is signed out, chat is off,
+   or the channel is gone from their list (removed, or it went private); else the identity this transcript
+   was read as (sign-out and an organization switch bump `gen`). With no store (a screen on its own) the
+   daemon alone decides. */
+function readerOf(chat: ChatState, via: string): string {
+  return chat.on && chat.convs[via] !== undefined ? `${chat.gen}|${chat.org ?? ""}|${chat.me?.sub ?? ""}` : "";
+}
+
+/* The transcript is read only while the reader's access holds, and is keyed by that access: when it is lost
+   what was read is dropped (not just hidden), a read still on its way is abandoned, and another reader
+   starts from nothing and reads as themselves. */
+export function ReadOnlySurface(props: ReadOnlyProps) {
+  const store = useContext(StoreContext);
+  const reader = useSyncExternalStore(store?.subscribe ?? noUnsubscribe, () => (store ? readerOf(store.getState().chat, props.via) : "open"));
+  if (reader === "") return <ReadOnlyFrame title={props.title} state="withdrawn" events={[]} error={null} refresh={null} />;
+  return <ReadOnlyTranscript key={reader} {...props} />;
+}
+
+function ReadOnlyFrame({ title, state, events, error, refresh }: { title: string; state: "loading" | "loaded" | "failed" | "withdrawn"; events: NativeEvent[]; error: string | null; refresh: (() => void) | null }) {
+  const conversation = useMemo(() => build(events), [events]);
+  return (
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="read-only-surface" data-state={state}>
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-5 py-2 text-[13px]">
+        <span className="font-mono text-ink">{title}</span>
+        <span className="text-ink-3">· read-only transcript</span>
+        <span className="flex-1" />
+        {error && <span role="alert" className="text-[12.5px] text-sap">{error}</span>}
+        <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={!refresh || state === "loading"} onClick={() => refresh?.()}>Refresh</button>
+      </div>
+      {state === "withdrawn" || (state === "failed" && events.length === 0) ? (
+        <p className="m-auto max-w-[480px] text-center text-[13px] text-ink-2" role="status">This transcript can't be read here.</p>
+      ) : (
+        <Conversation conversation={conversation} agent={title} role="lead" readOnly />
+      )}
+    </div>
+  );
+}
+
+function ReadOnlyTranscript({ client, owner, device, session, via, title }: ReadOnlyProps) {
   const [events, setEvents] = useState<NativeEvent[]>([]);
-  const [state, setState] = useState<"loading" | "loaded" | "failed">("loading");
+  const [state, setState] = useState<"loading" | "loaded" | "failed" | "withdrawn">("loading");
   const [error, setError] = useState<string | null>(null);
   const head = useRef(0);
   const reading = useRef(0);
@@ -57,6 +102,14 @@ export function ReadOnlySurface({ client, owner, device, session, via, title }: 
       setState("loaded");
     } catch (e) {
       if (n !== reading.current) return;
+      if (e instanceof DaemonError && DENIED.has(e.status)) {
+        // The daemon no longer lets this reader read it: what was read before goes with the access.
+        head.current = 0;
+        setEvents([]);
+        setError(null);
+        setState("withdrawn");
+        return;
+      }
       setError(e instanceof Error ? e.message : String(e));
       setState("failed");
     }
@@ -65,25 +118,14 @@ export function ReadOnlySurface({ client, owner, device, session, via, title }: 
     head.current = 0;
     setEvents([]);
     void read();
+    // Leaving (access lost, another reader) abandons a read still on its way.
+    return () => { reading.current++; };
   }, [read]);
-  const conversation = useMemo(() => build(events), [events]);
-  return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="read-only-surface" data-state={state}>
-      <div className="flex shrink-0 items-center gap-2 border-b border-line px-5 py-2 text-[13px]">
-        <span className="font-mono text-ink">{title}</span>
-        <span className="text-ink-3">· read-only transcript</span>
-        <span className="flex-1" />
-        {error && <span role="alert" className="text-[12.5px] text-sap">{error}</span>}
-        <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={state === "loading"} onClick={() => void read()}>Refresh</button>
-      </div>
-      {state === "failed" && events.length === 0 ? (
-        <p className="m-auto max-w-[480px] text-center text-[13px] text-ink-2" role="status">This transcript can't be read here.</p>
-      ) : (
-        <Conversation conversation={conversation} agent={title} role="lead" readOnly />
-      )}
-    </div>
-  );
+  return <ReadOnlyFrame title={title} state={state} events={events} error={error} refresh={() => void read()} />;
 }
+
+/* The statuses that say the reader may not read this, as against one that merely failed. */
+const DENIED = new Set([401, 403, 404]);
 
 /* The time now in Unix seconds, ticking each second while `running` (a call's time, a resend's countdown). */
 function useNow(running: boolean): number {

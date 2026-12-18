@@ -1,11 +1,14 @@
-import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
 import type { AgentDTO } from "../../../api/schema";
 import type { NativeEvent } from "./events";
-import { FAILED, STOPPED } from "./fixtures";
-import { NativeSurface } from "./NativeSurface";
+import { DaemonError } from "../../../api/errors";
+import { createAppStore } from "../../../store/store";
+import { StoreContext } from "../../../store/useStore";
+import { FAILED, STOPPED, WORKING } from "./fixtures";
+import { NativeSurface, ReadOnlySurface } from "./NativeSurface";
 
 afterEach(() => {
   cleanup();
@@ -102,4 +105,86 @@ it("Retry now that brindle couldn't deliver leaves the wait counting down", asyn
   expect(line.dataset.state).toBe("unconfirmed");
   expect(shown.queryByRole("button", { name: "Retry now" })).toBeNull();
   shown.unmount();
+});
+
+// -- a teammate's transcript, read through a channel: withdrawn when the reader loses access -------
+
+const CONV = "c_search";
+const channel = { conv: CONV, type: "channel", name: "search" };
+const chatState = (over: Record<string, unknown> = {}) => ({
+  type: "chat_state" as const,
+  state: { on: true, org: "o1", me: { sub: "u_me" }, conversations: [channel], ...over },
+});
+
+function transcript(read: ReturnType<typeof vi.fn>) {
+  const store = createAppStore();
+  store.dispatch(chatState());
+  const client = { chatSessionLog: read } as unknown as DaemonClient;
+  const view = render(
+    <StoreContext.Provider value={store}>
+      <ReadOnlySurface client={client} owner="u_maya" device="d1" session="s1" via={CONV} title="cache" />
+    </StoreContext.Provider>,
+  );
+  const surface = () => view.getByTestId("read-only-surface");
+  return { store, view, surface, shown: () => view.queryAllByTestId("turn").length > 0 };
+}
+const loaded = () => vi.fn(async () => ({ events: WORKING as unknown as Record<string, unknown>[], head: WORKING.length, more: false }));
+
+// Removed from the channel, signed out, or the channel gone private: what was read is not shown any more,
+// and a read still on its way adds nothing back.
+it.each([
+  ["removed from the channel", () => ({ type: "chat_conv" as const, conv: CONV, row: null })],
+  ["signed out", () => chatState({ on: false, conversations: [], me: undefined })],
+  ["switched organization", () => chatState({ org: "o2", conversations: [] })],
+])("withdraw_transcript: the transcript is withdrawn when the reader is %s", async (_why, revoke) => {
+  const read = loaded();
+  const { store, view, surface, shown } = transcript(read);
+  await waitFor(() => expect(surface().dataset.state).toBe("loaded"));
+  expect(shown()).toBe(true);
+
+  act(() => store.dispatch(revoke()));
+  expect(surface().dataset.state).toBe("withdrawn");
+  expect(shown()).toBe(false);
+  expect(view.getByRole("button", { name: "Refresh" })).toHaveProperty("disabled", true);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("withdraw_transcript: a read begun before the access went is dropped when it answers", async () => {
+  let answer: (page: unknown) => void = () => {};
+  const read = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+  const { store, surface, shown } = transcript(read);
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+
+  act(() => store.dispatch({ type: "chat_conv", conv: CONV, row: null }));
+  await act(async () => answer({ events: WORKING, head: WORKING.length, more: false }));
+  expect(surface().dataset.state).toBe("withdrawn");
+  expect(shown()).toBe(false);
+});
+
+// A refused Refresh (the channel no longer lets this reader read it) clears what was read; a refresh that
+// merely failed (the daemon unreachable) keeps it.
+it.each([[403, false], [404, false], [500, true]])("withdraw_transcript: a refresh answered %i keeps the transcript: %s", async (status, kept) => {
+  const read = loaded();
+  const { view, surface, shown } = transcript(read);
+  await waitFor(() => expect(surface().dataset.state).toBe("loaded"));
+
+  read.mockRejectedValueOnce(new DaemonError("forbidden", "no", status));
+  fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(surface().dataset.state).not.toBe("loading"));
+  expect(shown()).toBe(kept);
+  expect(surface().dataset.state).toBe(kept ? "failed" : "withdrawn");
+});
+
+// Another reader signed in on the same channel: the first reader's transcript is not theirs to see, and is
+// read again as them (here refused).
+it("withdraw_transcript: a different reader never sees the previous reader's transcript", async () => {
+  const read = loaded();
+  const { store, surface, shown } = transcript(read);
+  await waitFor(() => expect(surface().dataset.state).toBe("loaded"));
+
+  read.mockRejectedValueOnce(new DaemonError("forbidden", "no", 403));
+  act(() => store.dispatch(chatState({ me: { sub: "u_other" } })));
+  expect(shown()).toBe(false);
+  await waitFor(() => expect(surface().dataset.state).toBe("withdrawn"));
+  expect(read).toHaveBeenCalledTimes(2);
 });
