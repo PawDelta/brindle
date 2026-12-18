@@ -1224,7 +1224,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         setError("Changes can't be requested from here. What you wrote is kept.");
         return false;
       }
-      return (await reviewWrite(() => request(requestRevision, on, text))) && clearDraft();
+      const payload = JSON.stringify([plan.id, requestRevision, on, text]);
+      return (await reviewWrite(() => submitDraft(draft, payload, (id) => request(requestRevision, on, text, id)))) && clearDraft();
     }
     // A comment that says @brindle is a question for the supervisor (old drafts may say "ask").
     const question = canAskBrindle && (mentionsBrindle(drafting.text, drafting.pickedMentions) || (draft.kind as string) === "ask");
