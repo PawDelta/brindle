@@ -7,7 +7,7 @@ import { PlanReader } from "./PlanReader";
 
 afterEach(cleanup);
 
-// Remove .fails when the redirected reader offers Send back again.
+// Remove .fails when the redirected reader supports follow-up feedback.
 it.fails("lets the owner send back a newly posted comment on the latest redirected revision once", async () => {
   const visual: VisualDTO = { id: "v_followup", session: "boss", title: "Presets", by: "supervisor",
     kind: "plan", rev: 2, kept: false, unread: false, created_at: 1 };
@@ -45,8 +45,7 @@ it.fails("lets the owner send back a newly posted comment on the latest redirect
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const range = document.createRange();
   range.selectNodeContents(await screen.findByText(passage));
-  const button = { name: /send back again/i };
-  const initiallyDisabled = screen.queryByRole<HTMLButtonElement>("button", button)?.disabled;
+  const initiallyDisabled = screen.queryByTestId<HTMLButtonElement>("plan-send-back")?.disabled;
   window.getSelection()!.removeAllRanges();
   window.getSelection()!.addRange(range);
   fireEvent.mouseUp(screen.getByTestId("plan-doc"));
@@ -56,11 +55,11 @@ it.fails("lets the owner send back a newly posted comment on the latest redirect
   fireEvent.change(within(draft).getByRole("textbox"), { target: { value: feedback } });
   await act(async () => { fireEvent.submit(draft); });
   expect(screen.getByTestId("thread-2").textContent).toContain(feedback);
-  const enabled = screen.getByRole<HTMLButtonElement>("button", button);
+  const enabled = screen.getByTestId<HTMLButtonElement>("plan-send-back");
   expect(enabled.disabled).toBe(false);
   await act(async () => { fireEvent.click(enabled); });
   expect(delivered).toEqual([feedback]);
-  const afterSend = screen.getByRole<HTMLButtonElement>("button", button);
+  const afterSend = screen.getByTestId<HTMLButtonElement>("plan-send-back");
   expect(afterSend.disabled).toBe(true);
   expect(initiallyDisabled).toBe(true);
 });
