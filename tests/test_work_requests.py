@@ -518,11 +518,14 @@ def test_request_authority_an_accepted_lead_reports_through_to_completion(accept
     original = session_log.request_of(db, root)
     api.requests["req_1"]["state"] = "working"
     queued = db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0]
-    for request, mark in (("req_2", {}), ("req_1", {"org": "org_other"}), ("req_1", {"sub": "usr_other"}),
-                          ("req_1", {"conv": OTHER}), ("req_1", {"sub": None})):
+    recipient = api.requests["req_1"]["to"]
+    for request, mark, to in (("req_2", {}, recipient), ("req_1", {"org": "org_other"}, recipient),
+                              ("req_1", {"sub": "usr_other"}, recipient), ("req_1", {"conv": OTHER}, recipient),
+                              ("req_1", {}, {"sub": "usr_other"}),      # the server names another recipient
+                              ("req_1", {"sub": None}, {"sub": "usr_other"}),
+                              ("req_1", {"sub": None}, {})):            # no owner anywhere: no evidence
         db.set_mark(root, session_log.REQUEST_MARK, json.dumps({**original, **mark}))
-        if mark == {"sub": None}:       # a legacy mark with no owner and a request naming someone else
-            api.requests["req_1"]["to"] = {"sub": "usr_other"}
+        api.requests["req_1"]["to"] = to
         with pytest.raises(chat_verbs.VerbError):
             chat_verbs.run(db, root, "team_request_status", {"id": request, "action": "complete", "summary": "x"})
     assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0] == queued

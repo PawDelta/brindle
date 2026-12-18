@@ -416,10 +416,11 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
     # The server's request names no session for an accepted agent request: the lead that accepted it is
     # bound by the local mark (this request, this owner and organization, this channel).
     to = req.get("to") if isinstance(req.get("to"), dict) else {}
-    # Positive owner evidence: the mark's own owner (checked in _request_mark), or for a mark written
-    # before it held one, the request's verified recipient.
+    # Positive owner evidence: at least one of the mark's owner and the request's recipient is named, and
+    # every one named is the signed-in owner (a mark written before it held an owner relies on the recipient).
+    owners = [s for s in (made.get("sub") if made else None, to.get("sub")) if s]
     accepted = (made is not None and made["request"] == ident and req.get("conv") in (None, made.get("conv"))
-                and ctx.sub in (made.get("sub"), to.get("sub")))
+                and bool(owners) and all(s == ctx.sub for s in owners))
     if ctx.root_id not in concerns and not accepted:
         raise VerbError("this session doesn't work on that request")
     field = {"question": "text", "answer": "text", "complete": "summary", "fail": "reason", "reject": "reason"}[action]
