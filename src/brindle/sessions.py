@@ -398,11 +398,12 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
         c.execute("UPDATE open_items SET supervisor_id=? WHERE supervisor_id=?", (new.id, old_root_id))
         # A queued task for the session's own repo is cut from the new
         # supervisor's checkout; one for an attached repo keeps its own.
+        # An interrupted launch moves too: only its caller may cancel it.
+        moves = "(state IN ('pending', 'started') OR id IN (SELECT task_id FROM task_interruptions))"
         c.execute("UPDATE tasks SET caller_id=?, caller_ws_id=? WHERE caller_id=? "
-                  f"AND state IN ('pending', 'started') AND {paths.sql_same('repo_root')}",
+                  f"AND {moves} AND {paths.sql_same('repo_root')}",
                   (new.id, dest.id, old_root_id, paths.sql_arg(dest.repo_root)))
-        c.execute("UPDATE tasks SET caller_id=? WHERE caller_id=? AND state IN ('pending', 'started')",
-                  (new.id, old_root_id))
+        c.execute(f"UPDATE tasks SET caller_id=? WHERE caller_id=? AND {moves}", (new.id, old_root_id))
         # The attached repos (brindle.repos) move across with the session.
         c.execute("INSERT OR IGNORE INTO session_repos (root_id, alias, repo_root, added_at) "
                   "SELECT ?, alias, repo_root, added_at FROM session_repos WHERE root_id=?",
@@ -490,6 +491,7 @@ def _forget(db: DB, s: Session) -> None:
             worktrees[ws.id] = ws
     member_ids = {a.id for a in s.members}
     for ws in worktrees.values():
+        workspaces.settle_landed(db, ws)   # its workers go below, even if it stays
         if any(a.id not in member_ids for a in db.list_agents(ws.id)):
             continue  # someone else still works here
         if os.path.isdir(ws.path) and git.dirty_files(ws.path):

@@ -628,11 +628,84 @@ CREATE TABLE IF NOT EXISTS tasks (
     files TEXT,                    -- JSON list of globs this task expects to touch
     weight TEXT,                   -- light | medium | heavy, as the supervisor sized it
     depends_on TEXT,               -- JSON list of agent ids / branch names to wait on
-    state TEXT NOT NULL,           -- pending | started | merged | cancelled
+    state TEXT NOT NULL,           -- pending | starting | started | merged | cancelled (see task_interruptions)
     created_at REAL NOT NULL,
     started_at REAL
 );
 CREATE INDEX IF NOT EXISTS tasks_repo_root ON tasks(repo_root);
+-- Keep the chain when a replacement is itself cancelled. Requeueing either
+-- id must find the same latest attempt, even across process restarts.
+CREATE TABLE IF NOT EXISTS task_requeues (
+    original_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    replacement_id TEXT UNIQUE NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
+);
+-- Only claims made under a launch lock are safe to recover. Older launchers
+-- can still share this database and leave unmarked starting rows. A token
+-- whose claim is over keeps its row, without the task, until its lock file
+-- is deleted: a launcher killed in between leaves the file to the next sweep.
+CREATE TABLE IF NOT EXISTS task_start_guards (
+    token TEXT PRIMARY KEY,
+    task_id TEXT UNIQUE REFERENCES tasks(id) ON DELETE SET NULL
+);
+CREATE TRIGGER IF NOT EXISTS task_start_released AFTER UPDATE OF state ON tasks
+WHEN OLD.state='starting' AND NEW.state<>'starting'
+BEGIN
+    UPDATE task_start_guards SET task_id=NULL WHERE task_id=NEW.id;
+END;
+-- A launch cut off where a worker may be running. DB.get_task and list_tasks
+-- report its task as 'interrupted', but the stored state stays 'starting':
+-- older versions sharing this database count that as in flight, and would
+-- dispatch the task again in a state they don't know. forced is kept here
+-- meanwhile, as a stored one would hold the only forced-start slot.
+CREATE TABLE IF NOT EXISTS task_interruptions (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    forced INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS task_interruption_settled AFTER UPDATE OF state ON tasks
+WHEN NEW.state<>'starting' AND EXISTS (SELECT 1 FROM task_interruptions WHERE task_id=NEW.id)
+BEGIN
+    UPDATE tasks SET forced=(SELECT forced FROM task_interruptions WHERE task_id=NEW.id) WHERE id=NEW.id;
+    DELETE FROM task_interruptions WHERE task_id=NEW.id;
+END;
+-- A worker registered before delegate returns. A failed spawn that opened no
+-- pane removes its agent and the link. An uncertain launch retains both.
+CREATE TABLE IF NOT EXISTS task_launches (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    agent_id TEXT UNIQUE NOT NULL REFERENCES agents(id) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS task_launch_finished AFTER UPDATE OF state ON tasks
+WHEN NEW.state='started'
+BEGIN
+    DELETE FROM task_launches WHERE task_id=NEW.id;
+END;
+-- A registered worker deleted before its launch was settled, by whichever
+-- path or version deleted it, and whether its work had merged. It outlives
+-- the link, which goes with the worker, until tasks.settle_ended_launches.
+CREATE TABLE IF NOT EXISTS task_launch_ends (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    agent_id TEXT NOT NULL,
+    merged INTEGER NOT NULL
+);
+-- The workspace's own trigger comes first: deleting it takes its merge record too.
+CREATE TRIGGER IF NOT EXISTS workspaces_end_launches_before_delete BEFORE DELETE ON workspaces
+BEGIN
+    INSERT OR IGNORE INTO task_launch_ends (task_id, agent_id, merged)
+    SELECT l.task_id, a.id, EXISTS (SELECT 1 FROM merges m WHERE m.workspace_id=a.workspace_id
+                                    AND m.merged_at>=a.created_at AND m.sha<>'')
+    FROM task_launches l JOIN agents a ON a.id=l.agent_id WHERE a.workspace_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS agents_end_launch_before_delete BEFORE DELETE ON agents
+BEGIN
+    INSERT OR IGNORE INTO task_launch_ends (task_id, agent_id, merged)
+    SELECT task_id, OLD.id, EXISTS (SELECT 1 FROM merges m WHERE m.workspace_id=OLD.workspace_id
+                                    AND m.merged_at>=OLD.created_at AND m.sha<>'')
+    FROM task_launches WHERE agent_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS task_launch_end_settled AFTER UPDATE OF state ON tasks
+WHEN NEW.state NOT IN ('starting', 'started')
+BEGIN
+    DELETE FROM task_launch_ends WHERE task_id=NEW.id;
+END;
 -- The next preflight consent presented for a queued worker. The payload
 -- contains the action's launch context and fingerprint, never its key.
 CREATE TABLE IF NOT EXISTS task_worker_consents (
@@ -2418,6 +2491,10 @@ class Task:
     forced: int | None = None          # 1: a supervisor started it despite the load (brindle.tasks.start_now)
 
 
+class AlreadyRequeued(ValueError):
+    """Another request already owns the replacement launch."""
+
+
 ANSWERED_PERMISSION_PANE = "answered-permission-pane"
 ANSWERED_QUESTION_PANE = "answered-question-pane"
 
@@ -2500,6 +2577,21 @@ def _load(cls, row):
     ~/.brindle database must not crash on them."""
     names = {f.name for f in fields(cls)}
     return cls(**{k: row[k] for k in row.keys() if k in names})
+
+
+# Tasks as everything but this module's own writes should read them: an
+# interrupted launch (task_interruptions) is stored as 'starting'.
+_TASK_ROWS = ("SELECT t.*, i.task_id IS NOT NULL AS interrupted, i.forced AS interrupted_forced "
+              "FROM tasks t LEFT JOIN task_interruptions i ON i.task_id=t.id")
+_TASK_STATE = "CASE WHEN i.task_id IS NULL THEN t.state ELSE 'interrupted' END"
+_INTERRUPTED = "state='starting' AND id IN (SELECT task_id FROM task_interruptions)"
+
+
+def _load_task(row) -> Task:
+    task = _load(Task, row)
+    if row["interrupted"]:
+        task.state, task.forced = "interrupted", row["interrupted_forced"]
+    return task
 
 
 def _path_key(text: str | None) -> str | None:
@@ -3812,7 +3904,7 @@ class DB:
         row = self.conn.execute("SELECT title FROM agent_milestones WHERE agent_id=?", (agent_id,)).fetchone()
         return row["title"] if row else None
 
-    def add_agent(self, a: Agent) -> None:
+    def add_agent(self, a: Agent, *, task_id: str | None = None) -> None:
         from brindle import active_ping
 
         if a.tmux_server is None:
@@ -3836,6 +3928,14 @@ class DB:
                  a.transcript_path, a.done_when, a.inbox_socket, a.inbox_token, a.review_sha,
                  a.tmux_server, a.config_home),
             )
+            if task_id is not None:
+                linked = c.execute(
+                    "INSERT INTO task_launches (task_id, agent_id) "
+                    "SELECT id, ? FROM tasks WHERE id=? AND state='starting' AND agent_id IS NULL",
+                    (a.id, task_id),
+                )
+                if not linked.rowcount:
+                    raise ValueError("Task is no longer starting")
             if a.agent is not None:
                 c.execute("INSERT INTO agent_roles (agent_id, agent) VALUES (?,?)", (a.id, a.agent))
             active_ping.mark_app_session(c, a)
@@ -4378,9 +4478,13 @@ class DB:
             c.execute("UPDATE agents SET result=? WHERE id=?", (mask(result), agent_id))
         self._publish_result(agent_id)
 
-    def delete_agent(self, agent_id: str) -> None:
+    def delete_agent(self, agent_id: str, *, opened: bool = True) -> None:
+        """``opened`` False: its launch never opened a pane, so the task it was
+        registered for has no worker and may start again."""
         kept = self._goal_archive_extras(self._GOALS_OF_AGENT, (agent_id,))
         with self.tx() as c:
+            if not opened:
+                c.execute("DELETE FROM task_launches WHERE agent_id=?", (agent_id,))
             self._archive_goals(kept)   # before the cascade from agents takes the goal
             # Session retention may drop just the supervisor, keeping its workspace.
             self._close_root_plans(c, agent_id)
@@ -7118,8 +7222,32 @@ class DB:
 
     # -- tasks (brindle.tasks) ---------------------------------------------------
 
-    def add_task(self, t: Task) -> None:
+    def _requeue_source(self, old: Task, caller_id: str | None) -> str:
+        """Under add_task's write lock, find the last safely cancelled attempt."""
+        source = self.get_task(old.id)
+        if (source is None or source.state != "cancelled" or source.caller_id != old.caller_id
+                or source.repo_root != old.repo_root or source.caller_ws_id != old.caller_ws_id):
+            raise ValueError(f"Task {old.id} changed while being requeued.")
+        while True:
+            if source.agent_id is not None or self.conn.execute(
+                "SELECT 1 FROM task_launches WHERE task_id=?", (source.id,)
+            ).fetchone():
+                raise ValueError(f"Task {source.id} may still have a worker.")
+            row = self.conn.execute(
+                f"{_TASK_ROWS} JOIN task_requeues r ON r.replacement_id=t.id "
+                "WHERE r.original_id=?", (source.id,),
+            ).fetchone()
+            if row is None:
+                return source.id
+            source = _load_task(row)
+            if source.caller_id != caller_id:
+                raise ValueError(f"Task {old.id} was requeued by another caller.")
+            if source.state != "cancelled":
+                raise AlreadyRequeued(f"Task {old.id} was already requeued as {source.id} ({source.state}).")
+
+    def add_task(self, t: Task, *, replaces: Task | None = None) -> None:
         with self.tx() as c:
+            source_id = self._requeue_source(replaces, t.caller_id) if replaces else None
             c.execute(
                 "INSERT INTO tasks (id, repo_root, agent_id, caller_id, caller_ws_id, profile, "
                 "task_text, mode, isolate, branch, done_when, files, depends_on, state, "
@@ -7128,10 +7256,13 @@ class DB:
                  t.task_text, t.mode, int(t.isolate), t.branch, t.done_when, t.files,
                  t.depends_on, t.state, t.created_at, t.started_at, t.weight),
             )
+            if source_id is not None:
+                c.execute("INSERT INTO task_requeues (original_id, replacement_id) VALUES (?,?)",
+                          (source_id, t.id))
 
     def get_task(self, task_id: str) -> Task | None:
-        row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-        return _load(Task, row) if row else None
+        row = self.conn.execute(f"{_TASK_ROWS} WHERE t.id=?", (task_id,)).fetchone()
+        return _load_task(row) if row else None
 
     def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
         clauses, args = [], []
@@ -7141,14 +7272,14 @@ class DB:
         if isinstance(state, tuple):
             if not state:
                 return []
-            clauses.append(f"state IN ({','.join('?' for _ in state)})")
+            clauses.append(f"{_TASK_STATE} IN ({','.join('?' for _ in state)})")
             args.extend(state)
         elif state:
-            clauses.append("state=?")
+            clauses.append(f"{_TASK_STATE}=?")
             args.append(state)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        rows = self.conn.execute(f"SELECT * FROM tasks {where} ORDER BY created_at", args)
-        return [_load(Task, r) for r in rows]
+        rows = self.conn.execute(f"{_TASK_ROWS} {where} ORDER BY created_at", args)
+        return [_load_task(r) for r in rows]
 
     def cancelled_hold(self, task_id: str) -> str | None:
         """The plan a cancel left task ``task_id`` held behind, if any (plan_cancel_holds)."""
@@ -7171,39 +7302,185 @@ class DB:
         with self.tx() as c:
             c.execute(f"UPDATE tasks SET {cols} WHERE id=?", (*fields.values(), task_id))
 
-    def claim_task(self, task_id: str) -> bool:
+    def claim_task(self, task_id: str, *, guard: str | None = None) -> bool:
         """Move a pending task to 'starting', atomically: True for the one
         caller that got it, so two sweeps or merges can't both start it.
         A task a plan's end left held for the supervisor (plan_cancel_holds)
         is never claimed here, whatever its caller read before: only the
         supervisor's start_now (claim_forced_task) starts it."""
         with self.tx() as c:
-            return c.execute(
-                "UPDATE tasks SET state='starting' WHERE id=? AND state='pending'"
-                " AND id NOT IN (SELECT task_id FROM plan_cancel_holds)", (task_id,)
+            claimed = c.execute(
+                "UPDATE tasks SET state='starting', started_at=? WHERE id=? AND state='pending'"
+                " AND id NOT IN (SELECT task_id FROM plan_cancel_holds)", (time.time(), task_id)
             ).rowcount == 1
+            if claimed and guard is not None:
+                c.execute("INSERT INTO task_start_guards (task_id, token) VALUES (?,?)", (task_id, guard))
+            return claimed
 
-    def claim_forced_task(self, task_id: str) -> bool:
+    def release_start_guard(self, token: str) -> None:
+        """Forget a token once its lock file is gone, unless its claim is still current."""
+        with self.tx() as c:
+            c.execute("DELETE FROM task_start_guards WHERE token=? AND task_id IS NULL", (token,))
+
+    def _interrupt(self, c: sqlite3.Connection, task_id: str) -> None:
+        """Under the write lock: ``task_id``'s launch is over, and a worker may be running."""
+        c.execute("INSERT INTO task_interruptions (task_id, forced) SELECT id, forced FROM tasks WHERE id=?",
+                  (task_id,))
+        c.execute("UPDATE tasks SET forced=NULL WHERE id=?", (task_id,))
+        c.execute("UPDATE task_start_guards SET task_id=NULL WHERE task_id=?", (task_id,))
+
+    def _recover_start(self, token: str, forced: bool) -> Task | None:
+        with self.tx() as c:
+            row = c.execute(
+                "SELECT t.id, t.agent_id FROM tasks t JOIN task_start_guards g ON g.task_id=t.id "
+                "WHERE g.token=? AND t.state='starting' AND COALESCE(t.forced,0)=?", (token, forced)
+            ).fetchone()
+            if row is None:
+                return None
+            if row["agent_id"] is not None:
+                c.execute("UPDATE tasks SET state='started' WHERE id=?", (row["id"],))
+                return None
+            self._interrupt(c, row["id"])
+            return self.get_task(row["id"])
+
+    def recover_guarded_start(self, token: str) -> Task | None:
+        """With this token locked, settle only its own still-current claim."""
+        return self._recover_start(token, False)
+
+    def claim_forced_task(self, task_id: str, *, guarded: bool = False) -> bool:
         """Move a pending task to 'starting' and mark it ``forced`` (a
         supervisor starts it despite the load), unless another forced task is
         'starting': one statement, so of two processes racing for the single
         forced-start slot only one wins. ``forced`` is its own column: no
-        write of the waiting reason can erase it."""
+        write of the waiting reason can erase it. Only the holder of the
+        database's forced-start lock may set guarded."""
+        with self.tx() as c:
+            claimed = c.execute(
+                "UPDATE tasks SET state='starting', forced=1, started_at=? WHERE id=? AND state='pending' "
+                "AND NOT EXISTS (SELECT 1 FROM tasks WHERE state='starting' AND forced=1)",
+                (time.time(), task_id),
+            ).rowcount == 1
+            if claimed and guarded:
+                # Every forced start has this one token; the last one's row is still there, its claim over.
+                c.execute("INSERT OR REPLACE INTO task_start_guards (task_id, token) VALUES (?, 'forced')", (task_id,))
+            return claimed
+
+    def recover_forced_start(self) -> Task | None:
+        """Only under the database's exclusive forced-start lock. A previous
+        launcher vanished at an unknown point. Retain its evidence and never
+        dispatch it again. Return only a newly interrupted task for notification."""
+        return self._recover_start("forced", True)
+
+    def release_failed_start(self, task_id: str, *, forced: bool = False) -> str | None:
+        """Return the state written, or None if the claim was already gone.
+        Return a failed claim to pending only if no worker could have
+        launched. A delegate may raise after registering its worker but
+        before returning its id. Never guess which worker belongs to it."""
+        with self.tx() as c:
+            row = c.execute(
+                "SELECT agent_id FROM tasks "
+                "WHERE id=? AND state='starting' AND COALESCE(forced, 0)=? "
+                "AND id NOT IN (SELECT task_id FROM task_interruptions)", (task_id, forced)
+            ).fetchone()
+            if row is None:
+                return None
+            if row["agent_id"] is not None:
+                c.execute("UPDATE tasks SET state='started' WHERE id=?", (task_id,))
+                return "started"
+            # A worker deleted meanwhile was stopped on purpose: its task is settled, not started again.
+            if c.execute("SELECT 1 FROM task_launches WHERE task_id=? UNION ALL "
+                         "SELECT 1 FROM task_launch_ends WHERE task_id=?", (task_id, task_id)).fetchone():
+                self._interrupt(c, task_id)
+                return "interrupted"
+            c.execute("UPDATE tasks SET state='pending', forced=NULL, started_at=NULL WHERE id=?", (task_id,))
+            return "pending"
+
+    def merge_worker_tasks(self, repo_root: str, agent_id: str) -> None:
+        """A confirmed merge also completes a launch interrupted after registration."""
+        repo = _same_path("repo_root")
+        root = _path_arg(repo_root)
+        with self.tx() as c:
+            # Finish the missing link first so task_launch_finished consumes the registration.
+            c.execute(
+                f"UPDATE tasks SET state='started', agent_id=? WHERE {repo} "
+                f"AND {_INTERRUPTED} AND agent_id IS NULL "
+                "AND id=(SELECT task_id FROM task_launches WHERE agent_id=?)",
+                (agent_id, root, agent_id),
+            )
+            c.execute(
+                f"UPDATE tasks SET state='merged' WHERE {repo} AND state='started' AND agent_id=?",
+                (root, agent_id),
+            )
+
+    def record_launch_landing(self, agent_id: str, landed: bool | None) -> None:
+        """Whether the work of a worker its task doesn't name yet is in its
+        base, for when the worker is deleted: the launch then ends merged, or
+        (None: git can't tell) stays interrupted for its caller to settle."""
+        with self.tx() as c:
+            c.execute("DELETE FROM task_launch_ends WHERE agent_id=? AND merged<0", (agent_id,))
+            if landed is not False:
+                c.execute("INSERT OR IGNORE INTO task_launch_ends (task_id, agent_id, merged) "
+                          "SELECT task_id, agent_id, ? FROM task_launches WHERE agent_id=?",
+                          (1 if landed else -1, agent_id))
+
+    def abandon_unknown_launch(self, task_id: str) -> None:
+        """``task_id``'s caller gives up on it: its deleted worker's work,
+        which may have merged (record_launch_landing), counts as unmerged."""
+        with self.tx() as c:
+            c.execute("UPDATE task_launch_ends SET merged=0 WHERE task_id=? AND merged<0 "
+                      "AND task_id NOT IN (SELECT task_id FROM task_launches)", (task_id,))
+
+    def ended_launches(self) -> list[tuple[Task, str, bool]]:
+        """(task, worker, whether its work had merged) of each launch whose
+        registered worker is deleted or its work landed, left out while its
+        launcher is at work: interrupted, or recorded as started with that
+        worker. One that may have merged (record_launch_landing) is its
+        caller's to settle, and unmerged once there is no caller."""
+        rows = self.conn.execute(
+            "SELECT e.* FROM task_launch_ends e JOIN tasks t ON t.id=e.task_id "
+            "LEFT JOIN task_interruptions i ON i.task_id=t.id "
+            "WHERE (i.task_id IS NOT NULL OR (t.state='started' AND t.agent_id=e.agent_id)) "
+            "AND (e.merged>=0 OR NOT (EXISTS (SELECT 1 FROM agents WHERE id=t.caller_id) "
+            "OR EXISTS (SELECT 1 FROM task_launches WHERE task_id=t.id)))").fetchall()
+        return [(t, r["agent_id"], r["merged"] > 0) for r in rows if (t := self.get_task(r["task_id"]))]
+
+    def settle_ended_launch(self, task_id: str, worker_id: str, merged: bool) -> bool:
+        """Finish ``task_id``, whose only worker ``worker_id`` is deleted or
+        landed: True for the one caller that did. Cancelled, it names no
+        worker, so it can be requeued."""
+        with self.tx() as c:
+            settled = c.execute(
+                "UPDATE tasks SET state=?, agent_id=? WHERE id=? "
+                f"AND (({_INTERRUPTED}) OR (state='started' AND agent_id=?)) "
+                "AND id IN (SELECT task_id FROM task_launch_ends WHERE agent_id=?)",
+                ("merged" if merged else "cancelled", worker_id if merged else None, task_id, worker_id, worker_id),
+            ).rowcount == 1
+            if settled:
+                c.execute("DELETE FROM task_launches WHERE task_id=?", (task_id,))
+            return settled
+
+    def cancel_interrupted_task(self, task: Task) -> bool:
+        """Only abandon the same owner's interrupted claim if no worker
+        could belong to it. Missing workspace evidence is ambiguous too."""
         with self.tx() as c:
             return c.execute(
-                "UPDATE tasks SET state='starting', forced=1 WHERE id=? AND state='pending' "
-                "AND NOT EXISTS (SELECT 1 FROM tasks WHERE state='starting' AND forced=1)",
-                (task_id,),
+                f"UPDATE tasks SET state='cancelled' WHERE id=? AND {_INTERRUPTED} "
+                "AND caller_id IS ? AND repo_root=? AND agent_id IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id) "
+                "AND NOT EXISTS (SELECT 1 FROM task_launch_ends WHERE task_id=tasks.id) AND NOT EXISTS ("
+                "SELECT 1 FROM agents a LEFT JOIN workspaces w ON w.id=a.workspace_id "
+                "WHERE a.parent_id IS tasks.caller_id AND a.created_at>=COALESCE(tasks.started_at, tasks.created_at) "
+                f"AND (w.id IS NULL OR {_same_path('w.repo_root')}) "
+                "AND a.mode IN ('assign','handoff','handoff_detached') "
+                "AND NOT EXISTS (SELECT 1 FROM tasks linked WHERE linked.agent_id=a.id) "
+                "AND NOT EXISTS (SELECT 1 FROM task_launches WHERE agent_id=a.id))",
+                (task.id, task.caller_id, task.repo_root, _path_arg(task.repo_root)),  # spelling-ok: task row's own value
             ).rowcount == 1
-
-    def release_forced_task(self, task_id: str) -> None:
-        """A forced start failed: back to pending, slot freed."""
-        with self.tx() as c:
-            c.execute("UPDATE tasks SET state='pending', forced=NULL WHERE id=? AND state='starting'", (task_id,))
 
     def count_forced_tasks(self) -> int:
         """How many workers a supervisor started despite the load."""
-        return self.conn.execute("SELECT COUNT(*) FROM tasks WHERE forced=1").fetchone()[0]
+        return self.conn.execute("SELECT (SELECT COUNT(*) FROM tasks WHERE forced=1) + "
+                                 "(SELECT COUNT(*) FROM task_interruptions WHERE forced=1)").fetchone()[0]
 
     def set_task_waiting(self, task_id: str, why: str, since: float) -> bool:
         """Record why pending task ``task_id`` waits for room (and when it
