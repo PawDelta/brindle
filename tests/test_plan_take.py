@@ -101,6 +101,7 @@ def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(d
     assert plan_progress.publish_progress(db, pid) is True
     assert sent[-1][1]["workers"] == [{"id": "schema", "state": "merged"}, {"id": "ui", "state": "merged"}]
     # Released again by this builder (ui's merge only here): schema is still recorded done.
+    monkeypatch.setattr(po, "_signed_in_first", lambda *_: "u_priya")
     po.release_build(db, pid, push=False)
     assert sent[-1][0] == "release" and sent[-1][1]["done"] == ["schema"]
 
@@ -142,6 +143,7 @@ def test_inherited_work_follows_the_task_when_a_revision_changes_its_id(db, sess
         sent.append((path.rsplit("/", 1)[1], body))
         return 200, {"ownership": ownership("release") if path.endswith("/release") else block}
     monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(po, "_signed_in_first", lambda *_: "u_priya")
     po.release_build(db, pid, push=False)
     assert sent[-1][0] == "release" and sent[-1][1]["done"] == done
 

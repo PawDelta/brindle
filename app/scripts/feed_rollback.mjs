@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 /* feed_rollback.mjs — the stable feed's rollback manifest (app-feed-rollback.yml).
 
+   `node feed_rollback.mjs --verify-release VERSION DIR` checks all four
+   staged updater bundles before planning a stable or RC tag publish.
+
    `node feed_rollback.mjs VERSION SITE DIR` reads release VERSION's published
    updater bundles and their signatures from DIR (both Macs'
    brindle_<VERSION>_<arch>.app.tar.gz and each Windows build's
@@ -98,6 +101,18 @@ export function checkSignature(pubkey, signature, bytes) {
   if (!verifySignature(null, comment, pk, Buffer.from(global, "base64"))) throw new Error("the signature's trusted comment does not verify");
 }
 
+/** @param {string} pubkey @param {string} dir @param {string} bundle */
+function verifiedSignature(pubkey, dir, bundle) {
+  const signature = readFileSync(join(dir, `${bundle}.sig`), "utf8").trim();
+  try {
+    checkSignature(pubkey, signature, readFileSync(join(dir, bundle)));
+  } catch (e) {
+    const why = `${bundle}: ${e instanceof Error ? e.message : e}`;
+    throw e instanceof OtherKey ? new OtherKey(why) : new Error(why);
+  }
+  return signature;
+}
+
 /**
  * The rollback manifest for release `version`, from its bundles in `dir`,
  * each checked against `pubkey`; `warn` hears why a Windows build is left out.
@@ -133,16 +148,7 @@ export function rollbackManifest({ version, site, dir, pubkey, date = new Date()
   /** @param {string} bundle */
   const missing = (bundle) => [bundle, `${bundle}.sig`].find((file) => !existsSync(join(dir, file)));
   /** @param {string} bundle */
-  const entry = (bundle) => {
-    const signature = readFileSync(join(dir, `${bundle}.sig`), "utf8").trim();
-    try {
-      checkSignature(pubkey, signature, readFileSync(join(dir, bundle)));
-    } catch (e) {
-      const why = `${bundle}: ${e instanceof Error ? e.message : e}`;
-      throw e instanceof OtherKey ? new OtherKey(why) : new Error(why);
-    }
-    return { signature, url: `${site}/${version}/${bundle}` };
-  };
+  const entry = (bundle) => ({ signature: verifiedSignature(pubkey, dir, bundle), url: `${site}/${version}/${bundle}` });
   for (const arch of ARCHES) {
     const bundle = `brindle_${version}_${arch}.app.tar.gz`;
     const file = missing(bundle);
@@ -176,11 +182,18 @@ export function rollbackManifest({ version, site, dir, pubkey, date = new Date()
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [version = "", site = "", dir = ""] = process.argv.slice(2);
   const conf = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-  const warn = (/** @type {string} */ why) => console.log(`::warning::${why}`);
-  const manifest = rollbackManifest({ version, site, dir, pubkey: conf.plugins.updater.pubkey, warn });
-  const text = `${JSON.stringify(manifest, null, 2)}\n`;
-  writeFileSync(join(dir, "latest.json"), text);
-  process.stdout.write(text);
+  const pubkey = conf.plugins.updater.pubkey;
+  if (process.argv[2] === "--verify-release") {
+    const [version, dir] = process.argv.slice(3);
+    for (const arch of ARCHES) verifiedSignature(pubkey, dir, `brindle_${version}_${arch}.app.tar.gz`);
+    for (const arch of Object.values(WINDOWS_ARCHES)) verifiedSignature(pubkey, dir, `brindle_${version}_${arch}-setup.exe`);
+  } else {
+    const [version = "", site = "", dir = ""] = process.argv.slice(2);
+    const warn = (/** @type {string} */ why) => console.log(`::warning::${why}`);
+    const manifest = rollbackManifest({ version, site, dir, pubkey, warn });
+    const text = `${JSON.stringify(manifest, null, 2)}\n`;
+    writeFileSync(join(dir, "latest.json"), text);
+    process.stdout.write(text);
+  }
 }

@@ -1,6 +1,7 @@
 """Ordered delivery of one account's changes to a shared Library plan."""
 
 import json
+import logging
 import threading
 import time
 from contextlib import contextmanager
@@ -10,9 +11,11 @@ from uuid import uuid4
 from brindle import airgap, bus, config
 from brindle.db import DB
 from brindle.pro.analysis_docs import FIREWALL, Refused, firewall_refused
+from brindle.pro.auth import AuthError
 from brindle.redact import mask, mask_data
 from brindle.service.errors import ServiceError, network_error
 
+log = logging.getLogger(__name__)
 current = ContextVar("plan_outbox", default=None)
 _locks = [threading.Lock() for _ in range(64)]
 
@@ -33,7 +36,7 @@ def writing(db, client_id, repo):
         raise ServiceError("invalid", "The change needs a valid client id.")
     token = current.set((db, client_id, repo, legacy))
     try:
-        yield
+        yield client_id
     finally:
         current.reset(token)
 
@@ -53,8 +56,15 @@ def destination():
 _PIN = {"node", "point", "src"}
 
 
-def _matching_ids(view, owner, tail, body):
-    """Matching Library thread or reply IDs, scoped to this author and anchor."""
+def _last_id(view):
+    """The newest thread or reply ID. The Library numbers both in one rising sequence."""
+    return max((i["id"] for t in view.get("threads") or [] if isinstance(t, dict)
+                for i in (t, *(t.get("replies") or [])) if isinstance(i, dict) and isinstance(i.get("id"), int)),
+               default=-1)
+
+
+def _matching_ids(view, owner, tail, body, *, anchored=True):
+    """Matching Library thread or reply IDs, scoped to this author and, if ``anchored``, anchor."""
     matches = set()
     for thread in view.get("threads") or []:
         if not isinstance(thread, dict) or not isinstance(thread.get("id"), int):
@@ -62,7 +72,7 @@ def _matching_ids(view, owner, tail, body):
         if "parent" in body:
             if thread.get("id") == body["parent"]:
                 matches.update(r["id"] for r in thread.get("replies") or []
-                               if isinstance(r, dict) and isinstance(r.get("id"), int)
+                               if isinstance(r, dict) and isinstance(r.get("id"), int) and not r.get("from_supervisor")
                                and r.get("author") == owner and r.get("text") == body["text"])
             continue
         if thread.get("author") != owner or thread.get("rev") != body["rev"]:
@@ -82,13 +92,14 @@ def _matching_ids(view, owner, tail, body):
             want = {k: v for k, v in want.items() if k not in _PIN}
         if (thread.get("kind") == "comment" and thread.get("text") == body["text"]
                 and bool(thread.get("request")) == bool(body.get("request_changes"))
-                and all(anchor.get(k) == v for k, v in want.items())):
+                and bool(thread.get("question")) == bool(body.get("question"))
+                and (not anchored or all(anchor.get(k) == v for k, v in want.items()))):
             matches.add(thread["id"])
     return matches
 
 
-def _unclaimed_matches(conn, owner, doc, tail, body, view, prior_match):
-    candidates = {i for i in _matching_ids(view, owner, tail, body) if i > prior_match}
+def _unclaimed_matches(conn, owner, doc, tail, body, view, prior_match, *, anchored=True):
+    candidates = {i for i in _matching_ids(view, owner, tail, body, anchored=anchored) if i > prior_match}
     if candidates:
         assigned = conn.execute(
             "SELECT json_extract(payload,'$.thread_item') FROM plan_outbox WHERE owner=? AND doc=? "
@@ -124,15 +135,67 @@ def read_design(db, owner, doc, load):
     # Take the receipt snapshot first so a concurrent write cannot appear sent
     # alongside a design fetched before that write reached the Library.
     items = _items(db.conn, owner, doc)
-    return _read_for_delivery(db, owner, doc, load), items
+    view = _read_for_delivery(db, owner, doc, load)
+    return view, _name_candidates(db.conn, owner, doc, items, view)
+
+
+def _name_candidates(conn, owner, doc, items, view):
+    """Add to each undelivered question the threads in ``view`` it may have been saved as
+    (``maybe_threads``), so the reader doesn't show those as being answered. A thread that a sent
+    question was saved as isn't one of them, even with the same words: that one was delivered."""
+    for item in items:
+        if item["state"] != "unconfirmed" or not item["body"].get("question") or "parent" in item["body"]:
+            continue
+        row = conn.execute("SELECT payload, prior_match FROM plan_outbox WHERE owner=? AND doc=? AND client_id=?",
+                           (owner, doc, item["client_id"])).fetchone()
+        item["body"]["maybe_threads"] = sorted(_unclaimed_matches(
+            conn, owner, doc, item["tail"], mask_data(json.loads(row["payload"])), view, row["prior_match"],
+            anchored=False))
+    return items
+
+
+DECIDED = (400, 403, 404, 409, 422)
+
+
+def _held(exc, asking):
+    """Whether a failed Library call leaves the change waiting, with no error for the app. A question
+    waits on every failure that isn't the Library's own refusal (a cut answer, a gateway's 5xx):
+    it may be saved, and told of an error the app would send it again as a new one."""
+    if network_error(exc):
+        return True
+    return asking and (isinstance(exc, AuthError) or (
+        isinstance(exc, Refused) and (exc.status not in DECIDED or exc.code == "key_unavailable")))
+
+
+def saved_question(db, owner, doc, client_id):
+    """The Library ID this client ID's question was saved as, once it is known."""
+    row = db.conn.execute("SELECT json_extract(payload,'$.thread_item') FROM plan_outbox WHERE owner=? AND doc=? "
+                          "AND client_id=? AND state='sent' AND json_extract(payload,'$.question')",
+                          (owner, doc, client_id)).fetchone()
+    return row[0] if row else None
+
+
+def undelivered_questions(db, owner):
+    """Saved questions that no supervisor has been sent: the daemon ended before, or while, sending them."""
+    return db.conn.execute(
+        "SELECT * FROM (SELECT seq, doc, repo, json_extract(payload,'$.thread_item') AS item, "
+        "json_extract(payload,'$.visual') AS visual FROM plan_outbox "
+        "WHERE owner=? AND state='sent' AND json_extract(payload,'$.question')) o WHERE NOT EXISTS ("
+        "SELECT 1 FROM doc_questions q WHERE q.doc_id=o.doc AND q.thread_id=o.item AND q.owner=? AND q.state!='starting') "
+        "ORDER BY seq", (owner, owner)).fetchall()
 
 
 def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=None):
-    """Persist before sending. A read can supply evidence keyed by its unconfirmed client IDs."""
+    """Persist before sending. A read can supply evidence keyed by its unconfirmed client IDs.
+
+    A question (``question`` in its body) is kept with the ID the Library saved it as, so its one
+    delivery to the supervisor (``undelivered_questions``) never depends on which answer was lost."""
     conn = db.conn
     observed = observed or {}
+    asking = False
     if item:
         client_id, tail, body, repo = item
+        asking = bool(body.get("question"))
         conn.execute(
             "INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,repo) VALUES(?,?,?,?,?,?) "
             "ON CONFLICT(owner,doc,client_id) DO NOTHING",
@@ -147,6 +210,12 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
             if unconfirmed and (row["keyed"] or (view is None and prior_read is None)):
                 continue
             body = mask_data(json.loads(row["payload"]))
+            asked = {k: True for k in ("question", "visual") if body.get(k)}
+            if unconfirmed and asked:
+                continue        # no later read can tell which saved question is this one
+            body.pop("visual", None)           # this machine's own marks: the Library has no field for a
+            if "parent" in body:               # visual, nor for a question asked in a reply
+                body.pop("question", None)
             if row["repo"]:
                 config.load_repo_config(row["repo"])
             if airgap.enabled():
@@ -156,11 +225,12 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                 try:
                     view = _read_for_delivery(db, owner, doc, load)
                 except Exception as exc:
-                    if network_error(exc):
+                    if _held(exc, asking):
                         break
                     raise
                 features = view.get("features") or []
             evidence = prior_read if view is None else view
+            posted = reread = False
             try:
                 already_saved = False
                 prior_match = row["prior_match"]
@@ -169,7 +239,15 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                     feature = "comment_idempotency" if tail == "/comments" else "suggestion_idempotency"
                     keyed = bool(row["keyed"]) if row["attempted"] else feature in features
                     if not row["attempted"]:
-                        prior_match = max(_matching_ids(evidence, owner, tail, body), default=-1)
+                        prior_match = (_last_id(evidence) if asked
+                                       else max(_matching_ids(evidence, owner, tail, body), default=-1))
+                    elif not keyed and asked:
+                        # The limit of a Library without keys: the lost POST may have saved the question,
+                        # may still save it, or may never have arrived, and the same words may be this
+                        # account's from another device. So it is neither matched nor sent again: the
+                        # person sees that it wasn't delivered, and can ask again.
+                        conn.execute("UPDATE plan_outbox SET state='unconfirmed' WHERE seq=?", (row["seq"],))
+                        continue
                     elif not keyed:
                         candidates = _unclaimed_matches(conn, owner, doc, tail, body, evidence, prior_match)
                         if len(candidates) > 1:
@@ -201,13 +279,17 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                                             (prior_match, keyed, row["seq"])).rowcount:
                             continue  # A concurrent access check refused this unsent change.
                     view = evidence = send(tail, body)
+                    posted = True
+                    if asked and not _matching_ids(view, owner, tail, body, anchored=False):
+                        view = evidence = load()     # an answer without the threads can't name the question
+                        reread = True
             except Exception as exc:
-                if network_error(exc):
+                if _held(exc, asking):
                     break
-                if not isinstance(exc, Refused) or exc.status not in (400, 403, 404, 409, 422):
+                if not isinstance(exc, Refused) or exc.status not in DECIDED:
                     raise
                 reason = {403: "forbidden", 404: "forbidden", 409: "stale"}.get(exc.status, "invalid")
-                state = "unconfirmed" if row["attempted"] else "refused"
+                state = "unconfirmed" if row["attempted"] or posted else "refused"
                 if firewall_refused(exc.status, {"error": exc.code}):
                     # The firewall refused its content before the Library read it: never saved, and
                     # it would be refused again. Kept, with its text, for the person to see.
@@ -218,7 +300,22 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
             else:
                 # Keep the receipt and its target. The delivered text belongs in the Library.
                 target = {k: body[k] for k in ("decision", "rev", "option", "parent", "request_changes") if k in body}
-                if tail in ("/comments", "/suggestions") and not (keyed and row["attempted"]):
+                if asked:
+                    # A supervisor is sent exactly this question, so its ID must be certain. A write's
+                    # answer is the design it made, so its newest match is the question. A keyed
+                    # replay may have written nothing: its answer holds the question somewhere after
+                    # prior_match, wherever its passage has moved since, so one match is it and
+                    # several can't be told apart until the Library says which item a key saved.
+                    wrote = not reread and not row["attempted"]
+                    candidates = _unclaimed_matches(conn, owner, doc, tail, body, evidence, prior_match,
+                                                    anchored=False)
+                    if not candidates or (len(candidates) > 1 and not wrote):
+                        log.warning("brindle: a question on design %s was sent but can't be told apart in the "
+                                    "Library's answer, so no supervisor was asked", doc)
+                        conn.execute("UPDATE plan_outbox SET state='unconfirmed' WHERE seq=?", (row["seq"],))
+                        continue
+                    target.update(asked, thread_item=max(candidates))
+                elif tail in ("/comments", "/suggestions") and not (keyed and row["attempted"]):
                     # A keyed replay acknowledges this client ID, but its response is a whole
                     # design. An identical newer thread might have been written elsewhere.
                     candidates = _unclaimed_matches(conn, owner, doc, tail, body, evidence, prior_match)
@@ -233,7 +330,8 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                              (json.dumps(target), row["seq"]))
                 if tail == "/sign-offs":
                     bus.publish(db, "visual.plan_changed", doc_id=doc)
-        return view, _items(conn, owner, doc)
+        items = _items(conn, owner, doc)
+        return view, items if view is None else _name_candidates(conn, owner, doc, items, view)
 
 
 def _items(conn, owner, doc):
