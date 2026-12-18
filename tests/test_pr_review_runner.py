@@ -170,7 +170,8 @@ def test_review_cleans_up_when_interrupted_while_waiting(db, repo, review, monke
 
 @pytest.mark.parametrize("hooks_path, completes", [
     (".", False),        # the checkout itself: can't be left out
-    (".husky/_", True),  # under a tracked symlink to another tracked folder
+    pytest.param(".husky/_", True, marks=pytest.mark.variant(
+        "hooks under a tracked symlink to another tracked folder: only leaving out the top-level entry stops them")),
 ])
 def test_review_never_runs_hooks_the_pr_supplies(repo, review, tmp_path, hooks_path, completes):
     git.run(["config", "--unset", "core.hooksPath"], repo)
