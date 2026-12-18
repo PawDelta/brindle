@@ -1,7 +1,18 @@
+import pytest
+
 from brindle.detect import detect
 
 
-def test_node_no_lockfile(tmp_path):
+@pytest.mark.parametrize(
+    ("lockfile", "install"),
+    [
+        pytest.param(None, "npm install --no-package-lock", id="no_lockfile"),
+        pytest.param("npm-shrinkwrap.json", "npm ci", id="shrinkwrap"),
+    ],
+)
+def test_node_setup(tmp_path, lockfile, install):
     (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    if lockfile:
+        (tmp_path / lockfile).write_text("{}", encoding="utf-8")
 
-    assert detect(tmp_path).setup == ["npm install --no-package-lock"]
+    assert detect(tmp_path).setup == [install]
