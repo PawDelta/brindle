@@ -268,6 +268,7 @@ def test_recover_promotion(tmp_path, recover):
     assert bucket.objects[promoted][0] == (tmp_path / "records" / "promoted.json").read_bytes()
 
 
+@pytest.mark.variant("A normal stable feed must reject beta artifacts even without an active rollback floor")
 def test_stable_version_rejects_beta_before_any_write(tmp_path):
     bucket = Bucket()
     assert publish(hand_over(tmp_path / "original", "0.10.0"), bucket)
@@ -383,6 +384,7 @@ def test_stable_recovery_after_runner_loss_and_second_failure(tmp_path):
     assert {key: bucket.objects[key][0] for key in original} == original
 
 
+@pytest.mark.variant("A rollback after a successful feed PUT must leave installers on the promoted release")
 def test_stable_recovery_respects_rollback_after_ambiguous_feed_write(tmp_path):
     class RolledBack(Bucket):
         def replace(self, upload, etag):
