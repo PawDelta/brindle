@@ -117,6 +117,7 @@ export function SharedDesignReader({ client, docId, title, repo, onBack, onOpenA
   const shown = useMemo(() => {
     if (!doc) return null;
     const current = sending?.docId === doc.id && sending.me === doc.me
+      && !doc.outbox?.some(item => item.client_id === sending.item.client_id)
       ? { ...doc, outbox: [...(doc.outbox ?? []), sending.item] } : doc;
     return { ...named(current, directory), title: title ?? doc.title };
   }, [doc, directory, title, sending]);

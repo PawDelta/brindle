@@ -10,7 +10,7 @@
    comments, decisions still to take) and opens it again. */
 
 import { useContext, useState, type FormEvent, type ReactNode } from "react";
-import { useReplyDraft } from "./planDrafts";
+import { useReplyDraft, type ReplyDraft } from "./planDrafts";
 import type { Plan, PlanAnchor } from "../../../api/client";
 import type { PlanThreadDTO } from "../../../api/schema";
 import { NoteStatus, NoteText, PendingNote, PendingReplies, usePendingNotes } from "./PlanDelivery";
@@ -43,7 +43,7 @@ export interface TodoItem {
 }
 
 export interface ThreadActions {
-  reply(thread: number, text: string, picked?: PickedMention[]): Promise<boolean>;
+  reply(thread: number, draft: ReplyDraft): Promise<boolean>;
   resolve(thread: number, resolved: boolean): Promise<boolean>;
   accept(thread: number): Promise<boolean>;
   reject(thread: number): Promise<boolean>;
@@ -145,7 +145,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
   judge?: string;
   supervisorReplying: boolean;
 }) {
-  const { text, picked, setText, clearDraft } = useReplyDraft(t.id);
+  const { draft, text, picked, setText, clearDraft } = useReplyDraft(t.id);
   const [replying, setReplying] = useState(!!text);
   const open = t.status === "open";
   const canReply = open && (!limits || limits.reply);
@@ -155,7 +155,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
   const seesReplies = useContext(Mentions).repliesReach && brindleSeesReplies(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || !(await actions.reply(t.id, text, picked))) return;
+    if (!draft?.text.trim() || !(await actions.reply(t.id, draft))) return;
     clearDraft();
     setReplying(false);
   };

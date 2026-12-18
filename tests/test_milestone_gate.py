@@ -313,6 +313,21 @@ def test_milestone_check_that_leaves_the_file_it_relies_on_blocks_the_merge(db, 
     assert runs(log) == 1 and db.merged_sha(ws.id) is None and not (repo / "made.txt").exists()
 
 
+@pytest.mark.variant("Python bytecode created by the check must allow the merge in a repo without an ignore file")
+def test_milestone_check_can_leave_python_bytecode(db, repo, session):
+    goal, part, _ = session
+    (repo / ".env").unlink()
+    sh("git rm -q .gitignore && git commit -qm 'Remove ignore file'", repo)
+    goal(("Compiles", py("import py_compile; py_compile.compile('app.py', doraise=True)")))
+    ws = part("feat-a", {"app.py": "print('a')\n"}, "Compiles")
+
+    result = pipeline.merge(db, db.get_agent("boss"), ws)
+
+    assert db.merged_sha(ws.id) is not None, result
+    assert milestone(db, "Compiles").passed_sha == git.out(["rev-parse", "HEAD"], repo)
+    assert list((Path(ws.path) / "__pycache__").glob("*.pyc"))
+
+
 @pytest.mark.variant("an attached-repo milestone must not be taken as current from a sha match")
 def test_attached_milestone_with_a_matching_sha_is_revalidated_not_taken_as_current(
         db, repo, session, detached, tmp_path, monkeypatch):

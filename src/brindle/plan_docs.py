@@ -852,13 +852,14 @@ def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
 
 
 class AlreadySubmitted(Exception):
-    """The local comment was saved earlier (``thread_id``), including any question
+    """The local comment or reply was saved earlier, including any question
     dispatch decision. Whether that question reached the supervisor is its own
     state: see ``claim_question``."""
 
-    def __init__(self, thread_id: int) -> None:
+    def __init__(self, thread_id: int, question: bool) -> None:
         super().__init__(thread_id)
         self.thread_id = thread_id
+        self.question = question
 
 
 def claim_question(db: DB, p: dict, item_id: int) -> bool:
@@ -876,16 +877,17 @@ def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str,
         if submission_id is not None:
             # BEGIN IMMEDIATE keeps the lookup and insert together, even across daemon connections.
             origin = f"local-comment:{p['id']}:{submission_id}"
-            saved = c.execute("SELECT id, anchor, author, body, attachments, question FROM plan_threads"
+            saved = c.execute("SELECT id, parent_id, anchor, author, body, attachments, question FROM plan_threads"
                               " WHERE plan_id=? AND origin=?", (p["id"], origin)).fetchone()
             if saved is not None:
-                # The current revision and anchor were validated by comment(). An unrelated
-                # edit since the first submission must not create another copy of this note.
-                if (json.loads(saved["anchor"]) != anchor or saved["author"] != author
+                # A reply's question decision can change as the conversation grows. Reuse the
+                # saved decision so a replay follows the original delivery path.
+                saved_anchor = json.loads(saved["anchor"]) if saved["anchor"] is not None else None
+                if (saved["parent_id"] != parent or saved_anchor != anchor or saved["author"] != author
                         or saved["body"] != text or json.loads(saved["attachments"]) != attachments
-                        or saved["question"] != question):
+                        or (parent is None and saved["question"] != question)):
                     raise ServiceError("conflict", "submission_id already used for a different comment", 409)
-                raise AlreadySubmitted(saved["id"])
+                raise AlreadySubmitted(saved["id"], bool(saved["question"]))
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
                           question=question, origin=origin, failed_question_id=failed_question_id)
         # Save the lookup result with its question so the reader never sees an unanswered visual ask.
@@ -969,7 +971,7 @@ def comment(db: DB, plan_id: str, rev: Any = None, anchor: Any = None, text: Any
         answer = visual_answer(db, p["root_id"], current(db, p), json.loads(thread["anchor"]), text) if show_visual else None
         return _add(db, p, p["rev"], "reply", None, author, text, _attachments(db, p, attachments),
                     parent=thread["id"], question=question, origin=origin, failed_question_id=failed_question_id,
-                    visual_answer=answer)
+                    visual_answer=answer, submission_id=submission_id)
     _on_screen(p, rev)
     replica = draft(db, p)
     cur = current(db, p, replica)

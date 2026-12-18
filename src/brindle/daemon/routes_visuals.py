@@ -672,7 +672,7 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
     # Save the same decision we use for immediate delivery so the verdict won't send it again.
     question = question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent))
-    submission = _get(body, "submission_id") if parent is None else None
+    submission = _get(body, "submission_id")
     try:
         submission_id = UUID(submission) if submission is not None else None
     except ValueError:
@@ -682,9 +682,10 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
                                 _get(body, "attachments", list), parent=parent, question=question,
                                 show_visual=show_visual, submission_id=submission_id)
     except plan_docs.AlreadySubmitted as saved:
-        # Saved with the same question decision. If the first reply was never written, its
-        # question was never claimed: this reply sends it (after_reply claims it once).
+        # Use the original question decision. If the first response was lost before delivery,
+        # after_reply can still claim the saved question once.
         tid = saved.thread_id
+        question = saved.question
     if question and not show_visual:
         from brindle.pro import doc_questions
 
