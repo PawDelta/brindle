@@ -125,6 +125,7 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, superv
     assert [(r["author"], r["text"]) for r in thread["replies"][-2:]] == [
         (plan_docs.PERSON, follow_up), (plan_docs.SUPERVISOR, "Yes, new orgs count."),
     ]
+    follow_up_id = thread["replies"][-2]["id"]
 
     # A reply that says @brindle brings the supervisor into a thread between people.
     before = messages(db)
@@ -132,6 +133,7 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, superv
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(path, json={"parent": people_thread, "text": asked, "question": True}).status_code == 200
     assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in messages(db)[len(before):])
+    plans.reply(db, boss, pid, people_thread, "Still reviewing.")
     # It went to the supervisor now: the next Send back doesn't hand it over again.
     assert not any(asked in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
 
@@ -144,6 +146,10 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, superv
     replies = next(t for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == people_thread)["replies"]
     assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
     message, record, ids = plan_docs.pending(db, plans.get(db, pid))
+    # Joining the discussion doesn't retroactively route the earlier reply.
+    assert replies[0]["id"] in ids
+    assert follow_up_id not in ids
+    assert all(follow_up not in line for line in message + record)
     for reply in replies[-2:]:
         assert reply["id"] not in ids
         assert all(reply["text"] not in line for line in message + record)
