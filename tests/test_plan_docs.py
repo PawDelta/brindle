@@ -24,10 +24,11 @@ REAL_IS_ALIVE = agents.is_alive   # the session fixture replaces it
 REAL_SILENT = wake.silent  # conftest disables silent delivery
 
 
-async def _post_as_uvicorn_serves(app, path: str, body: dict) -> list[dict]:
+async def _post_as_uvicorn_serves(app, path: str, body: dict, *, lost: bool = False) -> list[dict]:
     """One POST the way uvicorn serves it: once the response is complete,
     ``receive`` answers http.disconnect, so the daemon's Deadlines middleware
-    has stopped the request's deadline before a background task runs."""
+    has stopped the request's deadline before a background task runs.
+    ``lost``: writing the response body fails, as when the client went away."""
     done = asyncio.Event()
     received: list[int] = []
     sent: list[dict] = []
@@ -40,6 +41,8 @@ async def _post_as_uvicorn_serves(app, path: str, body: dict) -> list[dict]:
         return {"type": "http.disconnect"}
 
     async def send(message):
+        if lost and message["type"] == "http.response.body":
+            raise OSError("the client went away")
         sent.append(message)
         if message["type"] == "http.response.body" and not message.get("more_body"):
             done.set()
@@ -82,6 +85,11 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     question = {"rev": 1, "anchor": {"kind": "section", "section": "arch"}, "text": "was this supposed to render",
                 "question": True, "submission_id": str(uuid4())}
     path = f"/v1/plans/{pid}/comments"
+    # The first reply is lost after the comment is saved: nothing is sent, and the reader's
+    # second submission delivers it.
+    with pytest.raises(OSError):
+        asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, question, lost=True))
+    assert messages(db) == before
     assert asyncio.run(_post_as_uvicorn_serves(build_app(TOKEN), path, question))[0]["status"] == 200
     delivered = messages(db)
     assert len(delivered) > len(before) and question["text"] in delivered[-1]
@@ -151,14 +159,24 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, parent
     # Send back doesn't carry it.
     monkeypatch.setattr(agents, "is_alive", lambda agent: False)
     missed = "@brindle and this one?"
+    refused = {"rev": 1, "anchor": anchor, "text": "Who owns the rollout?", "question": True,
+               "submission_id": str(uuid4())}
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(path, json={"parent": people_thread, "text": missed, "question": True}).status_code == 200
         assert client.post(path, json={"parent": supervisor_thread, "text": "Any exceptions?"}).status_code == 200
+        assert client.post(path, json=refused).status_code == 200
+        # Submitted again: its refusal was its delivery, so no second note.
+        assert client.post(path, json=refused).status_code == 200
+    # Read after the replay's background work: its reply was built before that ran.
     threads = plans.to_dto(db, plans.get(db, pid))["threads"]
+    asked = next(t for t in threads if t["text"] == refused["text"])
+    assert [r["author"] for r in asked["replies"]] == ["system"]
+    assert not asked["sent"]   # no verdict carried it
     for tid in (people_thread, supervisor_thread):
         replies = next(t for t in threads if t["id"] == tid)["replies"]
         assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
         assert replies[-1]["failed_question_id"] == replies[-2]["id"]
+        assert not replies[-2]["sent"]
     assert plan_docs.pending(db, plans.get(db, pid)) == verdict
 
 

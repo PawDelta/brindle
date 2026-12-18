@@ -852,7 +852,23 @@ def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
 
 
 class AlreadySubmitted(Exception):
-    """The local comment was saved earlier, including any question dispatch decision."""
+    """The local comment was saved earlier (``thread_id``), including any question
+    dispatch decision. Whether that question reached the supervisor is its own
+    state: see ``claim_question``."""
+
+    def __init__(self, thread_id: int) -> None:
+        super().__init__(thread_id)
+        self.thread_id = thread_id
+
+
+def claim_question(db: DB, plan_id: str, item_id: int) -> bool:
+    """Once a reply about question ``item_id`` was written: True for exactly one
+    caller, the one that sends it to the supervisor now. The question stays
+    unclaimed until then, so a submission whose reply was lost sends it again."""
+    p = _plan(db, plan_id)
+    with db.tx() as c:
+        return c.execute("UPDATE plan_threads SET sent_rev=? WHERE id=? AND plan_id=? AND question=1"
+                         " AND sent_rev IS NULL", (p["rev"], item_id, plan_id)).rowcount == 1
 
 
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
@@ -863,7 +879,7 @@ def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str,
         if submission_id is not None:
             # BEGIN IMMEDIATE keeps the lookup and insert together, even across daemon connections.
             origin = f"local-comment:{p['id']}:{submission_id}"
-            saved = c.execute("SELECT anchor, author, body, attachments, question FROM plan_threads"
+            saved = c.execute("SELECT id, anchor, author, body, attachments, question FROM plan_threads"
                               " WHERE plan_id=? AND origin=?", (p["id"], origin)).fetchone()
             if saved is not None:
                 # The current revision and anchor were validated by comment(). An unrelated
@@ -872,7 +888,7 @@ def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str,
                         or saved["body"] != text or json.loads(saved["attachments"]) != attachments
                         or saved["question"] != question):
                     raise ServiceError("conflict", "submission_id already used for a different comment", 409)
-                raise AlreadySubmitted
+                raise AlreadySubmitted(saved["id"])
         tid = file_thread(c, p["id"], rev, kind, anchor, author, text, attachments, parent=parent, after=after,
                           question=question, origin=origin, failed_question_id=failed_question_id)
         # Save the lookup result with its question so the reader never sees an unanswered visual ask.
@@ -1477,17 +1493,22 @@ def mark_sent(c, ids: list[int], rev: int) -> None:
 # -- what the app shows -----------------------------------------------------------------
 
 
+def _verdict_sent(t: dict) -> bool:
+    return t["sent_rev"] is not None and not t["question"]
+
+
 def _thread_dto(t: dict, cur: dict, replies: list[dict], replica=None) -> dict:
     out = {"id": t["id"], "kind": t["kind"], "rev": t["rev"], "author": t["author"], "text": t["body"],
            "author_name": t.get("author_name") or ("A teammate" if t["author"].startswith(TEAMMATE) else None),
            "anchor": _where(cur, _followed(replica, json.loads(t["anchor"]), span=True)), "attachments": [f["name"] for f in
                                                                           json.loads(t["attachments"])],
-           "status": t["status"], "sent": t["sent_rev"] is not None, "at": t["created_at"],
+           # A question's sent_rev is its delivery claim (claim_question): no verdict carried it.
+           "status": t["status"], "sent": _verdict_sent(t), "at": t["created_at"],
            "resolved_by": t["resolved_by"], "resolved_by_name": t["resolved_by_name"], "resolved_at": t["resolved_at"],
            "question": bool(t["question"]),
            "replies": [{"id": r["id"], "author": r["author"], "text": r["body"], "at": r["created_at"],
                         "author_name": r.get("author_name") or ("A teammate" if r["author"].startswith(TEAMMATE) else None),
-                        "sent": r["sent_rev"] is not None, "from_supervisor": bool(r["from_supervisor"]),
+                        "sent": _verdict_sent(r), "from_supervisor": bool(r["from_supervisor"]),
                         "question": bool(r["question"]), "failed_question_id": r["failed_question_id"],
                         "attachments": [f["name"] for f in json.loads(r["attachments"])]} for r in replies]}
     if t["kind"] == "suggestion":
