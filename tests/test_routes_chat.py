@@ -465,6 +465,9 @@ def test_uc17_a_plan_title_read_for_one_account_is_not_shown_to_the_next_one_sig
 
 
 def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, tmp_path, monkeypatch):
+    import hashlib
+    import json
+
     from brindle import chat_verbs
     from brindle.db import Agent, Workspace
     from brindle.pro import analysis_brief, session_log
@@ -472,7 +475,8 @@ def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, t
     ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
-    signed_in(monkeypatch, FakeApi(convs={"c_general": []}))
+    api = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
     session_log.note_offered(db, "boss", ORG, "c_general")
     folder = analysis_brief.docs_dir(ws.repo_root, ws.branch)
 
@@ -488,12 +492,21 @@ def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, t
     assert first.read_text() == "Manual edit"
     second, = set(folder.glob("*.md")) - {first}
     assert "second" in second.read_text()
-    result = propose(prefix + " third", K1)
-    third, = set(folder.glob("*.md")) - {first, second}
-    third.write_text("Reviewed")
-    assert propose(prefix + " third", K1) == result
-    assert set(folder.glob("*.md")) == {first, second, third}
-    assert third.read_text() == "Reviewed"
+
+    # An ordinary title can occupy the filename formerly used as proof of a keyed replay.
+    identity = json.dumps([api.org, api.sub, "document", K1]).encode()
+    propose("plan-" + hashlib.sha256(identity).hexdigest()[:32], None)
+    occupied, = set(folder.glob("*.md")) - {first, second}
+    occupied.write_text("Existing plan")
+    result = propose("Plan", K1)
+    allocated, = set(folder.glob("*.md")) - {first, second, occupied}
+    assert "Draft" in allocated.read_text()
+    allocated.write_text("Reviewed")
+    assert propose("Plan", K1) == result
+    assert propose("Updated title", K1) == result
+    assert set(folder.glob("*.md")) == {first, second, occupied, allocated}
+    assert allocated.read_text() == "Reviewed"
+    assert occupied.read_text() == "Existing plan"
 
 
 def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, monkeypatch):

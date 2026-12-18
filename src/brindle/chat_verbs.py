@@ -22,6 +22,7 @@ import os
 import re
 import threading
 import uuid
+from pathlib import Path
 from typing import Any
 
 Args = dict[str, Any]
@@ -511,8 +512,6 @@ def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[tuple[Any, bytes]]]
     """The session's workspace and each named file inside its worktree with its bytes, refused without
     asking when a path is outside it, a protected path, not a regular file, or over the server's size
     limit."""
-    from pathlib import Path
-
     from brindle import attachments
 
     agent = ctx.db.get_agent(ctx.root_id)
@@ -647,7 +646,7 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
     """A Library item a person decides on, as brindle already keeps one: a decision is proposed
     (``knowledge.propose_decision``) until someone records it; a document or backlog item is written to
     the branch's docs folder, which goes to the person's Library only when the branch merges."""
-    from brindle import knowledge, private_file
+    from brindle import filelock, knowledge, private_file
     from brindle.pro import analysis_brief
 
     body = args.get("body") if isinstance(args.get("body"), dict) else {}
@@ -668,29 +667,44 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60] or "proposal"
     stem = f"{'backlog-' if what == 'backlog_item' else ''}{slug}"
     key = args.get("idempotency_key")
+    markdown = f"# {title}\n\n{text}\n"
     if key:
         identity = json.dumps([ctx.org, ctx.sub, what, key]).encode()
-        stem += "-" + hashlib.sha256(identity).hexdigest()[:32]
+        digest = hashlib.sha256(identity).hexdigest()
+        receipt = folder / f".proposal-{digest}"
+        # A document name alone cannot prove ownership. Serialize the first allocation
+        # with its receipt so concurrent calls and later title changes reuse it.
+        with filelock.locked(folder / ".proposals.lock"):
+            try:
+                name = receipt.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                name = _publish_proposal(folder, f"{stem}-{digest[:32]}", markdown)
+                private_file.write_text(receipt, name)
+    else:
+        name = _publish_proposal(folder, stem, markdown)
+    return f"Written to {name} in this branch's docs; it reaches the Library when a person merges the branch."
+
+
+def _publish_proposal(folder: Path, stem: str, markdown: str) -> str:
+    from brindle import private_file
+
     path = folder / f"{stem}.md"
     # Publish only complete markdown. A hard link creates the destination exclusively,
     # even when another proposal wins the same name while we write.
     fd, draft = private_file.create_temp(folder, ".proposal-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(f"# {title}\n\n{text}\n")
+            stream.write(markdown)
         number = 1
         while True:
             try:
                 os.link(draft, path)
-                break
+                return path.name
             except FileExistsError:
-                if key:
-                    break  # The same proposal already landed, possibly edited since.
                 number += 1
                 path = folder / f"{stem}-{number}.md"
     finally:
         os.unlink(draft)
-    return f"Written to {path.name} in this branch's docs; it reaches the Library when a person merges the branch."
 
 
 # -- r2 ---------------------------------------------------------------------------------------------
