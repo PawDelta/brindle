@@ -548,6 +548,7 @@ def _from_another_thread(probe) -> object:
     return got[0]
 
 
+@pytest.mark.variant("overlapping replays would both find the entry missing: only the held lock stops that")
 def test_proposal_recovery_the_pack_check_and_write_are_one_step_against_another_writer(db, tmp_path, monkeypatch):
     """Another replay may not enter between the marker check and the write: while the write runs, the
     pack's lock is held (what keeps two overlapping replays from both finding the entry missing)."""
@@ -570,6 +571,7 @@ def test_proposal_recovery_the_pack_check_and_write_are_one_step_against_another
     assert held == [True]
 
 
+@pytest.mark.variant("an overlapping decision could delete or overwrite the only record of a lost reply")
 def test_proposal_recovery_a_second_decision_on_a_card_waits_for_the_first_one_to_settle_its_record(db, recovering):
     """A decision in flight holds its card: another request for it cannot look at, settle or delete the
     first one's record until that decision has finished (here its reply is lost, so the record is all
