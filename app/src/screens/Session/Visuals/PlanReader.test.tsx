@@ -273,6 +273,35 @@ const commentOn = async (passage: string) => {
 };
 const mentionRows = () => within(screen.getByTestId("mention-list")).getAllByRole("option");
 
+it("keeps a written comment on its original passage when another passage is selected", async () => {
+  const passage = "Workers run on your machine.";
+  const plan = doc(1, passage);
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "Which workers?" } });
+  const other = await commentOn("run on your machine.");
+  expect(other.box.value).toBe("Which workers?");
+});
+
+it("drops the selection toolbar when the passage changes before Comment is pressed", async () => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage);
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  const reader = (v: VisualDTO) => <PlanReader client={client} visual={v} onBack={() => {}} onChanged={() => {}} />;
+  const view = render(reader(visual));
+  const range = document.createRange();
+  range.selectNodeContents(await screen.findByText(passage));
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(screen.getByTestId("plan-doc"));
+  expect(screen.getByRole("toolbar")).toBeTruthy();
+  plan = doc(2, "Use hosted machines.");
+  await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
+  expect(await screen.findByText("Use hosted machines.")).toBeTruthy();
+  expect(screen.queryByRole("toolbar")).toBeNull();
+});
+
 it("sends the open comment before sending the plan back", async () => {
   const passage = "Workers run on your machine.";
   let plan = doc(1, passage);

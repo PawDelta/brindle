@@ -479,7 +479,7 @@ const aside = "inline-flex items-center gap-1.5 whitespace-nowrap font-sans text
 const show = (el: Element | null | undefined, block: ScrollLogicalPosition = "start") => el?.scrollIntoView?.({ block, behavior: "smooth" });
 
 /* What a highlight offers, where it was made: a range of a section's text, or a diagram. */
-type Picked = { x: number; y: number; below: boolean } & ({ kind: "text"; section: string; start: number; quote: string } | { kind: "diagram"; section: string });
+type Picked = { x: number; y: number; below: boolean } & ({ kind: "text"; section: string; start: number; quote: string; source: string } | { kind: "diagram"; section: string });
 
 /* brindle's own sign-in, for a plan the Library can't confirm until it is renewed. */
 function LibrarySignIn({ signIn, onSignedIn }: { signIn(): Promise<Job>; onSignedIn?(): void }) {
@@ -1093,8 +1093,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     };
     const text = selectedRange(root, selection);
     if (text) {
-      const quote = bodyOf(text.section).slice(text.start, text.end);
-      return setPicked(quote.trim() ? { ...at, kind: "text", section: text.section, start: text.start, quote } : null);
+      const source = bodyOf(text.section);
+      const quote = source.slice(text.start, text.end);
+      return setPicked(quote.trim() ? { ...at, kind: "text", section: text.section, start: text.start, quote, source } : null);
     }
     const node = range.commonAncestorContainer;
     const figure = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-diagram]");
@@ -1102,6 +1103,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   // Carry over the text and picks of a comment when it moves to a drawing.
   const begin = (next: Draft, previous?: { text: string; pickedMentions?: PickedMention[] } | null) => {
+    // Moving a note to a figure carries its text. Request changes already submitted the draft.
+    if (!previous && !(next.kind === "comment" && next.rail) && drafting?.text.trim()) {
+      setPicked(null);
+      setError("Send or cancel your current note before starting another.");
+      return;
+    }
     // A comment written on the page opens in the margin: a hidden margin comes back for it.
     // The text re-wraps as it narrows, so the draft is brought into view once the margin has placed it.
     if (marginHidden && !(next.kind === "comment" && next.rail)) {
@@ -1780,7 +1787,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     </>
   );
   // What a highlight offers, over the words.
-  const highlightBar = picked && !historical && (
+  const highlightBar = picked && !historical && (picked.kind !== "text" || picked.source === bodyOf(picked.section)) && (
     <div role="toolbar" aria-label="For the highlighted text" className={`absolute z-10 inline-flex ${picked.below ? "" : "-translate-y-[calc(100%+6px)]"} gap-0.5 rounded-md border border-line-strong bg-canvas-2 p-[3px] font-sans text-xs shadow-lg`} style={{ left: picked.x, top: picked.y }}
       onMouseDown={(e) => e.preventDefault()} onMouseUp={(e) => e.stopPropagation()}>
       {canComment && <button type="button" data-action="comment" className="cursor-pointer rounded-[3px] bg-branch-soft px-[9px] py-0.5 font-medium text-branch" onClick={() => offer("comment")}>Comment</button>}
