@@ -633,6 +633,17 @@ CREATE TABLE IF NOT EXISTS tasks (
     started_at REAL
 );
 CREATE INDEX IF NOT EXISTS tasks_repo_root ON tasks(repo_root);
+-- A worker registered before delegate returns. A failed spawn that removes
+-- its agent also removes the link. An uncertain launch retains both.
+CREATE TABLE IF NOT EXISTS task_launches (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    agent_id TEXT UNIQUE NOT NULL REFERENCES agents(id) ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS task_launch_finished AFTER UPDATE OF state ON tasks
+WHEN NEW.state='started'
+BEGIN
+    DELETE FROM task_launches WHERE task_id=NEW.id;
+END;
 -- The next preflight consent presented for a queued worker. The payload
 -- contains the action's launch context and fingerprint, never its key.
 CREATE TABLE IF NOT EXISTS task_worker_consents (
@@ -3802,7 +3813,7 @@ class DB:
         row = self.conn.execute("SELECT title FROM agent_milestones WHERE agent_id=?", (agent_id,)).fetchone()
         return row["title"] if row else None
 
-    def add_agent(self, a: Agent) -> None:
+    def add_agent(self, a: Agent, *, task_id: str | None = None) -> None:
         from brindle import active_ping
 
         if a.tmux_server is None:
@@ -3826,6 +3837,14 @@ class DB:
                  a.transcript_path, a.done_when, a.inbox_socket, a.inbox_token, a.review_sha,
                  a.tmux_server, a.config_home),
             )
+            if task_id is not None:
+                linked = c.execute(
+                    "INSERT INTO task_launches (task_id, agent_id) "
+                    "SELECT id, ? FROM tasks WHERE id=? AND state='starting' AND agent_id IS NULL",
+                    (a.id, task_id),
+                )
+                if not linked.rowcount:
+                    raise ValueError("Task is no longer starting")
             if a.agent is not None:
                 c.execute("INSERT INTO agent_roles (agent_id, agent) VALUES (?,?)", (a.id, a.agent))
             active_ping.mark_app_session(c, a)
@@ -7113,7 +7132,7 @@ class DB:
         before returning its id. Never guess which worker belongs to it."""
         with self.tx() as c:
             row = c.execute(
-                "SELECT agent_id, caller_id, repo_root, COALESCE(started_at, created_at) AS since FROM tasks "
+                "SELECT agent_id FROM tasks "
                 "WHERE id=? AND state='starting' AND COALESCE(forced, 0)=?", (task_id, forced)
             ).fetchone()
             if row is None:
@@ -7121,14 +7140,7 @@ class DB:
             if row["agent_id"] is not None:
                 c.execute("UPDATE tasks SET state='started' WHERE id=?", (task_id,))
                 return False
-            if c.execute(
-                "SELECT 1 FROM agents a LEFT JOIN workspaces w ON w.id=a.workspace_id "
-                "WHERE a.parent_id IS ? AND a.created_at>=? "
-                f"AND (w.id IS NULL OR {_same_path('w.repo_root')}) "
-                "AND a.mode IN ('assign','handoff','handoff_detached') "
-                "AND NOT EXISTS (SELECT 1 FROM tasks WHERE agent_id=a.id)",
-                (row["caller_id"], row["since"], _path_arg(row["repo_root"])),
-            ).fetchone():
+            if c.execute("SELECT 1 FROM task_launches WHERE task_id=?", (task_id,)).fetchone():
                 c.execute("UPDATE tasks SET state='interrupted' WHERE id=?", (task_id,))
                 return False
             c.execute("UPDATE tasks SET state='pending', forced=NULL, started_at=NULL WHERE id=?", (task_id,))

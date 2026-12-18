@@ -2053,7 +2053,7 @@ def start_queued(db: DB, task: Task) -> Agent | None:
             isolate=bool(task.isolate), branch=branch, done_when=task.done_when,
             plan_first=None if task.plan_first is None else bool(task.plan_first),
             start=_holder_start(db, caller_ws, _loads(task.depends_on), task.caller_id), files=_loads(task.files),
-            weight=launch_weight, milestone=db.task_milestone(task.id),
+            weight=launch_weight, milestone=db.task_milestone(task.id), task_id=task.id,
             **({"agent_name": agent_name} if agent_name else {}),
             admit=False,   # every caller has just looked for room (_start_if_ready, requeue)
             # A queued handoff starts detached so any early result is forwarded.

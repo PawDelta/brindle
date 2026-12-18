@@ -102,10 +102,9 @@ def test_forced_recovery_partial_launch(db, ws, monkeypatch, forced):
     db.update_task(task.id, waiting="busy")
 
     def partial(*args, **kwargs):
-        fake_agent(db, ws, mode="assign", parent=boss.id)
         raise agents.AgentError
 
-    monkeypatch.setattr(agents, "delegate", partial)
+    monkeypatch.setattr(agents, "_count_usage", partial)
     if forced:
         with pytest.raises(ValueError):
             tasks.start_now(db, boss, task.id)
@@ -114,6 +113,33 @@ def test_forced_recovery_partial_launch(db, ws, monkeypatch, forced):
     assert db.get_task(task.id).state == "interrupted"
     assert tasks.room_duplicate(db, boss.id, ws.repo_root, task.task_text).id == task.id
     assert tasks.sweep(db) == 0 and len(db.list_agents()) == 2
+
+
+def test_forced_recovery_other_worker_registers_first(db, ws, monkeypatch):
+    from brindle import tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    first = _waiting_task(db, ws, boss, "first")
+    other = tasks.enqueue(db, boss, ws, "developer", "other", "assign", isolate=False,
+                          branch=None, done_when=None, files=None, depends_on=None)
+    delegate = agents.delegate
+
+    def after_registration(db, agent, ws, **kwargs):
+        raise agents.LaunchPaneUnconfirmed("launch", agent.id, "%1", None)
+
+    def interleave(*args, **kwargs):
+        monkeypatch.setattr(agents, "delegate", delegate)
+        assert not tasks._start_if_ready(db, other, "room", check_room=False)
+        assert db.get_task(other.id).state == "interrupted"
+        raise agents.AgentError
+
+    monkeypatch.setattr(agents, "_launch", after_registration)
+    monkeypatch.setattr(agents, "delegate", interleave)
+    with pytest.raises(ValueError):
+        tasks.start_now(db, boss, first)
+    restored = db.get_task(first)
+    assert restored.state == "pending" and restored.forced is None and restored.started_at is None
+    assert len(db.list_agents()) == 2
 
 
 def _unreported_setup(db, ws, monkeypatch):

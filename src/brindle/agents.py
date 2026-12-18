@@ -687,6 +687,7 @@ def spawn(
     launched: Callable[[], None] | None = None,
     agent_name: str | None = None,
     review_launch: ReviewLaunch | None = None,
+    task_id: str | None = None,
     route=None,
     carried: dict[str, str] | None = None,
 ) -> Agent:
@@ -800,7 +801,7 @@ def spawn(
         why = model_problem(profile_name, ws, agent=agent, **composed)
     if why:
         raise AgentError(why)
-    db.add_agent(agent)
+    db.add_agent(agent, task_id=task_id)
     if route is not None:
         from brindle.native import supervisor as native_supervisor
 
@@ -5713,6 +5714,7 @@ def delegate(
     detached: bool = False,
     milestone: str | None = None,
     agent_name: str | None = None,
+    task_id: str | None = None,
 ) -> tuple[Agent, Workspace]:
     """Start a worker, or raise ``NoRoom`` (nothing created) when the machine
     has no room for it (``admission``); ``admit`` False skips that, for a
@@ -5763,7 +5765,7 @@ def delegate(
             return spawn(
                 db, ws, profile, prompt=task, parent_id=caller.id if caller else None, mode=mode,
                 done_when=done_when, background_setup=True, plan_first=bool(plan_first), files=files,
-                weight=weight, milestone=milestone,
+                weight=weight, milestone=milestone, task_id=task_id,
                 **({"detached": True} if detached else {}),
                 **({"agent_name": agent_name} if agent_name else {}),
             )
