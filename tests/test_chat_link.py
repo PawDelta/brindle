@@ -687,6 +687,7 @@ def test_same_org_identity_switch_hides_the_old_cache_before_recheck_and_starts_
     asyncio.run(scenario())
 
 
+@pytest.mark.variant("A private channel created before a same-org account switch must not enter the next member's cache")
 def test_same_org_identity_late_channel_creation_does_not_enter_the_new_cache(monkeypatch):
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
