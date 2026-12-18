@@ -25,7 +25,7 @@ export interface DocSource<P extends Plan = Plan> {
   comment(rev: number, anchor: PlanAnchor, text: string, question: boolean, submissionId?: string): Promise<P>;
   requestChanges?(rev: number, anchor: PlanAnchor, text: string): Promise<P>;
   /* `question`: explicitly ask the person's supervisor with this reply. */
-  reply(rev: number, thread: number, text: string, question?: boolean): Promise<P>;
+  reply(rev: number, thread: number, text: string, question?: boolean, submissionId?: string): Promise<P>;
   resolve(rev: number, thread: number, resolved: boolean): Promise<P>;
   suggest(rev: number, change: PlanChange, text?: string): Promise<P>;
   vote(rev: number, decision: string, option: string): Promise<P>;
@@ -75,7 +75,7 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
     restore: client.restorePlan && ((rev, from) => client.restorePlan!(id, rev, from)),
     read: () => client.plan(id),
     comment: (rev, anchor, text, question, submissionId) => client.commentPlan(id, rev, anchor, text, question, submissionId),
-    reply: (_rev, thread, text, question) => client.replyPlan(id, thread, text, question),
+    reply: (_rev, thread, text, question, submissionId) => client.replyPlan(id, thread, text, question, submissionId),
     resolve: (_rev, thread, resolved) => client.resolvePlanThread(id, thread, resolved),
     suggest: (rev, change, text) => client.suggestPlan(id, rev, change, text),
     vote: (rev, decision, option) => client.confirmPlan(id, rev, decision, option),
