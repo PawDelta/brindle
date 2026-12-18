@@ -140,6 +140,7 @@ def test_cost_counts_turns_after_merge(db, root, tmp_path):
     assert cost.summary(db, root).total.tokens == 3_720_000
 
 
+@pytest.mark.variant("reviewer and audit agents start their transcript before the first usage mark; supervisors don't")
 def test_cost_counts_reviewer_first_turns(db, root, tmp_path):
     ws = workspaces.adopt_root(db, root)
     reviewer = Agent("reviewer", ws.id, "reviewer", "claude", None, "review", "processing", "",
