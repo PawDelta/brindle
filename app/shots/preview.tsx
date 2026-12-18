@@ -29,13 +29,14 @@ import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
 import "../src/styles.css";
 
-// A page that breaks still renders: the error is shown and the page marks itself ready.
+// A page that breaks still renders: the error is shown. It is never marked ready, so a capture waiting
+// for html[data-ready] fails instead of saving a page that broke part way through its scene.
 const broke = (text: string) => {
   const pre = document.createElement("pre");
   pre.style.cssText = "position:fixed;left:0;right:0;bottom:0;margin:0;padding:12px;background:#b4532a;color:#fff;font:13px/1.4 monospace;white-space:pre-wrap;z-index:9";
   pre.textContent = text;
   document.body.appendChild(pre);
-  document.documentElement.dataset.ready = "1";
+  document.documentElement.dataset.setupError = text;
 };
 /* A scene whose setup could not do its job (a button or field it presses is gone) must not look like a
    good render of its parent page: it is left NOT ready, so shots.mjs (which waits for html[data-ready])
@@ -740,6 +741,29 @@ const THEN: Record<string, () => void> = {
   },
 };
 
+/* What a scene's screen must show once its setup has run: a target that exists but does nothing (a disabled
+   button, a field whose handler is gone) leaves the parent page, and this throws instead of letting the
+   timer mark it ready. */
+const SHOWS: Record<string, () => void> = {
+  "settings-edit": () => {
+    const checks = need(document.querySelector<HTMLTextAreaElement>('[id^="setting-checks-"]'), "the Checks box");
+    if (!checks.value.includes("smoke_bundle")) throw new Error("the Checks edit did not take");
+    if (need(document.querySelector<HTMLInputElement>('[id^="setting-max_agents-"]'), "the Workers at once field").value !== "6") throw new Error("the Workers at once edit did not take");
+    need([...document.querySelectorAll("span")].find((s) => /^2 changes/.test(s.textContent?.trim() ?? "")), "the save bar for 2 changes");
+  },
+  "settings-key": () => {
+    if (!need(document.querySelector('[data-testid="provider-claude"]'), "the Claude Code provider row").querySelector("input")) throw new Error("no key box opened in the Claude Code row");
+  },
+  "settings-signin": () => void need(document.querySelector('[data-testid="provider-codex"] [data-testid="sign-in-flow"]'), "the Codex sign-in card"),
+  "settings-health": () => void need(document.querySelector('[data-testid="engine-details"]'), "the opened health list"),
+  "knowledge-record": () => void need(document.querySelector('[data-testid="record-form"]'), "the record form"),
+  "knowledge-search": () => {
+    const hits = need(document.querySelector('[data-testid="hits"]'), "the document hits");
+    if (hits.querySelectorAll("li").length === 0) throw new Error("the search found no document passage");
+  },
+  "knowledge-add": () => void need(document.querySelector('form[aria-label="Add a folder"], [aria-label="Add a folder"]'), "the add-folder form"),
+};
+
 // Ready once the first snapshot is in and the terminal has drawn its pane.
 void sync.idle().then(() =>
   setTimeout(() => {
@@ -757,7 +781,13 @@ void sync.idle().then(() =>
         return setupFailed(scene, e);
       }
       setTimeout(() => {
-        document.documentElement.dataset.ready = "1";
+        try {
+          SHOWS[scene]?.();
+        } catch (e) {
+          return setupFailed(scene, e);
+        }
+        // A page error since the scene began (broke) keeps it unready too.
+        if (!document.documentElement.dataset.setupError) document.documentElement.dataset.ready = "1";
       }, 600);
     }, 200);
   }, 1200),
