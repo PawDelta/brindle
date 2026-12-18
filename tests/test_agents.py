@@ -110,6 +110,7 @@ def test_forced_recovery_sweep_lone_claim(db, ws, monkeypatch):
     assert tasks.sweep(db) == 0 and db.pending_count(boss.id) == 1
 
 
+@pytest.mark.variant("Another supervisor can start before the sweep without releasing a plan hold or ordinary claim")
 def test_forced_recovery_dead_launcher(db, ws, monkeypatch):
     from brindle import tasks
 
@@ -138,7 +139,11 @@ def test_forced_recovery_dead_launcher(db, ws, monkeypatch):
     assert orphan.started_at and ordinary.started_at
 
 
-@pytest.mark.parametrize("launch", ["forced", "requeue", "background"])
+@pytest.mark.parametrize("launch", [
+    pytest.param("forced", marks=pytest.mark.variant("Manual start must warn the owner despite raising to its caller")),
+    pytest.param("requeue", marks=pytest.mark.variant("A partial replacement must survive requeue failure cleanup")),
+    pytest.param("background", marks=pytest.mark.variant("A detached failure must notify without an awaiting caller")),
+])
 def test_forced_recovery_partial_launch(db, ws, monkeypatch, launch):
     from brindle import tasks
 
@@ -177,6 +182,7 @@ def test_forced_recovery_partial_launch(db, ws, monkeypatch, launch):
         tasks.cancel(db, boss, task.id)
 
 
+@pytest.mark.variant("An overlapping registration must not consume another task's worker slot")
 def test_forced_recovery_other_worker_registers_first(db, ws, monkeypatch):
     from brindle import policy, tasks
 

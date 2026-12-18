@@ -258,7 +258,11 @@ def test_task_id_dependency_dispatches(db, dependency_rows, event):
     assert tasks.known_dependency(db, boss.repo_root, upstream.id)
 
 
-@pytest.mark.parametrize(("interrupted", "ahead"), [(False, 1), (True, 1), (True, 0)])
+@pytest.mark.parametrize(("interrupted", "ahead"), [
+    (False, 1),
+    pytest.param(True, 1, marks=pytest.mark.variant("Deletion removes the interrupted link before unmerged cleanup")),
+    pytest.param(True, 0, marks=pytest.mark.variant("Abandonment before the first commit also strands dependents")),
+])
 def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monkeypatch, interrupted, ahead):
     caller, boss, workspace, _ = dependency_rows
     upstream = workspace("upstream", branch="feature", tracked=not interrupted)
