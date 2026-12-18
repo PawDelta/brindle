@@ -51,6 +51,37 @@ def coordination(db, monkeypatch):
     return SimpleNamespace(a=a, b=b, w=w, held=held, changed=changed, workspace=workspace)
 
 
+def test_interrupted_worker_merge_starts_pinned_dependent(db, coordination, monkeypatch):
+    c = coordination
+    task = replace(c.held, id="lost", agent_id=None, branch="lost", state="pending", files=None)
+    db.add_task(replace(task, id="unlinked", state="interrupted"))
+    db.add_task(task)
+    db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps(["task:lost"])))
+    assert db.claim_forced_task(task.id)
+    ws = c.workspace("lost-ws", task.branch, "session")
+    worker = replace(db.get_agent("worker"), id="registered", workspace_id=ws.id)
+    db.add_agent(worker, task_id=task.id)
+    db.recover_forced_start()
+    assert db.get_task(task.id).state == "interrupted"
+
+    def delegate(db, caller, caller_ws, *args, task_id, **kwargs):
+        next_ws = c.workspace("next-ws", "next", "session")
+        child = replace(worker, id="next-worker", workspace_id=next_ws.id)
+        db.add_agent(child, task_id=task_id)
+        return child, next_ws
+
+    monkeypatch.setattr(tasks, "task_wait", lambda db, t: None)
+    monkeypatch.setattr(tasks, "_claim_fair", lambda db, t: (db.claim_task(t.id), None, None))
+    monkeypatch.setattr(tasks.agents, "delegate", delegate)
+    monkeypatch.setattr(tasks.agents, "send_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "_launch_warnings", lambda *args: [])
+    tasks.on_merged(db, ws)
+    merged = db.get_task(task.id)
+    assert (merged.state, merged.agent_id) == ("merged", worker.id)
+    assert db.get_task("unlinked").state == "interrupted"
+    assert db.get_task("next").state == "started"
+
+
 def test_interrupted_repeat_dispatch_and_cancellation(db, coordination, monkeypatch):
     import asyncio
 

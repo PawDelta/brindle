@@ -2133,9 +2133,7 @@ def on_merged(db: DB, ws: Workspace) -> None:
     worker = agents.workspace_worker(db, ws)
     dep_ref = worker.id if worker else ws.branch
     if worker:
-        for t in db.list_tasks(ws.repo_root, state="started"):
-            if t.agent_id == worker.id:
-                db.update_task(t.id, state="merged")
+        db.merge_worker_tasks(ws.repo_root, worker.id)
         _finish_small_fix(db, worker.id, ws)
     for t in queued(db):
         worker_id = worker.id if worker else None

@@ -7146,6 +7146,23 @@ class DB:
             c.execute("UPDATE tasks SET state='pending', forced=NULL, started_at=NULL WHERE id=?", (task_id,))
             return True
 
+    def merge_worker_tasks(self, repo_root: str, agent_id: str) -> None:
+        """A confirmed merge also completes a launch interrupted after registration."""
+        repo = _same_path("repo_root")
+        root = _path_arg(repo_root)
+        with self.tx() as c:
+            # Finish the missing link first so task_launch_finished consumes the registration.
+            c.execute(
+                f"UPDATE tasks SET state='started', agent_id=? WHERE {repo} "
+                "AND state='interrupted' AND agent_id IS NULL "
+                "AND id=(SELECT task_id FROM task_launches WHERE agent_id=?)",
+                (agent_id, root, agent_id),
+            )
+            c.execute(
+                f"UPDATE tasks SET state='merged' WHERE {repo} AND state='started' AND agent_id=?",
+                (root, agent_id),
+            )
+
     def cancel_interrupted_task(self, task: Task) -> bool:
         """Only abandon the same owner's interrupted claim if no worker
         could belong to it. Missing workspace evidence is ambiguous too."""
