@@ -70,37 +70,16 @@ def _left_behind(db, repo, seen):
             os.path.exists(ws.path))
 
 
-def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db, repo, review, tmp_path):
-    local = _change(repo, "local-only")
-    # Another worktree whose folder is away for now: its record isn't the review's to drop.
-    away = tmp_path / "away"
-    git.run(["-c", f"core.hooksPath={tmp_path / 'no-hooks'}", "worktree", "add", "-q", "--detach", str(away)], repo)
-    shutil.rmtree(away)
-
-    verdict = review("findings")
-
-    assert not verdict.approved
-    seen = review.seen
-    assert review.pin.head_sha in seen["prompt"] and "Whole-PR review" in seen["prompt"]
-    assert seen["ws"].base_branch == review.pin.base_sha
-    assert "on-pr" in seen["files"] and "local-only" not in seen["files"]
-    assert ".claude" not in seen["files"] and ".codex" not in seen["files"]
-    assert verdict.summary.endswith("saw " + " ".join(seen["files"]))
-    assert not (tmp_path / "hook-ran").exists()
-    assert git.head(repo) == local
-    assert _left_behind(db, repo, seen) == (None, "", False)
-    listed = git.out(["worktree", "list", "--porcelain"], repo).split("\nworktree ")
-    assert len(listed) == 2 and listed[1].startswith(str(away))
-
-
-@pytest.mark.parametrize("profile", [
-    "review.gpt",
-    pytest.param("review.gemini", marks=pytest.mark.variant("an agy reviewer goes through the same path")),
-    pytest.param("review.opencode", marks=pytest.mark.variant("an OpenCode reviewer goes through the same path")),
-    pytest.param("review.qwen3-coder", marks=pytest.mark.variant("a native local reviewer goes through the same path")),
+@pytest.mark.parametrize("profile, approved", [
+    ("review.gpt", False),
+    pytest.param("review.gemini", True, marks=pytest.mark.variant("an agy reviewer goes through the same path")),
+    pytest.param("review.opencode", True,
+                 marks=pytest.mark.variant("an OpenCode reviewer goes through the same path")),
+    pytest.param("review.qwen3-coder", True,
+                 marks=pytest.mark.variant("a native local reviewer goes through the same path")),
 ])
-def test_review_approval_comes_from_whichever_reviewer_is_configured(repo, review, profile, tmp_path,
-                                                                    monkeypatch):
+def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db, repo, review, tmp_path,
+                                                                              monkeypatch, profile, approved):
     from brindle import local_setup
 
     stub = tmp_path / "agent-cli"     # never run: the fake reviewer stands in for it
@@ -112,8 +91,27 @@ def test_review_approval_comes_from_whichever_reviewer_is_configured(repo, revie
     config = Path(repo) / ".brindle" / "config.local.json"
     config.parent.mkdir(exist_ok=True)
     config.write_text(json.dumps({"review_profile": profile}))
-    assert review("approve").approved
-    assert review.seen["profile"] == profile
+    local = _change(repo, "local-only")
+    # Another worktree whose folder is away for now: its record isn't the review's to drop.
+    away = tmp_path / "away"
+    git.run(["-c", f"core.hooksPath={tmp_path / 'no-hooks'}", "worktree", "add", "-q", "--detach", str(away)], repo)
+    shutil.rmtree(away)
+
+    verdict = review("approve" if approved else "findings")
+
+    assert verdict.approved is approved
+    seen = review.seen
+    assert seen["profile"] == profile
+    assert review.pin.head_sha in seen["prompt"] and "Whole-PR review" in seen["prompt"]
+    assert seen["ws"].base_branch == review.pin.base_sha
+    assert "on-pr" in seen["files"] and "local-only" not in seen["files"]
+    assert ".claude" not in seen["files"] and ".codex" not in seen["files"]
+    assert verdict.summary.endswith("saw " + " ".join(seen["files"]))
+    assert not (tmp_path / "hook-ran").exists()
+    assert git.head(repo) == local
+    assert _left_behind(db, repo, seen) == (None, "", False)
+    listed = git.out(["worktree", "list", "--porcelain"], repo).split("\nworktree ")
+    assert len(listed) == 2 and listed[1].startswith(str(away))
 
 
 @pytest.mark.parametrize("mode", ["silent", "edits"])
