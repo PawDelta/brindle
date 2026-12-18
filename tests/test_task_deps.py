@@ -6,6 +6,8 @@ assign/handoff's dry_run."""
 import asyncio
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -16,9 +18,10 @@ import pytest
 
 from conftest import full_text, sh
 from fast_repo import build_repo, copy_tree, moved, no_screen_gap, repo, repo_template, scratch_db  # noqa: F401
-from brindle import agents, bus, mcp_server, tasks, workspaces
+from brindle import (agents, bus, cull, filelock, mcp_server, sessions, spawn, tasks, tmux, view,
+                     workspaces)
 from brindle.db import DB, Agent, Workspace
-from test_merge_order import fake_spawn
+from test_merge_order import fake_spawn, quiet_removal
 
 
 @pytest.fixture(autouse=True)
@@ -258,27 +261,222 @@ def test_task_id_dependency_dispatches(db, dependency_rows, event):
     assert tasks.known_dependency(db, boss.repo_root, upstream.id)
 
 
-def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monkeypatch):
+@pytest.mark.parametrize(("interrupted", "ahead"), [
+    (False, 1),
+    pytest.param(True, 1, marks=pytest.mark.variant("Removal can precede the first sweep after the launcher exits")),
+    pytest.param(True, 0, marks=pytest.mark.variant("Abandonment before the first commit also strands dependents")),
+])
+def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monkeypatch, interrupted, ahead):
     caller, boss, workspace, _ = dependency_rows
-    upstream = workspace("upstream", branch="feature", tracked=True)
+    upstream = workspace("upstream", branch="feature", tracked=not interrupted)
     db.conn.execute("UPDATE workspaces SET kind='worktree' WHERE id=?", (upstream.id,))
     Path(upstream.path).mkdir(parents=True)
+    if interrupted:
+        task = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,
+                             branch="feature", done_when=None, files=None, depends_on=None)
+        if ahead:
+            Path(tasks._guard_path(db, task.id)).touch()
+            assert db.claim_task(task.id, guard=task.id)
+        else:
+            assert db.claim_task(task.id)
+        worker = Agent(agents.new_id(), upstream.id, "developer", "claude", caller.id, "assign",
+                       "processing", "", None, time.time())
+        db.add_agent(worker, task_id=task.id)
+        if not ahead:
+            assert db.release_failed_start(task.id) == "interrupted"
+    else:
+        task, = db.list_tasks(boss.repo_root)
     pending = tasks.enqueue(db, caller, boss, "developer", "dependent", "assign",
                             isolate=True, branch="dependent", done_when=None, files=None,
-                            depends_on=[db.list_tasks(boss.repo_root)[0].id])
+                            depends_on=[f"task:{task.id}" if interrupted else task.id])
     monkeypatch.setattr(mcp_server, "_caller", lambda db: (caller, boss))
-    monkeypatch.setattr(mcp_server.git, "ahead_behind", lambda *a: (0, 1))
+    monkeypatch.setattr(mcp_server.git, "ahead_behind", lambda *a: (0, ahead))
     def refuse(*a, **k):
         raise workspaces.WorkspaceError("disk full")
     monkeypatch.setattr(workspaces, "remove", refuse)
     mcp_server.remove_workspace(upstream.id)
+    if interrupted:
+        assert db.get_task(task.id).state == "interrupted"
     assert db.get_task(pending.id).state == "pending"
     assert not bus.tail(db, kinds=("pipeline.removed",))
     monkeypatch.setattr(workspaces, "remove", lambda db, ws, **k:
                         (db.delete_workspace(ws.id) or workspaces.Removed(False, None, None)))
     mcp_server.remove_workspace(upstream.id)
+    if interrupted:
+        assert db.get_task(task.id).state == "cancelled"
     assert db.get_task(pending.id).state == "cancelled"
     assert bus.tail(db, kinds=("pipeline.removed",))[0]["agent_id"] is not None
+
+
+@pytest.mark.parametrize("by", [
+    pytest.param("person", marks=pytest.mark.variant("The app and CLI remove a workspace without the MCP handler")),
+    pytest.param("supervisor", marks=pytest.mark.variant("The MCP handler must not judge landed work abandoned")),
+    pytest.param("before a sweep", marks=pytest.mark.variant("The dead launcher's claim is not marked interrupted yet")),
+    pytest.param("prune", marks=pytest.mark.variant("A workspace whose folder is gone never reaches workspaces.remove")),
+    pytest.param("kill", marks=pytest.mark.variant("Only the worker's row goes")),
+    pytest.param("person, mid-teardown", marks=pytest.mark.variant("A merge can land after removal has begun")),
+    pytest.param("supervisor, mid-teardown", marks=pytest.mark.variant("The MCP handler judged the launch before teardown")),
+])
+def test_work_merged_by_hand_is_not_cancelled_with_its_interrupted_launch(db, repo, boss, monkeypatch, by):
+    quiet_removal(monkeypatch)
+    monkeypatch.setattr(mcp_server, "DB", lambda: db)
+    monkeypatch.setattr(mcp_server, "_caller", lambda db: (db.get_agent("boss"), boss))
+    ws = workspaces.create(db, str(repo), "feat-x", run_setup=False).workspace
+    task = tasks.enqueue(db, db.get_agent("boss"), boss, "developer", "work", "assign", isolate=True,
+                         branch="feat-x", done_when=None, files=None, depends_on=None)
+    with filelock.locked(tasks._guard_path(db, "dead")):
+        assert db.claim_task(task.id, guard="dead")
+        db.add_agent(Agent("w1", ws.id, "developer", "claude", "boss", "assign", "done", "", "done", time.time()),
+                     task_id=task.id)
+    if by != "before a sweep":
+        assert db.release_failed_start(task.id) == "interrupted"
+    commit_file(Path(ws.path), "x.py")
+
+    def land(*args):
+        sh("git merge -q --no-ff -m land feat-x", repo)
+
+    if by.endswith("mid-teardown"):
+        monkeypatch.setattr(workspaces.services, "down", land)
+    else:
+        land()
+    dependent = tasks.enqueue(db, db.get_agent("boss"), boss, "developer", "next", "assign", isolate=True,
+                              branch="next", done_when=None, files=None, depends_on=["w1"])
+    if by.startswith("supervisor"):
+        mcp_server.remove_workspace(ws.id)
+    elif by == "prune":
+        shutil.rmtree(ws.path)
+        monkeypatch.setattr(cull.tmux, "list_panes", lambda: None)
+        monkeypatch.setattr(view, "live_agents", lambda *a: set())
+        cull.prune_retired(db)
+    elif by == "kill":
+        monkeypatch.setattr(agents, "_stop", lambda *a: None)
+        agents.kill(db, "w1")
+    else:
+        workspaces.remove(db, ws)
+    tasks._recover_guarded_starts(db)
+    tasks.settle_ended_launches(db)
+    assert db.get_agent("w1") is None and db.get_task(task.id).state == "merged"
+    assert db.get_task(dependent.id).state == "pending"
+
+
+@pytest.mark.parametrize("by", [
+    pytest.param("kill", marks=pytest.mark.variant("A worker's stop must not depend on git")),
+    pytest.param("remove", marks=pytest.mark.variant("It asks git again whether to delete the branch")),
+    pytest.param("prune", marks=pytest.mark.variant("A missing folder's records must go")),
+    pytest.param("forget", marks=pytest.mark.variant("A dropped session's records must go")),
+    pytest.param("supervisor", marks=pytest.mark.variant("The base is gone, and the MCP handler cancels dependents itself")),
+])
+def test_a_worker_goes_and_its_task_stays_when_git_cannot_tell_if_it_merged(db, repo, boss, monkeypatch, by):
+    quiet_removal(monkeypatch)
+    monkeypatch.setattr(mcp_server, "DB", lambda: db)
+    stopped = []
+    monkeypatch.setattr(agents, "_stop", lambda db, agent: stopped.append(agent.id))
+    caller = db.get_agent("boss")
+    ws = workspaces.create(db, str(repo), "feat-x", run_setup=False).workspace
+    task = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True, branch="feat-x",
+                         done_when=None, files=None, depends_on=None)
+    assert db.claim_task(task.id)
+    db.add_agent(Agent("w1", ws.id, "developer", "claude", "boss", "assign", "done", "", "done", time.time()),
+                 task_id=task.id)
+    assert db.release_failed_start(task.id) == "interrupted"
+    dependent = tasks.enqueue(db, caller, boss, "developer", "next", "assign", isolate=True, branch="next",
+                              done_when=None, files=None, depends_on=["w1"])
+    commit_file(Path(ws.path), "x.py")
+    if by == "supervisor":
+        sh("git branch -m trunk", repo)
+    else:
+        read = spawn.read
+
+        def slow(argv, **kwargs):
+            if "for-each-ref" in argv and "refs/heads" in argv:
+                raise subprocess.TimeoutExpired(argv, 1)
+            return read(argv, **kwargs)
+
+        workspaces.git.invalidate_branches()
+        monkeypatch.setattr(spawn, "read", slow)
+    if by == "supervisor":
+        assert mcp_server.remove_workspace(ws.id).startswith("Removed")
+    elif by == "kill":
+        agents.kill(db, "w1")
+        assert stopped == ["w1"]
+    elif by == "remove":
+        workspaces.remove(db, ws)
+    elif by == "prune":
+        shutil.rmtree(ws.path)
+        monkeypatch.setattr(cull.tmux, "list_panes", lambda: None)
+        monkeypatch.setattr(view, "live_agents", lambda *a: set())
+        cull.prune_retired(db)
+    else:
+        monkeypatch.setattr(sessions.tmux, "list_panes", lambda: tmux.PaneSnapshot(tmux.current_server()))
+        worker = db.get_agent("w1")
+        sessions._forget(db, sessions.Session(worker, ws, [worker], [ws.branch]))
+    assert db.get_agent("w1") is None and (by == "kill" or db.get_workspace(ws.id) is None)
+    tasks.sweep(db)
+    assert (db.get_task(task.id).state, db.get_task(dependent.id).state) == ("interrupted", "pending")
+    # A newer worker of the caller's, not this task's.
+    db.add_agent(Agent("w2", boss.id, "developer", "claude", "boss", "assign", "processing", "", None, time.time()))
+    tasks.cancel(db, caller, task.id)   # the way out, for the dependent too
+    tasks.sweep(db)
+    assert (db.get_task(task.id).state, db.get_task(dependent.id).state) == ("cancelled", "cancelled")
+
+
+@pytest.mark.parametrize(("ahead", "reused"), [
+    pytest.param(0, True, marks=pytest.mark.variant("A stale merge hides abandoned workers before their first commit")),
+    pytest.param(1, True, marks=pytest.mark.variant("A retained worker must not mask later registrations")),
+    pytest.param(1, False, marks=pytest.mark.variant("Later commits do not undo a registered worker's merge")),
+])
+def test_mcp_removal_reused_interrupted_launches(db, dependency_rows, monkeypatch, ahead, reused):
+    caller, boss, workspace, _ = dependency_rows
+    ws = workspace("reused", branch="feature")
+    db.conn.execute("UPDATE workspaces SET kind='worktree' WHERE id=?", (ws.id,))
+    Path(ws.path).mkdir(parents=True)
+    monkeypatch.setattr(mcp_server, "_caller", lambda db: (caller, boss))
+    monkeypatch.setattr(mcp_server.git, "ahead_behind", lambda *a: (0, ahead))
+    monkeypatch.setattr(workspaces.disk, "tip", lambda *a: "sha")   # both branches exist: known unmerged
+
+    def enqueue(name, dep=None):
+        return tasks.enqueue(db, caller, boss, "developer", name, "assign", isolate=True,
+                             branch=name if dep else ws.branch, done_when=None, files=None,
+                             depends_on=[dep] if dep else None)
+
+    def register(name, created):
+        task = enqueue(name)
+        assert db.claim_task(task.id)
+        worker = Agent(agents.new_id(), ws.id, "developer", "claude", caller.id, "assign",
+                       "done", "", "done", created)
+        db.add_agent(worker, task_id=task.id)
+        assert db.release_failed_start(task.id) == "interrupted"
+        return task, worker, enqueue(name + "-task", f"task:{task.id}"), enqueue(name + "-worker", worker.id)
+
+    old, retained, old_task, old_worker = register("old", 1)
+    db.set_merged(ws.id, "landed")
+    db.conn.execute("UPDATE merges SET merged_at=2 WHERE workspace_id=?", (ws.id,))
+    later = [register("second", 3), register("third", 4)] if reused else []
+
+    def refuse(*a, **k):
+        raise workspaces.WorkspaceError("disk full")
+
+    def archive_failed(*a, **k):
+        return workspaces.Removed(True, "archive failed", None)
+
+    for remove in (refuse, archive_failed):
+        monkeypatch.setattr(workspaces, "remove", remove)
+        mcp_server.remove_workspace(ws.id)
+        for task, _, by_task, by_worker in [(old, retained, old_task, old_worker), *later]:
+            assert db.get_task(task.id).state == "interrupted"
+            assert db.get_task(by_task.id).state == db.get_task(by_worker.id).state == "pending"
+        assert not bus.tail(db, kinds=("pipeline.removed",))
+
+    monkeypatch.setattr(workspaces, "remove", lambda db, ws, **k:
+                        (db.delete_workspace(ws.id) or workspaces.Removed(False, None, None)))
+    mcp_server.remove_workspace(ws.id)
+    assert db.get_workspace(ws.id) is None
+    for task, _, by_task, by_worker in later:
+        assert db.get_task(task.id).state == "cancelled"
+        assert db.get_task(by_task.id).state == db.get_task(by_worker.id).state == "cancelled"
+    assert db.get_task(old.id).state == "merged"
+    assert db.get_task(old.id).agent_id == retained.id
+    assert db.get_task(old_task.id).state == db.get_task(old_worker.id).state == "pending"
 
 
 @pytest.mark.parametrize(("event", "upstream_kind"), [
@@ -563,6 +761,87 @@ def test_requeue_a_cancelled_task_copies_it_and_keeps_dependencies(db, repo, bos
     assert tasks._loads(new.depends_on) == [a]
     assert new.plan_first == 1
     assert db.get_task(b.id).state == "cancelled"
+    mcp_server.cancel_task(new.id)
+    mcp_server.requeue(new.id)
+    latest, = db.list_tasks(str(repo), state="pending")
+    assert latest.id in mcp_server.requeue(b.id)
+    assert db.list_tasks(str(repo), state="pending") == [latest]
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_requeue_restart_before_registration(db, dependency_rows, monkeypatch, background):
+    caller, boss, _, launched = dependency_rows
+    old = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,
+                        branch=None, done_when=None, files=None, depends_on=None)
+    tasks.cancel(db, caller, old.id)
+    warnings = []
+
+    def vanish(db, *args, task_id, **kwargs):
+        assert tasks.sweep(db) == 0
+        assert db.get_task(task_id).state == "starting"
+        raise SystemExit
+
+    with monkeypatch.context() as launch:
+        launch.setattr(agents, "delegate", vanish)
+        # Model process death without unwinding the launcher's database claim.
+        launch.setattr(tasks, "_release_failed_start", lambda *args: None)
+        if background:
+            launch.setattr(tasks, "room_wait", lambda *args: "busy")
+            tasks.requeue(db, caller, boss, old.id)
+            launch.setattr(tasks, "room_wait", lambda *args: None)
+        with pytest.raises(SystemExit):
+            if background:
+                tasks.sweep(db)
+            else:
+                tasks.requeue(db, caller, boss, old.id)
+    replacement, = db.list_tasks(state="starting")
+    legacy = tasks.enqueue(db, caller, boss, "developer", "legacy", "assign", isolate=True,
+                           branch=None, done_when=None, files=None, depends_on=None)
+    assert db.claim_task(legacy.id)
+    monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: warnings.append(True))
+    restarted = DB(db.path)
+    try:
+        assert tasks.sweep(restarted) == 0
+        assert restarted.get_task(replacement.id).state == "interrupted"
+        assert replacement.id in tasks.requeue(restarted, caller, boss, old.id)
+        assert tasks.sweep(restarted) == 0
+        assert len(warnings) == 1 and not launched
+        assert restarted.get_task(legacy.id).state == "starting"
+        assert len(restarted.list_tasks()) == 3
+        tasks.cancel(restarted, caller, replacement.id)
+        tasks.requeue(restarted, caller, boss, old.id)
+        latest, = restarted.list_tasks(state="started")
+        assert latest.id in tasks.requeue(restarted, caller, boss, old.id)
+        assert launched == [latest.agent_id]
+    finally:
+        restarted.conn.close()
+
+
+def test_requeue_during_and_after_interrupted_launch(db, dependency_rows, monkeypatch):
+    caller, boss, _, launched = dependency_rows
+    old = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,
+                        branch=None, done_when=None, files=None, depends_on=None)
+    tasks.cancel(db, caller, old.id)
+
+    def interrupted(db, caller, ws, profile, task_text, mode, *, task_id, **kwargs):
+        worker = Agent(agents.new_id(), ws.id, profile, "claude", caller.id, mode,
+                       "processing", "", None, time.time())
+        db.add_agent(worker, task_id=task_id)
+        launched.append(worker.id)
+        if len(launched) == 1:
+            tasks.requeue(db, caller, ws, old.id)
+            raise agents.AgentError("lost launch response")
+        return worker, ws
+
+    monkeypatch.setattr(agents, "delegate", interrupted)
+    with pytest.raises(ValueError):
+        tasks.requeue(db, caller, boss, old.id)
+    replacement, = db.list_tasks(state="interrupted")
+    assert replacement.id in tasks.requeue(db, caller, boss, old.id)
+    with pytest.raises(ValueError):
+        tasks.requeue(db, None, boss, old.id)
+    assert len(launched) == 1
+    assert len(db.list_tasks()) == 2
 
 
 def test_requeue_refused_by_policy_and_scoped_to_session_repos(db, repo, boss, monkeypatch):
