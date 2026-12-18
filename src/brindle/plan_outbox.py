@@ -454,16 +454,33 @@ def missing_files(db, owner, doc, client_id):
 
 def resend_chat(db, owner, doc, client_id):
     """The person sends a refused row again: it waits its turn, with the same key. A message's refused
-    files wait with it (in one statement), since a refused file refuses the message that names it again
-    at once; if one's copy is gone nothing moves. Whether one moved."""
-    if missing_files(db, owner, doc, client_id):
-        return False
-    files = [f for f, _ in _refused_files(db, owner, doc, client_id)]
-    marks = ",".join("?" * len(files))
-    return db.conn.execute("UPDATE plan_outbox SET state='waiting', code=NULL WHERE owner=? AND doc=? AND "
-                           "kind!='plan' AND state='refused' AND (client_id=? "
-                           f"OR (kind='file' AND client_id IN ({marks})))",
-                           (owner, doc, client_id, *files)).rowcount > 0
+    files wait with it, since a refused file refuses the message that names it again at once. All in
+    one write transaction: the message is claimed first (a discarded one is not there to claim), and its
+    files move only while it is the claimed parent, so no file is uploaded for a message that is gone.
+    ``"moved"``; ``"missing"`` when a file's copy is gone (nothing moves: the person attaches it anew);
+    ``"none"`` when no such refused row."""
+    conn = db.conn
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        gone = missing_files(db, owner, doc, client_id)
+        if gone:
+            outcome = "missing"
+        else:
+            files = [f for f, _ in _refused_files(db, owner, doc, client_id)]
+            claimed = conn.execute("UPDATE plan_outbox SET state='waiting', code=NULL WHERE owner=? AND doc=? AND "
+                                   "client_id=? AND kind!='plan' AND state='refused'",
+                                   (owner, doc, client_id)).rowcount > 0
+            if claimed and files:
+                conn.execute(f"UPDATE plan_outbox SET state='waiting', code=NULL WHERE owner=? AND doc=? AND "
+                             f"kind='file' AND state='refused' AND client_id IN ({','.join('?' * len(files))}) "
+                             "AND EXISTS(SELECT 1 FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? "
+                             "AND kind!='plan' AND state='waiting')", (owner, doc, *files, owner, doc, client_id))
+            outcome = "moved" if claimed else "none"
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return outcome
 
 
 def confirmed_launches(db, owner, doc):

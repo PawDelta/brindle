@@ -1,5 +1,6 @@
 """A shared reader's pending changes survive separate daemon requests."""
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
@@ -492,11 +493,32 @@ def test_file_resend_retries_the_refused_file_before_its_message(db, tmp_path, b
     # Permissions are restored; the person sends the message again.
     if not bytes_kept:
         copy.unlink()
-    moved = plan_outbox.resend_chat(db, "usr_me", doc, "m1")
+    outcome = plan_outbox.resend_chat(db, "usr_me", doc, "m1")
     rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
     if bytes_kept:
-        assert moved and sent == ["denied", "/files", "/messages"]
+        assert outcome == "moved" and sent == ["denied", "/files", "/messages"]
         assert rows == []
     else:
-        assert not moved and plan_outbox.missing_files(db, "usr_me", doc, "m1") == ["f1"]
+        assert outcome == "missing" and plan_outbox.missing_files(db, "usr_me", doc, "m1") == ["f1"]
         assert [(r["client_id"], r["state"]) for r in rows] == [("f1", "refused"), ("m1", "refused")]
+
+
+def test_file_resend_does_not_requeue_files_of_a_message_discarded_meanwhile(db, tmp_path, monkeypatch):
+    doc, copy = "org_a/c_general", tmp_path / "f1-note.txt"
+    copy.write_bytes(b"hello")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("f1", "/files", {"name": "note.txt", "path": str(copy)}), kind="file")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m1", "/messages", {"text": "see", "files": ["f1"]}))
+    db.conn.execute("UPDATE plan_outbox SET state='refused', code='forbidden' WHERE kind!='plan'")
+    real, discarded = os.path.isfile, []
+
+    def isfile_then_discard(path):
+        # The person's Discard lands after the files were checked, before the resend writes.
+        discarded.append(plan_outbox.discard_chat(db, "usr_me", doc, "m1"))
+        return real(path)
+
+    monkeypatch.setattr(plan_outbox.os.path, "isfile", isfile_then_discard)
+    assert plan_outbox.resend_chat(db, "usr_me", doc, "m1") == "none"
+    monkeypatch.undo()
+
+    assert discarded == [True]
+    assert [(r["client_id"], r["state"]) for r in plan_outbox.chat_rows(db, "usr_me", doc)] == [("f1", "refused")]
