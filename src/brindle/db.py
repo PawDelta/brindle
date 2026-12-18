@@ -4507,6 +4507,92 @@ class DB:
                       (message_id, claimed_at))
         self.finish_delivery(message_id)
 
+    # A supervisor's handoff to another, sent by an older brindle that held it
+    # behind an unrelated notice: neither a notice nor a Stop's reminder covered
+    # it, so nothing would wake its recipient for it.
+
+    def stranded_handoff(self, agent_id: str, before: float) -> Message | None:
+        """The oldest such handoff held since ``before``. None while something
+        of the person's or brindle's own is queued, which goes first, or a
+        notice queued since ``before`` may still get it read."""
+        row = self.conn.execute(
+            "SELECT m.* FROM inbox m JOIN agents a ON a.id=m.agent_id JOIN agents s ON s.id=m.sender_id "
+            "WHERE m.agent_id=? AND m.held=1 AND m.delivered_at IS NULL AND m.noticed_at IS NULL "
+            "AND m.created_at<=? AND (m.created_at>COALESCE(a.stop_reminded_at,0) OR EXISTS "
+            "(SELECT 1 FROM agent_marks k WHERE k.agent_id=a.id AND k.kind='handoff-retry' "
+            "AND k.value=CAST(m.id AS TEXT))) "
+            "AND s.id<>a.id AND s.mode='interactive' AND s.parent_id IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM inbox q WHERE q.agent_id=a.id AND q.delivered_at IS NULL "
+            "AND COALESCE(q.held,0)=0 AND ((q.noticed_at IS NULL AND q.sender_id IS NULL) "
+            "OR (q.noticed_at IS NOT NULL AND q.created_at>?))) ORDER BY m.id LIMIT 1",
+            (agent_id, before, before),
+        ).fetchone()
+        return _load(Message, row) if row else None
+
+    def resend_stranded(self, agent_id: str, before: float, render: Callable[[Message], str], *,
+                        pane_mark: Callable[[Message], str] | None = None,
+                        inbox_send: bool = False) -> tuple[Message, Message] | None:
+        """Replace the ``stranded_handoff`` with an ordinary message carrying
+        ``render`` of it, the original kept as read. Returns the new message
+        and the original (for ``withdraw_resent``), or None.
+
+        With ``pane_mark`` (as in ``pop_pending``) or ``inbox_send`` (as in
+        ``claim_delivery``) the new message is born claimed by that send, so no
+        other path ever sees it queued. With neither it is queued.
+
+        An ``inbox_send`` leaves the original unread until ``finish_resent``:
+        unlike a queued row or a pane's mark, nothing would take up the send of
+        a process that died in it, so a repeat is risked rather than a loss."""
+        now = time.time()
+        with self.tx() as c:
+            if _pane_delivery_message(c, agent_id) is not None or _restart_holds(c, agent_id, now):
+                return None
+            held = self.stranded_handoff(agent_id, before)
+            if held is None:
+                return None
+            cur = c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at, delivered_at) "
+                            "VALUES (?,?,?,?,?)",
+                            (agent_id, held.sender_id, mask(render(held)), now, now if inbox_send else None))
+            msg = _load(Message, c.execute("SELECT * FROM inbox WHERE id=?", (cur.lastrowid,)).fetchone())
+            if inbox_send:
+                c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
+                          (agent_id, f"{INBOX_SEND}{msg.id}", json.dumps({"at": now})))
+            else:
+                c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, held.id))
+                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='handoff-retry'", (agent_id,))
+                if pane_mark is not None:
+                    c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) "
+                              "VALUES (?,'pane-delivery',?)", (agent_id, pane_mark(msg)))
+        bus.publish_agent(self, "message.queued", agent_id, message_id=msg.id, sender_id=msg.sender_id)
+        return msg, held
+
+    def finish_resent(self, msg: Message, original: Message) -> None:
+        """A ``resend_stranded`` inbox send went: only now is the original read."""
+        with self.tx() as c:
+            c.execute("UPDATE inbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL",
+                      (time.time(), original.id))
+            c.execute("DELETE FROM agent_marks WHERE kind=? OR (agent_id=? AND kind='handoff-retry')",
+                      (f"{INBOX_SEND}{msg.id}", msg.agent_id))
+
+    def withdraw_resent(self, msg: Message, original: Message) -> None:
+        """Undo a ``resend_stranded`` whose send failed: the original is held
+        unread again (unless it was read meanwhile), and nothing stays queued
+        ahead of other mail. A Stop's reminder given since the claim doesn't
+        count as covering it: a mark keeps it a ``stranded_handoff``, leaving
+        the time that spaces out reminders alone. One partly
+        typed into the pane stays its mark's to finish, like any other."""
+        with self.tx() as c:
+            self._drop_unwritten_pane_mark(c, msg.agent_id, msg.id)
+            if _pane_delivery_message(c, msg.agent_id) == msg.id:
+                return
+            c.execute("DELETE FROM agent_marks WHERE kind=?", (f"{INBOX_SEND}{msg.id}",))
+            c.execute("DELETE FROM inbox WHERE id=?", (msg.id,))
+            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
+                      (original.id, msg.created_at))
+            c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) "
+                      "SELECT id, 'handoff-retry', ? FROM agents WHERE id=? AND stop_reminded_at>=?",
+                      (str(original.id), msg.agent_id, original.created_at))
+
     # -- permission requests left to the person (brindle.permissions) --
 
     def add_permission_request(self, agent_id: str, tool_use_id: str, request: str, reason: str,
@@ -4955,10 +5041,11 @@ class DB:
             )
             return [_load(Message, r) for r in rows]
 
-    def claim_stop_reminder(self, agent_id: str) -> list[Message] | None:
+    def claim_stop_reminder(self, agent_id: str, repeat: bool = False) -> list[Message] | None:
         """The unread messages a Stop should remind the agent of, marking the
-        reminder sent; None when there are none, or a Stop reminded it of this
-        unread batch within ``NOTICE_TTL`` (read_held ends the batch). Separate from claim_notice: a notice that went out when
+        reminder sent; None when there are none, or (unless ``repeat``) a Stop
+        reminded it of this unread batch within ``NOTICE_TTL`` (read_held ends
+        the batch). Separate from claim_notice: a notice that went out when
         the message arrived may have been lost, and the stop is the last chance
         to hand it over before the agent sits idle."""
         with self.tx() as c:
@@ -4968,7 +5055,7 @@ class DB:
             ).fetchall()
             last = c.execute("SELECT stop_reminded_at FROM agents WHERE id=?",
                              (agent_id,)).fetchone()
-            if not rows or (last and last[0] and time.time() - last[0] < self.NOTICE_TTL):
+            if not rows or (not repeat and last and last[0] and time.time() - last[0] < self.NOTICE_TTL):
                 return None
             c.execute("UPDATE agents SET stop_reminded_at=? WHERE id=?", (time.time(), agent_id))
             return [_load(Message, r) for r in rows]
