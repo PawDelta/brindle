@@ -199,8 +199,7 @@ def test_private_delete_delivery_goes_before_a_new_upload_of_the_reopened_sessio
     assert [kind for kind, _ in server.got] == ["delete", "status"]
 
 
-@pytest.mark.parametrize("live", [("org_1", "usr_other"), ("org_2", "usr_me"), None])
-def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queuing_one(live, monkeypatch):
+def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queuing_one(monkeypatch):
     from brindle.pro import chat_link
 
     db = DB()
@@ -208,14 +207,17 @@ def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queu
     session_log.set_private(db, "root_1", True)
     server = Deleting()
     server.up = True
-    monkeypatch.setattr(chat_link, "signed_in_account", lambda: live)     # who is signed in now, not the cache
-    deliver_as(db, server)
-    assert server.deleted == [] and waiting_deletes(db) == 1
+    # Who is signed in now (not the cache): another person, another organization, nobody.
+    for live in (("org_1", "usr_other"), ("org_2", "usr_me"), None):
+        monkeypatch.setattr(chat_link, "signed_in_account", lambda live=live: live)
+        deliver_as(db, server)
+        assert server.deleted == [] and waiting_deletes(db) == 1
     monkeypatch.setattr(chat_link, "signed_in_account", lambda: ("org_1", "usr_me"))
     deliver_as(db, server)
     assert server.deleted == ["root_1"]
 
 
+@pytest.mark.variant("Sign-out (forget_org) must not refuse the waiting delete, or the log stays on the server")
 def test_private_delete_delivery_survives_sign_out_and_waits_for_the_next_sign_in(monkeypatch):
     from brindle.pro import chat_link
 
