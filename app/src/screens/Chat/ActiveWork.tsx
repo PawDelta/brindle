@@ -18,7 +18,7 @@ import { SessionsContext } from "../../store/sessions";
 import { useStore } from "../../store/useStore";
 import type { NativeEvent } from "../Session/Native/events";
 import { build } from "../Session/Native/turns";
-import { newClientId } from "./Pending";
+import { newClientId, useAccountGuard } from "./Pending";
 import { workLabel, workTone } from "./SupervisorChip";
 
 /* How a session is addressed in a message: its owner's handle and its tag ("maya.cache"). The server
@@ -80,6 +80,7 @@ export function ActiveWorkPanel({ client, conv, navigate, onClose, focus }: { cl
 /* Tell: a note to the session, posted in the channel as a message that mentions it. */
 function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient; conv: string; row: ChatWorkRow; owner: string; onClose(): void }) {
   const store = useStore();
+  const begin = useAccountGuard();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,7 +90,9 @@ function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient
     if (!note || busy) return;
     setBusy(true);
     setError(null);
+    const stale = begin();
     client.chatPost(conv, { text: `@${name} ${note}`, client_id: newClientId(), mentions: [tellMention(row, owner)] }).then((pending) => {
+      if (stale()) return;
       store.dispatch({ type: "chat_pending", pending: { ...pending, conv: pending.conv ?? conv, root: pending.root ?? null } });
       onClose();
     }, (e: unknown) => {

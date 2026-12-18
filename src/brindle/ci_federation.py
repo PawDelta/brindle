@@ -489,13 +489,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if not self.path.startswith("/") or self.command not in METHODS:
             self._error(400, "invalid_request_error", "not a request for the Anthropic API")
             return
-        if not self.proxy.authorized(self.headers.get("Authorization") or ""):
-            self._error(401, "authentication_error", "this credential isn't this run's")
-            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
+        if not self.proxy.authorized(self.headers.get("Authorization") or ""):
+            self._error(401, "authentication_error", "this credential isn't this run's")
+            # A close with unread POST data can reset the connection on Windows and lose
+            # the 401. Answer first, then discard only a bounded, length-framed body.
+            if not self.headers.get("Transfer-Encoding") and 0 < length <= MAX_REQUEST_BYTES:
+                while length and (part := self.rfile.read(min(length, CHUNK))):
+                    length -= len(part)
+            return
         if self.headers.get("Transfer-Encoding"):
             self._error(411, "invalid_request_error", "the proxy needs a Content-Length")
             return

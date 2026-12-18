@@ -702,20 +702,21 @@ class Uploader:
 
 
 # Which request a session works on: an agent mark on its root, until s2's chat_sessions row holds it
-# (section 5.11 names the field ``request`` there). JSON {"request", "conv", "org", "preset"}.
+# (section 5.11 names the field ``request`` there). JSON {"request", "conv", "org", "preset", "seq", "sub"}:
+# ``seq`` is the request's root message in ``conv`` (the one thread a restricted session may post in) and
+# ``sub`` the owner who accepted it. A mark written before those two existed has neither.
 REQUEST_MARK = "chat-request"
 PRESET_MISSING = "its restricted preset is missing"
 
 
 def record_request(db: DB, root_id: str, request: str, conv: str, org: str, preset: str | None,
-                   owner: str | None = None) -> None:
-    """``owner``: who accepted it, so ``fail`` can be queued for them with no chat link signed in."""
-    db.set_mark(root_id, REQUEST_MARK, json.dumps(
-        {"request": request, "conv": conv, "org": org, "preset": preset, "owner": owner}))
+                   seq: int | None = None, sub: str | None = None) -> None:
+    db.set_mark(root_id, REQUEST_MARK, json.dumps({"request": request, "conv": conv, "org": org, "preset": preset,
+                                                   "seq": seq, "sub": sub}))
 
 
 def request_of(db: DB, root_id: str) -> dict[str, Any] | None:
-    """The request session ``root_id`` works on ({"request", "conv", "org", "preset"}), or None."""
+    """The request session ``root_id`` works on ({"request", "conv", "org", "preset", "seq", "sub"}), or None."""
     raw = db.mark(root_id, REQUEST_MARK)
     try:
         got = json.loads(raw) if raw else None
@@ -791,7 +792,7 @@ def _queue_fail(db: DB, made: dict[str, Any], reason: str) -> str | None:
     org, conv = made.get("org"), str(made.get("conv") or "")
     # The accepting person, kept with the request: with no link signed in, or another account's, the row
     # waits in the outbox until that account's link next sends.
-    owner = made.get("owner") or ((link.me or {}).get("sub") if link is not None and link.org == org else None)
+    owner = made.get("sub") or ((link.me or {}).get("sub") if link is not None and link.org == org else None)
     if not owner or not org:
         return None
     plan_outbox.queue_chat(db, owner, f"{org}/{conv}",
