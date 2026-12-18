@@ -3,16 +3,22 @@ from __future__ import annotations
 import base64
 import functools
 import http.server
+import ipaddress
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from conftest import sh
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from brindle import agents, config, disk, git, session_sync, spawn, workspaces
 
@@ -40,6 +46,25 @@ class _Origin(http.server.SimpleHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def _loopback_tls(tmp_path):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+                           critical=False)
+            .sign(key, hashes.SHA256()))
+    cert_path, key_path = tmp_path / "cert.pem", tmp_path / "key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert_path, key_path)
+    return tls, cert_path
 
 
 @pytest.fixture
@@ -71,15 +96,26 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
     sh(f"git commit -q --allow-empty -m init && git branch feat && git remote add origin {public}"
        " && git push -q origin main feat && git fetch -q origin && git remote set-head origin main"
        " && git config branch.feat.remote origin && git config branch.feat.merge refs/heads/feat", repo)
+    push_requested = threading.Event()
+
+    class Origin(_Origin):
+        def do_GET(self):
+            if self.path == "/private/repo.git/info/refs?service=git-receive-pack":
+                push_requested.set()
+            super().do_GET()
+
+    tls, cert_path = _loopback_tls(tmp_path)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0),
-                                             functools.partial(_Origin, directory=str(tmp_path)))
+                                             functools.partial(Origin, directory=str(tmp_path)))
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_port}"
+    url = f"https://127.0.0.1:{server.server_port}"
+    git.run(["config", "http.sslCAInfo", cert_path.as_posix()], repo)
     # As `gh auth setup-git` writes it: a helper for that host only.
     asks.config.write_text(f'{asks.config.read_text()}[credential "{url}"]\n\thelper = !{asks.asker.as_posix()}\n')
     last_fetched = sh("git rev-parse origin/main", repo)
     config.set_local(str(repo), "delete_pushed_branches", True)
-    sh(f"git remote set-url origin {url}/private", repo)
+    sh(f"git remote set-url origin {url}/private/repo.git", repo)
 
     git.merged_into_default(repo, "feat")
     assert not git.upstream_gone(repo, "feat")
@@ -87,7 +123,9 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
     assert git.resolve_start_point(repo, "main", True) == "main"
     git.sync(repo, "main")
     assert not session_sync.fetch(str(repo), "main")
-    assert disk.delete_pushed_remote(SimpleNamespace(repo_root=str(repo), branch="feat"), last_fetched) is None
+    ws = SimpleNamespace(repo_root=str(repo), branch="feat")
+    assert disk.delete_pushed_remote(ws, last_fetched, f"{url}/private/repo/pull/1") is None
+    assert push_requested.is_set()
     assert not asks.seen.exists()
 
     # Refused, not offline: a new session starts from what was last fetched, and it is on record.

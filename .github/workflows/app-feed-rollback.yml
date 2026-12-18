@@ -40,9 +40,9 @@ on:
 permissions:
   contents: read
 
-# One feed rewrite at a time.
+# Serialize with the stable publish job through alias and feed verification.
 concurrency:
-  group: app-feed-rollback
+  group: desktop-publish-stable
   cancel-in-progress: false
 
 env:
