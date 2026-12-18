@@ -106,7 +106,7 @@ def hand_over(tmp_path, version=VERSION, rc=False):
     for arch in dp.MAC_ARCHES:
         bundle = f"brindle_{version}_{arch}.app.tar.gz"
         build([f"brindle_{version}_{arch}.dmg", bundle, f"{bundle}.sig"], status / f"macos-{arch}.status.json",
-              signed=True, notarized=True, updater=True)
+              plist_version=version, app_version=version, signed=True, notarized=True, updater=True)
         platforms[f"darwin-{arch}"] = {"signature": f"signature of {bundle}.sig", "url": f"{SITE}/{path}/{bundle}"}
     for arch, setup_arch in dp.WINDOWS_ARCHES.items():
         installer = f"brindle_{version}_{setup_arch}-setup.exe"
@@ -189,6 +189,65 @@ def test_a_final_release_publishes_every_platform_then_its_stable_names_then_the
                             promoted]
     for name, source in stable.items():
         assert bucket.objects[f"{PREFIX}/{name}"][0] == bucket.objects[f"{PREFIX}/{VERSION}/{source}"][0]
+
+
+@pytest.mark.parametrize("version,rc", [
+    pytest.param("0.7.0-beta.1", False, id="beta", marks=pytest.mark.variant(
+        "a beta must write nothing even when the stable channel has no feed or rollback floor")),
+    pytest.param("0.7.0+build.1", False, marks=pytest.mark.variant(
+        "semver precedence discards metadata but stable aliases require a plain version")),
+    pytest.param("0.7.0-rc.3", False, marks=pytest.mark.variant(
+        "a valid release candidate must never move stable aliases")),
+    pytest.param(VERSION, True, marks=pytest.mark.variant(
+        "a final release must not advance the RC feed")),
+    pytest.param("0.7.0-beta.1", True, marks=pytest.mark.variant(
+        "the RC channel must reject other prereleases")),
+])
+def test_reject_nonstable_or_wrong_channel_before_any_write(tmp_path, version, rc):
+    bucket = Bucket()
+    uploads = dp.plan(**hand_over(tmp_path, version, rc))
+    with pytest.raises(dp.PublishError):
+        dp.publish(uploads, bucket, public=bucket.public)
+    assert bucket.order == []
+
+
+@pytest.mark.parametrize("version", [
+    pytest.param("0.7.0-beta.1", marks=pytest.mark.variant(
+        "replacing the beta feed with a final feed must not expose beta installers under stable aliases")),
+    pytest.param(VERSION, marks=pytest.mark.variant(
+        "the release directory still matches, so only the digest detects the replacement")),
+])
+def test_reject_nonstable_plan_with_replaced_feed(tmp_path, version):
+    bucket = Bucket()
+    h = hand_over(tmp_path, version)
+    uploads = dp.plan(**h)
+    h["feed"].write_bytes(feed(VERSION))
+    with pytest.raises(dp.PublishError):
+        dp.publish(uploads, bucket, public=bucket.public)
+    assert bucket.order == []
+
+
+def test_reject_nonstable_saved_plan_with_null_pointer_digest(tmp_path):
+    bucket = Bucket()
+    saved = [dataclasses.asdict(u) for u in dp.plan(**hand_over(tmp_path))]
+    next(u for u in saved if u["mode"] == "pointer")["sha256"] = None
+    with pytest.raises(dp.PublishError):
+        dp.publish([dp.Upload(**u) for u in saved], bucket, public=bucket.public)
+    assert bucket.order == []
+
+
+@pytest.mark.parametrize("channel", [
+    pytest.param("rc", marks=pytest.mark.variant("stable aliases cannot accompany the canonical RC pointer")),
+    pytest.param("beta", marks=pytest.mark.variant("an unknown subdirectory must not pass a latest.json suffix check")),
+])
+def test_reject_nonstable_feed_destination_in_saved_alias_plan(tmp_path, channel):
+    bucket = Bucket()
+    uploads = dp.plan(**hand_over(tmp_path))
+    saved = [dataclasses.replace(u, key=f"{PREFIX}/{channel}/latest.json") if u.mode == "pointer" else u
+             for u in uploads]
+    with pytest.raises(dp.PublishError):
+        dp.publish(saved, bucket, public=bucket.public)
+    assert bucket.order == []
 
 
 @pytest.mark.variant("a release candidate that moves the rc channel must still write no stable key")
@@ -276,7 +335,8 @@ def test_rollback_floor_only_allows_a_newer_stable_release(tmp_path):
     before = dict(bucket.objects)
     assert publish(hand_over(tmp_path / "late"), bucket) is False
     assert publish(hand_over(tmp_path / "rerun", "0.10.0"), bucket) is False
-    assert publish(hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False), bucket) is False
+    with pytest.raises(dp.PublishError):
+        publish(hand_over(tmp_path / "beta", "0.11.0-beta.1", rc=False), bucket)
     assert {k: bucket.objects[k] for k in before} == before
     assert publish(hand_over(tmp_path / "next", "0.10.1"), bucket) is True
     assert json.loads(bucket.objects[key][0])["version"] == "0.10.1"
@@ -347,13 +407,16 @@ STABLE_NAMES = {
 }
 
 
-@pytest.mark.parametrize("rolled_back_to", [
-    pytest.param("0.6.19", marks=pytest.mark.variant(
+@pytest.mark.parametrize("rolled_back_to,local_io", [
+    pytest.param("0.6.19", False, marks=pytest.mark.variant(
         "names on 0.6.20 under a feed on 0.6.19: restoring from the feed's release, not the saved bytes, fails it")),
-    pytest.param(VERSION, marks=pytest.mark.variant(
+    pytest.param(VERSION, False, marks=pytest.mark.variant(
         "an unchanged feed already naming this version must not suppress restoration after a partial installer write")),
+    pytest.param(VERSION, True, id="local_io", marks=pytest.mark.variant(
+        "a missing second installer fails during hashing before the bucket sees the second write")),
 ])
-def test_a_failed_stable_name_write_puts_the_names_already_moved_back_to_what_they_held(tmp_path, rolled_back_to):
+def test_a_failed_stable_name_write_puts_the_names_already_moved_back_to_what_they_held(
+        tmp_path, rolled_back_to, local_io):
     # 0.6.20 was released and rolled back: the feed names an older release, the stable names still hold
     # 0.6.20's bytes (rollback leaves them), each its own, and no versioned file of either is in this bucket.
     class Failing(Bucket):
@@ -362,10 +425,13 @@ def test_a_failed_stable_name_write_puts_the_names_already_moved_back_to_what_th
         def replace(self, upload, etag):
             if upload.phase == "alias" and Path(upload.file).name.startswith(f"brindle_{VERSION}_"):
                 self.moved += 1
-                if self.moved == 2:
+                if self.moved == 2 and not local_io:
                     raise dp.PublishError(f"could not upload {upload.key}")
             super().replace(upload, etag)
+            if local_io and self.moved == 1 and Path(upload.file).parent == h["directory"]:
+                (h["directory"] / f"brindle_{VERSION}_x86_64.dmg").unlink()
 
+    h = hand_over(tmp_path)
     bucket = Failing()
     for name in STABLE_NAMES:
         bucket.seed(f"{PREFIX}/{name}", f"0.6.20's {name}".encode())
@@ -375,11 +441,43 @@ def test_a_failed_stable_name_write_puts_the_names_already_moved_back_to_what_th
     bucket.seed(f"{PREFIX}/latest.json", json.dumps(current).encode())
     before = dict(bucket.objects)
     with pytest.raises(dp.PublishError):
-        publish(hand_over(tmp_path), bucket)
+        publish(h, bucket)
     assert {key: value[0] for key, value in bucket.objects.items() if key in before} == \
         {key: value[0] for key, value in before.items()}
     # The first name moved and was put back; the second never moved: the rest were never tried.
     assert [key for key in bucket.order if key in before] == [f"{PREFIX}/brindle_aarch64.dmg"] * 2
+
+
+def test_local_io_missing_feed_and_one_lost_backup_still_restores_other_aliases(tmp_path):
+    h = hand_over(tmp_path)
+    first = f"{PREFIX}/brindle_aarch64.dmg"
+    pointer = f"{PREFIX}/latest.json"
+
+    class Interrupted(Bucket):
+        def read(self, key, dest):
+            etag = super().read(key, dest)
+            if key == first and key not in self.order:
+                self.backup = dest
+            return etag
+
+        def replace(self, upload, etag):
+            super().replace(upload, etag)
+            if upload.key == first:
+                h["feed"].unlink()
+                self.backup.unlink()
+
+    bucket = Interrupted()
+    bucket.seed(pointer, feed("0.6.20"))
+    for name in STABLE_NAMES:
+        bucket.seed(f"{PREFIX}/{name}", name.encode())
+    before = dict(bucket.objects)
+    with pytest.raises(dp.PublishError):
+        publish(h, bucket)
+    assert bucket.objects[pointer] == before[pointer]
+    assert bucket.objects[first][0] != before[first][0]
+    for key in before.keys() - {first, pointer}:
+        assert bucket.order.count(key) == 2
+        assert bucket.objects[key][0] == before[key][0]
 
 
 def test_a_version_published_before_this_writer_is_never_written_into_and_stays_a_rollback_target(tmp_path):
@@ -414,9 +512,21 @@ def test_a_versioned_file_not_hosted_as_uploaded_stops_the_publish_and_rollback_
     assert sorted(p.name for p in out.iterdir()) == ["release.json"]
 
 
+def test_rollback_record_schema_rejects_a_different_writer(tmp_path):
+    bucket = Bucket()
+    release = dp._record(VERSION, dp.RELEASE_RECORD)
+    promoted = dp._record(VERSION, dp.PROMOTED_RECORD)
+    promoted["writer"] = "another-publisher"
+    bucket.seed(f"{PREFIX}/{VERSION}/release.json", json.dumps(release).encode())
+    bucket.seed(f"{PREFIX}/{VERSION}/promoted.json", json.dumps(promoted).encode())
+    with pytest.raises(dp.PublishError):
+        dp.rollback_markers(bucket, PREFIX, VERSION, tmp_path / "rollback")
+
+
 def test_rollback_refuses_a_promoted_record_without_its_release_record(tmp_path):
     bucket = Bucket()
-    bucket.seed(f"{PREFIX}/{VERSION}/promoted.json", json.dumps({"version": VERSION, "record": "promoted.json"}).encode())
+    promoted = dp._record(VERSION, dp.PROMOTED_RECORD)
+    bucket.seed(f"{PREFIX}/{VERSION}/promoted.json", json.dumps(promoted).encode())
     with pytest.raises(dp.PublishError):
         dp.rollback_markers(bucket, PREFIX, VERSION, tmp_path / "rollback")
 
@@ -476,6 +586,20 @@ def test_a_denied_read_is_missing_only_when_listing_the_exact_key_shows_none(tmp
     else:
         with pytest.raises(dp.PublishError):
             bucket.read(FEED_KEY, tmp_path / "feed")
+
+
+@pytest.mark.parametrize("arch,field", [
+    pytest.param("aarch64", "plist_version", marks=pytest.mark.variant(
+        "the ARM plist can be stale even when the executable reports the release version")),
+    pytest.param("x86_64", "app_version", marks=pytest.mark.variant(
+        "the Intel executable can report an older version even when its plist matches")),
+])
+def test_reject_embedded_mac_version_mismatch(tmp_path, arch, field):
+    h = hand_over(tmp_path)
+    status = h["status_dir"] / f"macos-{arch}.status.json"
+    status.write_text(json.dumps({**json.loads(status.read_text()), field: "0.6.20"}))
+    with pytest.raises(dp.PublishError):
+        dp.plan(**h)
 
 
 def _drop_arm64_windows(h):

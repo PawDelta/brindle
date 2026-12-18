@@ -211,6 +211,9 @@ def handed_over(*, version: str, directory: Path, status_dir: Path, windows_dir:
     files = []
     for arch in MAC_ARCHES:
         status = _status(status_dir / f"macos-{arch}.status.json", version, f"macOS {arch}")
+        for field in ("plist_version", "app_version"):
+            if status.get(field) != version:
+                raise PublishError(f"macOS {arch} {field} is {status.get(field)!r}, expected {version}")
         for check in ("signed", "notarized", "updater"):
             if status.get(check) is not True:
                 raise PublishError(f"the macOS {arch} build is not {check}")
@@ -395,9 +398,12 @@ def _last_line(text: str) -> str:
     return lines[-1] if lines else "no error output"
 
 
-def _manifest(path: Path) -> dict:
+def _manifest(path: Path, *, expected_sha256: str | None = None) -> dict:
     try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
+        data = path.read_bytes()
+        if expected_sha256 is not None and hashlib.sha256(data).hexdigest() != expected_sha256:
+            raise PublishError(f"{path} changed since it was planned")
+        manifest = json.loads(data.decode("utf-8"))
     except (OSError, ValueError):
         manifest = None
     if not isinstance(manifest, dict):
@@ -432,8 +438,8 @@ def _restore_aliases(tried: list[tuple[Upload, Path | None]], bucket, scratch: P
     restored, left = [], []
     now = scratch / "restore"
     for upload, before in tried:
-        now.unlink(missing_ok=True)
         try:
+            now.unlink(missing_ok=True)
             etag = bucket.read(upload.key, now)
             if etag is None or sha256(now) != upload.sha256:
                 continue    # never moved (the write failed), or another writer's since: not ours to undo
@@ -446,7 +452,7 @@ def _restore_aliases(tried: list[tuple[Upload, Path | None]], bucket, scratch: P
             bucket.replace(back, etag)
             _hosted(back, bucket, now, created=True)
             restored.append(upload.key)
-        except PublishError as e:
+        except (PublishError, OSError) as e:
             left.append(f"{upload.key} ({e})")
     summary = f"stable names put back as they were: {', '.join(restored) or 'none'}"
     return summary + (f"; left on this release: {'; '.join(left)}" if left else "")
@@ -488,10 +494,29 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
     if any(u.mode not in MODES[u.phase] for u in uploads) or [u.mode for u in uploads].count("pointer") != 1:
         raise PublishError("the plan's writes are not one release's")
     pointer = next(u for u in uploads if u.mode == "pointer")
-    pointer_version = _manifest(Path(pointer.file)).get("version")
+    if not isinstance(pointer.sha256, str):
+        raise PublishError(f"missing or invalid digest for {pointer.key}")
+    pointer_version = _manifest(Path(pointer.file), expected_sha256=pointer.sha256).get("version")
     ours = parse_version(pointer_version)
     if ours is None:
         raise PublishError(f"{pointer.file} names no version")
+    # A saved plan reaches publish without going through plan again. Check the
+    # actual feed and its destination before staging even the release record.
+    aliases = [u for u in uploads if u.phase == "alias"]
+    record = next((u for u in uploads if u.phase == "versioned" and u.key.endswith(f"/{RELEASE_RECORD}")), None)
+    if record is None or not record.key.endswith(f"/{pointer_version}/{RELEASE_RECORD}"):
+        raise PublishError("the release directory does not match the candidate")
+    channel = record.key.rsplit("/", 2)[0]
+    if pointer.key != f"{channel}/latest.json":
+        raise PublishError(f"the feed {pointer.key} does not match the release directory")
+    rc = channel.endswith("/rc")
+    if (rc and aliases) or (not rc and not aliases) or any(u.key.rsplit("/", 1)[0] != channel for u in aliases):
+        raise PublishError(f"the plan's aliases do not match the channel {pointer.key}")
+    number = r"(?:0|[1-9][0-9]*)"
+    core = rf"{number}\.{number}\.{number}"
+    expected = rf"{core}-rc\.[1-9][0-9]*" if rc else core
+    if not re.fullmatch(expected, pointer_version):
+        raise PublishError(f"invalid candidate {pointer_version!r} for {pointer.key}")
     with tempfile.TemporaryDirectory() as scratch:
         hosted, current = Path(scratch) / "hosted", Path(scratch) / "current"
 
@@ -511,8 +536,7 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
         bucket.read(pointer.key, current)
         # A version directory with files and no release record is a release from before this writer:
         # never written into, so it stays exactly as it was (and a rollback target, by the old rules).
-        record = next((u for u in uploads if u.key.endswith(f"/{RELEASE_RECORD}")), None)
-        if record is not None and bucket.read(record.key, current) is None:
+        if bucket.read(record.key, current) is None:
             directory = record.key.rsplit("/", 1)[0] + "/"
             if bucket.holds_any(directory):
                 raise PublishError(f"{directory} already holds files published before this writer: nothing written"
@@ -526,7 +550,6 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
                 raise PublishError(f"{upload.url} does not download as {upload.key} was tested: stopping before the feed")
             print(f"public: {upload.url}")
         # Move the channel only forward.
-        aliases = [u for u in uploads if u.phase == "alias"]
         etag = bucket.read(pointer.key, current)
         live = None
         if etag is not None:
@@ -567,20 +590,20 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
             for upload, was, saved in kept:
                 tried.append((upload, saved if was is not None else None))
                 write(upload, was)
-        except PublishError as failure:
+        except (PublishError, OSError) as failure:
             # The feed was never written: whatever it names (this version too, after a rollback to
             # it), the stable names go back to what they held with it.
             raise PublishError(f"{failure}; {_restore_aliases(tried, bucket, Path(scratch))}") from None
         verification_error = None
         try:
             write(pointer, etag)
-        except PublishError as failure:
+        except (PublishError, OSError) as failure:
             # Did the feed write land (its read-back failed) or not? Only this publish's own write
             # counts: the planned bytes under an ETag other than the one read before it.
             try:
                 now = bucket.read(pointer.key, current)
                 ours_now = now is not None and now != etag and sha256(current) == pointer.sha256
-            except PublishError as e:
+            except (PublishError, OSError) as e:
                 raise PublishError(f"{failure}; could not read {pointer.key}, so the stable names were not put"
                                    f" back: {e}") from None
             if not ours_now:
@@ -621,7 +644,7 @@ def rollback_markers(bucket, prefix: str, version: str, out: Path) -> str:
             record = json.loads(dest.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             record = None
-        if not isinstance(record, dict) or record.get("version") != version or record.get("record") != name:
+        if record != _record(version, name):
             raise PublishError(f"{prefix}/{version}/{name} is not {version}'s {name}")
         found[name] = record
     if PROMOTED_RECORD in found and RELEASE_RECORD not in found:
