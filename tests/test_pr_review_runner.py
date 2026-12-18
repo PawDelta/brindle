@@ -162,6 +162,7 @@ def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, 
     "shell",
     pytest.param("same-session", marks=pytest.mark.variant("An extra shell shares the session being killed")),
     "edit",
+    pytest.param("interrupt", marks=pytest.mark.variant("Deletion commits before cleanup is interrupted")),
     pytest.param("excluded", marks=pytest.mark.variant("A recreated skip-worktree file can evade git status")),
 ])
 def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
@@ -194,6 +195,8 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
 
             def edit_after_delete(workspace_id):
                 delete(workspace_id)
+                if change == "interrupt":
+                    raise RuntimeError("interrupted")
                 name = "AGENTS.md" if change == "excluded" else "on-pr"
                 (Path(ws.path) / name).write_text("keep")
 
@@ -201,18 +204,23 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
         return real(*args)
 
     monkeypatch.setattr(pr_review, "_cleanup", cleanup)
+    with pytest.raises(RuntimeError):
+        review("approve")
+    path = Path(review.seen["ws"].path)
     try:
-        with pytest.raises(RuntimeError):
-            review("approve")
         record, listed, present = _left_behind(db, repo, review.seen)
         assert listed and present and review.seen["owner"].exists()
-        if change in ("edit", "excluded"):
-            name = "AGENTS.md" if change == "excluded" else "on-pr"
-            assert (Path(review.seen["ws"].path) / name).read_text() == "keep"
+        if change in ("edit", "excluded", "interrupt"):
+            assert record is None
+            monkeypatch.setattr(pr_review, "_cleanup", real)
+            assert review("approve").approved
+            assert Path(review.seen["ws"].path) != path
+            if change != "interrupt":
+                name = "AGENTS.md" if change == "excluded" else "on-pr"
+                assert (path / name).read_text() == "keep"
         else:
             assert record is not None
     finally:
-        path = Path(review.seen["ws"].path)
         if path.exists():
             git.run(["worktree", "remove", "--force", str(path)], repo)
             shutil.rmtree(path.parent)

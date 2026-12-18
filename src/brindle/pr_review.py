@@ -111,9 +111,14 @@ def _check_previous(db: DB, owner: Path) -> None:
         saved = owner.read_text(encoding="utf-8")
     except FileNotFoundError:
         return
-    ws_id, path, created, identity = json.loads(saved)
+    ws_id, path, created, identity, *phase = json.loads(saved)
     ws = db.get_workspace(ws_id)
     rows = db.list_agents(ws_id)
+    # Only confirmed teardown explains missing rows. Leave any retained
+    # checkout alone, even if cleanup was interrupted after deletion.
+    if phase == ["stopped"] and ws is None and not rows and db.workspace_by_path(path) is None:
+        owner.unlink()
+        return
     if (not ws or ws.path != path or ws.created_at != created or len(rows) != 1
             or _identity(rows[0]) != identity
             or (agents._review_startup_ready(db, rows[0]) and _alive(rows[0]))):
@@ -217,12 +222,21 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
                     or [_identity(a) for a in db.list_agents(ws.id)] != expected):
                 raise RuntimeError(f"Review ownership changed at {tree}")
 
+        shutdown_recorded = False
+
         def stopped() -> None:
+            nonlocal shutdown_recorded
             owned()
             if reviewer and _alive(reviewer):
                 raise RuntimeError(f"Reviewer still active at {ws.path}")
             unused(registered=True)
             owned()
+            # remove calls this guard repeatedly, including before deleting
+            # the only rows that can otherwise prove the reviewer stopped.
+            if not shutdown_recorded:
+                identity = _identity(reviewer) if reviewer else None
+                private_file.write_text(owner, json.dumps([ws.id, ws.path, ws.created_at, identity, "stopped"]))
+                shutdown_recorded = True
 
         owned()
         if reviewer and _alive(reviewer):
