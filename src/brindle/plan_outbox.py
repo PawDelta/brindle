@@ -194,6 +194,8 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                 continue
             body = mask_data(json.loads(row["payload"]))
             asked = {k: True for k in ("question", "visual") if body.get(k)}
+            if unconfirmed and asked:
+                continue        # no later read can tell which saved question is this one
             body.pop("visual", None)           # this machine's own marks: the Library has no field for a
             if "parent" in body:               # visual, nor for a question asked in a reply
                 body.pop("question", None)
@@ -222,6 +224,13 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                     if not row["attempted"]:
                         prior_match = (_last_id(evidence) if asked
                                        else max(_matching_ids(evidence, owner, tail, body), default=-1))
+                    elif not keyed and asked:
+                        # The limit of a Library without keys: the lost POST may have saved the question,
+                        # may still save it, or may never have arrived, and the same words may be this
+                        # account's from another device. So it is neither matched nor sent again: the
+                        # person sees that it wasn't delivered, and can ask again.
+                        conn.execute("UPDATE plan_outbox SET state='unconfirmed' WHERE seq=?", (row["seq"],))
+                        continue
                     elif not keyed:
                         candidates = _unclaimed_matches(conn, owner, doc, tail, body, evidence, prior_match)
                         if len(candidates) > 1:
@@ -279,10 +288,10 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                     # answer is the design it made, so its newest match is the question. A keyed
                     # replay may have written nothing: its answer holds the question somewhere after
                     # prior_match, wherever its passage has moved since, so one match is it and
-                    # several can't be told apart.
-                    wrote = posted and not reread and not (keyed and row["attempted"])
+                    # several can't be told apart until the Library says which item a key saved.
+                    wrote = not reread and not row["attempted"]
                     candidates = _unclaimed_matches(conn, owner, doc, tail, body, evidence, prior_match,
-                                                    anchored=not posted)
+                                                    anchored=False)
                     if not candidates or (len(candidates) > 1 and not wrote):
                         log.warning("brindle: a question on design %s was sent but can't be told apart in the "
                                     "Library's answer, so no supervisor was asked", doc)

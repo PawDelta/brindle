@@ -87,13 +87,15 @@ function Who({ who, supervisor = false, children }: { who: string; supervisor?: 
   );
 }
 
-export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">,
+export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict" | "outbox">,
                                      { repliesReach, replyQuestions }: Pick<MentionScope, "repliesReach" | "replyQuestions">): boolean {
   if (t.status !== "open" || (plan.state !== "open" && plan.state !== "redirected")) return false;
   const reply = t.replies?.at(-1);
   if (reply?.author === "person" && !isBrindleAuthor(reply)
       && ((replyQuestions && reply.question) || (repliesReach && brindleInThread(t)))) return true;
-  if (t.question) return t.author === "person" && !reply;
+  // The saved copy of a question that was never delivered isn't being answered.
+  if (t.question) return t.author === "person" && !reply && !plan.outbox?.some((item) =>
+    item.state === "unconfirmed" && item.body.question && item.body.parent === undefined && item.body.text === t.text);
   const latest = reply ?? t;
   return plan.state === "redirected" && plan.verdict?.rev === plan.rev
     && latest.author === "person" && !reply?.from_supervisor && latest.sent === true;

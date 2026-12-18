@@ -84,6 +84,18 @@ it("keeps a queued pick selected and dims a queued reply", async () => {
   expect(screen.getByTestId("shared-design-reader").querySelector('[data-state="sent"]')).toBeNull();
 });
 
+it("says a question was not delivered, and not that brindle is answering its saved copy", async () => {
+  const { doc, refresh } = await open("waiting");
+  const text = "@brindle why here?";
+  await refresh({ threads: [{ ...doc.threads[0], text, question: true }], outbox: [
+    { client_id: "ask", tail: "/comments", state: "unconfirmed", body: { rev: 1, text, question: true, anchor: { section: "s" } } },
+    { client_id: "ask-reply", tail: "/comments", state: "unconfirmed", body: { rev: 1, text, question: true, parent: 1 } },
+  ] });
+  const reader = screen.getByTestId("shared-design-reader");
+  expect(reader.querySelectorAll('[data-undelivered="question"]')).toHaveLength(2);
+  expect(reader.querySelector('[data-state="supervisor-replying"]')).toBeNull();
+});
+
 it("opens the refused pick on its card with its previous choice marked", async () => {
   const { card } = await open("refused");
   expect(card.getByRole("radio").getAttribute("aria-checked")).toBe("false");

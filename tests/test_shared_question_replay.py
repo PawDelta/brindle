@@ -2,6 +2,9 @@
 whichever answer along the way is lost."""
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from uuid import UUID
 
 import pytest
 
@@ -27,7 +30,8 @@ class Website:
     """The Library's comment write with its replay rule: a key an author used before saves nothing."""
 
     def __init__(self, lib, keyed=True):
-        self.lib, self.keyed, self.keys, self.lose = lib, keyed, set(), 0
+        self.lib, self.keyed, self.keys = lib, keyed, set()
+        self.lose, self.arrives = 0, True       # answers to lose, and whether those writes are saved
         self.save = lib.calls.routes[f"POST {DESIGN}/comments"]
         lib.calls.routes[f"POST {DESIGN}/comments"] = self.comment
         lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, self.view())
@@ -39,7 +43,7 @@ class Website:
         assert not ("parent" in form and "question" in form)    # the website refuses the flag on a reply
         key = form.get("idempotency_key")
         assert self.keyed or key is None
-        if key is None or key not in self.keys:
+        if (self.arrives or not self.lose) and (key is None or key not in self.keys):
             status, answer = self.save({k: v for k, v in form.items() if k != "idempotency_key"}, headers)
             if status != 200:
                 return status, answer
@@ -72,19 +76,24 @@ def asker(db, lib, session):
 
 def _ask(db, boss, ask, **extra):
     repo = db.get_workspace(boss.workspace_id).repo_root
-    return {"rev": 1, "text": TEXT, "question": True, "repo": repo, "client_id": "ask-1", **ask, **extra}
+    return {"rev": 1, "text": TEXT, "question": True, "repo": repo, "client_id": str(UUID(int=1)), **ask, **extra}
 
 
 def _asked(db):
     return [tuple(row) for row in db.conn.execute("SELECT thread_id, state FROM doc_questions")]
 
 
-@pytest.mark.parametrize("lost", ["app", "website", "exit"])
-@pytest.mark.parametrize("ask,keyed", [
-    ("comment", True),
-    pytest.param("reply", True, marks=pytest.mark.variant("a reply's question is flagged only on this machine")),
-    pytest.param("comment", False, marks=pytest.mark.variant("a Library without keys is matched by what it saved")),
-    pytest.param("reply", False, marks=pytest.mark.variant("without keys a reply is matched inside its thread")),
+@pytest.mark.parametrize("ask,keyed,lost", [
+    ("comment", True, "app"),
+    pytest.param("comment", True, "website", marks=pytest.mark.variant("the key finds the question the first send saved")),
+    pytest.param("comment", True, "exit", marks=pytest.mark.variant("the next pass delivers what the last daemon saved")),
+    pytest.param("reply", True, "app", marks=pytest.mark.variant("a reply's question is flagged only on this machine")),
+    pytest.param("reply", True, "website", marks=pytest.mark.variant("a keyed replay of a reply is found in its thread")),
+    pytest.param("reply", True, "exit", marks=pytest.mark.variant("a reply left by the last daemon is still a question")),
+    pytest.param("comment", False, "app", marks=pytest.mark.variant("without keys the first answer names the question")),
+    pytest.param("comment", False, "exit", marks=pytest.mark.variant("without keys the next pass has the id from the first answer")),
+    pytest.param("reply", False, "app", marks=pytest.mark.variant("without keys a reply's id comes from its thread")),
+    pytest.param("reply", False, "exit", marks=pytest.mark.variant("without keys a reply left by the last daemon has its id")),
 ])
 def test_a_replayed_question_is_saved_and_delivered_once(app, db, lib, asker, monkeypatch, ask, keyed, lost):
     website, ask = Website(lib, keyed), ASKS[ask]
@@ -104,6 +113,69 @@ def test_a_replayed_question_is_saved_and_delivered_once(app, db, lib, asker, mo
 
     saved, = website.mine(ask)
     assert _asked(db) == [(saved, "sent")]
+    assert db.pending_count(asker.id) == before + 1
+
+
+@pytest.mark.parametrize("ask,saved,elsewhere", [
+    pytest.param("reply", False, True, marks=pytest.mark.variant("another device's identical reply must not be taken for the lost one")),
+    pytest.param("comment", False, True, marks=pytest.mark.variant("another device's identical thread must not be taken for the lost one")),
+    pytest.param("reply", True, False, marks=pytest.mark.variant("a saved question can't be told from another device's, so it isn't dispatched")),
+    pytest.param("reply", False, False, marks=pytest.mark.variant("a lost send may still arrive, so it isn't sent again")),
+])
+def test_a_question_lost_by_a_library_without_keys_is_left_unconfirmed(app, db, lib, asker, delivery_jobs, ask, saved, elsewhere):
+    website, ask = Website(lib, keyed=False), ASKS[ask]
+    body, before = _ask(db, asker, ask), db.pending_count(asker.id)
+    website.lose, website.arrives = 1, saved
+    item, = app.post(f"{ROUTE}/comments", json=body).json()["outbox"]
+    assert item["state"] == "waiting"
+    if elsewhere:
+        website.save({"rev": 1, "text": TEXT, **ask, **({} if "parent" in ask else {"question": True})}, {})
+    there = website.mine(ask)
+
+    for _ in range(2):
+        item, = app.post(f"{ROUTE}/comments", json=body).json()["outbox"]
+        assert item["state"] == "unconfirmed" and item["body"]["question"]
+        app.get(ROUTE)          # a read offers its view as evidence for what is unconfirmed
+        delivery_jobs.pop()()
+        shared_docs.sync_open(db)
+    assert website.mine(ask) == there
+    assert not _asked(db) and db.pending_count(asker.id) == before
+    assert app.get(ROUTE).json()["outbox"][0]["state"] == "unconfirmed"
+
+
+@pytest.mark.variant("a second delivery during the first must leave it alone, not start a second supervisor")
+def test_a_question_being_delivered_is_not_delivered_again(app, db, lib, asker, monkeypatch):
+    website, before, starts = Website(lib), db.pending_count(asker.id), []
+    started, release = Event(), Event()
+    body = _ask(db, asker, ASKS["comment"], repo=None)      # no repo: a supervisor is started for it
+
+    def start(*_):
+        starts.append(1)
+        started.set()
+        assert release.wait(5)
+        return asker
+
+    monkeypatch.setattr(doc_questions, "_start", start)
+    first = []
+    with monkeypatch.context() as fault:
+        fault.setattr(doc_questions, "after_reply", lambda **kwargs: first.append(kwargs))
+        assert app.post(f"{ROUTE}/comments", json=body).is_success
+    question, = website.mine(ASKS["comment"])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        running = pool.submit(doc_questions.after_reply, **first[0])
+        try:
+            assert started.wait(5)
+            second = pool.submit(lambda: app.post(f"{ROUTE}/comments", json=body).is_success)
+            assert second.result(5)
+            shared_docs.sync_open(db)
+            assert _asked(db) == [(question, "starting")]
+            assert db.pending_count(asker.id) == before
+        finally:
+            release.set()
+        running.result()
+    shared_docs.sync_open(db)
+    assert len(starts) == 1
+    assert _asked(db) == [(question, "sent")]
     assert db.pending_count(asker.id) == before + 1
 
 
