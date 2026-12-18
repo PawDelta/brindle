@@ -334,11 +334,13 @@ def _request_mark(ctx: _Ctx) -> dict | None:
 def _restrict_to_request_thread(ctx: _Ctx, conv: str, root: Any) -> None:
     """A session accepted under a preset (section 5.12) posts only in its request's thread: the channel
     and the root message recorded at acceptance. Checked before anything is staged or queued, and closed
-    when the mark is missing, belongs to another account, or predates the recorded root."""
+    when the mark is missing or unreadable (the session's own preset entry still says it is bound), belongs
+    to another account, or predates the recorded root."""
+    from brindle import permissions
     from brindle.pro import session_log
 
     raw = session_log.request_of(ctx.db, ctx.root_id)
-    if raw is None or not raw.get("preset"):
+    if not (raw or {}).get("preset") and permissions.session_preset(ctx.root_id) is None:
         return
     made = _request_mark(ctx)
     if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):
@@ -413,8 +415,11 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
     made = _request_mark(ctx)
     # The server's request names no session for an accepted agent request: the lead that accepted it is
     # bound by the local mark (this request, this owner and organization, this channel).
+    to = req.get("to") if isinstance(req.get("to"), dict) else {}
+    # Positive owner evidence: the mark's own owner (checked in _request_mark), or for a mark written
+    # before it held one, the request's verified recipient.
     accepted = (made is not None and made["request"] == ident and req.get("conv") in (None, made.get("conv"))
-                and (req.get("to") or {}).get("sub", ctx.sub) == ctx.sub)
+                and ctx.sub in (made.get("sub"), to.get("sub")))
     if ctx.root_id not in concerns and not accepted:
         raise VerbError("this session doesn't work on that request")
     field = {"question": "text", "answer": "text", "complete": "summary", "fail": "reason", "reject": "reason"}[action]

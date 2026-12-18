@@ -492,6 +492,13 @@ def test_request_authority_a_restricted_lead_posts_only_in_its_accepted_request_
     chat_verbs.run(db, root, "team_post_message", {**asked, "channel": CONV, "thread": f"chat:{CONV}:3:7"})
     assert [r["body"]["root"] for r in _message_rows(db, api)] == [3, 3]
 
+    # A stop between the CLI's start and the mark leaves the preset entry without a mark: still bound.
+    db.set_mark(root, session_log.REQUEST_MARK, None)
+    assert session_log.request_of(db, root) is None and permissions.session_preset(root) is not None
+    with pytest.raises(chat_verbs.VerbError):
+        chat_verbs.run(db, root, "team_post_message", {**asked, "channel": CONV, "thread": f"chat:{CONV}:3"})
+    assert len(_message_rows(db, api)) == 2
+
 
 def test_request_authority_an_accepted_lead_reports_through_to_completion(accepting, monkeypatch):
     """Accept, then the lead's team_request_status answers and completes: the server's request carries no
@@ -506,14 +513,19 @@ def test_request_authority_an_accepted_lead_reports_through_to_completion(accept
     assert api.requests["req_1"]["state"] == "completed"
     assert api.acts[-1][1]["summary"] == "done" and api.acts[-1][1]["as"] == {"session": root}
 
-    # Another request, another account's mark and another channel's mark are not this session's work.
-    for request, mark in (("req_2", None), ("req_1", {"org": "org_other"}), ("req_1", {"conv": OTHER})):
-        if mark:
-            made = session_log.request_of(db, root)
-            db.set_mark(root, session_log.REQUEST_MARK, json.dumps({**made, **mark}))
-            api.requests["req_1"]["state"] = "working"
-        with pytest.raises(chat_verbs.VerbError, match="doesn't work on that request"):
+    # Another request, and a mark of another org, owner or channel, are not this session's work: each
+    # mutation starts from the original mark, and nothing is queued for any of them.
+    original = session_log.request_of(db, root)
+    api.requests["req_1"]["state"] = "working"
+    queued = db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0]
+    for request, mark in (("req_2", {}), ("req_1", {"org": "org_other"}), ("req_1", {"sub": "usr_other"}),
+                          ("req_1", {"conv": OTHER}), ("req_1", {"sub": None})):
+        db.set_mark(root, session_log.REQUEST_MARK, json.dumps({**original, **mark}))
+        if mark == {"sub": None}:       # a legacy mark with no owner and a request naming someone else
+            api.requests["req_1"]["to"] = {"sub": "usr_other"}
+        with pytest.raises(chat_verbs.VerbError):
             chat_verbs.run(db, root, "team_request_status", {"id": request, "action": "complete", "summary": "x"})
+    assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0] == queued
 
 
 class ProposalsApi(FakeApi):
