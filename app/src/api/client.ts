@@ -546,6 +546,8 @@ export type PlanVersionAction = Omit<PlanVersionActionDTO, "plan"> & { plan: Pla
 /* The person's verdict on the plan revision on screen: approve, or redirect with what to change. */
 export interface PlanVerdict {
   withdraw?: boolean;
+  /** Send new threads on a redirected revision without changing the original verdict. */
+  follow_up?: boolean;
   rev: number;
   /* The frozen live version being built, when this is a live doc. */
   version?: number;
