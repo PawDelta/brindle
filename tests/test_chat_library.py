@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import threading
 from pathlib import Path
 
 import pytest
@@ -304,6 +305,8 @@ class SettlingApi(FakeApi):
         self.decided: list[str] = []
         self.dismissed: set[str] = set()        # suggestions already dismissed: a decide answers 409 "dismissed"
         self.lose_reply: set[str] = set()       # settled, but the answer never arrives (the server then 503s)
+        self.won: dict[str, dict] = {}          # the scope and text of the add that settled a suggestion
+        self.settled_by: list[str] = []         # the thread of each decide that settled one
         self.fail_before: set[str] = set()      # a 503 before the server settles anything
         self.during_decide = lambda: None       # what another request does while a decide is in flight
 
@@ -332,9 +335,12 @@ class SettlingApi(FakeApi):
             raise chat_link.ChatError(503, "unavailable", "never reached the server")
         if suggestion in self.dismissed:
             raise chat_link.ChatError(409, "suggestion_settled", "already decided", {"decided": "dismissed"})
-        if suggestion in self.decided:
-            raise chat_link.ChatError(409, "suggestion_settled", "already decided", {"decided": "added"})
+        if suggestion in self.decided:       # the decision that settled it is named in the refusal
+            raise chat_link.ChatError(409, "suggestion_settled", "already decided",
+                                      {"decided": "added", **self.won[suggestion]})
         self.decided.append(suggestion)
+        self.won[suggestion] = {"scope": body.get("scope"), "text": body.get("text")}
+        self.settled_by.append(threading.current_thread().name)
         if suggestion in self.lose_reply:
             self.lose_reply.discard(suggestion)
             raise chat_link.ChatError(503, "unavailable", "the answer was lost")
@@ -538,59 +544,119 @@ def test_proposal_recovery_an_interrupted_pack_write_keeps_the_old_pack_and_a_re
     assert text.count("Add the new rule.") == 1 and "Keep the old rule." in text
 
 
-def _from_another_thread(probe) -> object:
-    import threading
+class _Watched:
+    """A lock that says when a thread had to wait for it."""
 
-    got: list = []
-    thread = threading.Thread(target=lambda: got.append(probe()))
-    thread.start()
-    thread.join()
-    return got[0]
+    def __init__(self, inner, on_wait) -> None:
+        self.inner, self.on_wait = inner, on_wait
+
+    def __enter__(self):
+        if not self.inner.acquire(blocking=False):
+            self.on_wait()
+            self.inner.acquire()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.inner.release()
 
 
-@pytest.mark.variant("overlapping replays would both find the entry missing: only the held lock stops that")
-def test_proposal_recovery_the_pack_check_and_write_are_one_step_against_another_writer(db, tmp_path, monkeypatch):
-    """Another replay may not enter between the marker check and the write: while the write runs, the
-    pack's lock is held (what keeps two overlapping replays from both finding the entry missing)."""
+def test_proposal_recovery_two_overlapping_replays_add_one_pack_entry(db, tmp_path, monkeypatch):
+    """The second replay reaches the pack while the first is writing it: it must wait and then find the
+    first's entry, not check before the write and add it again."""
     from brindle import learned_rules
 
-    real = learned_rules.write_rule
-    held: list[bool] = []
+    real = learned_rules._write_rule
+    inside, go, waiting = threading.Event(), threading.Event(), threading.Event()
 
-    def write(*args, **kwargs):
-        def acquire():
-            got = learned_rules._pack_lock.acquire(blocking=False)
-            if got:
-                learned_rules._pack_lock.release()
-            return got
-        held.append(not _from_another_thread(acquire))
+    def hold(*args, **kwargs):
+        if threading.current_thread().name == "first":
+            inside.set()
+            go.wait()
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(learned_rules, "write_rule", write)
-    learned_rules.write_team_rule(db, str(tmp_path), "sg_new", "Add the new rule.")
-    assert held == [True]
+    monkeypatch.setattr(learned_rules, "_write_rule", hold)
+    monkeypatch.setattr(learned_rules, "_pack_lock", _Watched(threading.RLock(), waiting.set))
+    replay = lambda: learned_rules.write_team_rule(db, str(tmp_path), "sg_new", "Add the new rule.")  # noqa: E731
+    first = threading.Thread(name="first", target=replay)
+    first.start()
+    inside.wait()
+    second = threading.Thread(name="second", target=replay)
+    second.start()
+    waiting.wait()
+    go.set()
+    first.join()
+    second.join()
+    assert (tmp_path / ".brindle" / "rules" / "learned.md").read_text().count("Add the new rule.") == 1
 
 
-@pytest.mark.variant("an overlapping decision could delete or overwrite the only record of a lost reply")
-def test_proposal_recovery_a_second_decision_on_a_card_waits_for_the_first_one_to_settle_its_record(db, recovering):
-    """A decision in flight holds its card: another request for it cannot look at, settle or delete the
-    first one's record until that decision has finished (here its reply is lost, so the record is all
-    that is left of it)."""
+def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_its_lost_reply(db, recovering, monkeypatch):
+    """Two adds of one card overlap and the winner's reply is lost: the second must not settle it ahead of
+    the first (it would win with the first's record in the way), but wait, meet the settled card and finish
+    the first's kept record."""
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
-    api, _root = recovering
+    api, root = recovering
     params, body = _add("suggestion")
-    key = (ORG, api.sub, "sg_1")
-    held: list[bool] = []
-    api.during_decide = lambda: held.append(
-        not _from_another_thread(lambda: routes_chat._decision_lock(key).acquire(blocking=False)))
+    inside, go, arrived = threading.Event(), threading.Event(), threading.Event()
+
+    def during() -> None:
+        if threading.current_thread().name == "first":
+            inside.set()
+            go.wait()
+        else:
+            arrived.set()                 # past the lock already: it was not held
+
+    api.during_decide = during
+    api.lose_reply.add("sg_1")
+    monkeypatch.setattr(routes_chat, "_decision_lock", lambda key, gate=_Watched(threading.Lock(), arrived.set): gate)
+    raised: dict = {}
+
+    def decide(name: str) -> None:
+        try:
+            routes_chat.chat_decide(DB(), params, body)
+        except ServiceError as e:
+            raised[name] = e
+
+    first = threading.Thread(name="first", target=decide, args=("first",))
+    first.start()
+    inside.wait()
+    second = threading.Thread(name="second", target=decide, args=("second",))
+    second.start()
+    arrived.wait()
+    go.set()
+    first.join()
+    second.join()
+    assert api.settled_by == ["first"] and list(raised) == ["first"]       # the second did not settle it
+    assert _learned_text(root).count("Pin the parser.") == 1 and db.chat_intent(ORG, api.sub, "sg_1") is None
+
+
+@pytest.mark.parametrize(("scope", "text", "written"), [
+    pytest.param("org", "Pin the parser.", None, marks=pytest.mark.variant("the org add that lost its reply settled it")),
+    pytest.param("repo", "Pin the parser, edited.", "Pin the parser, edited.",
+                 marks=pytest.mark.variant("an edited repo add that lost its reply settled it: its text is the rule"))])
+def test_proposal_recovery_a_lost_reply_of_another_add_decides_what_the_kept_guess_becomes(
+        db, recovering, scope, text, written):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, root = recovering
+    params, body = _add("suggestion")
+    api.fail_before.add("sg_1")
+    with pytest.raises(ServiceError):
+        routes_chat.chat_decide(db, params, body)                       # a guess is kept: unknown outcome
     api.lose_reply.add("sg_1")
     with pytest.raises(ServiceError):
+        routes_chat.chat_decide(db, params, {**body, "scope": scope, "text": text})    # settles it, reply lost
+
+    if written is None:
+        with pytest.raises(ServiceError):                               # "added", but not as this repo's rule
+            routes_chat.chat_decide(db, params, body)
+        assert not (root / ".brindle" / "rules" / "learned.md").exists()
+        assert db.chat_intent(ORG, api.sub, "sg_1") is None
+    else:
         routes_chat.chat_decide(db, params, body)
-    assert held == [True] and db.chat_intent(*key) is not None
-    assert routes_chat._decision_lock(key).acquire(blocking=False)         # and it is let go after
-    routes_chat._decision_lock(key).release()
+        assert written in _learned_text(root) and "Pin the parser." not in _learned_text(root)
 
 
 def test_proposal_recovery_a_repo_add_that_never_reached_the_server_is_forgotten_once_another_add_settles_it(
