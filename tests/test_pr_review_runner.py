@@ -46,6 +46,10 @@ def review(db, repo, tmp_path, monkeypatch):
         rid = f"rev-{len(db_.list_agents())}"
         db_.add_agent(Agent(rid, ws.id, profile, "claude", kw.get("parent_id"), mode, "idle",
                             f"%fake-{rid}", None, time.time(), review_sha=review_sha))
+        if seen["mode"] == "unconfirmed":
+            # The pane exists, but registration failed before its id reached the row.
+            db_.update_agent(rid, tmux_window="")
+            raise agents.LaunchPaneUnconfirmed("pane registration", rid, "%42", "review-server")
         if seen["mode"] == "edits":
             (Path(ws.path) / "note.txt").write_text("x")
         if seen["mode"] != "silent":
@@ -242,6 +246,24 @@ def test_review_leaves_replacement_alone_during_wait(db, repo, review, monkeypat
         if path.exists():
             git.run(["worktree", "remove", "--force", str(path)], repo)
             shutil.rmtree(path.parent)
+
+
+def test_unconfirmed_review_blocks_replay_until_the_launch_is_gone(db, repo, review, monkeypatch):
+    gone = set()
+    monkeypatch.setattr(tmux, "launch_pane_gone", lambda pane, launch, server: (pane, server) in gone)
+    with pytest.raises(RuntimeError):
+        review("unconfirmed")
+    first = review.seen["ws"]
+    try:
+        _check_replay(review)
+        assert _left_behind(db, repo, review.seen) == (first, True, True)
+        gone.add(("%42", "review-server"))
+        assert review("approve").approved
+        assert review.seen["ws"].id != first.id
+    finally:
+        if Path(first.path).exists():
+            git.run(["worktree", "remove", "--force", first.path], repo)
+            shutil.rmtree(Path(first.path).parent)
 
 
 def test_concurrent_review_leaves_the_first_reviewer_in_control(review, monkeypatch):

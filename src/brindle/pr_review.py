@@ -116,7 +116,8 @@ def _check_previous(db: DB, owner: Path) -> None:
     ws = db.get_workspace(ws_id)
     rows = db.list_agents(ws_id)
     if (not ws or ws.path != path or ws.created_at != created or len(rows) != 1
-            or _identity(rows[0]) != identity or _alive(rows[0])):
+            or _identity(rows[0]) != identity
+            or (agents._review_startup_ready(db, rows[0]) and _alive(rows[0]))):
         raise RuntimeError(f"Cannot confirm the previous reviewer has stopped at {path}")
     owner.unlink()
 
@@ -128,6 +129,7 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
     folders = (scratch.stat(), tree.stat())
     ws = None
     reviewer = None
+    unconfirmed = False
     try:
         ws = _workspace(db, target, scratch)
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
@@ -140,7 +142,17 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
         # dispatch may have created a process but has not returned its identity.
         registration = [ws.id, ws.path, ws.created_at]
         private_file.write_text(owner, json.dumps([*registration, None]))
-        reviewer = agents.request_review(db, None, ws, focus=focus, expected_sha=target.head_sha)
+        try:
+            reviewer = agents.request_review(db, None, ws, focus=focus, expected_sha=target.head_sha)
+        except agents.LaunchPaneUnconfirmed as exc:
+            # The startup mark can identify a live pane even before the row
+            # has a window. Leave it and its checkout for replay to reconcile.
+            unconfirmed = True
+            retained = db.get_agent(exc.agent_id)
+            if (retained and retained.workspace_id == ws.id and retained.mode == "review"
+                    and retained.review_sha == target.head_sha):
+                private_file.write_text(owner, json.dumps([*registration, _identity(retained)]))
+            raise
         if reviewer is None:
             raise RuntimeError("Reviewer did not start")
         private_file.write_text(owner, json.dumps([*registration, _identity(reviewer)]))
@@ -152,7 +164,8 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
                 return verdict
         raise RuntimeError("No verdict was recorded for this revision")
     finally:
-        _cleanup(db, ws, target.repo_root, scratch, reviewer, folders, owner)
+        if not unconfirmed:
+            _cleanup(db, ws, target.repo_root, scratch, reviewer, folders, owner)
 
 
 def _cleanup(db: DB, ws: Workspace | None, repo: str, scratch: Path,
