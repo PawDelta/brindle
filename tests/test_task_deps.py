@@ -563,6 +563,38 @@ def test_requeue_a_cancelled_task_copies_it_and_keeps_dependencies(db, repo, bos
     assert tasks._loads(new.depends_on) == [a]
     assert new.plan_first == 1
     assert db.get_task(b.id).state == "cancelled"
+    mcp_server.cancel_task(new.id)
+    mcp_server.requeue(new.id)
+    latest, = db.list_tasks(str(repo), state="pending")
+    assert latest.id in mcp_server.requeue(b.id)
+    assert db.list_tasks(str(repo), state="pending") == [latest]
+
+
+def test_requeue_during_and_after_interrupted_launch(db, dependency_rows, monkeypatch):
+    caller, boss, _, launched = dependency_rows
+    old = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,
+                        branch=None, done_when=None, files=None, depends_on=None)
+    tasks.cancel(db, caller, old.id)
+
+    def interrupted(db, caller, ws, profile, task_text, mode, *, task_id, **kwargs):
+        worker = Agent(agents.new_id(), ws.id, profile, "claude", caller.id, mode,
+                       "processing", "", None, time.time())
+        db.add_agent(worker, task_id=task_id)
+        launched.append(worker.id)
+        if len(launched) == 1:
+            tasks.requeue(db, caller, ws, old.id)
+            raise agents.AgentError("lost launch response")
+        return worker, ws
+
+    monkeypatch.setattr(agents, "delegate", interrupted)
+    with pytest.raises(ValueError):
+        tasks.requeue(db, caller, boss, old.id)
+    replacement, = db.list_tasks(state="interrupted")
+    assert replacement.id in tasks.requeue(db, caller, boss, old.id)
+    with pytest.raises(ValueError):
+        tasks.requeue(db, None, boss, old.id)
+    assert len(launched) == 1
+    assert len(db.list_tasks()) == 2
 
 
 def test_requeue_refused_by_policy_and_scoped_to_session_repos(db, repo, boss, monkeypatch):

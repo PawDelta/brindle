@@ -633,6 +633,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     started_at REAL
 );
 CREATE INDEX IF NOT EXISTS tasks_repo_root ON tasks(repo_root);
+-- Keep the chain when a replacement is itself cancelled. Requeueing either
+-- id must find the same latest attempt, even across process restarts.
+CREATE TABLE IF NOT EXISTS task_requeues (
+    original_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    replacement_id TEXT UNIQUE NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
+);
 -- A worker registered before delegate returns. A failed spawn that removes
 -- its agent also removes the link. An uncertain launch retains both.
 CREATE TABLE IF NOT EXISTS task_launches (
@@ -2421,6 +2427,10 @@ class Task:
     waiting_since: float | None = None
     pipeline: str | None = None        # the pipeline state its worker starts in (brindle.pipeline)
     forced: int | None = None          # 1: a supervisor started it despite the load (brindle.tasks.start_now)
+
+
+class AlreadyRequeued(ValueError):
+    """Another request already owns the replacement launch."""
 
 
 ANSWERED_PERMISSION_PANE = "answered-permission-pane"
@@ -7040,8 +7050,32 @@ class DB:
 
     # -- tasks (brindle.tasks) ---------------------------------------------------
 
-    def add_task(self, t: Task) -> None:
+    def _requeue_source(self, old: Task, caller_id: str | None) -> str:
+        """Under add_task's write lock, find the last safely cancelled attempt."""
+        source = self.get_task(old.id)
+        if (source is None or source.state != "cancelled" or source.caller_id != old.caller_id
+                or source.repo_root != old.repo_root or source.caller_ws_id != old.caller_ws_id):
+            raise ValueError(f"Task {old.id} changed while being requeued.")
+        while True:
+            if source.agent_id is not None or self.conn.execute(
+                "SELECT 1 FROM task_launches WHERE task_id=?", (source.id,)
+            ).fetchone():
+                raise ValueError(f"Task {source.id} may still have a worker.")
+            row = self.conn.execute(
+                "SELECT t.* FROM task_requeues r JOIN tasks t ON t.id=r.replacement_id "
+                "WHERE r.original_id=?", (source.id,),
+            ).fetchone()
+            if row is None:
+                return source.id
+            source = _load(Task, row)
+            if source.caller_id != caller_id:
+                raise ValueError(f"Task {old.id} was requeued by another caller.")
+            if source.state != "cancelled":
+                raise AlreadyRequeued(f"Task {old.id} was already requeued as {source.id} ({source.state}).")
+
+    def add_task(self, t: Task, *, replaces: Task | None = None) -> None:
         with self.tx() as c:
+            source_id = self._requeue_source(replaces, t.caller_id) if replaces else None
             c.execute(
                 "INSERT INTO tasks (id, repo_root, agent_id, caller_id, caller_ws_id, profile, "
                 "task_text, mode, isolate, branch, done_when, files, depends_on, state, "
@@ -7050,6 +7084,9 @@ class DB:
                  t.task_text, t.mode, int(t.isolate), t.branch, t.done_when, t.files,
                  t.depends_on, t.state, t.created_at, t.started_at, t.weight),
             )
+            if source_id is not None:
+                c.execute("INSERT INTO task_requeues (original_id, replacement_id) VALUES (?,?)",
+                          (source_id, t.id))
 
     def get_task(self, task_id: str) -> Task | None:
         row = self.conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()

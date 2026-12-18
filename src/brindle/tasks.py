@@ -40,7 +40,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from brindle import agents, bus, conflicts, filelock, git, paths, savings, spawn
-from brindle.db import DB, Agent, Task, Workspace
+from brindle.db import DB, Agent, AlreadyRequeued, Task, Workspace
 
 CLAUDE_CONSENT_WAIT = "Claude Code consent"
 
@@ -1444,6 +1444,7 @@ def enqueue(
     pipeline: str | None = None, unanswered: bool = False, milestone: str | None = None,
     regions_from: str | None = None, fast_path: bool = False, agent: str | None = None,
     alongside: tuple[str, str] | None = None,
+    replaces: Task | None = None,
 ) -> Task:
     """Record a task that can't start yet: no worker, no workspace, just what
     it takes to start it once its dependencies are merged, or (``waiting``,
@@ -1457,7 +1458,8 @@ def enqueue(
     who does it (``task_agent``), joined to ``profile`` at launch.
     ``alongside``: (plan id, reason) it was assigned outside that plan
     (``plans.record_alongside``), recorded before any goal row so no plan's
-    cancel can read it as the plan's work."""
+    cancel can read it as the plan's work. Bind a requeue to the cancelled
+    task it replaces before any other launcher can see it."""
     t = Task(
         id=new_id(), repo_root=caller_ws.repo_root, agent_id=None,
         caller_id=caller.id if caller else None, caller_ws_id=caller_ws.id,
@@ -1466,7 +1468,10 @@ def enqueue(
         depends_on=_dumps(depends_on), state=UNANSWERED if unanswered else "pending",
         created_at=time.time(), weight=weight,
     )
-    db.add_task(t)
+    if replaces is None:
+        db.add_task(t)
+    else:
+        db.add_task(t, replaces=replaces)
     if alongside:
         from brindle import plans
 
@@ -2569,14 +2574,17 @@ def requeue(db: DB, caller: Agent | None, caller_ws: Workspace, task_id: str,
         unmet = unmet_dependencies(db, ws, deps, caller_id=caller_id, dependent_task_id=old.id)
     except agents.AgentError as e:
         raise ValueError(f"{e}. Pass depends_on to replace the dependencies (an empty list for none).") from e
-    new = enqueue(
-        db, caller, ws, old.profile, old.task_text, old.mode, isolate=bool(old.isolate),
-        branch=old.branch, done_when=old.done_when, files=_loads(old.files), depends_on=deps,
-        plan_first=None if old.plan_first is None else bool(old.plan_first), weight=old.weight,
-        milestone=db.task_milestone(old.id), regions_from=regions_at(db, old.id),
-        fast_path=fast_path_task(db, old.id), agent=task_agent(db, old.id),
-        alongside=_alongside_of(db, old.id),
-    )
+    try:
+        new = enqueue(
+            db, caller, ws, old.profile, old.task_text, old.mode, isolate=bool(old.isolate),
+            branch=old.branch, done_when=old.done_when, files=_loads(old.files), depends_on=deps,
+            plan_first=None if old.plan_first is None else bool(old.plan_first), weight=old.weight,
+            milestone=db.task_milestone(old.id), regions_from=regions_at(db, old.id),
+            fast_path=fast_path_task(db, old.id), agent=task_agent(db, old.id),
+            alongside=_alongside_of(db, old.id), replaces=old,
+        )
+    except AlreadyRequeued as e:
+        return str(e)
     if unmet:
         return f"Requeued task {old.id} as {new.id}, waiting on {', '.join(unmet)}."
     return start_requeued(db, new, f"task {old.id}")
