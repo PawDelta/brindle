@@ -1,47 +1,15 @@
-"""The PR reviewer launch (brindle.pr_review_runner) against a fake Codex CLI."""
+"""The PR review launch (brindle.pr_review_runner) through brindle's real
+review dispatch, with a fake reviewer in place of the provider CLI."""
 import json
+import os
 import shutil
-import sys
+import time
 from pathlib import Path
 
-import conftest
 import pytest
 
-from brindle import airgap, git, pr_review
-
-# The fake reviewer: it refuses to run unless launched read-only with no MCP
-# servers and without brindle's identity or a GitHub token, then answers as
-# FAKE_REVIEW says, naming the files its working directory holds.
-FAKE_CODEX = r'''
-import json, os, re, sys
-open(os.environ["FAKE_RAN"], "w").close()
-argv = sys.argv[1:]
-if argv[argv.index("--sandbox") + 1] != "read-only" or "mcp_servers={}" not in argv:
-    sys.exit(3)
-if "GH_TOKEN" in os.environ or "BRINDLE_AGENT_ID" in os.environ:
-    sys.exit(4)
-out = argv[argv.index("--output-last-message") + 1]
-prompt = sys.stdin.read()
-base = re.search(r"Base commit: (\w+)", prompt).group(1)
-head = re.search(r"Head commit: (\w+)", prompt).group(1)
-mode = os.environ["FAKE_REVIEW"]
-if mode == "crash":
-    sys.exit(1)
-seen = " ".join(sorted(n for n in os.listdir(".") if n != ".git"))
-block = {"base": base, "head": head, "complete": True, "approved": False, "summary": "done",
-         "findings": [{"priority": "P2", "title": "saw " + seen, "location": "a.py:1", "detail": ""}]}
-if mode == "approve":
-    block.update(approved=True, findings=[])
-elif mode == "wrong-head":
-    block["head"] = "0" * 40
-elif mode == "incomplete":
-    block["complete"] = False
-elif mode == "approve-with-finding":
-    block["approved"] = True
-reply = "notes\n" if mode == "no-block" else "notes\n```brindle-review\n" + json.dumps(block) + "\n```\n"
-with open(out, "w", encoding="utf-8") as f:
-    f.write(reply)
-'''
+from brindle import agents, airgap, git, pr_review
+from brindle.db import Agent
 
 
 def _change(path, name, text=None):
@@ -54,69 +22,109 @@ def _change(path, name, text=None):
 
 
 @pytest.fixture
-def reviewer(repo, tmp_path, monkeypatch):
-    """``repo`` reviewed by the built-in Codex reviewer, played by FAKE_CODEX."""
-    config = Path(repo) / ".brindle" / "config.local.json"
-    config.parent.mkdir(exist_ok=True)
-    config.write_text(json.dumps({"review_profile": "review.gpt"}))
-    monkeypatch.setenv("FAKE_RAN", str(tmp_path / "reviewer-ran"))
-    fake = tmp_path / "bin" / "codex"
-    fake.parent.mkdir()
-    fake.write_text(f"#!{sys.executable}\n{FAKE_CODEX}", encoding="utf-8")
-    fake.chmod(0o755)
-    if conftest._WINDOWS:
-        fake = conftest._windows_program(fake, FAKE_CODEX)
-    monkeypatch.setenv("BRINDLE_CODEX_BIN", str(fake))
+def review(db, repo, tmp_path, monkeypatch):
+    """``run(mode)`` reviews the pinned range of ``repo``. The fake reviewer
+    stands in at agents.spawn, where the configured reviewer's CLI would
+    start: it records what it was given and saw, then answers through the
+    real submit_review as ``mode`` says ("silent": never answers; "edits":
+    writes into its checkout first)."""
+    seen = {}
 
-    def run(mode):
-        monkeypatch.setenv("FAKE_REVIEW", mode)
-        return pr_review.run_reviewer(pin)
+    def spawn(db_, ws, profile, *, prompt=None, mode="interactive", review_sha=None, **kw):
+        files = sorted(n for n in os.listdir(ws.path) if n != ".git")
+        seen.update(profile=profile, prompt=prompt, ws=ws, files=files)
+        rid = f"rev-{len(db_.list_agents(ws.id))}"
+        db_.add_agent(Agent(rid, ws.id, profile, "claude", kw.get("parent_id"), mode, "idle",
+                            f"%fake-{rid}", None, time.time(), review_sha=review_sha))
+        if seen["mode"] == "edits":
+            (Path(ws.path) / "note.txt").write_text("x")
+        if seen["mode"] != "silent":
+            agents.submit_review(db_, rid, seen["mode"] == "approve", "saw " + " ".join(files))
+        return db_.get_agent(rid)
 
+    monkeypatch.setattr(agents, "spawn", spawn)
     base = git.head(repo)
     # The PR's own agent settings and a git hook it would run on checkout.
     _change(repo, ".claude/settings.json", "{}")
     _change(repo, ".codex/config.toml", "")
+    hook = Path(repo) / ".githooks" / "post-checkout"
     _change(repo, ".githooks/post-checkout", f"#!/bin/sh\ntouch '{tmp_path / 'hook-ran'}'\n")
-    (Path(repo) / ".githooks" / "post-checkout").chmod(0o755)
+    hook.chmod(0o755)
     git.run(["add", ".githooks"], repo)
     git.run(["commit", "-qm", "hook mode", "--allow-empty"], repo)
     pin = pr_review.Target(str(repo), base, _change(repo, "on-pr"))
     git.run(["config", "core.hooksPath", ".githooks"], repo)
+
+    def run(mode):
+        seen["mode"] = mode
+        return pr_review.run_reviewer(pin)
+
+    run.seen, run.pin = seen, pin
     return run
 
 
-def test_reviewer_sees_only_the_pinned_head_and_leaves_the_checkout(repo, reviewer, tmp_path, monkeypatch):
+def _left_behind(db, repo, seen):
+    """What of the review is still there: its workspace record, branch, worktree."""
+    ws = seen["ws"]
+    return (db.get_workspace(ws.id), git.out(["branch", "--list", ws.branch], repo),
+            os.path.exists(ws.path))
+
+
+def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db, repo, review, tmp_path):
     local = _change(repo, "local-only")
     # Another worktree whose folder is away for now: its record isn't the review's to drop.
     away = tmp_path / "away"
     git.run(["-c", f"core.hooksPath={tmp_path / 'no-hooks'}", "worktree", "add", "-q", "--detach", str(away)], repo)
     shutil.rmtree(away)
-    monkeypatch.setenv("GH_TOKEN", "gh-secret")
-    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
 
-    verdict = reviewer("finding")
+    verdict = review("findings")
 
     assert not verdict.approved
-    assert "on-pr" in verdict.summary and "local-only" not in verdict.summary
-    assert ".claude" not in verdict.summary and ".codex" not in verdict.summary
+    seen = review.seen
+    assert review.pin.head_sha in seen["prompt"] and "Whole-PR review" in seen["prompt"]
+    assert seen["ws"].base_branch == review.pin.base_sha
+    assert "on-pr" in seen["files"] and "local-only" not in seen["files"]
+    assert ".claude" not in seen["files"] and ".codex" not in seen["files"]
+    assert verdict.summary.endswith("saw " + " ".join(seen["files"]))
     assert not (tmp_path / "hook-ran").exists()
     assert git.head(repo) == local
+    assert _left_behind(db, repo, seen) == (None, "", False)
     listed = git.out(["worktree", "list", "--porcelain"], repo).split("\nworktree ")
     assert len(listed) == 2 and listed[1].startswith(str(away))
 
 
-def test_reviewer_air_gap_mode_refuses_stops_the_review_before_launch(reviewer, tmp_path, monkeypatch):
+@pytest.mark.parametrize("profile", [
+    "review.gpt",
+    pytest.param("review.gemini", marks=pytest.mark.variant("an agy reviewer goes through the same path")),
+    pytest.param("review.opencode", marks=pytest.mark.variant("an OpenCode reviewer goes through the same path")),
+    pytest.param("review.qwen3-coder", marks=pytest.mark.variant("a native local reviewer goes through the same path")),
+])
+def test_review_approval_comes_from_whichever_reviewer_is_configured(repo, review, profile, tmp_path,
+                                                                    monkeypatch):
+    from brindle import local_setup
+
+    stub = tmp_path / "agent-cli"     # never run: the fake reviewer stands in for it
+    stub.write_text("")
+    stub.chmod(0o755)
+    for name in ("BRINDLE_CODEX_BIN", "BRINDLE_AGY_BIN", "BRINDLE_OPENCODE_BIN"):
+        monkeypatch.setenv(name, str(stub))
+    monkeypatch.setattr(local_setup, "memory_problem", lambda p: None)   # the local model fits
+    config = Path(repo) / ".brindle" / "config.local.json"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(json.dumps({"review_profile": profile}))
+    assert review("approve").approved
+    assert review.seen["profile"] == profile
+
+
+@pytest.mark.parametrize("mode", ["silent", "edits"])
+def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, review, mode):
+    with pytest.raises(RuntimeError, match="^Review incomplete"):
+        review(mode)
+    assert _left_behind(db, repo, review.seen) == (None, "", False)
+
+
+def test_review_stops_before_a_reviewer_starts_when_the_shared_gate_refuses(review, monkeypatch):
     monkeypatch.setenv(airgap.ENV, "1")    # the variable, not a config: a config arms the whole process
     with pytest.raises(RuntimeError, match="^Review incomplete"):
-        reviewer("approve")
-    assert not (tmp_path / "reviewer-ran").exists()
-
-
-def test_reviewer_approves_a_complete_review_with_no_findings(reviewer):
-    assert reviewer("approve").approved
-
-
-@pytest.mark.parametrize("mode", ["no-block", "wrong-head", "incomplete", "approve-with-finding", "crash"])
-def test_reviewer_fails_closed_on_output_that_isnt_a_complete_review(reviewer, mode):
-    with pytest.raises(RuntimeError, match="^Review incomplete"):
-        reviewer(mode)
+        review("approve")
+    assert "prompt" not in review.seen
