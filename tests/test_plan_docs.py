@@ -166,15 +166,20 @@ def test_send_back_comments_saved_before_the_verdict(db, session, monkeypatch):
             assert posted.status_code == 200
         return guard(db, plan_id)
 
-    monkeypatch.setattr(plan_docs, "revision_guard", finish_post)
+    first = "Explain how to migrate existing presets."
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        posted = client.post(path + "/comments", json={
+            "rev": 1, "anchor": {"kind": "section", "section": "s1"}, "text": first})
+        assert posted.status_code == 200
+        monkeypatch.setattr(plan_docs, "revision_guard", finish_post)
         sent = client.post(path + "/decide", json={
             "rev": 1, "approved": False, "picks": {}, "comments": [], "note": ""})
         assert sent.status_code == 200
     assert wake.poke_path(boss.id).read_text()
     prompt, _ = wake.take(db, db.get_agent(boss.id))
-    assert feedback in prompt
-    assert sent.json()["threads"][0]["sent"]
+    assert prompt.count(first) == 1
+    assert prompt.count(feedback) == 1
+    assert [t["sent"] for t in sent.json()["threads"]] == [True, True]
 
 
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")
