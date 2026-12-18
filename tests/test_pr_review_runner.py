@@ -170,6 +170,10 @@ def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, 
 ])
 def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
     real = pr_review._cleanup
+    if change == "attach":
+        pending = []
+        monkeypatch.setattr(agents, "finish_review_later", lambda *ids: pending.append(ids))
+        monkeypatch.setattr(agents, "close_later", lambda rid: agents.close_removed(db, rid))
     name = {"edit": "on-pr", "excluded": "AGENTS.md", "ignored": ".env"}.get(change)
     if change == "ignored":
         (Path(repo) / ".git/info/exclude").write_text(".env\n")
@@ -225,6 +229,11 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
         review("approve")
     path = Path(review.seen["ws"].path)
     try:
+        if change == "attach":
+            # The detached verdict handler can start after cleanup refused to stop the reviewer.
+            rid, ws_id = pending.pop()
+            agents.finish_review(db, rid, ws_id)
+            assert db.get_agent(rid) is not None
         record, listed, present = _left_behind(db, repo, review.seen)
         assert listed and present and review.seen["owner"].exists()
         if name or change == "interrupt":

@@ -290,6 +290,14 @@ def _left_out(tree: Path) -> tuple[str, ...]:
     return (*PROJECT_CONFIG, Path(inside).parts[0])
 
 
+_PRIVATE_PREFIX = "pr-review-"
+
+
+def owns_teardown(ws_id: str) -> bool:
+    """Recognize the private workspace even if cleanup already removed its row."""
+    return re.fullmatch(rf"[^/]+/{_PRIVATE_PREFIX}[0-9a-f]{{32}}", ws_id) is not None
+
+
 def _workspace(db: DB, target: Target, scratch: Path, excluded: list[Path]) -> Workspace:
     """The review's own workspace (see the module docstring), registered."""
     root = git.main_repo_root(target.repo_root)
@@ -315,4 +323,4 @@ def _workspace(db: DB, target: Target, scratch: Path, excluded: list[Path]) -> W
         raise RuntimeError(f"couldn't check out the head commit for review: {e}") from e
     # An existing checkout as far as brindle is concerned: removing it deletes no files.
     return workspaces.adopt_root(db, str(tree), base_branch=target.base_sha,
-                                 private_name=f"pr-review-{uuid.uuid4().hex}")
+                                 private_name=f"{_PRIVATE_PREFIX}{uuid.uuid4().hex}")
