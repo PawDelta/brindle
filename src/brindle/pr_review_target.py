@@ -34,10 +34,9 @@ def resolve_target(path: str, number: int | None = None, base: str | None = None
     # Branches and refs/pull/N/head can advance after gh answered. Fetch only
     # the reported objects and leave the checkout and shared FETCH_HEAD alone.
     missing = [oid for oid in pinned if not git.ok(["cat-file", "-e", oid], root)]
-    if missing and not git.background_fetch(
-        root, ["--no-tags", "--no-write-fetch-head", "origin", *missing], raise_on_refusal=True
-    ):
-        raise git.GitError(f"Could not fetch pinned commits for PR #{number}")
+    if missing:
+        git.run([*git.connected_github_config(), "fetch", "--quiet", "--no-tags",
+                 "--no-write-fetch-head", "origin", *missing], root)
     for oid in pinned:
         if _commit(root, oid) != oid:
             raise git.GitError(f"Expected a commit for PR #{number} at {oid}")

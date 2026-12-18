@@ -17,14 +17,21 @@ def test_numbered_review_fetches_both_missing_commits(repo, tmp_path, monkeypatc
     local = git.head(checkout)
     git.run(["commit", "--allow-empty", "-qm", "base"], repo)
     base = git.head(repo)
+    git.run(["checkout", "-qb", "topic", local], repo)
     git.run(["commit", "--allow-empty", "-qm", "topic"], repo)
     head = git.head(repo)
     git.run(["push", "origin", f"{base}:refs/heads/main", "HEAD:refs/pull/42/head"], repo)
     monkeypatch.setattr(workspaces, "gh_pr_view", lambda *_: dict(baseRefOid=base, headRefOid=head))
+    # Only the foreground connection config grants access to this local stand-in.
+    git.run(["remote", "set-url", "origin", "private-origin"], checkout)
+    origin = (tmp_path / "origin.git").as_posix()
+    monkeypatch.setattr(git, "connected_github_config", lambda: [
+        "-c", f"url.{origin}.insteadOf=private-origin",
+    ])
 
     target = resolve_target(str(checkout), 42)
     assert (target.base_sha, target.head_sha) == (base, head)
-    assert git.is_ancestor(target.repo_root, target.base_sha, target.head_sha)
+    assert git.out(["merge-base", target.base_sha, target.head_sha], target.repo_root) == local
     assert git.head(checkout) == local
 
 
