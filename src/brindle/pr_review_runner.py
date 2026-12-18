@@ -5,9 +5,16 @@ is the repository's configured review profile (``review_profile``, else
 ``reviewer``), started headless with the packaged ``pr_review.md`` and the
 pinned base and head:
 
+* Before anything is checked out it passes request_review's gate
+  (``agents._reviewer_can_run``: air-gap mode, the provider installed and
+  signed in, its health, model policy) with the model that gate resolved,
+  and its profile's auth route is checked.
 * It works in a detached worktree made at the head commit for this review,
   never in the person's checkout, whose branch or edits may be elsewhere.
-  The worktree is removed afterwards.
+  No git hook runs while it is made, and the PR's ``.claude``, ``.codex``,
+  ``.agents`` and ``.mcp.json`` are left out of it, so the PR can't give the
+  reviewer settings, hooks, MCP servers or skills (Claude Code also loads
+  user settings only). The worktree is removed afterwards.
 * It runs read-only: Codex in its read-only sandbox, Claude Code with only
   its Read, Grep and Glob tools. Neither gets an MCP server (so no brindle
   tools and no subagents through them), brindle's agent identity or a
@@ -42,6 +49,9 @@ INCOMPLETE = "Review incomplete"
 BLOCK = "brindle-review"
 PRIORITIES = ("P0", "P1", "P2", "P3")
 READ_TOOLS = "Read,Grep,Glob"
+# The project files through which Claude Code or Codex would take settings,
+# hooks, MCP servers, skills or agents from the checkout they run in.
+PROJECT_CONFIG = (".claude", ".codex", ".agents", ".mcp.json")
 SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 FENCE = re.compile(r"^```" + BLOCK + r"[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
 # What the reviewer's environment never carries: brindle's identity (so it
@@ -78,21 +88,53 @@ def rubric() -> str:
     return resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
 
 
-def reviewer_profile(repo_root: str) -> "Profile":
-    """The repository's configured reviewer, as request_review would pick it
-    without a worker to pair it with."""
-    from brindle.agents import default_review_profile
-    from brindle.config import load_repo_config
-    from brindle.profiles import load_profile
+@dataclass(frozen=True)
+class Reviewer:
+    profile: "Profile"
+    model: str | None          # the model the gate cleared, passed to the CLI
+    env: dict[str, str]        # the CLI's environment (see _environment)
 
-    cfg = load_repo_config(repo_root)
-    name = default_review_profile(cfg, None, None, repo_root)
+
+def reviewer(repo_root: str) -> Reviewer:
+    """The repository's configured reviewer, as request_review would pick it
+    without a worker to pair it with, cleared by the gate request_review uses
+    (air-gap mode, the provider installed and signed in, its health, model
+    policy) with the model that gate resolved."""
+    import time
+
+    from brindle import agents
+    from brindle.config import load_repo_config
+    from brindle.db import Workspace
+    from brindle.profiles import compose, subscription_token_problem
+
+    try:
+        cfg = load_repo_config(repo_root)
+    except ValueError as e:
+        raise Incomplete(f"can't read this repo's brindle config: {e}") from e
+    name = agents.default_review_profile(cfg, None, None, repo_root)
     if not name:
         raise Incomplete("no reviewer profile is configured (set review_profile)")
+    branch = git.run(["symbolic-ref", "--short", "-q", "HEAD"], repo_root, check=False).stdout.strip()
+    # The checkout under review as the workspace the gate decides for: the
+    # same repo config, path and branch a pane there would be judged by.
+    ws = Workspace("pr-review", repo_root, "pr-review", "session", branch or "HEAD", None,
+                   repo_root, None, "", time.time())
     try:
-        return load_profile(name, repo_root)
-    except Exception as e:  # noqa: BLE001 -- any broken profile means no review
-        raise Incomplete(f"reviewer profile {name!r} can't be loaded: {e}") from e
+        profile = compose("reviewer", name, repo_root)
+        if why := subscription_token_problem(profile):
+            raise Incomplete(why)
+        if profile.provider not in ("codex", "claude"):
+            raise Incomplete(f"reviewer profile {name!r} uses the {profile.provider} provider, "
+                             "which can't run a read-only PR review; set review_profile to a "
+                             "Codex or Claude reviewer")
+        launch = agents.resolve_review_launch(profile, ws, None)
+        agents._reviewer_can_run(name, ws, cfg, launch=launch)
+        env = _environment(profile, launch.config_home if launch else None)
+    except Incomplete:
+        raise
+    except Exception as e:  # noqa: BLE001 -- anything the gate can't clear means no review
+        raise Incomplete(f"reviewer profile {name!r} can't run: {e}") from e
+    return Reviewer(profile, launch.model if launch else profile.model, env)
 
 
 def run(target: "Target") -> "Verdict":
@@ -136,28 +178,47 @@ def _review(target: "Target") -> Reply:
         raise Incomplete(f"no merge base between the pinned commits: {e}") from e
     if merge_base == target.head_sha:
         raise Incomplete("the head adds nothing to the base, so there is no change to review")
-    profile = reviewer_profile(repo)
-    if profile.provider not in ("codex", "claude"):
-        raise Incomplete(f"reviewer profile {profile.name!r} uses the {profile.provider} provider, "
-                         "which can't run a read-only PR review; set review_profile to a "
-                         "Codex or Claude reviewer")
+    chosen = reviewer(repo)    # cleared before anything is checked out
     scratch = tempfile.mkdtemp(prefix="brindle-pr-review-")
     tree = str(Path(scratch) / "tree")
     try:
-        try:
-            git.run(["worktree", "add", "--detach", tree, target.head_sha], repo)
-        except git.GitError as e:
-            raise Incomplete(f"couldn't check out the head commit for review: {e}") from e
+        _checkout(repo, tree, target.head_sha, scratch)
         diff_path = Path(scratch) / "pr.diff"
         diff = git.run(["diff", "--no-color", "--no-ext-diff", f"{target.base_sha}...{target.head_sha}"],
                        repo).stdout
         diff_path.write_text(diff, encoding="utf-8")
         prompt = build_prompt(target, merge_base, tree, str(diff_path))
-        text = _launch(profile, prompt, tree, scratch)
+        text = _launch(chosen, prompt, tree, scratch)
         _check_untouched(tree, target.head_sha)
         return parse(text, target)
     finally:
         _remove(repo, tree, scratch)
+
+
+def _checkout(repo: str, tree: str, head: str, scratch: str) -> None:
+    """A detached worktree of ``head`` at ``tree`` that can't configure the
+    reviewer: no git hook runs while it is made (a hooksPath inside the repo
+    would run the PR's own script), and the agent CLIs' project files
+    (PROJECT_CONFIG) are left out of it, so neither CLI loads the PR's
+    settings, hooks, MCP servers or skills. They stay readable through git
+    (``git show HEAD:<path>``) and in the diff."""
+    hooks = Path(scratch) / "no-hooks"
+    hooks.mkdir()
+    try:
+        git.run(["-c", f"core.hooksPath={hooks}", "worktree", "add", "--detach", tree, head], repo)
+        found = git.run(["ls-files", "-z", "--", *PROJECT_CONFIG], tree).stdout.split("\0")
+        paths = [p for p in found if p]
+        if paths:
+            # Tracked but absent from disk, without the checkout counting as changed.
+            git.run(["update-index", "--skip-worktree", "--", *paths], tree)
+    except git.GitError as e:
+        raise Incomplete(f"couldn't check out the head commit for review: {e}") from e
+    for name in PROJECT_CONFIG:
+        target = Path(tree) / name
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        elif target.exists() or target.is_symlink():
+            target.unlink()
 
 
 def _check_commits(target: "Target") -> None:
@@ -204,46 +265,55 @@ findings. `priority` is one of {", ".join(PRIORITIES)}.
 """
 
 
-def _environment(profile: "Profile") -> dict[str, str]:
-    from brindle.provider_homes import launch_env
+def _environment(profile: "Profile", config_home: str | None) -> dict[str, str]:
+    """The reviewer's environment: the profile's own variables and auth route
+    (a ProfileError when its auth can't be met) and the CLI home the gate
+    cleared it with, less brindle's agent identity and GitHub credentials."""
+    from brindle import provider_homes
+    from brindle.cloud_login import profile_env
 
-    env = {**os.environ, **profile.env, **launch_env(profile.provider)}
+    home = (provider_homes.env_for(profile.provider, config_home) if config_home is not None
+            else provider_homes.launch_env(profile.provider))
+    env = {**os.environ, **profile.env, **profile_env(profile, profile.env), **home}
     for name in list(env):
         if name.startswith("BRINDLE_AGENT") or name in _DROPPED_ENV:
             del env[name]
     return env
 
 
-def command(profile: "Profile", tree: str, scratch: str, last: str) -> list[str]:
-    """The reviewer's argv: headless, read-only, with no MCP servers."""
+def command(chosen: Reviewer, tree: str, scratch: str, last: str) -> list[str]:
+    """The reviewer's argv: headless, read-only, with no MCP servers and only
+    the person's own (user) settings."""
     from brindle import providers
 
+    profile = chosen.profile
     if profile.provider == "codex":
         argv = [providers.codex_binary(), "exec", "--skip-git-repo-check", "--sandbox", "read-only",
                 "-C", tree, "-c", "mcp_servers={}", "--output-last-message", last]
-        if profile.model:
-            argv += ["--model", profile.model]
+        if chosen.model:
+            argv += ["--model", chosen.model]
         if profile.effort:
             argv += ["-c", f"model_reasoning_effort={json.dumps(profile.effort)}"]
         return [*argv, "-"]
     # --add-dir is variadic: keep a flag after it (the prompt comes on stdin).
     argv = [providers.claude_binary(), "-p", "--add-dir", scratch, "--output-format", "json",
             "--tools", READ_TOOLS, "--allowedTools", READ_TOOLS, "--permission-mode", "dontAsk",
-            "--strict-mcp-config", "--no-session-persistence"]
-    if profile.model:
-        argv += ["--model", profile.model]
+            "--setting-sources", "user", "--strict-mcp-config", "--no-session-persistence"]
+    if chosen.model:
+        argv += ["--model", chosen.model]
     if profile.effort:
         argv += ["--effort", profile.effort]
     return argv
 
 
-def _launch(profile: "Profile", prompt: str, tree: str, scratch: str) -> str:
+def _launch(chosen: Reviewer, prompt: str, tree: str, scratch: str) -> str:
     from brindle import spawn
     from brindle.ci_adapters import REVIEW_TIMEOUT, claude_env
 
+    profile = chosen.profile
     last = str(Path(scratch) / "reply.txt")
-    argv = command(profile, tree, scratch, last)
-    env = _environment(profile)
+    argv = command(chosen, tree, scratch, last)
+    env = chosen.env
     if profile.provider == "claude":
         env = claude_env(env)
     try:

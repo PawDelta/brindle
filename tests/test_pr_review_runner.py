@@ -6,13 +6,14 @@ from pathlib import Path
 import conftest
 import pytest
 
-from brindle import git, pr_review
+from brindle import airgap, git, pr_review
 
 # The fake reviewer: it refuses to run unless launched read-only with no MCP
 # servers and without brindle's identity or a GitHub token, then answers as
 # FAKE_REVIEW says, naming the files its working directory holds.
 FAKE_CODEX = r'''
 import json, os, re, sys
+open(os.environ["FAKE_RAN"], "w").close()
 argv = sys.argv[1:]
 if argv[argv.index("--sandbox") + 1] != "read-only" or "mcp_servers={}" not in argv:
     sys.exit(3)
@@ -42,8 +43,10 @@ with open(out, "w", encoding="utf-8") as f:
 '''
 
 
-def _change(path, name):
-    (Path(path) / name).write_text(name)
+def _change(path, name, text=None):
+    file = Path(path) / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text or name)
     git.run(["add", name], path)
     git.run(["commit", "-qm", name], path)
     return git.head(path)
@@ -55,6 +58,7 @@ def reviewer(repo, tmp_path, monkeypatch):
     config = Path(repo) / ".brindle" / "config.local.json"
     config.parent.mkdir(exist_ok=True)
     config.write_text(json.dumps({"review_profile": "review.gpt"}))
+    monkeypatch.setenv("FAKE_RAN", str(tmp_path / "reviewer-ran"))
     fake = tmp_path / "bin" / "codex"
     fake.parent.mkdir()
     fake.write_text(f"#!{sys.executable}\n{FAKE_CODEX}", encoding="utf-8")
@@ -68,11 +72,19 @@ def reviewer(repo, tmp_path, monkeypatch):
         return pr_review.run_reviewer(pin)
 
     base = git.head(repo)
+    # The PR's own agent settings and a git hook it would run on checkout.
+    _change(repo, ".claude/settings.json", "{}")
+    _change(repo, ".codex/config.toml", "")
+    _change(repo, ".githooks/post-checkout", f"#!/bin/sh\ntouch '{tmp_path / 'hook-ran'}'\n")
+    (Path(repo) / ".githooks" / "post-checkout").chmod(0o755)
+    git.run(["add", ".githooks"], repo)
+    git.run(["commit", "-qm", "hook mode", "--allow-empty"], repo)
     pin = pr_review.Target(str(repo), base, _change(repo, "on-pr"))
+    git.run(["config", "core.hooksPath", ".githooks"], repo)
     return run
 
 
-def test_reviewer_sees_only_the_pinned_head_and_leaves_the_checkout(repo, reviewer, monkeypatch):
+def test_reviewer_sees_only_the_pinned_head_and_leaves_the_checkout(repo, reviewer, tmp_path, monkeypatch):
     local = _change(repo, "local-only")
     monkeypatch.setenv("GH_TOKEN", "gh-secret")
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
@@ -81,8 +93,17 @@ def test_reviewer_sees_only_the_pinned_head_and_leaves_the_checkout(repo, review
 
     assert not verdict.approved
     assert "on-pr" in verdict.summary and "local-only" not in verdict.summary
+    assert ".claude" not in verdict.summary and ".codex" not in verdict.summary
+    assert not (tmp_path / "hook-ran").exists()
     assert git.head(repo) == local
     assert len(git.out(["worktree", "list", "--porcelain"], repo).split("\nworktree ")) == 1
+
+
+def test_reviewer_air_gap_mode_refuses_stops_the_review_before_launch(reviewer, tmp_path, monkeypatch):
+    monkeypatch.setenv(airgap.ENV, "1")    # the variable, not a config: a config arms the whole process
+    with pytest.raises(RuntimeError, match="^Review incomplete"):
+        reviewer("approve")
+    assert not (tmp_path / "reviewer-ran").exists()
 
 
 def test_reviewer_approves_a_complete_review_with_no_findings(reviewer):
