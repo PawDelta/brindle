@@ -110,8 +110,7 @@ export function sharedSource(client: SharedDesignClient, id: string, repo?: stri
                              sending?: (item: Delivery | null) => void): DocSource<SharedDesign> {
   const send = async (tail: string, body: Record<string, unknown>, submissionId?: string) => {
     const payload = repo ? { ...body, repo } : body;
-    // Questions bypass the outbox. Their dispatch needs the specific saved question in the response.
-    if (body.question || !["comments", "suggestions", "votes", "sign-offs"].includes(tail))
+    if (!["comments", "suggestions", "votes", "sign-offs"].includes(tail))
       return client.writeSharedDesign(id, tail, payload);
     const client_id = submissionId ?? crypto.randomUUID();
     const target = tail === "sign-offs" && typeof body.version === "number" ? { ...body, rev: body.version } : body;

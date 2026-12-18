@@ -119,12 +119,11 @@ def test_asking_to_see_the_shared_plans_visual_finishes_the_thread(db, session, 
 
     assert reloaded["question"]
     reply, = reloaded["replies"]
-    if case != "omitted_thread":
-        thread, = shown
-        assert reloaded["id"] == thread["id"]
-        if case not in ("reply_offline", "lost_reply", "extended_outage"):
-            assert thread["replies"] == [reply]
-    found = case in ("available", "lost_reply")
+    thread, = shown
+    assert reloaded["id"] == thread["id"]
+    if case not in ("reply_offline", "lost_reply", "extended_outage"):
+        assert thread["replies"] == [reply]
+    found = case in ("available", "lost_reply", "omitted_thread")
     assert (link in reply["text"]) is found
     assert reply["from_supervisor"] is found
     assert not db.conn.execute("SELECT 1 FROM doc_visual_replies").fetchone()
