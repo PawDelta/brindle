@@ -283,6 +283,7 @@ def test_the_person_reviews_a_design_doc_through_the_routes(db, session, tmp_pat
         assert "Does a rented VM count?" in said and "Repo first." in said
         assert providers.PROVIDERS["claude"].format_attachment(costs) in said   # the path as the CLI is told it
         assert "Label the arrows." not in said             # resolved: not carried
+        assert said in mcp_server.read_messages()
         assert [t["sent"] for t in got["threads"]][:3] == [True, False, True]
         assert got["threads"][0]["replies"][0]["sent"] is True   # the verdict carried the reply too
         assert post("/edit", rev=3, section="summary", start=0, before="Workers", after="W").status_code == 409
