@@ -7245,7 +7245,7 @@ class DB:
                 "AND a.mode IN ('assign','handoff','handoff_detached') "
                 "AND NOT EXISTS (SELECT 1 FROM tasks linked WHERE linked.agent_id=a.id) "
                 "AND NOT EXISTS (SELECT 1 FROM task_launches WHERE agent_id=a.id))",
-                (task.id, task.caller_id, task.repo_root, _path_arg(task.repo_root)),
+                (task.id, task.caller_id, task.repo_root, _path_arg(task.repo_root)),  # spelling-ok: task row's own value
             ).rowcount == 1
 
     def count_forced_tasks(self) -> int:
