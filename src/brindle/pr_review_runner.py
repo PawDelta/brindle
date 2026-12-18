@@ -33,13 +33,12 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from brindle import git
+from brindle import git, private_file
 
 if TYPE_CHECKING:
     from brindle.pr_review import Target, Verdict
@@ -179,7 +178,7 @@ def _review(target: "Target") -> Reply:
     if merge_base == target.head_sha:
         raise Incomplete("the head adds nothing to the base, so there is no change to review")
     chosen = reviewer(repo)    # cleared before anything is checked out
-    scratch = tempfile.mkdtemp(prefix="brindle-pr-review-")
+    scratch = private_file.make_temp_dir(prefix="brindle-pr-review-")
     tree = str(Path(scratch) / "tree")
     try:
         _checkout(repo, tree, target.head_sha, scratch)
@@ -353,10 +352,30 @@ def _check_untouched(tree: str, head: str) -> None:
 
 
 def _remove(repo: str, tree: str, scratch: str) -> None:
+    """Remove this review's worktree and nothing else: no prune, which would
+    also drop other worktrees whose folders are missing for now."""
+    admin = _admin_dir(tree)
     if Path(tree).exists():
         git.run(["worktree", "remove", "--force", tree], repo, check=False)
     shutil.rmtree(scratch, ignore_errors=True)
-    git.run(["worktree", "prune"], repo, check=False)
+    if admin is not None and admin.is_dir():
+        # git couldn't remove it: its record under .git/worktrees is ours alone.
+        shutil.rmtree(admin, ignore_errors=True)
+
+
+def _admin_dir(tree: str) -> Path | None:
+    """The record git keeps for the worktree at ``tree`` (``.git/worktrees/<name>``),
+    from the ``gitdir:`` line of its ``.git`` file."""
+    try:
+        line = (Path(tree) / ".git").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir:"):
+        return None
+    admin = Path(line.removeprefix("gitdir:").strip())
+    if not admin.is_absolute():     # worktree.useRelativePaths
+        admin = (Path(tree) / admin).resolve()
+    return admin if admin.parent.name == "worktrees" else None
 
 
 def parse(text: str, target: "Target") -> Reply:

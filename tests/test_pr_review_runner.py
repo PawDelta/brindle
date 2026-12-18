@@ -1,5 +1,6 @@
 """The PR reviewer launch (brindle.pr_review_runner) against a fake Codex CLI."""
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -86,6 +87,10 @@ def reviewer(repo, tmp_path, monkeypatch):
 
 def test_reviewer_sees_only_the_pinned_head_and_leaves_the_checkout(repo, reviewer, tmp_path, monkeypatch):
     local = _change(repo, "local-only")
+    # Another worktree whose folder is away for now: its record isn't the review's to drop.
+    away = tmp_path / "away"
+    git.run(["-c", f"core.hooksPath={tmp_path / 'no-hooks'}", "worktree", "add", "-q", "--detach", str(away)], repo)
+    shutil.rmtree(away)
     monkeypatch.setenv("GH_TOKEN", "gh-secret")
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
 
@@ -96,7 +101,8 @@ def test_reviewer_sees_only_the_pinned_head_and_leaves_the_checkout(repo, review
     assert ".claude" not in verdict.summary and ".codex" not in verdict.summary
     assert not (tmp_path / "hook-ran").exists()
     assert git.head(repo) == local
-    assert len(git.out(["worktree", "list", "--porcelain"], repo).split("\nworktree ")) == 1
+    listed = git.out(["worktree", "list", "--porcelain"], repo).split("\nworktree ")
+    assert len(listed) == 2 and listed[1].startswith(str(away))
 
 
 def test_reviewer_air_gap_mode_refuses_stops_the_review_before_launch(reviewer, tmp_path, monkeypatch):
