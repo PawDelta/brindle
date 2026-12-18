@@ -18,6 +18,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { DaemonError, type AccountInfo, type Cost, type DaemonClient } from "../../api/client";
+import { useDaemon } from "../../api/context";
 import type { OrgLinkDTO } from "../../api/schema";
 import type { OpenUrl } from "../../api/open";
 import { plain } from "../../api/wording";
@@ -536,6 +537,11 @@ function Spend({ client, openUrl, signedIn, paying, revision }: { client: Daemon
    now, not as of the last minute's poll. Brought into view on opening, and
    again on each new `ask` (the sidebar's reading clicked again). */
 export function UsagePanel({ ask }: { ask?: number }) {
+  const client = useDaemon();
+  const store = useStore();
+  const account = useAppState((s) => s.account);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const { reload } = useUsage();
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -544,7 +550,39 @@ export function UsagePanel({ ask }: { ask?: number }) {
   useEffect(() => {
     ref.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }, [ask]);
-  return <UsageSection ref={ref} />;
+  const logout = async () => {
+    if (busy || !account?.signed_in) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await client.accountLogout();
+      const current = store.getState().account;
+      if (current?.signed_in && current.subject === account.subject && current.name === account.name) {
+        store.dispatch({ type: "account", account: { signed_in: false }, began: accountTicket() });
+      }
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <UsageSection ref={ref} />
+      {account?.signed_in && (
+        <section className={`${card} flex flex-wrap items-center gap-s2 px-s2 py-s2`} aria-label="brindle account">
+          <div className="flex-1">
+            <h2 className={h2}>{account.name ?? "brindle account"}</h2>
+            <p className="text-sm text-ink-2">Log out of the app only. You’ll stay signed in to brindle in your browser.</p>
+          </div>
+          <button type="button" className={quiet} disabled={busy} onClick={() => void logout()} data-testid="usage-logout">
+            Log out
+          </button>
+          {error && <p role="alert" className={alert}>{error}</p>}
+        </section>
+      )}
+    </>
+  );
 }
 
 /* Settings › Account: the plan (or sign-in), the spend and what the plan includes. */

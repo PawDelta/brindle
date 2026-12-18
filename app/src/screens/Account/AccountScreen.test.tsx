@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountInfo } from "../../api/client";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
-import { AccountPanel } from ".";
+import { AccountPanel, UsagePanel } from ".";
 import { ACCOUNT_URL, DOCS_URL, ENTERPRISE_URL, PRICING_URL } from "./account";
 import { UsageContext } from "../../store/usage";
 import { usageScenario } from "../../test/usage";
@@ -143,6 +143,18 @@ describe("joined a team", () => {
 });
 
 describe("account screen", () => {
+  it("lets a signed-in user log out from usage", async () => {
+    const daemon = new FakeDaemon();
+    const { client, store } = connectDaemon(daemon);
+    store.dispatch({ type: "account", account: await client.account() });
+    render(inTestContext(<UsagePanel />, { client, store }, { daemon: true }));
+
+    fireEvent.click(screen.getByTestId("usage-logout"));
+    await waitFor(() => expect(store.getState().account?.signed_in).toBe(false));
+    expect(daemon.data.account.signed_in).toBe(false);
+    expect(screen.queryByTestId("usage-logout")).toBeNull();
+  });
+
   it("renders Antigravity model quotas with the same meters as Claude windows", () => {
     const now = Date.now() / 1000;
     const usage = usageScenario("normal");
