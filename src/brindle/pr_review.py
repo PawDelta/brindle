@@ -208,9 +208,10 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
                 not registered or (p.id, p.pid) != shell or not p.idle() or not paths.same(p.path, tree)
                 for p in _other_panes(ws, reviewer if stopping else None))):
             raise RuntimeError(f"Review session in use at {tree}")
-        # Git status can overlook a file written to a skip-worktree entry.
+        # Normal status misses ignored additions and can overlook recreated skip-worktree files.
         if (any(os.path.lexists(p) for p in excluded)
-                or git.head(tree) != target.head_sha or git.dirty_files(tree)):
+                or git.head(tree) != target.head_sha or git.dirty_files(tree)
+                or git.out(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], tree)):
             raise RuntimeError(f"Review checkout changed at {tree}")
 
     if ws is not None:

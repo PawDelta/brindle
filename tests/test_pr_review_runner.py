@@ -162,11 +162,15 @@ def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, 
     "shell",
     pytest.param("same-session", marks=pytest.mark.variant("An extra shell shares the session being killed")),
     "edit",
+    pytest.param("ignored", marks=pytest.mark.variant("Git status omits ignored additions")),
     pytest.param("interrupt", marks=pytest.mark.variant("Deletion commits before cleanup is interrupted")),
     pytest.param("excluded", marks=pytest.mark.variant("A recreated skip-worktree file can evade git status")),
 ])
 def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
     real = pr_review._cleanup
+    name = {"edit": "on-pr", "excluded": "AGENTS.md", "ignored": ".env"}.get(change)
+    if change == "ignored":
+        (Path(repo) / ".git/info/exclude").write_text(".env\n")
 
     def cleanup(*args):
         store, ws = args[:2]
@@ -197,7 +201,6 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
                 delete(workspace_id)
                 if change == "interrupt":
                     raise RuntimeError("interrupted")
-                name = "AGENTS.md" if change == "excluded" else "on-pr"
                 (Path(ws.path) / name).write_text("keep")
 
             monkeypatch.setattr(store, "delete_workspace", edit_after_delete)
@@ -210,13 +213,12 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
     try:
         record, listed, present = _left_behind(db, repo, review.seen)
         assert listed and present and review.seen["owner"].exists()
-        if change in ("edit", "excluded", "interrupt"):
+        if name or change == "interrupt":
             assert record is None
             monkeypatch.setattr(pr_review, "_cleanup", real)
             assert review("approve").approved
             assert Path(review.seen["ws"].path) != path
-            if change != "interrupt":
-                name = "AGENTS.md" if change == "excluded" else "on-pr"
+            if name:
                 assert (path / name).read_text() == "keep"
         else:
             assert record is not None
