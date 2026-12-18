@@ -1,7 +1,7 @@
 /* The first launch (design/connect/, owner-approved, with the owner's final
    provider model): its own full-window screens, no sidebar, from a clean
    Mac to a first project. Starting brindle (Starting.tsx, while the app
-   asks the engine) → Sign in to brindle (one button; the browser does it:
+   asks the engine) → Sign in to brindle (in the browser:
    POST /account/login) → Connect your providers (a section each: a CLI
    found on this Mac is used as-is and says where it was found; each offers
    Sign in, API key or Your cloud up front (components/ProviderConnect: a
@@ -26,6 +26,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { reportFunnelStep } from "../../api/activePing";
 import type { DaemonClient, KeyInfo, PermissionPreset, ProviderConnection, ProviderInstalled } from "../../api/client";
 import type { OpenUrl, PickFolder } from "../../api/open";
+import { usePtyViews } from "../../api/ptyView";
 import { plain } from "../../api/wording";
 import { ProgressCard } from "../../components/ProgressCard";
 import { ProjectPicker } from "../../components/ProjectPicker";
@@ -97,12 +98,36 @@ function Escape({ onRetry, onSkip }: { onRetry(): void; onSkip?(): void }) {
 
 /* ---- Sign in to brindle, in the browser. ---- */
 
+function SignInLink({ url }: { url: string }) {
+  const views = usePtyViews();
+  const [feedback, setFeedback] = useState<"copied" | "failed" | null>(null);
+  const copy = async () => {
+    try {
+      if (views) await views.copy(url);
+      else await navigator.clipboard.writeText(url);
+      setFeedback("copied");
+    } catch {
+      setFeedback("failed");
+    }
+  };
+  return (
+    <div>
+      <div className="flex items-center gap-s1">
+        <input aria-label="Sign-in link" className={`${field} min-w-0 flex-1 select-text`} readOnly value={url} onFocus={(event) => event.currentTarget.select()} />
+        <button type="button" className={button} onClick={copy}>{feedback === "copied" ? "Copied" : "Copy link"}</button>
+      </div>
+      {feedback === "failed" && <p role="alert" className={fine}>Select the link and copy it manually.</p>}
+    </div>
+  );
+}
+
 /* The app needs a brindle account: App's sign-in gate shows this before
    anything else, and the flow's own step 1 is the same screen. No way past
    it but signing in; `problem` (the account couldn't be read) sits above
    the button with its own Retry. */
 export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: { client: DaemonClient; openUrl: OpenUrl; onSignedIn(): void; kicker?: string; problem?: ReactNode }) {
   const { job, busy, start } = useJob();
+  const [manual, setManual] = useState(false);
   const opened = useRef<string | null>(null);
   const url = job?.status === "running" ? (job.progress.find((line) => /^https?:\/\//.test(line)) ?? null) : null;
   useEffect(() => {
@@ -110,16 +135,17 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
   }, [client]);
   // The authorize URL arrives on the bus: open it once.
   useEffect(() => {
-    if (!url || opened.current === url) return;
+    if (manual || !url || opened.current === url) return;
     opened.current = url;
     void openUrl(url).catch(() => undefined);
-  }, [url, openUrl]);
+  }, [url, openUrl, manual]);
   useEffect(() => {
     if (job?.status === "done") onSignedIn();
   }, [job?.status, onSignedIn]);
 
   // Try again restarts: a sign-in still running is ended and a fresh one opens in the browser.
-  const begin = (restart = false) => {
+  const begin = (restart = false, copyLink = false) => {
+    setManual(copyLink);
     opened.current = null;
     void start("Sign in to brindle", () => client.accountLogin(false, restart));
   };
@@ -137,7 +163,7 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
               <Spinner />
               Waiting for the browser…
             </span>
-            {url && (
+            {url && !manual && (
               <button type="button" className={`${quiet} ${link}`} onClick={() => void openUrl(url).catch(() => undefined)}>
                 Open the tab again
               </button>
@@ -151,14 +177,19 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
             Sign in with your browser
           </button>
         )}
+        <button type="button" className={`${quiet} ${link}`} onClick={() => begin(true, true)}>
+          Use a different account
+        </button>
       </div>
+      {manual && url && <SignInLink key={job?.id} url={url} />}
       {failed && (
         <p className={alert} role="alert">
           The sign-in didn't finish: {plain(job?.error ?? "")}
         </p>
       )}
       <p className={fine}>
-        {busy ? "A tab opened in your browser. Finish there; this screen moves on by itself." : "A tab opens in your browser. Come back here when it's done; nothing to type here."}
+        {busy && manual ? "Paste the link into a private window or another browser profile, then sign in with the account you want to use."
+          : busy ? "A tab opened in your browser. Finish there; this screen moves on by itself." : "A tab opens in your browser. Come back here when it's done; nothing to type here."}
       </p>
     </Frame>
   );
