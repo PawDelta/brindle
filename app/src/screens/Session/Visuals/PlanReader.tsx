@@ -1259,7 +1259,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const unsentThreads = feedback.filter((t) => t.author === "person" && t.status === "open" && !t.sent);
   // A reply that asked brindle went to it at once, as a question thread does: Send back never
   // carries it (one brindle couldn't take gets a note in its thread to ask again).
-  const unsentReplies = feedback.flatMap((t) => t.replies ?? []).filter((r) => r.author === "person" && !r.sent && !r.question);
+  const unsentReplies = feedback.flatMap((t) => t.status === "resolved" ? [] : t.replies ?? [])
+    .filter((r) => r.author === "person" && !r.sent && !r.question);
   const edits = revisions.filter((r) => r.author === "person" && r.rev > lastProposal);
   const changedPicks = plan.decisions.filter((d) => (drafted(d) ?? d.confirmed ?? d.mine) !== d.mine);
   const feedbackCount = unsentThreads.length + unsentReplies.length + edits.length + changedPicks.length;
