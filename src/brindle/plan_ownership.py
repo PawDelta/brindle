@@ -1870,8 +1870,9 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
             left = c.execute("SELECT event_key FROM plan_history_events WHERE plan_id=? AND event_key LIKE ?"
                              " ORDER BY at DESC, rowid DESC LIMIT 1", (plan_id, TAKEN_KEY + "%")).fetchone()
             state = left["event_key"].rsplit(":", 1)[1] if left else "open"
-            c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=?", (state if state in LIVE else "open", at,
-                                                                            plan_id))
+            if state not in LIVE and state != plans.CLOSED:
+                state = "open"
+            c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=?", (state, at, plan_id))
             since = (block["owner"] or {}).get("since")
             plan_docs.record_event(c, plan_id, f"{RETURNED}:{since if since is not None else int(at)}", RETURNED,
                                    plan_docs.PERSON, at, rev=p["rev"])

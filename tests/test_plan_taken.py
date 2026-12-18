@@ -418,7 +418,8 @@ def test_board_can_give_up_a_retained_build(db, session, library, checkout, acti
         sh("git checkout -qb feature/foo", checkout)
         db.conn.execute("UPDATE workspaces SET branch='feature/foo' WHERE id=?", (boss.workspace_id,))
     assert plan_progress.publish_progress(db, pid)
-    if action == "draft_claim":
+    draft = action == "draft_claim"
+    if draft:
         plans.start_draft(db, pid, author="person")
     db.delete_agent(boss.id)
 
@@ -443,6 +444,13 @@ def test_board_can_give_up_a_retained_build(db, session, library, checkout, acti
                                                           {"worker": "c", "name": c.branch, "pushed": True}]}
     assert plans.get(db, pid)["state"] == po.TAKEN
     assert taken_events(db, pid) == 1
+    if draft:
+        block = mine(ownership("take"))
+        block["last_release"] = ownership("release")["last_release"]
+        block["owner"]["since"] = block["last_release"]["at"] + 1
+        po.apply_ownership(db, pid, block)
+        # plans.get presents an orphaned open plan as closed too.
+        assert db.conn.execute("SELECT state FROM plans WHERE id=?", (pid,)).fetchone()["state"] == "closed"
 
 
 @pytest.mark.variant("an admin release of a kept build must not queue a message to the deleted supervisor (IntegrityError on the PR head)")
