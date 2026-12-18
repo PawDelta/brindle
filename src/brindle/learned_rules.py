@@ -838,12 +838,18 @@ def rules_index(repo_root: str, address: str) -> dict:
 
 def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
     """A suggestion a person added with scope ``repo``: written to learned.md for them to commit
-    (never committed or pushed here), then the index pushed."""
+    (never committed or pushed here), then the index pushed. Safe to run again for the same suggestion:
+    its entry is named by the whole id, and one already in the pack is not added twice (a replay after
+    a stop between the write and the daemon's record of it)."""
+    from brindle.profiles import learned_pack_path
+
     now = time.time()
-    r = LearnedRule(repo_root=repo_root, key=suggestion[:8], profile="team", title="suggested in Team chat",
+    r = LearnedRule(repo_root=repo_root, key=suggestion, profile="team", title="suggested in Team chat",
                     rule=text, checks=None, findings="[]", branches=json.dumps(list(range(max(0, reviews)))),
                     status="accepted", created_at=now, decided_at=now)
-    path = write_rule(repo_root, r)
+    path = learned_pack_path(repo_root)
+    if not (path.is_file() and f"; rule {suggestion})" in path.read_text(encoding="utf-8")):
+        path = write_rule(repo_root, r)
     push_index_quietly(db, repo_root)
     return path
 

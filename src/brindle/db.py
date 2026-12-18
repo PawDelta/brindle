@@ -593,6 +593,16 @@ CREATE TABLE IF NOT EXISTS learned_rules_mark (
     repo_root TEXT PRIMARY KEY,
     last_id INTEGER NOT NULL
 );
+-- What this machine still owes for a Team chat decision it asked the server to settle (a repository
+-- rule written in a checkout, a Library item queued): written before the server is asked and removed
+-- once done, so a stop or failed write between the two is finished by the person's next accept.
+CREATE TABLE IF NOT EXISTS chat_decision_intents (
+    org TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    request TEXT NOT NULL,          -- the proposal's or suggestion's id
+    body TEXT NOT NULL,             -- JSON {"rule": {"root", "text", "reviews"}?, "library": {...}?}
+    PRIMARY KEY (org, owner, request)
+);
 -- Each agent's cumulative usage as of its latest history row, so the next row
 -- stores only the difference and summing rows never double counts. Separate
 -- from history so capping history doesn't lose it. transcript_path is the
@@ -7214,6 +7224,21 @@ class DB:
             c.execute(f"DELETE FROM learned_rules_mark WHERE {_same_path('repo_root')}", (_path_arg(repo_root),))
             c.execute("INSERT OR REPLACE INTO learned_rules_mark (repo_root, last_id) VALUES (?,?)",
                       (paths.native(repo_root), last_id))
+
+    def save_chat_intent(self, org: str, owner: str, request: str, body: dict) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO chat_decision_intents (org, owner, request, body) VALUES (?,?,?,?)",
+                      (org, owner, request, json.dumps(body)))
+
+    def chat_intent(self, org: str, owner: str, request: str) -> dict | None:
+        row = self.conn.execute("SELECT body FROM chat_decision_intents WHERE org=? AND owner=? AND request=?",
+                                (org, owner, request)).fetchone()
+        return json.loads(row["body"]) if row else None
+
+    def drop_chat_intent(self, org: str, owner: str, request: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM chat_decision_intents WHERE org=? AND owner=? AND request=?",
+                      (org, owner, request))
 
     def get_usage_mark(self, agent_id: str) -> sqlite3.Row | None:
         return self.conn.execute(
