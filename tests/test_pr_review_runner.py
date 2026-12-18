@@ -6,6 +6,7 @@ import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -161,6 +162,7 @@ def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, 
     "attach",
     "shell",
     pytest.param("same-session", marks=pytest.mark.variant("An extra shell shares the session being killed")),
+    "failed-inventory",
     "edit",
     pytest.param("ignored", marks=pytest.mark.variant("Git status omits ignored additions")),
     pytest.param("interrupt", marks=pytest.mark.variant("Deletion commits before cleanup is interrupted")),
@@ -182,8 +184,20 @@ def test_cleanup_preserves_late_use(db, repo, review, monkeypatch, change):
 
             monkeypatch.setattr(pr_review, "_alive", alive)
             monkeypatch.setattr(agents, "_stop", lambda *_: pytest.fail("stopped attached reviewer"))
-        elif change in ("shell", "same-session"):
+        elif change in ("shell", "same-session", "failed-inventory"):
             def open_shell(*args):
+                if change == "failed-inventory":
+                    real_tmux = tmux._tmux
+
+                    def failed_listing(*cmd, **kw):
+                        if tmux._INFO_FORMAT in cmd:
+                            return SimpleNamespace(returncode=1, stdout="", stderr="lost server")
+                        return real_tmux(*cmd, **kw)
+
+                    monkeypatch.setattr(tmux, "session_panes", lambda name: [(42, ws.path)]
+                                        if name == ws.tmux_session else [])
+                    monkeypatch.setattr(tmux, "_tmux", failed_listing)
+                    return
                 if change == "same-session":
                     pane = tmux.PaneInfo("%other", 42, ws.path, "bash", False, "", 0)
                     session = tmux.SessionInfo(ws.tmux_session, False, 0, 0, None, [pane])

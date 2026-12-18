@@ -180,7 +180,7 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
 
 
 def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
-    for session in tmux.session_infos(prefix=ws.tmux_session, fresh=True):
+    for session in tmux.session_infos(prefix=ws.tmux_session, fresh=True, strict=True):
         if session.name == ws.tmux_session:
             if session.attached:
                 raise RuntimeError(f"Review session attached at {ws.path}")
