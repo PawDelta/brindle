@@ -44,7 +44,7 @@ const noUnsubscribe = () => () => {};
    was read as (sign-out and an organization switch bump `gen`). With no store (a screen on its own) the
    daemon alone decides. */
 function readerOf(chat: ChatState, via: string): string {
-  return chat.on && chat.convs[via] !== undefined ? `${chat.gen}|${chat.org ?? ""}|${chat.me?.sub ?? ""}` : "";
+  return chat.on && chat.convs[via] !== undefined ? `${via}|${chat.gen}|${chat.org ?? ""}|${chat.me?.sub ?? ""}` : "";
 }
 
 /* The transcript is read only while the reader's access holds, and is keyed by that access: when it is lost

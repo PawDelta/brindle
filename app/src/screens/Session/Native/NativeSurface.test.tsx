@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { useLayoutEffect, useRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../../api/client";
 import { DaemonContext } from "../../../api/context";
@@ -135,7 +136,6 @@ const loaded = () => vi.fn(async () => ({ events: WORKING as unknown as Record<s
 it.each([
   ["removed from the channel", () => ({ type: "chat_conv" as const, conv: CONV, row: null })],
   ["signed out", () => chatState({ on: false, conversations: [], me: undefined })],
-  ["switched organization", () => chatState({ org: "o2", conversations: [] })],
 ])("withdraw_transcript: the transcript is withdrawn when the reader is %s", async (_why, revoke) => {
   const read = loaded();
   const { store, view, surface, shown } = transcript(read);
@@ -175,16 +175,43 @@ it.each([[403, false], [404, false], [500, true]])("withdraw_transcript: a refre
   expect(surface().dataset.state).toBe(kept ? "failed" : "withdrawn");
 });
 
-// Another reader signed in on the same channel: the first reader's transcript is not theirs to see, and is
-// read again as them (here refused).
-it("withdraw_transcript: a different reader never sees the previous reader's transcript", async () => {
+// The same channel and reader across another organization, or another reader on the same channel: what was
+// read is cleared in the same commit (not after an effect) and read again as the new reader (here refused).
+it.each([
+  ["another organization", { org: "o2" }],
+  ["another reader", { me: { sub: "u_other" } }],
+])("withdraw_transcript: %s never sees the previous transcript", async (_why, change) => {
   const read = loaded();
-  const { store, surface, shown } = transcript(read);
+  const { store, view, surface } = transcript(read);
   await waitFor(() => expect(surface().dataset.state).toBe("loaded"));
 
   read.mockRejectedValueOnce(new DaemonError("forbidden", "no", 403));
-  act(() => store.dispatch(chatState({ me: { sub: "u_other" } })));
-  expect(shown()).toBe(false);
+  act(() => store.dispatch(chatState(change)));
+  expect(view.queryAllByTestId("turn")).toHaveLength(0);
   await waitFor(() => expect(surface().dataset.state).toBe("withdrawn"));
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+// The same reader moving to another channel they are in, for the same session: the first channel's turns are
+// gone in the commit that shows the second, while its read is still pending.
+it("withdraw_transcript: another channel's transcript replaces the first without showing its turns", async () => {
+  const read = loaded();
+  const store = createAppStore();
+  store.dispatch(chatState({ conversations: [channel, { conv: "c_ui", type: "channel", name: "ui" }] }));
+  const client = { chatSessionLog: read } as unknown as DaemonClient;
+  const committed: number[] = [];
+  function Host({ via }: { via: string }) {
+    const box = useRef<HTMLDivElement>(null);
+    // Runs after the child's commit, before any passive effect of it.
+    useLayoutEffect(() => { committed.push(box.current!.querySelectorAll('[data-testid="turn"]').length); }, [via]);
+    return <div ref={box}><ReadOnlySurface client={client} owner="u_maya" device="d1" session="s1" via={via} title="cache" /></div>;
+  }
+  const view = render(<StoreContext.Provider value={store}><Host via={CONV} /></StoreContext.Provider>);
+  await waitFor(() => expect(view.getByTestId("read-only-surface").dataset.state).toBe("loaded"));
+
+  read.mockReturnValueOnce(new Promise(() => {}));
+  view.rerender(<StoreContext.Provider value={store}><Host via="c_ui" /></StoreContext.Provider>);
+  expect(committed[committed.length - 1]).toBe(0);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(view.getByTestId("read-only-surface").dataset.state).toBe("loading");
 });
