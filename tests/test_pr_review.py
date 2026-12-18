@@ -73,24 +73,18 @@ def supervisor(db, session_workspace, monkeypatch):
     return session_workspace
 
 
-@pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="Pending supervisor /pr-review")
-def test_supervisor_gets_review_findings(supervisor, monkeypatch):
-    finding = git.head(supervisor.path)
-    monkeypatch.setattr(pr_review, "run_reviewer", lambda target: pr_review.Verdict(False, target.head_sha))
-    assert finding in pr_review.run_for_caller(supervisor.path)
-
-
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Pending advisory pre-submit review")
-def test_pre_submit_reviews_before_opening_even_when_changes_requested(supervisor, monkeypatch):
-    opened = _fake_pr_forge(monkeypatch)
-    monkeypatch.setattr(cli, "_offer_delete_on_merge", lambda repo_root: None)
-    findings = []
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Pending advisory review pr CLI")
+def test_supervisor_can_submit_after_cli_review_requests_changes(supervisor, monkeypatch):
+    monkeypatch.chdir(supervisor.path)
 
     def reviewer(target):
-        if not opened:
-            findings.append(git.out(["diff", "--name-only", target.base_sha, target.head_sha], target.repo_root))
-        return pr_review.Verdict(False, "changes requested")
+        return pr_review.Verdict(False, f"finding-{target.head_sha}")
 
     monkeypatch.setattr(pr_review, "run_reviewer", reviewer)
+    result = CliRunner().invoke(cli.app, ["review", "pr"])
+    assert f"finding-{git.head(supervisor.path)}" in result.output
+
+    opened = _fake_pr_forge(monkeypatch)
+    monkeypatch.setattr(cli, "_offer_delete_on_merge", lambda repo_root: None)
     cli.pr(supervisor.id, title="Feature", draft=False)
-    assert findings == ["feature"] and opened
+    assert opened

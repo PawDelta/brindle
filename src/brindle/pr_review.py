@@ -25,7 +25,7 @@ def resolve_target(path: str, number: int | None = None, base: str | None = None
 
 
 def run_reviewer(target: Target) -> Verdict:
-    """Run the repo's configured read-only reviewer on the pinned diff via brindle agents."""
+    """Run the configured read-only agent on the pinned diff with the packaged pr_review.md."""
     raise NotImplementedError("PR reviewer launch")
 
 
@@ -36,8 +36,3 @@ def review(target: Target) -> Verdict:
     at submission time and must never count as approvals.
     """
     raise NotImplementedError("PR review dispatch")
-
-
-def run_for_caller(path: str, number: int | None = None, base: str | None = None) -> str:
-    """Supervisor /pr-review entry. Resolve and review the target, then return the findings."""
-    raise NotImplementedError("Supervisor PR review")
