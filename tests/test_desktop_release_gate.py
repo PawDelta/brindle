@@ -364,9 +364,9 @@ def test_stable_recovery_after_runner_loss_and_second_failure(tmp_path):
             if upload.phase == "alias" and Path(upload.file).name.startswith(f"brindle_{VERSION}_"):
                 self.moved += 1
                 if self.moved == 3:
-                    raise dp.PublishError("second alias failed on rerun")
+                    raise dp.PublishError("first alias failed on rerun")
                 super().replace(upload, etag)
-                if self.moved == 1:
+                if self.moved == 2:
                     raise KeyboardInterrupt
                 return
             super().replace(upload, etag)
@@ -379,6 +379,8 @@ def test_stable_recovery_after_runner_loss_and_second_failure(tmp_path):
     handoff = hand_over(tmp_path)
     with pytest.raises(KeyboardInterrupt):
         publish(handoff, bucket)
+    manifest = json.loads(handoff["feed"].read_text())
+    handoff["feed"].write_text(json.dumps({**manifest, "pub_date": "later"}))
     with pytest.raises(dp.PublishError):
         publish(handoff, bucket)
     assert {key: bucket.objects[key][0] for key in original} == original

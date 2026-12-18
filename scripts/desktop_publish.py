@@ -424,8 +424,8 @@ def _hosted(upload: Upload, bucket, hosted: Path, *, created: bool) -> str:
                        " (a rebuilt release needs a new version)")
 
 
-def _keep_alias(bucket, upload: Upload, saved: Path, generation: str, scratch: Path) -> None:
-    """Keep the original alias across runner loss before the feed advances."""
+def _keep_alias(bucket, upload: Upload, saved: Path, generation: str, scratch: Path) -> bool:
+    """Save the original alias and report whether an interrupted attempt moved it."""
     prefix, name = upload.key.rsplit("/", 1)
     key = f"{prefix}/alias-recovery/{generation}/{name}"
     digest = sha256(saved)
@@ -433,25 +433,28 @@ def _keep_alias(bucket, upload: Upload, saved: Path, generation: str, scratch: P
                     upload.content_type, "backup", "create")
     if bucket.create(backup):
         _hosted(backup, bucket, scratch / "verified-backup", created=True)
+        return False
     else:
         # An earlier attempt may already have installed this version. Keep
         # the original bytes, never an intermediate state as the new baseline.
         original = scratch / "original"
         if bucket.read(key, original) is None:
             raise PublishError(f"Missing recovery copy for {upload.key}")
-        if digest not in (upload.sha256, sha256(original)):
+        original_digest = sha256(original)
+        if digest not in (upload.sha256, original_digest):
             raise PublishError(f"{upload.key} changed outside this publish")
         original.replace(saved)
+        return digest != original_digest
 
 
-def _restore_aliases(tried: list[tuple[Upload, Path | None]], bucket, scratch: Path) -> str:
+def _restore_aliases(tried: dict[Upload, Path | None], bucket, scratch: Path) -> str:
     """Put each stable name this publish tried to move back to the bytes it held before (`tried`: each
     alias and its earlier bytes, None if it had none). One is put back only while it still holds this
     release's bytes, conditionally on that, so a change another writer made meanwhile is left alone.
     What happened, for the error."""
     restored, left = [], []
     now = scratch / "restore"
-    for upload, before in tried:
+    for upload, before in tried.items():
         now.unlink(missing_ok=True)
         try:
             etag = bucket.read(upload.key, now)
@@ -579,20 +582,22 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
         # The stable names and then the feed. S3 can't swap them together: each stable name's bytes are
         # kept first, each is written only if unchanged since, and if any write fails the ones this
         # publish moved go back to exactly what they held (whatever release that was).
-        tried: list[tuple[Upload, Path | None]] = []
+        tried: dict[Upload, Path | None] = {}
         before = Path(scratch) / "before"
         before.mkdir()
         kept = []
-        generation = hashlib.sha256(f"{etag}:{pointer.sha256}".encode()).hexdigest()
+        # A rerun can regenerate pub_date and notes, but the versioned files are immutable.
+        generation = hashlib.sha256(f"{etag}:{pointer_version}".encode()).hexdigest()
         for n, upload in enumerate(aliases):
             saved = before / str(n)
             was = bucket.read(upload.key, saved)
-            if was is not None:
-                _keep_alias(bucket, upload, saved, generation, Path(scratch))
+            if was is not None and _keep_alias(bucket, upload, saved, generation, Path(scratch)):
+                # The rerun can fail before it reaches this alias again.
+                tried[upload] = saved
             kept.append((upload, was, saved))
         try:
             for upload, was, saved in kept:
-                tried.append((upload, saved if was is not None else None))
+                tried[upload] = saved if was is not None else None
                 write(upload, was)
         except PublishError as failure:
             # The feed was never written: whatever it names (this version too, after a rollback to
