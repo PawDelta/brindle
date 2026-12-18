@@ -628,6 +628,7 @@ class ChatLink:
         self._loop: asyncio.AbstractEventLoop | None = None     # the loop ``run`` runs on, for ``wake``
         self._stopping = False
         self._retained_at: float | None = None
+        self._retained_days: Any = None             # the policy that sweep used
         self._delivery: dict = {}
         self.me: dict = {}
         self.off: str | None = None                 # the bootstrap's code while Team chat is off
@@ -894,14 +895,16 @@ class ChatLink:
             await self._retain_wait(DAY)
 
     async def _retain(self) -> None:
-        """The organization's retention, at start and once a day, with no server call."""
+        """The organization's retention, at start and once a day, with no server call, and again when a
+        bootstrap changes the policy the last sweep used."""
         now = self._clock()
-        if self._retained_at is not None and now - self._retained_at < DAY:
+        days = await self._db(chat_cache.person, self.org, "retention_days")
+        if self._retained_at is not None and now - self._retained_at < DAY and days == self._retained_days:
             return
-        self._retained_at = now
+        self._retained_at, self._retained_days = now, days
 
         def sweep(db: DB) -> None:
-            if chat_cache.apply_retention(db, self.org, chat_cache.person(db, self.org, "retention_days"), now):
+            if chat_cache.apply_retention(db, self.org, days, now):
                 self._publish(db, "message")
 
         await self._db(sweep)
@@ -1565,14 +1568,16 @@ class AccountLink:
                 _active = None
             await link.stop()
         await asyncio.to_thread(self._forget, old_org, identity)
-        self._identity = identity
         if identity:
             org, sub = identity
             link = self._make(org)
             link.expected_sub = sub
-            self.link = link
+            # Checked only once the link is set up: a failed setup is tried again by the next check.
+            self.link, self._identity = link, identity
             _active = link
             link.start()
+        else:
+            self._identity = None       # checked, signed out, and cleaned up
 
     def _forget(self, old: str | None, keep: tuple[str, str] | None) -> None:
         """On startup too, reuse only a cache known to belong to the signed-in person."""
