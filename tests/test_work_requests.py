@@ -495,7 +495,8 @@ def _without_preset(db, root):
 
 @pytest.mark.parametrize("policy", [
     pytest.param("on", marks=pytest.mark.variant("A repo with the policy on must not read the missing entry as ordinary")),
-    "off",
+    pytest.param("off", marks=pytest.mark.variant(
+        "With the repo policy off, a gone preset must deny in every hook, not fall to the ordinary ask")),
 ])
 def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy):
     """The entry is gone but the request mark says a preset is required: no hook may fall back to the
