@@ -726,8 +726,17 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     if done["delete_log"]:
         if _account(db) != (org, sub, link):
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
-        link.wake_session(root_id)
-        _server(link.api.log_delete, root_id)
+        # The delete is already in the outbox with the switch: send what is waiting now, in order, and answer
+        # the server's refusal. A cut-off leaves it waiting for the link's next pass (or a restart).
+        outcome = plan_outbox.deliver_chat(
+            db, sub, session_log.doc(org, root_id),
+            lambda tail, body: session_log.send_row(db, link.api, root_id, tail, body, account=(org, sub)),
+            kind="session")
+        stuck = next((r for r in outcome["rows"] if r["tail"] == session_log.LOG_DELETE), None)
+        if stuck is not None:
+            raise ServiceError("chat_offline" if stuck["state"] == "waiting" else (stuck["code"] or "refused"),
+                               "the uploaded log is not deleted yet; it will be as soon as the server answers",
+                               503 if stuck["state"] == "waiting" else 502)
     with _cache_write(db, sub, link):
         if done.get("org"):
             _publish(db, done["org"], "session", root_id=root_id, session=root_id)

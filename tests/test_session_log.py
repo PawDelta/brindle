@@ -80,7 +80,7 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     session_log.set_private(db, "root_1", True)                         # a private session publishes none of this
     session_log.publish_permission(db, "root_1", {**hold, "id": "req_3"})
     waiting = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'session' AND state = 'waiting'"
-                              ).fetchall()
+                              " AND tail != '/log/delete'").fetchall()
     assert [json.loads(row[0]).get("event") for row in waiting] == ["finish"]   # what still waited is dropped
 
 
@@ -122,6 +122,123 @@ def test_selected_log_is_discarded_when_session_goes_private(reopen):
     assert bool(session_log.row(db, "root_1")["private"]) is not reopen
     assert [kind for kind, _ in server.got] == ["status"]
     assert session_log.row(db, "root_1")["uploaded_seq"] == 0
+
+
+class Deleting(Server):
+    """A server whose transcript delete is cut off (network loss) until ``up``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.up = False
+        self.deleted: list[str] = []
+
+    def log_delete(self, session: str) -> dict:
+        from brindle.pro.chat_link import ChatError
+
+        if not self.up:
+            raise ChatError(503, "offline", "offline")
+        self.deleted.append(session)
+        self.got.append(("delete", {}))
+        return {"deleted": True}
+
+
+def uploaded(db: DB) -> None:
+    """A session that sent its status to #search and shows its log there, for a person signed in as usr_me."""
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    with db.tx() as c:
+        session_log._save(c, "root_1", status_at=1, uploaded_seq=3)
+
+
+def deliver_as(db: DB, server: Server, account: tuple[str, str] = ("org_1", "usr_me")) -> None:
+    plan_outbox.deliver_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
+                             lambda tail, body: session_log.send_row(db, server, "root_1", tail, body, account=account),
+                             kind="session")
+
+
+def waiting_deletes(db: DB) -> int:
+    return db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind='session' AND tail='/log/delete' "
+                           "AND state='waiting'").fetchone()[0]
+
+
+def test_private_delete_delivery_replays_after_network_loss_and_restart():
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    assert session_log.row(db, "root_1")["private"] and waiting_deletes(db) == 1   # one transaction made both
+    server = Deleting()
+    deliver_as(db, server)                      # the network is down: the delete waits, nothing is lost
+    assert server.deleted == [] and waiting_deletes(db) == 1
+    server.up = True
+    deliver_as(DB(), server)                    # a restarted daemon reads the same outbox
+    assert server.deleted == ["root_1"] and waiting_deletes(DB()) == 0
+    deliver_as(DB(), server)
+    assert server.deleted == ["root_1"]         # delivered once
+
+
+def test_private_delete_delivery_survives_going_public_and_private_again():
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    session_log.set_private(db, "root_1", False)    # public again before the delete got through
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    session_log.set_private(db, "root_1", True)     # nothing uploaded since: no second delete, and none lost
+    assert waiting_deletes(db) == 1
+
+
+def test_private_delete_delivery_goes_before_a_new_upload_of_the_reopened_session():
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    session_log.set_private(db, "root_1", False)
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    plan_outbox.queue_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
+                           ("again", "/status", {"tag": "index"}), kind="session")
+    server = Deleting()
+    deliver_as(db, server)
+    assert server.got == []                     # the new start waits behind the delete that is still cut off
+    server.up = True
+    deliver_as(db, server)
+    assert [kind for kind, _ in server.got] == ["delete", "status"]
+
+
+def test_private_delete_delivery_is_not_sent_for_another_account():
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    server = Deleting()
+    server.up = True
+    deliver_as(db, server, account=("org_1", "usr_other"))   # signed in as someone else by now
+    assert server.deleted == [] and waiting_deletes(db) == 1
+
+
+def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_offline(monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from test_chat_link import FakeApi
+    from test_routes_chat import signed_in
+
+    from brindle.daemon.routes_chat import CHAT_ROUTES
+    from brindle.pro import chat_link
+
+    api = FakeApi(convs={CONV: []})
+    server = Deleting()
+    monkeypatch.setattr(api, "log_delete", server.log_delete, raising=False)
+    signed_in(monkeypatch, api)
+    db = DB()
+    ws = Workspace("ws", "/tmp/x", "search", "main", "main", None, "/tmp/x", None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    with db.tx() as c:
+        session_log._save(c, "root_1", org=api.org, status_at=1)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    reply = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
+    assert reply.status_code == 503, reply.text
+    assert session_log.row(db, "root_1")["private"] and waiting_deletes(db) == 1
+    server.up = True
+    asyncio.run(chat_link.active().deliver_session("root_1"))     # the link's next pass, through the real outbox
+    assert server.deleted == ["root_1"] and waiting_deletes(db) == 0
 
 
 def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():

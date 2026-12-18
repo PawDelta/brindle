@@ -237,10 +237,16 @@ def _queue_events(db: DB, root_id: str, events: list[dict]) -> int:
 # -- the person's switch ----------------------------------------------------------------------------
 
 
+LOG_DELETE = "/log/delete"      # the outbox row that deletes a session's uploaded log (kept until delivered)
+_DROPPABLE = f"kind='session' AND state='waiting' AND tail!='{LOG_DELETE}'"
+
+
 def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
-    """The person's switch. Private: nothing more is uploaded at once (every row still waiting is dropped),
-    and a session that had sent a status sends ``finish``; the caller deletes the uploaded log
-    (``ChatApi.log_delete``) when ``delete_log`` says so. Returns ``{"private", "delete_log", "org"}``."""
+    """The person's switch. Private: nothing more is uploaded at once (every row still waiting is dropped,
+    except a log delete), and a session that had sent a status sends ``finish``; when ``delete_log`` says
+    so, the delete of the uploaded log is queued in the same transaction as the switch, so a cut-off or a
+    restart cannot leave a private session whose log is still there (``send_row`` delivers it). Returns
+    ``{"private", "delete_log", "org"}``."""
     with _lock(root_id):
         before = row(db, root_id)
         if private:
@@ -254,12 +260,16 @@ def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
             owner = _owner(db, before["org"]) if before and before["org"] else None
             with db.tx() as c:
                 if before and before["org"]:
-                    c.execute("DELETE FROM plan_outbox WHERE doc=? AND kind='session' AND state='waiting'",
-                              (doc(before["org"], root_id),))
+                    where = doc(before["org"], root_id)
+                    c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (where,))
                     if finish is not None and owner:
                         _queue(db, before["org"], owner, root_id, "/status", finish)
+                    if delete_log and owner and not c.execute(
+                            "SELECT 1 FROM plan_outbox WHERE doc=? AND tail=? AND state='waiting'",
+                            (where, LOG_DELETE)).fetchone():
+                        _queue(db, before["org"], owner, root_id, LOG_DELETE, {})
                 _save(c, root_id, private=1, conv="", pending="[]")
-            if finish is not None:
+            if finish is not None or delete_log:
                 _queued(root_id)
             return {"private": True, "delete_log": delete_log, "org": before["org"] if before else None}
         with db.tx() as c:
@@ -281,8 +291,7 @@ def forget(db: DB, root_id: str) -> None:
     found = row(db, root_id)
     with db.tx() as c:
         if found and found["org"]:
-            c.execute("DELETE FROM plan_outbox WHERE doc=? AND kind='session' AND state='waiting'",
-                      (doc(found["org"], root_id),))
+            c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (doc(found["org"], root_id),))
         c.execute("DELETE FROM chat_sessions WHERE root_id=?", (root_id,))
 
 
@@ -499,6 +508,17 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
                 bus.publish(db, "chat.changed", org=found.get("org") or "", what="session", root_id=root_id,
                             session=root_id)
         return reply
+    if tail == LOG_DELETE:
+        # Sent whatever the switch says now: the person made the session private to have it gone. Only the
+        # account that queued it may send it; any other leaves it waiting for that account's next sign-in.
+        if account and _owner(db, account[0]) != account[1]:
+            raise ChatError(503, "other_account", "the delete waits for the account that queued it")
+        try:
+            return api.log_delete(root_id)
+        except ChatError as e:
+            if e.status == 404:      # no log on the server: nothing left to delete
+                return {}
+            raise
     raise ValueError(f"the session outbox has no route for {tail!r}")
 
 
