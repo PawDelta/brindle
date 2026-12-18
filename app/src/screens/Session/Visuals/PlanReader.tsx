@@ -1263,22 +1263,29 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     .filter((r) => r.author === "person" && !r.sent && !r.question);
   const edits = revisions.filter((r) => r.author === "person" && r.rev > lastProposal);
   const changedPicks = plan.decisions.filter((d) => (drafted(d) ?? d.confirmed ?? d.mine) !== d.mine);
-  const feedbackCount = unsentThreads.length + unsentReplies.length + edits.length + changedPicks.length;
+  const followUp = plan.state === "redirected" && !teammate && builds && !historical;
+  const feedbackCount = unsentThreads.length + unsentReplies.length + (followUp ? 0 : edits.length + changedPicks.length);
+  const typedComment = draft?.kind === "comment" && drafting?.text.trim() ? drafting : null;
+  const nothingNew = followUp && !feedbackCount && (!typedComment ||
+    (canAskBrindle && mentionsBrindle(typedComment.text, typedComment.pickedMentions)));
   const drafts = Object.fromEntries(plan.decisions.flatMap((d) => (drafted(d) ? [[d.id, drafted(d)!]] : [])));
   /* Send back: the person's picks and threads go to the supervisor, who writes the next revision.
      Approving and building are their own steps (runStep). */
-  const sendBackOn = JSON.stringify([plan.id, plan.rev, reviewVersion, frozen?.id, open, builds, !!historical]);
+  const sendBackOn = JSON.stringify([plan.id, plan.rev, reviewVersion, frozen?.id, open, followUp, builds, !!historical]);
   const sendBackNow = useRef(sendBackOn);
   sendBackNow.current = sendBackOn;
   const sendBackVerdict = async () => {
-    if (historical || readOnly || !client?.decidePlan) return;
+    if (historical || readOnly || !client?.decidePlan || (!open && !followUp) || nothingNew || busy) return;
     // The verdict collects posted threads. Finish the open comment first, only on this version.
-    if (draft?.kind === "comment" && drafting?.text.trim() &&
+    if (typedComment &&
         (!(await sendDraft()) || !alive.current || sendBackNow.current !== sendBackOn)) return;
     failedControl.current = "changes";
     setSending("changes");
     const version = reviewVersion;
-    const now = await send(() => client.decidePlan!(plan.id, { rev: plan.rev, approved: false, picks: drafts, comments: [], note: "", ...(version === undefined ? {} : { version }) }));
+    const now = await send(() => client.decidePlan!(plan.id, {
+      rev: plan.rev, approved: false, comments: [], note: "",
+      ...(followUp ? { follow_up: true, picks: {} } : { picks: drafts, ...(version === undefined ? {} : { version }) }),
+    }));
     if (!alive.current) return;
     setSending(null);
     if (now) setPicks({});
@@ -1814,6 +1821,20 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </div>
     </>
   );
+  const sendBack = (
+    <>
+      <LoadingButton className={button} busy={sending === "changes"} disabled={!builds || !!historical || busy || nothingNew}
+        title={nothingNew ? "Add a new comment or reply to send back." : undefined}
+        data-testid="plan-send-back" data-again="changes" onClick={sendBackVerdict}>
+        Send back
+      </LoadingButton>
+      {feedbackCount > 0 && (
+        <span className="text-[11px] text-ink-3" data-testid="footer-feedback" data-count={feedbackCount}>
+          {plural(feedbackCount, "comment")} to send
+        </span>
+      )}
+    </>
+  );
   const editingBar = (
     <>
       <div className="grid min-w-0 gap-0.5" data-testid="plan-next" data-state="editing">
@@ -1824,6 +1845,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         <span className="text-xs text-ink-3">Reviewers can approve once the author asks for approval.</span>
       </div>
       <div className="flex items-center gap-2">
+        {(followUp || (open && builds && !teammate && !historical)) && sendBack}
         <button type="button" className={button} onClick={() => { setEditing(null); chrome?.onMode("viewing"); }}>Done editing</button>
       </div>
     </>
@@ -1845,19 +1867,6 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </Menu>
     )}
   </>;
-  const sendBack = (
-    <>
-      <LoadingButton className={button} busy={sending === "changes"} disabled={!builds || !!historical || busy}
-        data-testid="plan-send-back" data-again="changes" onClick={() => void sendBackVerdict()}>
-        Send back
-      </LoadingButton>
-      {feedbackCount > 0 && (
-        <span className="text-[11px] text-ink-3" data-testid="footer-feedback" data-count={feedbackCount}>
-          {plural(feedbackCount, "comment")} to send
-        </span>
-      )}
-    </>
-  );
   const decidedLine = plan.state === "closed" ? "Closed: its session ended"
     : plan.state === "cancelled" ? "This plan closed before building. Its tasks wait for brindle's decision on each."
     : plan.state === "approved" ? `Build started for ${latestVersion != null ? versionName({ version: latestVersion }) : `r${plan.rev}`}.`
@@ -2189,7 +2198,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             }>
               {chrome?.onBack && <button type="button" className={button} onClick={chrome.onBack}>Back to the session</button>}
             </PlanFooterRow>
-          ) : <PlanFooterRow status={decidedBar} />}
+          ) : <PlanFooterRow status={decidedBar}>{followUp && sendBack}</PlanFooterRow>}
           {error && !net && <p role="alert" className="m-0 basis-full text-right text-xs text-sap">{error}</p>}
         </footer>
           </PlanBar>
@@ -2374,7 +2383,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             </div>
 
           </>
-        ) : decidedBar)}
+        ) : <>{decidedBar}{followUp && <div className="flex items-center gap-2">{sendBack}</div>}</>)}
         {error && !net && error !== gate?.unconfirmed?.message && <p role="alert" className="col-span-full text-xs text-sap">{error}</p>}
       </footer>
       </ReviewRail></div>

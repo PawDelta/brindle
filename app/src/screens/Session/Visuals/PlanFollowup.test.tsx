@@ -7,8 +7,7 @@ import { PlanReader } from "./PlanReader";
 
 afterEach(cleanup);
 
-// Remove .fails when the redirected reader supports follow-up feedback.
-it.fails("lets the owner send back a newly posted comment on the latest redirected revision once", async () => {
+it("lets the owner send back a newly posted comment on the latest redirected revision once", async () => {
   const visual: VisualDTO = { id: "v_followup", session: "boss", title: "Presets", by: "supervisor",
     kind: "plan", rev: 2, kept: false, unread: false, created_at: 1 };
   const passage = "Presets belong to each org.";
@@ -53,6 +52,7 @@ it.fails("lets the owner send back a newly posted comment on the latest redirect
   const draft = screen.getByTestId("thread-draft");
   const feedback = "Keep presets private to each org.";
   fireEvent.change(within(draft).getByRole("textbox"), { target: { value: feedback } });
+  expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(false);
   await act(async () => { fireEvent.submit(draft); });
   expect(screen.getByTestId("thread-2").textContent).toContain(feedback);
   const enabled = screen.getByTestId<HTMLButtonElement>("plan-send-back");
