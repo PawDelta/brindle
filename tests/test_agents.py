@@ -113,6 +113,11 @@ def test_forced_recovery_partial_launch(db, ws, monkeypatch, forced):
     assert db.get_task(task.id).state == "interrupted"
     assert tasks.room_duplicate(db, boss.id, ws.repo_root, task.task_text).id == task.id
     assert tasks.sweep(db) == 0 and len(db.list_agents()) == 2
+    # A retained launch still belongs to this task after its worker detaches.
+    worker = next(a for a in db.list_agents() if a.id != boss.id)
+    db.update_agent(worker.id, parent_id=None)
+    with pytest.raises(ValueError):
+        tasks.cancel(db, boss, task.id)
 
 
 def test_forced_recovery_other_worker_registers_first(db, ws, monkeypatch):

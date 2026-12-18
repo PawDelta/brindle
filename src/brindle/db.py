@@ -7152,12 +7152,14 @@ class DB:
         with self.tx() as c:
             return c.execute(
                 "UPDATE tasks SET state='cancelled' WHERE id=? AND state='interrupted' "
-                "AND caller_id=? AND repo_root=? AND agent_id IS NULL AND NOT EXISTS ("
+                "AND caller_id IS ? AND repo_root=? AND agent_id IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id) AND NOT EXISTS ("
                 "SELECT 1 FROM agents a LEFT JOIN workspaces w ON w.id=a.workspace_id "
-                "WHERE a.parent_id=tasks.caller_id AND a.created_at>=COALESCE(tasks.started_at, tasks.created_at) "
+                "WHERE a.parent_id IS tasks.caller_id AND a.created_at>=COALESCE(tasks.started_at, tasks.created_at) "
                 f"AND (w.id IS NULL OR {_same_path('w.repo_root')}) "
                 "AND a.mode IN ('assign','handoff','handoff_detached') "
-                "AND NOT EXISTS (SELECT 1 FROM tasks linked WHERE linked.agent_id=a.id))",
+                "AND NOT EXISTS (SELECT 1 FROM tasks linked WHERE linked.agent_id=a.id) "
+                "AND NOT EXISTS (SELECT 1 FROM task_launches WHERE agent_id=a.id))",
                 (task.id, task.caller_id, task.repo_root, _path_arg(task.repo_root)),
             ).rowcount == 1
 
