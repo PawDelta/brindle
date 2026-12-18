@@ -7410,7 +7410,10 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
     makes) are forced too, and what can't be checked is denied. ``load`` loads
     the agent's profile. Never raises."""
     unasked = _unasked(payload)
-    if preset_missing(db, agent.id):
+    required = preset_required(db, agent.id)
+    if required and preset_missing(db, agent.id):
+        from brindle.permissions import PRESET_GONE
+
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": f"brindle: {PRESET_GONE}"}}
     try:
@@ -7420,7 +7423,7 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
         from brindle.config import load_repo_config
 
         cfg = load_repo_config(ws.repo_root)
-        if cfg.permission_policy != "on" and not under_session_preset(db, agent.id):
+        if cfg.permission_policy != "on" and not required and not under_session_preset(db, agent.id):
             return None
         req = asked_by(agent, permissions.from_claude(payload, worktree=ws.path, repo_root=ws.repo_root,
                                                       agent=agent.id))
@@ -7432,9 +7435,11 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
             profile_rules = []
         rules = [*permissions.all_rules(ws.repo_root), *profile_rules]
         session = _session_of(db, agent)
-        decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session)
+        decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session,
+                                      preset_required=required)
         if unasked and decision.decision == "allow" and decision.saved is not None:
-            decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session, spend=True)
+            decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session, spend=True,
+                                          preset_required=required)
             if decision.decision == "allow":
                 _record_permission(db, agent, ws, req.summary(), f"allow: {decision.reason}")
                 _note_decision(db, agent, ws, req.kind, req.summary(), decision)
@@ -7566,10 +7571,12 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         ws = db.get_workspace(agent.workspace_id)
         if ws is None:
             return opencode.UNCHECKED if opencode_unasked else None
-        if provider == "claude" and preset_missing(db, agent.id):
-            return permissions.claude_output(permissions.Decision("deny", PRESET_GONE))
+        required = provider == "claude" and preset_required(db, agent.id)
+        if required and preset_missing(db, agent.id):
+            return permissions.claude_output(permissions.Decision("deny", permissions.PRESET_GONE))
         cfg = load_repo_config(ws.repo_root)
-        policy = cfg.permission_policy == "on" or (provider == "claude" and under_session_preset(db, agent.id))
+        policy = (cfg.permission_policy == "on"
+                  or (provider == "claude" and (required or under_session_preset(db, agent.id))))
         if opencode_unasked and not policy:
             # Launched with the rules on and OpenCode's own asks off (opencode.Launch):
             # turning the rules off since must not leave its calls unchecked.
@@ -7669,7 +7676,8 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         question = req.tool == "AskUserQuestion"
         if policy:
             rules = [*permissions.all_rules(ws.repo_root), *profile_rules]
-            decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session, spend=not question)
+            decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=session, spend=not question,
+                                          preset_required=required)
             if not question or decision.decision == "deny":
                 _record_permission(db, agent, ws, req.summary(), f"{decision.decision}: {decision.reason}")
                 if decision.decision != "ask":
@@ -7807,24 +7815,34 @@ def under_session_preset(db: DB, agent_id: str) -> bool:
         return True
 
 
-PRESET_GONE = ("this session was started under a restricted preset that is no longer recorded, so it runs "
-               "nothing until its owner starts it again")
+def preset_required(db: DB, agent_id: str) -> bool:
+    """Whether ``agent_id``'s session was started under a session preset (its work request's mark says
+    so): the policy then rules every call whatever the repo says, and decide gets ``preset_required``
+    so a preset entry gone at the decision's own lookup denies (spec 5.12). A lookup that fails reads
+    as yes."""
+    try:
+        from brindle import autopilot
+        from brindle.pro import session_log
+
+        made = session_log.request_of(db, autopilot.root_of(db, agent_id))
+        return bool(made and made.get("preset"))
+    except Exception:  # noqa: BLE001 - unknown is not safe: the caller denies
+        log.exception("brindle: couldn't check the session's preset")
+        return True
 
 
 def preset_missing(db: DB, agent_id: str) -> bool:
-    """Whether ``agent_id``'s session was started under a session preset (its work request's mark says
-    so) whose entry is gone from the permission store. The session's calls are then the person's own
-    policy, which is looser than the preset: every hook denies instead (spec 5.12), and the daemon's
-    sweep stops the session (pro.session_log.stop_without_preset). A lookup that fails reads as yes."""
-    try:
-        from brindle import autopilot, permissions
-        from brindle.pro import session_log
+    """Whether the session is ``preset_required`` and its entry is gone from the permission store: its
+    calls would fall to the person's own policy, which is looser than the preset, so every hook denies
+    and the daemon's sweep stops it (pro.session_log.stop_without_preset)."""
+    from brindle import autopilot, permissions
 
-        root = autopilot.root_of(db, agent_id)
-        made = session_log.request_of(db, root)
-        return bool(made and made.get("preset")) and permissions.session_preset(root) is None
-    except Exception:  # noqa: BLE001 - unknown is not safe: the caller denies
-        log.exception("brindle: couldn't check the session's preset")
+    if not preset_required(db, agent_id):
+        return False
+    try:
+        return permissions.session_preset(autopilot.root_of(db, agent_id)) is None
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: couldn't read the session's preset")
         return True
 
 

@@ -437,10 +437,11 @@ def permission_decision(db: DB, agent_id: str, ws: Workspace, tool: str, args: d
     from brindle.config import load_repo_config
     from brindle.profiles import profile_rules_for
 
-    if agents.preset_missing(db, agent_id):
+    required = agents.preset_required(db, agent_id)
+    if required and agents.preset_missing(db, agent_id):
         return "deny"
     cfg = load_repo_config(ws.repo_root)
-    if cfg.permission_policy != "on" and not agents.under_session_preset(db, agent_id):
+    if cfg.permission_policy != "on" and not required and not agents.under_session_preset(db, agent_id):
         return None
     agent = db.get_agent(agent_id)
     if agent is None:
@@ -453,7 +454,7 @@ def permission_decision(db: DB, agent_id: str, ws: Workspace, tool: str, args: d
     req = dataclasses.replace(req, provider="native")
     rules = [*permissions.all_rules(ws.repo_root), *profile_rules_for(agent.profile, ws.repo_root)]
     decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=agents._session_of(db, agent),
-                                  spend=True)
+                                  spend=True, preset_required=required)
     rule = decision.rule
     if decision.decision == "deny" or rule is not None and (
             decision.decision == "ask" or rule.decision == "ask" or rule.source in ("user", "learned")):

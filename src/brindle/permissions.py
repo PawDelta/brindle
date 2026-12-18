@@ -589,11 +589,20 @@ SESSION_PRESETS: dict[str, tuple] = {
 }
 
 
+PRESET_GONE = ("this session was started under a restricted preset that is no longer recorded, so it runs "
+               "nothing until its owner starts it again")
+# The preset one decision reads (decide's ``preset_required``): read once, so the answer for the
+# whole decision can't see the entry vanish between two reads.
+_pinned_preset: ContextVar[dict[str, tuple[str, bool]] | None] = ContextVar("brindle_pinned_preset", default=None)
+
+
 def session_preset(session: str | None) -> tuple[str, bool] | None:
     """The preset the session (a root agent's id) runs under, and whether it may write files in
     its worktree; None for a session with none (the person's own policy)."""
     if not session:
         return None
+    if session in (_pinned_preset.get() or {}):
+        return _pinned_preset.get()[session]
     store = load_store()
     name = store.session_presets.get(session)
     if name is None:
@@ -4241,14 +4250,28 @@ def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> 
 def decide(req: Request | None, *, checks: list[str] | None = None,
            rules: list[Rule] | None = None, unmatched: str | None = None,
            session: str | None = None, saved: list[SavedAction] | None = None,
-           spend: bool = False, groups: dict[str, dict] | None = None) -> Decision:
+           spend: bool = False, groups: dict[str, dict] | None = None,
+           preset_required: bool = False) -> Decision:
     """The policy's answer for ``req`` (see _decide), under a Team org's
     controls (permission_grants.org_decision), which come first: an org
     Block is final, and an org Ask stands over every allow (a rule's, the
     preset's, a capability group's) unless the member's own policy denies,
-    settled only by a saved approval within the org's limits."""
+    settled only by a saved approval within the org's limits.
+    ``preset_required``: the session was started under a session preset (a work
+    request's); a deny when its entry is gone, and otherwise the one read of it
+    answers the whole decision."""
     if req is None or req.kind not in KINDS:
         return Decision("ask", "brindle couldn't read the request")
+    if preset_required:
+        found = session_preset(session)
+        if found is None:
+            return Decision("deny", PRESET_GONE)
+        token = _pinned_preset.set({**(_pinned_preset.get() or {}), str(session): found})
+        try:
+            return decide(req, checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved,
+                          spend=spend, groups=groups)
+        finally:
+            _pinned_preset.reset(token)
     context = dict(checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved, groups=groups)
     if req.tool == "PowerShell":
         return _decide_powershell(req, spend=spend, **context)

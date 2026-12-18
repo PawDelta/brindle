@@ -736,26 +736,32 @@ def session_for_request(db: DB, request: str) -> str | None:
 
 
 def stop_without_preset(db: DB, root_id: str) -> bool:
-    """A running session working on a request whose preset entry is missing from the permission store
-    is stopped, ``fail`` is sent and its owner is told; nothing is written back (section 5.12). True
-    when it stopped the session. A paused session is failed too, so no resume brings it back."""
+    """A session working on a request whose preset entry is missing from the permission store is
+    stopped, ``fail`` is queued and its owner is told; nothing is written back (section 5.12). True
+    when it stopped the session. A paused session is failed too, so no resume brings it back. The
+    sweep and a resume are serialized by the session's resume lock and the state is read again
+    inside it; the failed status, the queued ``fail`` and the ``stopped`` mark are committed together,
+    so a failure part way leaves the session for the next pass to stop."""
     from brindle import agents, permissions
 
-    made = request_of(db, root_id)
-    root = db.get_agent(root_id)
-    if (not made or not made.get("preset") or made.get("stopped") or root is None
-            or root.status in ("done", "failed")):
-        return False
-    if permissions.session_preset(root_id) is not None:
-        return False
-    # The existing Stop (its work kept), then the root failed with the reason, which the Inbox shows.
-    if root.status != "paused":
-        agents.pause(db, root_id)
-    db.update_agent(root_id, failed_why=FAILED_PRESET)
-    db.set_status(root_id, "failed")
-    _send_fail(db, made, PRESET_MISSING)
-    # Once: a later sweep (which may find the failed root paused again) neither stops nor fails it twice.
-    db.set_mark(root_id, REQUEST_MARK, json.dumps({**made, "stopped": True}))
+    with agents.resume_lock(root_id):
+        made, root = request_of(db, root_id), db.get_agent(root_id)
+        if (not made or not made.get("preset") or made.get("stopped") or root is None
+                or root.status in ("done", "failed") or permissions.session_preset(root_id) is not None):
+            return False
+        # The existing Stop (its work kept), then the root failed with the reason, which the Inbox shows.
+        if root.status != "paused":
+            agents.pause(db, root_id)
+        with db.tx() as c:
+            if (request_of(db, root_id) or {}).get("stopped"):     # another pass finished while this paused it
+                return False
+            conv = _queue_fail(db, made, PRESET_MISSING)
+            c.execute("UPDATE agents SET status_since = CASE WHEN status = 'failed' THEN status_since ELSE ? END, "
+                      "status = 'failed', failed_why = ? WHERE id = ?", (time.time(), FAILED_PRESET, root_id))
+            # Once: a later sweep (which may find the failed root paused again) neither stops nor fails it twice.
+            db.set_mark(root_id, REQUEST_MARK, json.dumps({**made, "stopped": True}))
+        bus.publish_agent(db, "agent.status", root_id, status="failed")
+    _wake_fail(made, conv)
     return True
 
 
@@ -776,11 +782,9 @@ def sweep_presets(db: DB) -> list[str]:
 FAILED_PRESET = "preset"      # Agent.failed_why: service.inbox.FAILED says it to the person
 
 
-def _send_fail(db: DB, made: dict[str, Any], reason: str) -> None:
-    """``fail`` for the request through the outbox (sent when the link next can)."""
-    import uuid
-
-    from brindle import plan_outbox
+def _queue_fail(db: DB, made: dict[str, Any], reason: str) -> str | None:
+    """``fail`` for the request written to the outbox, to be sent when the link next can; the conversation
+    to wake, or None when there is no one to send it for. One row per request: a repeat is the same row."""
     from brindle.pro import chat_link
 
     link = chat_link.active()
@@ -789,9 +793,16 @@ def _send_fail(db: DB, made: dict[str, Any], reason: str) -> None:
     # waits in the outbox until that account's link next sends.
     owner = made.get("owner") or ((link.me or {}).get("sub") if link is not None and link.org == org else None)
     if not owner or not org:
-        return
+        return None
     plan_outbox.queue_chat(db, owner, f"{org}/{conv}",
-                           (uuid.uuid4().hex, f"/requests/{made['request']}/act",
+                           (f"fail-{made['request']}-preset", f"/requests/{made['request']}/act",
                             {"action": "fail", "expect": "working", "reason": reason}), kind="request")
-    if link is not None and link.org == org:
+    return conv
+
+
+def _wake_fail(made: dict[str, Any], conv: str | None) -> None:
+    from brindle.pro import chat_link
+
+    link = chat_link.active()
+    if conv is not None and link is not None and link.org == made.get("org"):
         link.wake(conv)
