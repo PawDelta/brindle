@@ -789,7 +789,7 @@ def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
     if offered:
         tag = str(_server(link.api.rename_tag, root_id, tag).get("tag") or tag)
     with _cache_write(db, sub, link):
-        session_log.set_tag(db, root_id, tag)
+        session_log.set_tag(db, root_id, tag, org=org)
         if offered:
             _publish(db, org, "session", root_id=root_id, session=root_id)
         return _session_dto(db, root_id)

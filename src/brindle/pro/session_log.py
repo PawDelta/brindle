@@ -244,6 +244,16 @@ LOG_DELETE = "/log/delete"      # the outbox row that deletes a session's upload
 _DROPPABLE = f"kind='session' AND state='waiting' AND tail!='{LOG_DELETE}'"
 
 
+def _transcript_end(db: DB, root_id: str) -> int:
+    """The seq of the last event in a native session's transcript (0: none, or not a native session)."""
+    from brindle.native import events as native_events
+
+    root = db.get_agent(root_id)
+    if root is None or root.provider != "native" or not root.transcript_path:
+        return 0
+    return native_events.last_seq(root.transcript_path)
+
+
 def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
     """The person's switch. Private: nothing more is uploaded at once (every row still waiting is dropped,
     except a log delete), and a session that had sent a status sends ``finish``; when ``delete_log`` says
@@ -282,18 +292,38 @@ def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
                 _queued(root_id)
             return {"private": True, "delete_log": delete_log, "org": before["org"] if before else None,
                     "delete_id": delete_id}
+        # What was written while private is never uploaded: the transcript read from here on starts at its
+        # end now. Kept in the row, so the uploader's cached follower and a restart both start there.
+        boundary = max(int((before or {}).get("log_seq") or 0), _transcript_end(db, root_id))
         with db.tx() as c:
             # Offered again at the uploader's next check, as a new start; the server keeps no old log.
-            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={}, status_at=None, session_conv=None)
+            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={}, status_at=None, session_conv=None,
+                  log_seq=boundary)
         return {"private": False, "delete_log": False, "org": before["org"] if before else None}
 
 
-def set_tag(db: DB, root_id: str, tag: str) -> None:
-    """The tag the person typed, or the server's choice: later messages and statuses carry it."""
+def _predates_chat(db: DB, root_id: str, orgs: Any) -> bool:
+    """Whether the session started before Team chat came on for any of ``orgs`` (``on_since``)."""
+    root = db.get_agent(root_id)
+    if root is None:
+        return False
+    for org in orgs:
+        on_since = chat_cache.person(db, org, "on_since")
+        if isinstance(on_since, (int, float)) and root.created_at < on_since:
+            return True
+    return False
+
+
+def set_tag(db: DB, root_id: str, tag: str, org: str | None = None) -> None:
+    """The tag the person typed, or the server's choice: later messages and statuses carry it. A tag is not
+    consent to share: where it makes the session's row, a session that started before chat came on (for
+    ``org``, else any organization) is private as the uploader would have made it, until the person's switch."""
     if not TAG.match(tag):
         raise ValueError("a tag is 1 to 16 lower-case letters, digits and dashes, starting with a letter or digit")
     with db.tx() as c:
-        _save(c, root_id, tag=tag)
+        fresh = c.execute("SELECT 1 FROM chat_sessions WHERE root_id=?", (root_id,)).fetchone() is None
+        orgs = [org] if org else sorted(chat_cache.chat_on_orgs(db))
+        _save(c, root_id, tag=tag, **({"private": 1} if fresh and _predates_chat(db, root_id, orgs) else {}))
 
 
 def forget(db: DB, root_id: str) -> None:
@@ -684,9 +714,12 @@ class Uploader:
         if not path:
             return 0
         found = row(db, root_id) or {}
+        since = int(found.get("log_seq") or 0)
         follower = self._followers.get(root_id)
-        if follower is None or str(follower.path) != path:
-            follower = self._followers[root_id] = native_events.Follower(path, int(found.get("log_seq") or 0))
+        # A follower left behind the saved position (the transcript boundary moved on while the session was
+        # private) would read, and so upload, what was written meanwhile.
+        if follower is None or str(follower.path) != path or follower.seq < since:
+            follower = self._followers[root_id] = native_events.Follower(path, since)
         events = [e for e in follower.events(LOG_BATCH) if e.get("type") != "delta"]
         if not events and follower.seq == int(found.get("log_seq") or 0):
             return 0

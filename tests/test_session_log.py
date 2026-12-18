@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -292,6 +293,70 @@ def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_
     again = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
     assert again.status_code == 200, again.text                  # the old refusal is not this request's answer
     assert server.deleted == ["root_1", "root_1"]
+
+
+def native_session(db: DB, tmp_path, monkeypatch, created_at: float = 0) -> Path:
+    """A native root session in a repo linked to #search, with its transcript; the person is signed in."""
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    transcript = tmp_path / "events.jsonl"
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, created_at,
+                       transcript_path=str(transcript)))
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
+    return transcript
+
+
+def logged_texts(db: DB) -> list[str]:
+    """The text of every transcript event queued for upload, in order."""
+    out: list[str] = []
+    for (payload,) in db.conn.execute("SELECT payload FROM plan_outbox WHERE kind='session' AND tail='/log' "
+                                      "ORDER BY seq"):
+        out += [e["text"] for e in json.loads(payload)["events"]]
+    return out
+
+
+@pytest.mark.parametrize("restart", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("A restart reads from the saved log_seq, not the cached follower")),
+])
+def test_private_boundary_transcript_written_while_private_is_never_uploaded(tmp_path, monkeypatch, restart):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    log_file.record("assistant", text="before")
+    assert uploader.upload_log(db, "root_1") == 1
+
+    session_log.set_private(db, "root_1", True)
+    log_file.record("assistant", text="secret one")
+    assert uploader.upload_log(db, "root_1") == 0              # private: the tick uploads nothing
+    log_file.record("assistant", text="secret two")
+    session_log.set_private(db, "root_1", False)
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    log_file.record("assistant", text="after")
+    if restart:
+        uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    uploader.upload_log(db, "root_1")
+    assert logged_texts(db) == ["after"]       # going private dropped the waiting "before"; nothing from privacy
+
+
+@pytest.mark.parametrize(("created_at", "offered"), [
+    pytest.param(1, False, marks=pytest.mark.variant("A session older than Team chat stays private when only tagged")),
+    (200, True),
+])
+def test_private_boundary_a_tag_is_not_consent_to_share_an_older_session(tmp_path, monkeypatch, created_at, offered):
+    db = DB()
+    native_session(db, tmp_path, monkeypatch, created_at)
+    chat_cache.set_person(db, "org_1", "on_since", 100)
+    session_log.set_tag(db, "root_1", "mine")                     # before the uploader's first pass over it
+    assert (session_log._context(db, "org_1", "root_1", {}) == CONV) is offered
+    assert session_log.row(db, "root_1")["tag"] == "mine"
+    session_log.set_private(db, "root_1", False)                  # the person's own choice shares it
+    assert session_log._context(db, "org_1", "root_1", {}) == CONV
 
 
 def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():

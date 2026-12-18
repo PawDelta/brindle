@@ -161,6 +161,11 @@ def _last_seq(path: Path) -> int:
             window *= 4
 
 
+def last_seq(path: Path | str) -> int:
+    """The highest ``seq`` written to the transcript at ``path`` (0 if none)."""
+    return _last_seq(Path(path))
+
+
 def _seq_of(line: bytes) -> int | None:
     try:
         entry = json.loads(line)
