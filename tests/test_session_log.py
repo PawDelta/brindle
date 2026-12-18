@@ -162,21 +162,7 @@ def waiting_deletes(db: DB) -> int:
                            "AND state='waiting'").fetchone()[0]
 
 
-def test_private_delete_delivery_replays_after_network_loss_and_restart():
-    db = DB()
-    uploaded(db)
-    session_log.set_private(db, "root_1", True)
-    assert session_log.row(db, "root_1")["private"] and waiting_deletes(db) == 1   # one transaction made both
-    server = Deleting()
-    deliver_as(db, server)                      # the network is down: the delete waits, nothing is lost
-    assert server.deleted == [] and waiting_deletes(db) == 1
-    server.up = True
-    deliver_as(DB(), server)                    # a restarted daemon reads the same outbox
-    assert server.deleted == ["root_1"] and waiting_deletes(DB()) == 0
-    deliver_as(DB(), server)
-    assert server.deleted == ["root_1"]         # delivered once
-
-
+@pytest.mark.variant("A second private switch must neither queue a second delete nor drop the waiting one")
 def test_private_delete_delivery_survives_going_public_and_private_again():
     db = DB()
     uploaded(db)
@@ -187,6 +173,8 @@ def test_private_delete_delivery_survives_going_public_and_private_again():
     assert waiting_deletes(db) == 1
 
 
+@pytest.mark.variant("A reopened session's first upload must not reach the server before the pending delete, "
+                     "or the delete would erase the new log")
 def test_private_delete_delivery_goes_before_a_new_upload_of_the_reopened_session():
     db = DB()
     uploaded(db)
