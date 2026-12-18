@@ -504,6 +504,65 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
             chat_verbs.run(db, "boss", verb, {"area": "library", "query": "x", "id": "x"})
 
 
+@pytest.mark.parametrize("verb, args, hook", [
+    ("team_read", {"id": "chat:{conv}:1:1"}, "thread"),            # A's pending thread read is applied after the switch
+    ("team_read", {"id": "chat:{conv}:1"}, "window"),
+    ("team_list", {"area": "chat", "channel": "shared"}, "window"),
+    ("team_list", {"area": "chat"}, "convs"),
+    ("team_search", {"area": "chat", "query": "secret"}, "search"),
+    ("team_post_message", {"channel": "shared", "kind": "update", "text": "hi"}, "convs"),
+])
+def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_took_the_cache(
+        db, tmp_path, monkeypatch, verb, args, hook):
+    """While account A's verb waits on the server or reads the cache, the account monitor clears A and
+    bootstraps B in the same organization with the same channel. The verb is refused, A's page is not
+    applied to B's cache, and nothing of either account's rows is returned."""
+    from brindle import chat_verbs, plan_outbox
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    conv = "c" * 32
+    root = {"t": "message", "seq": 1, "id": f"{conv}:1", "at": 1, "by": ME, "text": "secret root"}
+    reply = {"t": "message", "seq": 1, "id": f"{conv}:1:1", "root": 1, "at": 2, "by": ME, "text": "A secret reply"}
+    api_a = ThreadApi(convs={conv: [root]})
+    api_a.threads[(conv, 1)] = [reply]
+    api_b = ThreadApi(convs={conv: [{**root, "by": {**ME, "sub": "usr_b"}, "text": "B root"}]})
+    api_b.sub = "usr_b"
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    signed_in(monkeypatch, api_a)
+    synced(db, conv, [root])
+    chat_cache.keep_conv(db, ORG, conv, {"conv": conv, "type": "channel", "name": "shared"})
+    session_log.note_offered(db, "boss", ORG, conv)
+
+    def switch() -> None:
+        chat_cache.forget_org(db, ORG)
+        signed_in(monkeypatch, api_b)
+        synced(db, conv, api_b.log[conv])
+        chat_cache.keep_conv(db, ORG, conv, {"conv": conv, "type": "channel", "name": "shared"})
+        session_log.note_offered(db, "boss", ORG, conv)
+
+    def then_switch(read):
+        def wrapped(*a, **kw):
+            got = read(*a, **kw)
+            switch()
+            return got
+        return wrapped
+
+    if hook == "thread":
+        monkeypatch.setattr(api_a, "thread", then_switch(api_a.thread))
+    else:
+        monkeypatch.setattr(chat_cache, hook, then_switch(getattr(chat_cache, hook)))
+    args = {k: v.format(conv=conv) if isinstance(v, str) else v for k, v in args.items()}
+
+    with pytest.raises(chat_verbs.VerbError) as refused:
+        chat_verbs.run(db, "boss", verb, args)
+    assert "A secret reply" not in str(refused.value)
+    assert chat_cache.messages(db, ORG, conv, thread=1) == []                           # not applied to B's cache
+    assert plan_outbox.chat_rows(db, api_b.sub, f"{ORG}/{conv}") == []                  # nor queued for B
+
+
 @pytest.mark.variant("The session GET must return its persisted chat tag before any rename")
 def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
     """F-settings-off-7: the session's chat tag is read back, so the sidebar shows it before a rename."""
