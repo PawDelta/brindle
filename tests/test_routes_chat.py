@@ -520,7 +520,10 @@ def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
     assert client.get("/v1/chat/sessions/boss").json()["tag"] == "cache2"
 
 
-@pytest.mark.parametrize("during_hold", ["file_symlinked", "parent_symlinked", "session_private", "org_denies"])
+@pytest.mark.parametrize("during_hold", [
+    pytest.param("file_symlinked", marks=pytest.mark.variant("the file itself is replaced by a symlink")),
+    pytest.param("parent_symlinked", marks=pytest.mark.variant("a parent folder is replaced by a symlink")),
+    "session_private", "org_denies"])
 def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before_dispatch(
         db, tmp_path, monkeypatch, during_hold):
     """Spec 5.16: the owner allows the file that was validated, not whatever the path names after the
