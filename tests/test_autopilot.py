@@ -830,15 +830,16 @@ def test_wait_cleared_when_goal_reached(db, root, monkeypatch):
     assert db.get_agent_wait(agent.id, kind="declared") is None
     assert db.pending_count(agent.id) == 0
 
+
+def test_wait_after_goal_reached_clears(db, root):
+    agent, _ = root
+    with_goal(db)
+    db.update_autopilot(agent.id, state="done")
+
     autopilot.wait_on(db, agent.id, until=time.time() + 3600, note="PR checks")
-    declared = db.get_agent_wait(agent.id, kind="declared")
-    external = db.get_autopilot(agent.id).external_wait
-    assert declared is not None and external is not None
 
-    autopilot.settle_checked(db, agent.id, cfg, "sha", newly_passed=False)
-
-    assert db.get_autopilot(agent.id).external_wait == external
-    assert db.get_agent_wait(agent.id, kind="declared") == declared
+    assert db.get_autopilot(agent.id).external_wait is None
+    assert db.get_agent_wait(agent.id, kind="declared") is None
 
 
 def _crash(*a, **k):
