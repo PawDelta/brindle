@@ -87,7 +87,7 @@ def _node(root: Path, d: Detected) -> None:
         if (root / lock).is_file():
             break
     else:
-        pm, install = "npm", "npm install"
+        pm, install = "npm", "npm install --no-package-lock"
     d.stacks.append(f"Node ({pm})")
     d.setup.append(install)
     try:
