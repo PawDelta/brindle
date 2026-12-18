@@ -82,8 +82,8 @@ def review(db, repo, tmp_path, monkeypatch):
 def _left_behind(db, repo, seen):
     """What of the review is still there: its workspace record, git's worktree entry, its folder."""
     ws = seen["ws"]
-    return (db.get_workspace(ws.id), ws.path in git.out(["worktree", "list"], repo),
-            os.path.exists(ws.path))
+    listed = {Path(entry["worktree"]) for entry in git.list_worktrees(repo)}
+    return db.get_workspace(ws.id), Path(ws.path) in listed, os.path.exists(ws.path)
 
 
 @pytest.mark.parametrize("profile, approved", [
@@ -114,6 +114,8 @@ def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db
     git.run(["-c", f"core.hooksPath={tmp_path / 'no-hooks'}", "worktree", "add", "-q", "--detach", str(away)], repo)
     shutil.rmtree(away)
 
+    ran = tmp_path / "hook-ran"
+    before = ran.read_bytes() if ran.exists() else b""
     verdict = review("approve" if approved else "published")
 
     assert bool(verdict.approved) is approved
@@ -128,15 +130,14 @@ def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db
     if not approved:
         assert "Retain archived rows" in seen["prompt"]
     assert verdict.summary.endswith("saw " + " ".join(seen["files"]))
-    ran = tmp_path / "hook-ran"     # the test's own commands in the person's checkout run its hooks
-    assert set(ran.read_text().split()) <= {str(Path(repo).resolve())}
+    assert (ran.read_bytes() if ran.exists() else b"") == before
     assert git.head(repo) == local
     assert _left_behind(db, repo, seen) == (None, False, False)
-    listed = git.out(["worktree", "list", "--porcelain"], repo).split("\nworktree ")
-    assert len(listed) == 2 and listed[1].startswith(str(away))
+    assert {Path(w["worktree"]) for w in git.list_worktrees(repo)} == {Path(repo), away}
 
 
-@pytest.mark.parametrize("mode", ["silent", "edits", "crash"])
+@pytest.mark.parametrize("mode", ["silent", "edits", pytest.param("crash", marks=pytest.mark.variant(
+    "A failed pane launch must mask the credential in its exception before reporting it"))])
 def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, review, mode):
     with pytest.raises(RuntimeError, match="^Review incomplete") as raised:
         review(mode)
@@ -213,14 +214,15 @@ def test_review_never_runs_hooks_the_pr_supplies(repo, review, tmp_path, hooks_p
     git.run(["commit", "-qm", "hooks"], repo)
     git.run(["config", "core.hooksPath", hooks_path], repo)
 
+    ran = tmp_path / "hook-ran"
+    before = ran.read_bytes() if ran.exists() else b""
     if completes:
         assert review("approve", git.head(repo)).approved
         assert link not in review.seen["files"]
     else:
         with pytest.raises(RuntimeError, match="^Review incomplete"):
             review("approve", git.head(repo))
-    ran = tmp_path / "hook-ran"
-    assert not ran.exists() or set(ran.read_text().split()) <= {str(Path(repo).resolve())}
+    assert (ran.read_bytes() if ran.exists() else b"") == before
 
 
 @pytest.mark.variant("The shared air-gap gate must stop a hosted reviewer before launch")
