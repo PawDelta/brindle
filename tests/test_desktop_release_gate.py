@@ -185,8 +185,9 @@ def test_a_final_release_publishes_every_platform_then_its_stable_names_then_the
         *(f"brindle_0.7.0_{arch}{ext}" for arch in ("aarch64", "x86_64") for ext in (".dmg", ".app.tar.gz", ".app.tar.gz.sig")),
         *(f"brindle_0.7.0_{arch}-setup.exe{sig}" for arch in ("x64", "arm64") for sig in ("", ".sig")),
         "brindle_0.7.0_amd64.AppImage", "brindle_0.7.0_amd64.deb"}
-    assert bucket.order == [record, *versioned, *(f"{PREFIX}/{name}" for name in stable), f"{PREFIX}/latest.json",
-                            promoted]
+    recovery = [key for key in bucket.order if key.startswith(f"{PREFIX}/alias-recovery/")]
+    assert bucket.order == [record, *versioned, *recovery, *(f"{PREFIX}/{name}" for name in stable),
+                            f"{PREFIX}/latest.json", promoted]
     for name, source in stable.items():
         assert bucket.objects[f"{PREFIX}/{name}"][0] == bucket.objects[f"{PREFIX}/{VERSION}/{source}"][0]
 
@@ -363,27 +364,33 @@ def test_stable_recovery_after_runner_loss_and_second_failure(tmp_path):
         def replace(self, upload, etag):
             if upload.phase == "alias" and Path(upload.file).name.startswith(f"brindle_{VERSION}_"):
                 self.moved += 1
-                if self.moved == 3:
+                if self.moved == 4:
                     raise dp.PublishError("first alias failed on rerun")
                 super().replace(upload, etag)
-                if self.moved == 2:
+                if self.moved == 3:
                     raise KeyboardInterrupt
                 return
             super().replace(upload, etag)
 
     bucket = Interrupted()
+    absent = ("brindle_aarch64.dmg", "brindle.dmg")
     for name in STABLE_NAMES:
-        bucket.seed(f"{PREFIX}/{name}", f"previous {name}".encode())
+        if name not in absent:
+            bucket.seed(f"{PREFIX}/{name}", f"previous {name}".encode())
     bucket.seed(f"{PREFIX}/latest.json", feed("0.6.20"))
     original = {key: data for key, (data, _) in bucket.objects.items()}
     handoff = hand_over(tmp_path)
     with pytest.raises(KeyboardInterrupt):
         publish(handoff, bucket)
+    installed = {f"{PREFIX}/{name}": bucket.objects[f"{PREFIX}/{name}"] for name in absent}
     manifest = json.loads(handoff["feed"].read_text())
     handoff["feed"].write_text(json.dumps({**manifest, "pub_date": "later"}))
-    with pytest.raises(dp.PublishError):
+    with pytest.raises(dp.PublishError) as failure:
         publish(handoff, bucket)
     assert {key: bucket.objects[key][0] for key in original} == original
+    for key, first_write in installed.items():
+        assert bucket.objects[key] == first_write
+        assert key in str(failure.value)
 
 
 @pytest.mark.variant("A rollback after a successful feed PUT must leave installers on the promoted release")

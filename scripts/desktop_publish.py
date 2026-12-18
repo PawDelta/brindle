@@ -424,27 +424,38 @@ def _hosted(upload: Upload, bucket, hosted: Path, *, created: bool) -> str:
                        " (a rebuilt release needs a new version)")
 
 
-def _keep_alias(bucket, upload: Upload, saved: Path, generation: str, scratch: Path) -> bool:
-    """Save the original alias and report whether an interrupted attempt moved it."""
+def _keep_alias(bucket, upload: Upload, saved: Path | None, generation: str,
+                scratch: Path) -> tuple[Path | None, bool]:
+    """Return the original alias (None for absence) and whether an interrupted attempt moved it."""
     prefix, name = upload.key.rsplit("/", 1)
     key = f"{prefix}/alias-recovery/{generation}/{name}"
-    digest = sha256(saved)
-    backup = Upload(str(saved), key, digest, saved.stat().st_size, NO_CACHE,
+    # Claim the same create-only key for either state. A rerun must never
+    # save the installer it just published as a formerly absent alias's backup.
+    marker = b"brindle: absent alias\n"
+    absent = hashlib.sha256(marker).hexdigest()
+    source = saved if saved is not None else scratch / "absent"
+    if saved is None:
+        source.write_bytes(marker)
+    digest = sha256(source)
+    if saved is not None and digest == absent:
+        raise PublishError(f"{upload.key} contains the recovery marker")
+    backup = Upload(str(source), key, digest, source.stat().st_size, NO_CACHE,
                     upload.content_type, "backup", "create")
     if bucket.create(backup):
         _hosted(backup, bucket, scratch / "verified-backup", created=True)
-        return False
-    else:
-        # An earlier attempt may already have installed this version. Keep
-        # the original bytes, never an intermediate state as the new baseline.
-        original = scratch / "original"
-        if bucket.read(key, original) is None:
-            raise PublishError(f"Missing recovery copy for {upload.key}")
-        original_digest = sha256(original)
-        if digest not in (upload.sha256, original_digest):
-            raise PublishError(f"{upload.key} changed outside this publish")
-        original.replace(saved)
-        return digest != original_digest
+        return saved, False
+    original = scratch / "original"
+    if bucket.read(key, original) is None:
+        raise PublishError(f"Missing recovery copy for {upload.key}")
+    original_digest = sha256(original)
+    if digest == original_digest:
+        return saved, False
+    if saved is None or digest != upload.sha256:
+        raise PublishError(f"{upload.key} changed outside this publish")
+    if original_digest == absent:
+        return None, True
+    original.replace(saved)
+    return saved, True
 
 
 def _restore_aliases(tried: dict[Upload, Path | None], bucket, scratch: Path) -> str:
@@ -591,13 +602,14 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
         for n, upload in enumerate(aliases):
             saved = before / str(n)
             was = bucket.read(upload.key, saved)
-            if was is not None and _keep_alias(bucket, upload, saved, generation, Path(scratch)):
+            prior, moved = _keep_alias(bucket, upload, saved if was is not None else None, generation, Path(scratch))
+            if moved:
                 # The rerun can fail before it reaches this alias again.
-                tried[upload] = saved
-            kept.append((upload, was, saved))
+                tried[upload] = prior
+            kept.append((upload, was, prior))
         try:
-            for upload, was, saved in kept:
-                tried[upload] = saved if was is not None else None
+            for upload, was, prior in kept:
+                tried[upload] = prior
                 write(upload, was)
         except PublishError as failure:
             # The feed was never written: whatever it names (this version too, after a rollback to
