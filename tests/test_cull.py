@@ -661,45 +661,26 @@ def test_sweep_rechecks_peer_recipient_at_delivery(db, peer_mail, monkeypatch, c
 
         monkeypatch.setattr(tmux, "paste", paste)
     else:
+        # The real inbox.send over a socket whose connect the session changes under.
         db.update_agent("boss", provider="claude")
+        sock = SimpleNamespace(settimeout=lambda t: None, close=lambda: None, sendall=sent.append,
+                               connect=lambda path: db.set_status("boss", change))
         monkeypatch.setattr(inbox, "usable", lambda a: a.id == "boss")
-        monkeypatch.setattr(inbox, "send", lambda a, text, **k: sent.append(text) or True)
-
-        def prepare(db, agent):
-            db.set_status(agent.id, change)
-            return ""
-
-        monkeypatch.setattr(launch_health, "before_delivery", prepare)
+        monkeypatch.setattr(inbox, "socket", SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=lambda *a: sock))
     cull.sweep(db)
     assert sent == []
     assert not db.message_delivered(mid)
+    assert db.pending_count("boss") == 0   # nothing left queued ahead of later mail
 
 
-@pytest.mark.parametrize("arrival", [
-    pytest.param("already queued", marks=pytest.mark.variant("An existing push queue must not defer older held mail")),
-    pytest.param("during sweep", marks=pytest.mark.variant("A real send can dispatch before the sweep promotes older mail")),
-])
-def test_sweep_delivers_older_peer_mail_first(db, peer_mail, monkeypatch, arrival):
+@pytest.mark.variant("An existing push queue must not defer older held mail")
+def test_sweep_delivers_older_peer_mail_first(db, peer_mail, monkeypatch):
     mid = queue_stranded_peer_mail(db)
     pasted = []
     monkeypatch.setattr(tmux, "paste", lambda target, text, **k: pasted.append(text))
-    if arrival == "already queued":
-        db.set_status("boss", "processing")
-        newer = db.enqueue("boss", "next task", "peer")
-        db.set_status("boss", "idle")
-        with db.tx() as c:
-            c.execute("UPDATE inbox SET created_at=? WHERE id=?", (time.time() - 45, newer))
-    else:
-        promote = db.queue_held_peers
-        monkeypatch.setattr(agents, "reconcile", lambda db, a: a)
-
-        def send_before_promotion(agent_id, before):
-            if agent_id == "boss":
-                monkeypatch.setattr(db, "queue_held_peers", promote)
-                agents.send_message(db, "boss", "next task", "peer")
-            return promote(agent_id, before)
-
-        monkeypatch.setattr(db, "queue_held_peers", send_before_promotion)
+    newer = db.enqueue("boss", "next task", "peer")
+    with db.tx() as c:
+        c.execute("UPDATE inbox SET created_at=? WHERE id=?", (time.time() - 45, newer))
     cull.sweep(db)
     assert db.message_delivered(mid)
     assert "branch ready" in pasted[0]
@@ -723,6 +704,96 @@ def test_sweep_does_not_wake_for_announced_peer_mail(db, peer_mail):
     cull.sweep(db, now=time.time() + 60)
     assert wake.take(db, boss) is None
     assert [m.id for m in db.read_held("boss")] == [mid]
+
+
+@pytest.mark.variant("The old inbox's Stop path sent a handoff a failed sweep had left queued")
+def test_stop_does_not_send_recovered_peer_mail_to_a_session_pausing(db, peer_mail, monkeypatch):
+    mid = queue_stranded_peer_mail(db)
+    db.update_agent("boss", provider="claude")
+    sent = []
+    monkeypatch.setattr(inbox, "usable", lambda a: a.id == "boss")
+    monkeypatch.setattr(inbox, "send", lambda *a, **k: False)
+    cull.sweep(db)
+
+    def pause_then_write(agent, text, *, authorize=None, **kwargs):
+        db.set_status("boss", "paused")
+        if authorize is not None and not authorize():
+            return False
+        sent.append(text)
+        return True
+
+    monkeypatch.setattr(inbox, "send", pause_then_write)
+    agents.handle_hook(db, "boss", "stop", {})
+    assert not any("branch ready" in text for text in sent)
+    assert mid in [m.id for m in db.unread("boss")]
+
+
+@pytest.mark.variant("A handoff the waiting session refused must not hold the person's own message")
+def test_person_message_never_waits_behind_recovered_peer_mail(db, peer_mail, monkeypatch):
+    mid = queue_stranded_peer_mail(db)
+    db.update_agent("boss", provider="claude")
+    sent = []
+
+    def send(agent, text, *, authorize=None, **kwargs):
+        if authorize is not None and not authorize():
+            return False
+        sent.append(text)
+        return True
+
+    monkeypatch.setattr(inbox, "usable", lambda a: a.id == "boss")
+    monkeypatch.setattr(inbox, "send", send)
+    monkeypatch.setattr(launch_health, "before_delivery", lambda db, a, *rest: db.set_status(a.id, "waiting") or "")
+    cull.sweep(db)
+    assert agents.send_message(db, "boss", "use the other branch", person=True) == "delivered"
+    assert sent == ["use the other branch"]
+    assert mid in [m.id for m in db.unread("boss")]
+
+
+@pytest.mark.variant("An older brindle resumes an interrupted paste only if its mark matches the stored row")
+def test_interrupted_peer_recovery_leaves_a_mark_older_versions_resume(db, peer_mail, monkeypatch):
+    queue_stranded_peer_mail(db)
+
+    def paste(target, text, *, authorize, progress, **kwargs):
+        authorize()
+        progress("lead")
+        raise tmux.TmuxError("interrupted")
+
+    monkeypatch.setattr(tmux, "paste", paste)
+    cull.sweep(db)
+    mark = json.loads(db.mark("boss", "pane-delivery"))
+    assert mark["stage"] == "lead" and "branch ready" in mark["body"]
+    assert db.get_message("boss", mark["message_id"]).body == mark["body"]
+
+
+@pytest.mark.parametrize("provider", [
+    pytest.param("claude", marks=pytest.mark.variant("The old inbox's Stop claims its reminder per session")),
+    pytest.param("codex", marks=pytest.mark.variant("An autopilot Stop that blocks reminds without that claim")),
+])
+def test_sweep_does_not_wake_for_peer_mail_a_stop_reminded_of(db, peer_mail, monkeypatch, provider):
+    mid = queue_stranded_peer_mail(db)
+    db.update_agent("boss", provider=provider)
+    out = []
+    monkeypatch.setattr(inbox, "usable", lambda a: a.provider == "claude")
+    monkeypatch.setattr(inbox, "send", lambda a, text, **k: out.append(text) or True)
+    monkeypatch.setattr(tmux, "paste", lambda target, text, **k: out.append(text))
+    blocked = agents.handle_hook(db, "boss", "stop", {})
+    assert "read_messages" in (blocked["reason"] if blocked else out.pop())
+    db.set_status("boss", "idle")
+    cull.sweep(db)
+    assert out == []
+    assert mid in [m.id for m in db.unread("boss")]
+
+
+@pytest.mark.variant("A session with a waiter gets the handoff and the person's later message in one hand-over")
+def test_sweep_hands_stranded_peer_mail_to_the_waiter(db, peer_mail):
+    mid = queue_stranded_peer_mail(db)
+    db.update_agent("boss", provider="claude")
+    wake._register("boss")
+    cull.sweep(db)
+    agents.send_message(db, "boss", "use the other branch", person=True)
+    text, taken = wake.take(db, db.get_agent("boss"))
+    assert len(taken) == 2 and "branch ready" in text and "use the other branch" in text
+    assert db.message_delivered(mid)
 
 
 def test_sweep_retries_a_flush_the_pane_blocked(db, ws, monkeypatch):

@@ -54,7 +54,7 @@ from pathlib import Path
 
 from brindle import agents, config, filelock, git, procs, status_cache, sweep_timing, tmux
 from brindle.config import CONFIG_DIR, WORKTREES_DIR, brindle_home, load_repo_config, worktrees_dir
-from brindle.db import DB, PEER_MAIL_GRACE, Agent, GoalArchiveError, Workspace
+from brindle.db import DB, Agent, GoalArchiveError, Workspace
 from brindle.pro import route_health
 
 # An agent this new may not have its window recorded yet.
@@ -62,7 +62,7 @@ LAUNCH_GRACE = agents.LAUNCH_GRACE
 LOCK_MAX_AGE = 24 * 3600   # a lock file untouched this long is cleaned up
 # How long a message waits for its normal delivery (a hook, the start-up
 # flush) before a sweep retries it.
-FLUSH_RETRY_AFTER = PEER_MAIL_GRACE
+FLUSH_RETRY_AFTER = 30.0
 
 
 # What runs the sweep on a clock (each sidebar, the daemon's watch) runs one a
@@ -362,22 +362,21 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     from brindle import wake
 
     wake.reclaim(db)
+    # And handoffs an older brindle held unannounced, which nothing else sends.
+    before = now - FLUSH_RETRY_AFTER
     for a in db.list_agents():
-        if a.status != "idle" or a.headless or a.dismissed_at is not None or not agents.runs_process(a):
-            continue
-        if not here(a) or not alive(a):
-            continue
-        before = now - FLUSH_RETRY_AFTER
-        if a.mode == "interactive" and a.parent_id is None:
-            db.queue_held_peers(a.id, before)
         oldest = db.oldest_pending(a.id)
-        if oldest is None or oldest > before:
-            continue
-        try:
-            if agents.flush(db, a.id):
-                done.append(f"delivered a queued message to {a.id}")
-        except (agents.AgentError, tmux.TmuxError):
-            pass  # stays queued for the next sweep
+        waiting = oldest is not None and oldest <= before
+        stranded = (a.mode == "interactive" and a.parent_id is None
+                    and db.stranded_handoff(a.id, before) is not None)
+        if ((waiting or stranded) and a.status == "idle"
+                and not a.headless and a.dismissed_at is None and agents.runs_process(a)
+                and here(a) and alive(a)):
+            try:
+                if (stranded and agents.recover_handoff(db, a.id, before)) or (waiting and agents.flush(db, a.id)):
+                    done.append(f"delivered a queued message to {a.id}")
+            except (agents.AgentError, tmux.TmuxError):
+                pass  # stays queued for the next sweep
 
     # 3. Launches stopped on a startup prompt; workers stuck on a prompt
     # nobody is answering, or gone silent.

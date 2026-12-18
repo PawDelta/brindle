@@ -134,7 +134,6 @@ CREATE TABLE IF NOT EXISTS inbox (
     delivered_at REAL,
     held INTEGER,                  -- 1: a pull-mode message, read with read_messages instead of being delivered
     noticed_at REAL,               -- when a "new messages" notice covering it went out
-    recovered_peer INTEGER,        -- a legacy pull-mode handoff now queued for push
     supervisor_context INTEGER    -- authenticated before a handover changed the recipient's ancestry
 );
 -- A worker's report to its supervisor, or the pipeline's merge note that carries it: that worker
@@ -2378,10 +2377,6 @@ class Message:
     delivered_at: float | None
     held: int | None = None
     noticed_at: float | None = None
-    recovered_peer: int | None = None
-
-
-PEER_MAIL_GRACE = 30.0
 
 
 @dataclass
@@ -3186,7 +3181,7 @@ class DB:
             self.conn.execute("ALTER TABLE history_usage_mark ADD COLUMN transcript_path TEXT")
         inbox_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(inbox)")}
         for col, kind in (("held", "INTEGER"), ("noticed_at", "REAL"),
-                          ("supervisor_context", "INTEGER"), ("recovered_peer", "INTEGER")):
+                          ("supervisor_context", "INTEGER")):
             if col not in inbox_cols:
                 self.conn.execute(f"ALTER TABLE inbox ADD COLUMN {col} {kind}")
         tables = {r["name"] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -4457,9 +4452,6 @@ class DB:
         ``relaunch_notice`` consumes the matching saved notice in the same write."""
         now = time.time()
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
-            if not notice:
-                # Promote before the new row becomes visible to a live waiter.
-                self._queue_held_peers(c, agent_id, now - PEER_MAIL_GRACE)
             cur = c.execute(
                 "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at) VALUES (?,?,?,?,?)",
                 (agent_id, sender_id, mask(body), now, now if notice else None),
@@ -4498,10 +4490,6 @@ class DB:
                     or _pane_delivery_message(c, row["agent_id"]) == message_id
                     or _restart_holds(c, row["agent_id"], now)):
                 return None
-            if c.execute("SELECT 1 FROM inbox WHERE agent_id=? AND id<? "
-                         "AND recovered_peer=1 AND delivered_at IS NULL LIMIT 1",
-                         (row["agent_id"], message_id)).fetchone():
-                return None  # the inbox fast path must leave older recovered mail for flush
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, message_id))
             c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
                       (row["agent_id"], f"{INBOX_SEND}{message_id}", json.dumps({"at": now})))
@@ -4518,6 +4506,69 @@ class DB:
             c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
                       (message_id, claimed_at))
         self.finish_delivery(message_id)
+
+    # A supervisor's handoff to another, sent by an older brindle that held it
+    # behind an unrelated notice: neither a notice nor a Stop's reminder covered
+    # it, so nothing would wake its recipient for it.
+
+    def stranded_handoff(self, agent_id: str, before: float) -> Message | None:
+        """The oldest such handoff held since ``before``. None while something
+        of the person's or brindle's own is queued, which goes first, or a
+        notice queued since ``before`` may still get it read."""
+        row = self.conn.execute(
+            "SELECT m.* FROM inbox m JOIN agents a ON a.id=m.agent_id JOIN agents s ON s.id=m.sender_id "
+            "WHERE m.agent_id=? AND m.held=1 AND m.delivered_at IS NULL AND m.noticed_at IS NULL "
+            "AND m.created_at<=? AND m.created_at>COALESCE(a.stop_reminded_at,0) "
+            "AND s.id<>a.id AND s.mode='interactive' AND s.parent_id IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM inbox q WHERE q.agent_id=a.id AND q.delivered_at IS NULL "
+            "AND COALESCE(q.held,0)=0 AND ((q.noticed_at IS NULL AND q.sender_id IS NULL) "
+            "OR (q.noticed_at IS NOT NULL AND q.created_at>?))) ORDER BY m.id LIMIT 1",
+            (agent_id, before, before),
+        ).fetchone()
+        return _load(Message, row) if row else None
+
+    def resend_stranded(self, agent_id: str, before: float, render: Callable[[Message], str], *,
+                        pane_mark: Callable[[Message], str] | None = None,
+                        inbox_send: bool = False) -> tuple[Message, int] | None:
+        """Replace the ``stranded_handoff`` with an ordinary message carrying
+        ``render`` of it, the original kept as read. Returns the new message
+        and the original's id (for ``withdraw_resent``), or None.
+
+        With ``pane_mark`` (as in ``pop_pending``) or ``inbox_send`` (as in
+        ``claim_delivery``) the new message is born claimed by that send, so no
+        other path ever sees it queued. With neither it is queued."""
+        now = time.time()
+        with self.tx() as c:
+            if _pane_delivery_message(c, agent_id) is not None or _restart_holds(c, agent_id, now):
+                return None
+            held = self.stranded_handoff(agent_id, before)
+            if held is None:
+                return None
+            cur = c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at, delivered_at) "
+                            "VALUES (?,?,?,?,?)",
+                            (agent_id, held.sender_id, mask(render(held)), now, now if inbox_send else None))
+            msg = _load(Message, c.execute("SELECT * FROM inbox WHERE id=?", (cur.lastrowid,)).fetchone())
+            c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, held.id))
+            if inbox_send:
+                c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
+                          (agent_id, f"{INBOX_SEND}{msg.id}", json.dumps({"at": now})))
+            elif pane_mark is not None:
+                c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?,'pane-delivery',?)",
+                          (agent_id, pane_mark(msg)))
+        bus.publish_agent(self, "message.queued", agent_id, message_id=msg.id, sender_id=msg.sender_id)
+        return msg, held.id
+
+    def withdraw_resent(self, msg: Message, original_id: int) -> None:
+        """Undo a ``resend_stranded`` whose send failed: the original is held
+        unread again, and nothing stays queued ahead of other mail. One partly
+        typed into the pane stays its mark's to finish, like any other."""
+        with self.tx() as c:
+            self._drop_unwritten_pane_mark(c, msg.agent_id, msg.id)
+            if _pane_delivery_message(c, msg.agent_id) == msg.id:
+                return
+            c.execute("DELETE FROM agent_marks WHERE kind=?", (f"{INBOX_SEND}{msg.id}",))
+            c.execute("DELETE FROM inbox WHERE id=?", (msg.id,))
+            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=?", (original_id,))
 
     # -- permission requests left to the person (brindle.permissions) --
 
@@ -4820,17 +4871,15 @@ class DB:
     def recently_delivered(self, agent_id: str, body: str, within: float = 120.0) -> bool:
         """Whether ``body`` is a message brindle delivered to the agent just now,
         whole or as its one line (agents.one_line), which names its id."""
-        from brindle.agents import queued_message_text
-
         want = body.strip()
         if not want:
             return False
         rows = self.conn.execute(
-            "SELECT * FROM inbox WHERE agent_id=? AND delivered_at > ?",
+            "SELECT id, body FROM inbox WHERE agent_id=? AND delivered_at > ?",
             (agent_id, time.time() - within),
         )
-        return any(queued_message_text(self, _load(Message, r)).strip() == want
-                   or want.endswith(f"(full text: read_messages(message_id={r['id']}))") for r in rows)
+        return any(r[1].strip() == want
+                   or want.endswith(f"(full text: read_messages(message_id={r[0]}))") for r in rows)
 
     def delivered_since(self, agent_id: str, since: float) -> bool:
         """Whether brindle delivered any message to the agent after ``since``."""
@@ -4851,36 +4900,6 @@ class DB:
             "AND COALESCE(held,0)=0", (agent_id,)
         ).fetchone()
         return int(row[0])
-
-    def queue_held_peers(self, agent_id: str, before: float) -> None:
-        with self.tx() as c:
-            self._queue_held_peers(c, agent_id, before)
-
-    @staticmethod
-    def _queue_held_peers(c: sqlite3.Connection, agent_id: str, before: float) -> None:
-        """Return unannounced supervisor handoffs to the push queue in ID order.
-
-        Older senders held these behind an unrelated notice. A young queued
-        notice still gets its grace period. Move each row and its delivery
-        state together so a concurrent notice or read can only win once.
-        """
-        c.execute(
-            "UPDATE inbox SET held=0, recovered_peer=1 "
-            "WHERE agent_id=? AND held=1 AND delivered_at IS NULL AND noticed_at IS NULL AND created_at<=? "
-            "AND EXISTS (SELECT 1 FROM agents a WHERE a.id=inbox.agent_id AND a.mode='interactive' "
-            "AND a.parent_id IS NULL AND a.status='idle' AND COALESCE(a.headless,0)=0 AND a.dismissed_at IS NULL) "
-            "AND EXISTS (SELECT 1 FROM agents s WHERE s.id=inbox.sender_id AND s.id<>inbox.agent_id "
-            "AND s.mode='interactive' AND s.parent_id IS NULL) "
-            "AND NOT EXISTS (SELECT 1 FROM inbox n WHERE n.agent_id=inbox.agent_id AND n.delivered_at IS NULL "
-            "AND COALESCE(n.held,0)=0 AND n.noticed_at IS NOT NULL AND n.created_at>?)",
-            (agent_id, before, before),
-        )
-
-    def pending_recovered_peer(self, agent_id: str) -> bool:
-        return self.conn.execute(
-            "SELECT 1 FROM inbox WHERE agent_id=? AND recovered_peer=1 AND delivered_at IS NULL LIMIT 1",
-            (agent_id,),
-        ).fetchone() is not None
 
     def oldest_pending(self, agent_id: str) -> float | None:
         """When the oldest message ``pending_count`` counts was queued."""
@@ -4999,10 +5018,11 @@ class DB:
             )
             return [_load(Message, r) for r in rows]
 
-    def claim_stop_reminder(self, agent_id: str) -> list[Message] | None:
+    def claim_stop_reminder(self, agent_id: str, repeat: bool = False) -> list[Message] | None:
         """The unread messages a Stop should remind the agent of, marking the
-        reminder sent; None when there are none, or a Stop reminded it of this
-        unread batch within ``NOTICE_TTL`` (read_held ends the batch). Separate from claim_notice: a notice that went out when
+        reminder sent; None when there are none, or (unless ``repeat``) a Stop
+        reminded it of this unread batch within ``NOTICE_TTL`` (read_held ends
+        the batch). Separate from claim_notice: a notice that went out when
         the message arrived may have been lost, and the stop is the last chance
         to hand it over before the agent sits idle."""
         with self.tx() as c:
@@ -5012,7 +5032,7 @@ class DB:
             ).fetchall()
             last = c.execute("SELECT stop_reminded_at FROM agents WHERE id=?",
                              (agent_id,)).fetchone()
-            if not rows or (last and last[0] and time.time() - last[0] < self.NOTICE_TTL):
+            if not rows or (not repeat and last and last[0] and time.time() - last[0] < self.NOTICE_TTL):
                 return None
             c.execute("UPDATE agents SET stop_reminded_at=? WHERE id=?", (time.time(), agent_id))
             return [_load(Message, r) for r in rows]
