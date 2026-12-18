@@ -112,7 +112,7 @@ PAGE = """<!doctype html>
 align-items:center;justify-content:center;background:#f6f7f4;color:#1f2a1f}}
 main{{max-width:28rem;padding:2rem;text-align:center}}h1{{font-size:1.25rem;margin:0 0 .5rem}}
 p{{margin:0;color:#4b574b}}</style></head>
-<body><main><h1>{title}</h1><p>{text}</p>{account}</main></body></html>
+<body><main><h1>{title}</h1><p>{text}</p></main></body></html>
 """
 
 
@@ -123,14 +123,8 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *a) -> None:      # never log query strings (they carry the code)
         pass
 
-    def _reply(self, status: int, title: str, text: str, *, denied: bool = False) -> None:
-        account = ""
-        if denied:
-            from brindle.pro.account import ACCOUNT_URL
-
-            account = (f'<p>Wrong account? <a href="{html.escape(ACCOUNT_URL)}" rel="noreferrer">'
-                       'Open your browser account</a> and sign out before trying again.</p>')
-        body = PAGE.format(title=html.escape(title), text=html.escape(text), account=account).encode("utf-8")
+    def _reply(self, status: int, title: str, text: str) -> None:
+        body = PAGE.format(title=html.escape(title), text=html.escape(text)).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -162,7 +156,7 @@ class _Handler(BaseHTTPRequestHandler):
         if error is not None:
             result = CallbackResult(error=_sanitize(error, 64), description=_sanitize(one("error_description")))
             title, text = ("brindle sign-in cancelled" if error == "access_denied" else "brindle sign-in failed",
-                           "Return to the brindle app to sign in again, or run `brindle account login` in your terminal.")
+                           "You can close this tab and run `brindle account login` again.")
         elif code is not None and CODE_RE.match(code):
             result = CallbackResult(code=code)
             title, text = "brindle is signed in.", "You can close this tab."
@@ -170,7 +164,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(400, "brindle sign-in failed", "The sign-in response was incomplete.")
             return
         self.server.finish(result)
-        self._reply(200, title, text, denied=error == "access_denied")
+        self._reply(200, title, text)
 
 
 class CallbackServer(HTTPServer):
