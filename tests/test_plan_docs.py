@@ -111,17 +111,21 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
         plain = client.post(path, json={"parent": people_thread, "text": "I read the note."})
         assert plain.status_code == 200
         assert messages(db) == before
+        verdict = plan_docs.pending(db, plans.get(db, pid))
+        assert any("I read the note." in line for line in verdict[0])
 
         follow_up = "Does that include new orgs?"
         reply = client.post(path, json={"parent": supervisor_thread, "text": follow_up})
         assert reply.status_code == 200
 
     assert db.pending_count(boss.id) == pending + 1
+    assert plan_docs.pending(db, plans.get(db, pid)) == verdict
     assert any(follow_up in prompt and f"#{supervisor_thread}" in prompt and "reply_plan_thread" in prompt
                for prompt in messages(db)[len(before):])
     plans.reply(db, boss, pid, supervisor_thread, "Yes, new orgs count.")
     threads = plans.to_dto(db, plans.get(db, pid))["threads"]
     thread = next(t for t in threads if t["id"] == supervisor_thread)
+    assert thread["replies"][-2]["question"]
     assert [(r["author"], r["text"]) for r in thread["replies"][-2:]] == [
         (plan_docs.PERSON, follow_up), (plan_docs.SUPERVISOR, "Yes, new orgs count."),
     ]
@@ -133,7 +137,7 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
         assert client.post(path, json={"parent": people_thread, "text": asked, "question": True}).status_code == 200
     assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in messages(db)[len(before):])
     # It went to the supervisor now: the next Send back doesn't hand it over again.
-    assert not any(asked in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+    assert plan_docs.pending(db, plans.get(db, pid)) == verdict
 
     # As with a question thread, one the supervisor couldn't take gets a note to ask again, and
     # Send back doesn't carry it.
@@ -141,9 +145,13 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
     missed = "@brindle and this one?"
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(path, json={"parent": people_thread, "text": missed, "question": True}).status_code == 200
-    replies = next(t for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == people_thread)["replies"]
-    assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
-    assert not any(missed in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+        assert client.post(path, json={"parent": supervisor_thread, "text": "Any exceptions?"}).status_code == 200
+    threads = plans.to_dto(db, plans.get(db, pid))["threads"]
+    for tid in (people_thread, supervisor_thread):
+        replies = next(t for t in threads if t["id"] == tid)["replies"]
+        assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
+        assert replies[-1]["failed_question_id"] == replies[-2]["id"]
+    assert plan_docs.pending(db, plans.get(db, pid)) == verdict
 
 
 @pytest.mark.variant("a comment committed just before the verdict must reach the supervisor's wake prompt")
