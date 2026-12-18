@@ -1791,7 +1791,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     <div role="toolbar" aria-label="For the highlighted text" className={`absolute z-10 inline-flex ${picked.below ? "" : "-translate-y-[calc(100%+6px)]"} gap-0.5 rounded-md border border-line-strong bg-canvas-2 p-[3px] font-sans text-xs shadow-lg`} style={{ left: picked.x, top: picked.y }}
       onMouseDown={(e) => e.preventDefault()} onMouseUp={(e) => e.stopPropagation()}>
       {canComment && <button type="button" data-action="comment" className="cursor-pointer rounded-[3px] bg-branch-soft px-[9px] py-0.5 font-medium text-branch" onClick={() => offer("comment")}>Comment</button>}
-      {picked.kind === "text" && plan.state !== "approved" && canSuggest && <button type="button" data-action="suggest" className="cursor-pointer rounded-[3px] px-[9px] py-0.5 text-ink-2 hover:bg-surface-2" onClick={() => offer("suggest")}>Suggest edit</button>}
+      {picked.kind === "text" && plan.state !== "approved" && canSuggest && !locked && !editing && <button type="button" data-action="suggest" className="cursor-pointer rounded-[3px] px-[9px] py-0.5 text-ink-2 hover:bg-surface-2" onClick={() => offer("suggest")}>Suggest edit</button>}
       {picked.kind === "text" && work && Object.values(work.state?.connected ?? {}).some(Boolean) && <button type="button" data-action="work-item" className="cursor-pointer rounded-[3px] px-[9px] py-0.5 text-ink hover:bg-surface-2" onClick={createFromPassage}>Create work item</button>}
     </div>
   );
