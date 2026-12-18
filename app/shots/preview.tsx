@@ -27,6 +27,7 @@ import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
+import { markReady, need } from "./sceneReady";
 import "../src/styles.css";
 
 // A page that breaks still renders: the error is shown. It is never marked ready, so a capture waiting
@@ -49,11 +50,6 @@ const setupFailed = (scene: string, e: unknown) => {
   pre.style.cssText = "position:fixed;left:0;right:0;bottom:0;margin:0;padding:12px;background:#b4532a;color:#fff;font:13px/1.4 monospace;white-space:pre-wrap;z-index:9";
   pre.textContent = text;
   document.body.appendChild(pre);
-};
-/* The element a scene's setup acts on; throws, naming what it was looking for, when the screen has moved on. */
-const need = <T,>(found: T | null | undefined, what: string): T => {
-  if (found == null) throw new Error(`${what} not found`);
-  return found;
 };
 addEventListener("error", (e) => broke(`${e.message}\n${e.error?.stack ?? ""}`));
 addEventListener("unhandledrejection", (e) => broke(`unhandled rejection: ${e.reason?.stack ?? String(e.reason)}`));
@@ -781,13 +777,7 @@ void sync.idle().then(() =>
         return setupFailed(scene, e);
       }
       setTimeout(() => {
-        try {
-          SHOWS[scene]?.();
-        } catch (e) {
-          return setupFailed(scene, e);
-        }
-        // A page error since the scene began (broke) keeps it unready too.
-        if (!document.documentElement.dataset.setupError) document.documentElement.dataset.ready = "1";
+        markReady(scene, SHOWS[scene], document.documentElement, setupFailed);
       }, 600);
     }, 200);
   }, 1200),
