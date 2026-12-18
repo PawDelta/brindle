@@ -664,7 +664,7 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     question = _comment_question(body)
     text = body.get("text")
     show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
-    # Store the same routing decision we use for delivery so Send back skips this reply.
+    # Save the same decision we use for immediate delivery so the verdict won't send it again.
     question = question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent))
     tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), text,
                            _get(body, "attachments", list), parent=parent, question=question, show_visual=show_visual)

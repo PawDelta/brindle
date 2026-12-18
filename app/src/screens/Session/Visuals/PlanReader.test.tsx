@@ -306,12 +306,19 @@ it("sends the open comment before sending the plan back", async () => {
   const passage = "Workers run on your machine.";
   let plan = doc(1, passage);
   const delivered: string[] = [];
+  let rejectPost = true;
+  let rejectVerdict = false;
   const client: PlansClient & PlanDocClient & VisualsClient = {
     ...visuals, ...docWrites(() => plan), plan: async () => plan,
-    commentPlan: async (_id, rev, anchor, text) => (plan = { ...plan, threads: [
-      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, status: "open", at: 1 },
-    ] }),
+    commentPlan: async (_id, rev, anchor, text) => {
+      if (rejectPost) throw new Error("offline");
+      plan = { ...plan, threads: [...(plan.threads ?? []),
+        { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, status: "open", at: 1 },
+      ] };
+      return plan;
+    },
     decidePlan: async () => {
+      if (rejectVerdict) throw new Error("offline");
       delivered.push(...(plan.threads ?? []).map(t => t.text));
       return { ...plan, state: "redirected" };
     },
@@ -319,8 +326,35 @@ it("sends the open comment before sending the plan back", async () => {
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const { box } = await commentOn(passage);
   fireEvent.change(box, { target: { value: "Which workers?" } });
-  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
+  const sendBack = () => act(async () => { fireEvent.click(screen.getByTestId("plan-send-back")); });
+  await sendBack();
+  expect(within(screen.getByTestId("thread-draft")).getByRole<HTMLTextAreaElement>("textbox").value).toBe("Which workers?");
+  expect(screen.getByTestId("plan-send-back")).toBeTruthy();
+  rejectPost = false;
+  rejectVerdict = true;
+  await sendBack();
+  expect(screen.queryByTestId("thread-draft")).toBeNull();
+  expect(screen.getByTestId("thread-1")).toBeTruthy();
+  rejectVerdict = false;
+  await sendBack();
   expect(delivered).toEqual(["Which workers?"]);
+});
+
+it("stops Send back when the comment response brings in another revision", async () => {
+  const passage = "Workers run on your machine.";
+  const plan = doc(1, passage);
+  let redirected = false;
+  const client = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    commentPlan: async () => doc(2, "The plan changed."),
+    decidePlan: async () => { redirected = true; return plan; },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "Which workers?" } });
+  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
+  expect(screen.getByText("The plan changed.")).toBeTruthy();
+  expect(redirected).toBe(false);
 });
 
 it("asks brindle from a teammate's reply on a shared plan", async () => {
@@ -845,7 +879,9 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   };
   const reader = (v: VisualDTO) => <PlanReader client={client} visual={v} onBack={() => {}} onChanged={() => {}} />;
   const view = render(reader(visual));
-  await act(async () => reads[0](base));
+  await act(async () => reads[0]({ ...base, threads: [...base.threads!, {
+    ...replied.threads![0], id: 4, status: "resolved",
+  }] }));
   const bar = () => within(screen.getByTestId("plan-verdict"));
   expect(bar().queryByTestId("footer-feedback")).toBeNull();
   // A read goes out (the session's row changed), then the person's reply.

@@ -87,6 +87,10 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
     assert delivered and "was this supposed to render" in delivered[-1]
     thread = plans.to_dto(db, plans.get(db, pid))["threads"][0]
     assert thread["question"] and not thread["replies"]
+    plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)
+    verdict = messages(db)[-1]
+    assert f"#{thread['id']}" in verdict and thread["text"] not in verdict
+    assert plans.SENT_BACK_BLANK not in verdict
 
 
 @pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")
@@ -111,21 +115,24 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, superv
         plain = client.post(path, json={"parent": people_thread, "text": "I read the note."})
         assert plain.status_code == 200
         assert messages(db) == before
+        verdict = plan_docs.pending(db, plans.get(db, pid))
+        assert any("I read the note." in line for line in verdict[0])
 
         follow_up = "Does that include new orgs?"
         reply = client.post(path, json={"parent": supervisor_thread, "text": follow_up})
         assert reply.status_code == 200
 
     assert db.pending_count(boss.id) == pending + 1
+    assert plan_docs.pending(db, plans.get(db, pid)) == verdict
     assert any(follow_up in prompt and f"#{supervisor_thread}" in prompt and "reply_plan_thread" in prompt
                for prompt in messages(db)[len(before):])
     plans.reply(db, boss, pid, supervisor_thread, "Yes, new orgs count.")
     threads = plans.to_dto(db, plans.get(db, pid))["threads"]
     thread = next(t for t in threads if t["id"] == supervisor_thread)
+    assert thread["replies"][-2]["question"]
     assert [(r["author"], r["text"]) for r in thread["replies"][-2:]] == [
         (plan_docs.PERSON, follow_up), (plan_docs.SUPERVISOR, "Yes, new orgs count."),
     ]
-    follow_up_id = thread["replies"][-2]["id"]
 
     # A reply that says @brindle brings the supervisor into a thread between people.
     before = messages(db)
@@ -135,7 +142,7 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, superv
     assert any(asked in prompt and f"#{people_thread}" in prompt for prompt in messages(db)[len(before):])
     plans.reply(db, boss, pid, people_thread, "Still reviewing.")
     # It went to the supervisor now: the next Send back doesn't hand it over again.
-    assert not any(asked in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+    assert plan_docs.pending(db, plans.get(db, pid)) == verdict
 
     # As with a question thread, one the supervisor couldn't take gets a note to ask again, and
     # Send back doesn't carry it.
@@ -143,16 +150,13 @@ def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, superv
     missed = "@brindle and this one?"
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         assert client.post(path, json={"parent": people_thread, "text": missed, "question": True}).status_code == 200
-    replies = next(t for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == people_thread)["replies"]
-    assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
-    message, record, ids = plan_docs.pending(db, plans.get(db, pid))
-    # Joining the discussion doesn't retroactively route the earlier reply.
-    assert replies[0]["id"] in ids
-    assert follow_up_id not in ids
-    assert all(follow_up not in line for line in message + record)
-    for reply in replies[-2:]:
-        assert reply["id"] not in ids
-        assert all(reply["text"] not in line for line in message + record)
+        assert client.post(path, json={"parent": supervisor_thread, "text": "Any exceptions?"}).status_code == 200
+    threads = plans.to_dto(db, plans.get(db, pid))["threads"]
+    for tid in (people_thread, supervisor_thread):
+        replies = next(t for t in threads if t["id"] == tid)["replies"]
+        assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
+        assert replies[-1]["failed_question_id"] == replies[-2]["id"]
+    assert plan_docs.pending(db, plans.get(db, pid)) == verdict
 
 
 @pytest.mark.variant("resolving a comment hides its unsent replies until reopened, unlike accepting a suggestion")
@@ -162,6 +166,7 @@ def test_send_back_replies_after_resolve_and_reopen(db, session):
     pid = plans.propose(db, boss, PLAN)["id"]
     thread = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "s1"}, "Check scope.")
     reply = plan_docs.comment(db, pid, 1, None, "Include new orgs.", parent=thread)
+    plan_docs.comment(db, pid, 1, None, "Delivery failed.", parent=thread, author="system")
     suggestion = plan_docs.suggest(db, pid, 1, "s1", 0, "", "Today, ")
     follow_up = plan_docs.comment(db, pid, 1, None, "Also update the rollout.", parent=suggestion)
     plan_docs.accept(db, pid, suggestion, 1)
