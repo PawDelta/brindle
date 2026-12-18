@@ -64,6 +64,24 @@ def test_forced_recovery_git_error(db, ws, monkeypatch):
     assert db.cancelled_hold(first) == "plan"
 
 
+def test_forced_recovery_sweep_lone_claim(db, ws, monkeypatch):
+    from brindle import filelock, tasks
+
+    boss = fake_agent(db, ws, agent_id="boss")
+    task_id = _waiting_task(db, ws, boss, "lone")
+    monkeypatch.setattr(agents, "delegate", lambda *a, **kw: pytest.fail("duplicate launch"))
+    with filelock.locked(os.path.realpath(db.path) + ".forced.lock"):
+        assert db.claim_forced_task(task_id)
+        live = db.get_task(task_id)
+        assert tasks.sweep(db) == 0
+        assert db.get_task(task_id) == live
+
+    # The launcher vanished without linking a worker or releasing the claim.
+    assert tasks.sweep(db) == 0
+    recovered = db.get_task(task_id)
+    assert recovered.state == "interrupted" and recovered.started_at == live.started_at
+
+
 def test_forced_recovery_dead_launcher(db, ws, monkeypatch):
     from brindle import tasks
 

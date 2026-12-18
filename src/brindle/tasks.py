@@ -1616,6 +1616,16 @@ def load_note(db: DB) -> str:
     return f"{spawn.why()}; brindle has {workers} workers and {checks} check runs running"
 
 
+def _take_forced_slot(db: DB, slot: contextlib.ExitStack) -> bool:
+    """Recover an abandoned claim only while holding the launcher's slot."""
+    try:
+        slot.enter_context(filelock.locked(os.path.realpath(db.path) + ".forced.lock", blocking=False))
+    except BlockingIOError:
+        return False
+    db.recover_forced_start()
+    return True
+
+
 def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     """Start task ``task_id``, waiting for room, now despite the load, on
     behalf of ``caller`` (its caller or session root). Only a worker start can
@@ -1657,12 +1667,9 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     # The slot spans repos. Keep its descriptor through launch, so neither a
     # slow start nor a stale read can be mistaken for a dead launcher.
     with contextlib.ExitStack() as slot:
-        try:
-            slot.enter_context(filelock.locked(os.path.realpath(db.path) + ".forced.lock", blocking=False))
-        except BlockingIOError:
+        if not _take_forced_slot(db, slot):
             raise ValueError("Another worker was just started despite the load and is still starting; "
-                             "try again once it is up, or let this one wait for room.") from None
-        db.recover_forced_start()
+                             "try again once it is up, or let this one wait for room.")
         claimed, refused = _claim_admitted(db, t, db.claim_forced_task)
         if refused:
             raise ValueError(f"Task {task_id} can't start now: the repo's policy refused it: {refused}")
@@ -2433,6 +2440,10 @@ def sweep(db: DB) -> int:
     hand). A started task whose workspace has a merge record is first marked
     merged, as ``on_merged`` would have. Safe to repeat: ``_start_if_ready``
     claims each task. Returns how many started."""
+    # A dead forced launcher may have left the only task in the queue.
+    if any(t.forced for t in db.list_tasks(state="starting")):
+        with contextlib.ExitStack() as slot:
+            _take_forced_slot(db, slot)
     pending = db.list_tasks(state="pending")
     if not pending:
         return 0
