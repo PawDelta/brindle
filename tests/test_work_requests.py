@@ -459,6 +459,93 @@ def test_a3_a_missing_preset_entry_stops_the_session(accepting):
     assert json.loads(fail[0]) == {"action": "fail", "expect": "working", "reason": session_log.PRESET_MISSING}
 
 
+def _accepted(client, repo):
+    """The root of the restricted session accept starts, and its workspace."""
+    db = DB()
+    root = client.post("/v1/chat/requests/req_1/act",
+                       json={"action": "accept", "expect": "submitted", "repo": repo}).json()["session"]
+    return db, root, db.get_workspace(db.get_agent(root).workspace_id)
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("Bash", {"command": "git push origin main"}),
+    pytest.param("assign", {"task": "ship it"}, marks=pytest.mark.variant(
+        "A supervisor's own tool is auto-permitted by the native profile, so only the policy can stop it")),
+])
+def test_preset_enforcement_native_lead_with_the_repo_policy_off_is_still_restricted(accepting, tool, args):
+    """spec 5.12: the preset rules whatever the repo's permission_policy says (as agents._pre_tool_policy)."""
+    from brindle.config import set_local
+    from brindle.db import Agent
+    from brindle.native import runner
+
+    _api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    set_local(ws.repo_root, "permission_policy", "off")
+    assert runner.permission_decision(db, root, ws, tool, args) == "deny"
+    # A session with no preset keeps the repo's own setting: off leaves the call to its profile.
+    db.add_agent(Agent("plain", ws.id, "developer", "native", None, "handoff", "idle", "", None, 1.0))
+    assert runner.permission_decision(db, "plain", ws, "Bash", {"command": "git status"}) is None
+
+
+def _without_preset(db, root):
+    with permissions.editing() as store:
+        del store.session_presets[root]
+    return db.get_agent(root)
+
+
+@pytest.mark.parametrize("policy", ["on", "off"])
+def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy):
+    """The entry is gone but the request mark says a preset is required: no hook may fall back to the
+    person's ordinary policy, which would allow what the restricted preset never does."""
+    from brindle.config import set_local
+    from brindle.native import runner
+
+    _api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    set_local(ws.repo_root, "permission_policy", policy)
+    agent = _without_preset(db, root)
+    read = {"tool_name": "Read", "tool_input": {"file_path": f"{ws.path}/README.md"}, "cwd": ws.path,
+            "permission_mode": "default"}
+    assert runner.permission_decision(db, root, ws, "Read", {"file_path": f"{ws.path}/README.md"}) == "deny"
+    assert agents.pre_tool_decision(db, agent, read)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert agents.permission_request_decision(db, agent, read)["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+
+
+@pytest.mark.parametrize("link", [
+    "live",
+    pytest.param("gone", marks=pytest.mark.variant("With no chat link the failure waits in the outbox for the owner")),
+])
+def test_preset_enforcement_the_daemon_sweep_stops_a_session_whose_entry_vanished(accepting, monkeypatch, link):
+    from brindle import cull
+
+    _api, _launched, client, repo = accepting
+    db, root, _ws = _accepted(client, repo)
+    assert session_log.request_of(db, root)["preset"] == "restricted"
+    assert session_log.sweep_presets(db) == [] and db.get_agent(root).status == "idle"    # its entry is there
+    _without_preset(db, root)
+    if link == "gone":
+        monkeypatch.setattr(chat_link, "active", lambda: None)
+    cull.sweep(db, now=1e10)
+    stopped = db.get_agent(root)
+    assert stopped.status == "failed" and stopped.failed_why == session_log.FAILED_PRESET
+    fail = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()
+    assert json.loads(fail[0])["action"] == "fail"
+    first = db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()[0]
+    cull.sweep(db, now=1e10)           # once: the sweep's other steps may move the root on, never fail it twice
+    again = db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()[0]
+    assert (first, again) == (1, 1)
+
+
+def test_preset_enforcement_resuming_a_paused_session_whose_entry_vanished_starts_nothing(accepting):
+    api, launched, client, repo = accepting
+    db, root, _ws = _accepted(client, repo)
+    db.set_status(root, "paused")
+    _without_preset(db, root)
+    assert agents.resume(db, root) == []
+    assert launched == [root] and db.get_agent(root).status == "failed"     # no second launch
+    assert db.get_agent(root).failed_why == session_log.FAILED_PRESET
+
+
 class ProposalsApi(FakeApi):
     """The server's proposals (chat_requests.decide_proposal): accepting hands back what the person's own
     brindle makes, a learning for a repository or a Library item; nothing is written on the server."""

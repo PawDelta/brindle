@@ -3118,6 +3118,12 @@ def resume(db: DB, root_id: str, *, watch_pane: bool = True,
     size = _resume_window_size.set(window_size)
     try:
         with resume_lock(root_id), debuglog.recovery_timings(_launch_gate.get() is not None):
+            if preset_missing(db, root_id):
+                # A restricted session never comes back without its preset: failed, nothing launched.
+                from brindle.pro import session_log
+
+                session_log.stop_without_preset(db, root_id)
+                return []
             return _resume(db, root_id, watch_pane=watch_pane, only=only, recovery_env=recovery_env,
                            settle=settle, unstarted=unstarted, prompts=prompts, on_chat_up=on_chat_up)
     finally:
@@ -7404,6 +7410,9 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
     makes) are forced too, and what can't be checked is denied. ``load`` loads
     the agent's profile. Never raises."""
     unasked = _unasked(payload)
+    if preset_missing(db, agent.id):
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": f"brindle: {PRESET_GONE}"}}
     try:
         if ws is None:
             return _pre_tool_unchecked("its workspace is gone") if unasked else None
@@ -7557,6 +7566,8 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
         ws = db.get_workspace(agent.workspace_id)
         if ws is None:
             return opencode.UNCHECKED if opencode_unasked else None
+        if provider == "claude" and preset_missing(db, agent.id):
+            return permissions.claude_output(permissions.Decision("deny", PRESET_GONE))
         cfg = load_repo_config(ws.repo_root)
         policy = cfg.permission_policy == "on" or (provider == "claude" and under_session_preset(db, agent.id))
         if opencode_unasked and not policy:
@@ -7793,6 +7804,27 @@ def under_session_preset(db: DB, agent_id: str) -> bool:
         return permissions.session_preset(autopilot.root_of(db, agent_id)) is not None
     except Exception:  # noqa: BLE001 - the store unreadable: decide reads it again, fail-closed
         log.exception("brindle: couldn't read the session preset")
+        return True
+
+
+PRESET_GONE = ("this session was started under a restricted preset that is no longer recorded, so it runs "
+               "nothing until its owner starts it again")
+
+
+def preset_missing(db: DB, agent_id: str) -> bool:
+    """Whether ``agent_id``'s session was started under a session preset (its work request's mark says
+    so) whose entry is gone from the permission store. The session's calls are then the person's own
+    policy, which is looser than the preset: every hook denies instead (spec 5.12), and the daemon's
+    sweep stops the session (pro.session_log.stop_without_preset). A lookup that fails reads as yes."""
+    try:
+        from brindle import autopilot, permissions
+        from brindle.pro import session_log
+
+        root = autopilot.root_of(db, agent_id)
+        made = session_log.request_of(db, root)
+        return bool(made and made.get("preset")) and permissions.session_preset(root) is None
+    except Exception:  # noqa: BLE001 - unknown is not safe: the caller denies
+        log.exception("brindle: couldn't check the session's preset")
         return True
 
 
