@@ -263,7 +263,8 @@ def test_a_worker_its_supervisors_helper_launched_asks_the_daemon_from_its_own_p
     monkeypatch.setattr(tmux, "inherited_names", lambda session: set())
     monkeypatch.setattr(tmux, "inherited_env", lambda session: {})
     # The pane's command is held until the launch lets it go: note what is on record by then.
-    monkeypatch.setattr(tmux, "open_gate", lambda channel: opened.update(pane=db.get_agent("wk").tmux_window))
+    monkeypatch.setattr(tmux, "open_gate", lambda channel: opened.update(
+        pane=db.get_agent("wk").tmux_window, release=db.mark("wk", agents.GATE_RELEASING), channel=channel))
     # From the signed app (#605): the shim starts through the app's launcher, never
     # the bundle's own python, which a quarantined or half-replaced copy turns into
     # a Gatekeeper prompt. Here the app is mid-replacement, its seal gone.
@@ -289,6 +290,9 @@ def test_a_worker_its_supervisors_helper_launched_asks_the_daemon_from_its_own_p
     # The daemon answers only a pane recorded as the worker's: it is, before the shim
     # (behind the gate's wait, which is what the pane starts with) may run.
     assert opened["pane"] == "%7" and command[0] == "/bin/sh"
+    # And the release is on record before the gate opens, so a stop after it is known to have
+    # maybe let the CLI run (routes_chat._never_started keeps such a pane, never replaces it).
+    assert opened["release"] == f":{opened['channel']}"
 
     # The daemon, which did read them (in this one process: only from here on).
     key = tmp_path / "client.key"

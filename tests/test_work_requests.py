@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -302,6 +303,10 @@ def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_not
     "none",
     pytest.param("gated", marks=pytest.mark.variant(
         "A pane made but never opened waits forever: it must be closed and replaced by one running CLI")),
+    pytest.param("gated_then_cut", marks=pytest.mark.variant(
+        "A stop right after the pane was closed must leave the session failed, never paused as if it ran")),
+    pytest.param("released", marks=pytest.mark.variant(
+        "A stop after the gate was released may have started the CLI: the pane is kept, never replaced")),
     pytest.param("running", marks=pytest.mark.variant(
         "A pane whose launch finished is the CLI: recovery resumes its root and starts no second one")),
 ])
@@ -310,7 +315,11 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     db = DB()
     _queue_accept(db, api, repo)
     panes: list[tmux.AgentPane] = []
+    opened: list[str] = []
     monkeypatch.setattr(tmux, "agent_panes", lambda: list(panes))
+    monkeypatch.setattr(tmux, "open_gate", opened.append)
+    monkeypatch.setattr(tmux, "mark_launched", lambda target: panes.__setitem__(
+        slice(None), [replace(p, launched=True) if p.pane == target else p for p in panes]))
 
     def kill_window(target):
         panes[:] = [p for p in panes if p.pane != target]
@@ -329,11 +338,27 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     assert db.get_agent(reserved).status == "starting" and not launched
     if pane != "none":      # the window exists and is recorded; only the gated one never started its CLI
         db.update_agent(reserved, tmux_window="%9")
-        panes.append(tmux.AgentPane("%9", reserved, True, pane == "running"))
+        panes.append(tmux.AgentPane("%9", reserved, True, pane == "running", "a" * 12))
+    if pane == "released":      # the launch recorded the release, then was cut off before it finished
+        db.set_mark(reserved, agents.GATE_RELEASING, f"{'a' * 12}:chan-1")
+    if pane == "gated_then_cut":
+        settle = agents.settle_panes
+
+        def cut_after_settle(*args, **kwargs):
+            settle(*args, **kwargs)
+            raise Cut
+
+        with monkeypatch.context() as patch:
+            patch.setattr(agents, "settle_panes", cut_after_settle)
+            with pytest.raises(Cut):
+                asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+        assert not panes and db.get_agent(reserved).status == "failed"     # not left reading as a paused session
+        assert not launched
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
-    if pane == "running":
+    if pane in ("running", "released"):
         assert not launched and session_log.session_for_request(db, "req_1") == reserved
         assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (reserved,)).fetchone()[0] == 2
+        assert opened == (["chan-1"] if pane == "released" else []) and all(p.launched for p in panes)
         return
     root, = launched
     assert root != reserved and db.get_agent(reserved).status == "failed" and not panes

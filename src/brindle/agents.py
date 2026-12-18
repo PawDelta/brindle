@@ -1426,6 +1426,10 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
             except Exception:
                 pass
         if gate:
+            # Recorded before the release, so a stop at any point after it is known to have maybe
+            # let the CLI run; no record for this launch means its pane is still waiting (a
+            # failure here still discards the unopened pane, as above).
+            db.set_mark(agent.id, GATE_RELEASING, f"{getattr(target, 'launch', '')}:{gate}")
             stage = "startup gate release"
             tmux.open_gate(gate)
     except Exception:
@@ -4315,6 +4319,7 @@ def kept_unread(agent: Agent) -> bool:
 
 
 KEPT_UNSEEN = "kept-unseen"   # mark: the pane settle_panes kept running, its CLI never stopped
+GATE_RELEASING = "gate-releasing"   # mark: "<launch>:<gate channel>", written just before a gated pane's CLI is let run
 
 
 def kept_unseen(db: DB, agent: Agent) -> bool:

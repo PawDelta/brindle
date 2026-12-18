@@ -598,6 +598,7 @@ class AgentPane:
     agent: str
     alive: bool
     launched: bool      # the launch that opened it finished (mark_launched): one cut off part way isn't set up to run
+    launch: str = ""    # the launch that opened it, as its start command names it
 
 
 @sweep_timing.timed("tmux_agent_panes")
@@ -618,7 +619,8 @@ def agent_panes() -> list[AgentPane]:
         pane, dead, tag, finished, command = line.split("\t", 4)
         named = re.match(names, command)
         if agent := named.group(1) if named else tag:   # what a pane was started as can't be written over
-            panes.append(AgentPane(pane, agent, dead.strip() == "0", bool(named and finished == named.group(2))))
+            panes.append(AgentPane(pane, agent, dead.strip() == "0", bool(named and finished == named.group(2)),
+                                   named.group(2) if named else ""))
     return panes
 
 

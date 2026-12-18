@@ -1443,9 +1443,8 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
     where = (sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}")
     if root and _never_started(db, root):
         # A stop landed between the reservation and the CLI's start: that session never ran, so it
-        # is retired and a fresh one takes its place. A started session is always resumed instead.
-        if db.get_agent(root) is not None:
-            db.set_status(root, "failed")
+        # is retired (failed, its panes closed) and a fresh one takes its place. A started session is
+        # always resumed instead.
         for key in ("root", "workspace"):
             launch.pop(key, None)
         db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
@@ -1482,21 +1481,39 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
 
 
 def _never_started(db: DB, root: str) -> bool:
-    """A reserved root whose CLI did not start, and whose leftovers are now gone. A status past
-    ``starting`` is the CLI's own hooks, so it ran. While ``starting``, only tmux can say: a pane
-    whose launch finished (``@brindle_launched``) is running, and any other pane (a window made but
-    its gate never opened, which waits forever) is closed here. When tmux can't say, or a pane
-    won't close, the attempt is left for a later drain. The caller holds the request's lock."""
+    """A reserved root whose CLI did not start, retired here (its leftovers gone) so a fresh one can
+    take its place. A status past ``starting`` is the CLI's own hooks, so it ran. While ``starting``,
+    only tmux and the launch's own record can say:
+    - a pane whose launch finished (``@brindle_launched``) is running;
+    - a pane whose gate release was recorded (``GATE_RELEASING``, written before the release) may
+      already be running its CLI, so it is kept: the gate is opened again (a release is remembered, so
+      a repeat is harmless) and the launch marked finished, which it was cut off before;
+    - any other pane has no record of a release, so its gate is positively still shut and it waits
+      forever: it is closed with the session.
+    Retiring marks the session failed before closing its panes, so a stop part way leaves it failed
+    (and this runs again), never a state a later drain would read as running. When tmux can't say, or
+    a pane won't close, the attempt is left for a later drain. The caller holds the request's lock."""
     from brindle import agents, tmux
 
     agent = db.get_agent(root)
-    if agent is None or agent.status == "failed":
+    if agent is None:
         return True
-    if agent.status != "starting":
-        return False
     try:
-        if any(p.agent == root and p.alive and p.launched for p in tmux.agent_panes()):
+        if agent.status == "starting":
+            held, _, channel = (db.mark(root, agents.GATE_RELEASING) or "").partition(":")
+            for pane in (p for p in tmux.agent_panes() if p.agent == root and p.alive):
+                if pane.launched:
+                    return False
+                if channel and pane.launch and pane.launch == held:
+                    tmux.open_gate(channel)
+                    owned = tmux.NewPane(pane.pane)
+                    owned.launch = pane.launch
+                    tmux.mark_launched(owned)
+                    return False
+        elif agent.status != "failed":
             return False
+        db.set_status(root, "failed")
+        agent.status = "failed"
         agents.settle_panes(db, [agent])
     except (tmux.TmuxError, agents.StrayPane, OSError) as e:
         raise _LeaveForRetry("chat_connecting", "the reserved session's pane can't be checked yet", 503) from e
