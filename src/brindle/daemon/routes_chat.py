@@ -436,8 +436,9 @@ def _change(db: DB, sub: str, link: Any, conv: str, given: int | None, call) -> 
         if e.code != "conflict":
             raise _refusal(e) from None
         now = _current(db, sub, link, conv)
-        raise ServiceError("conflict", str(e), 409,
-                           conversation=_conv_dto(chat_cache.conv_row(db, link.org, conv), now)) from None
+        with _cache_read(db, sub, link):    # built here: an exception would skip the owner check on exit
+            shown = _conv_dto(chat_cache.conv_row(db, link.org, conv), now)
+        raise ServiceError("conflict", str(e), 409, conversation=shown) from None
     with _cache_write(db, sub, link):
         chat_cache.keep_conv(db, link.org, conv, got)
     return got
@@ -1058,16 +1059,19 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
     """The Library item as linked into the person's conversations: its title and kind (the snapshot a
     linking message carries, so a member without access still sees them) and whether the content may be
     opened. Empty when no conversation the person is in links it."""
-    org, _sub, link = _account(db)
+    org, sub, link = _account(db)
     doc = params.get("doc", "")
     backs = [b for b in _server(link.api.library_links, doc).get("links") or [] if isinstance(b, dict)]
     if not backs:
         return {"links": []}
-    snapshot = next((s for s in (_library_snapshot(db, org, link, b) for b in backs) if s), None) or {}
-    readable = _library_access(doc)
-    shown = {**snapshot, **{k: v for k, v in (readable or {}).items() if v}}
-    item = ChatLibraryLinkDTO(doc=doc, title=shown.get("title"), kind=shown.get("kind"), stage=shown.get("stage"),
-                              access=readable is not None)
+    with _cache_read(db, sub, link):    # the message reads and the Library's answer are one account's
+        snapshot = next((s for s in (_library_snapshot(db, org, link, b) for b in backs) if s), None) or {}
+        if _account(db) != (org, sub, link):    # the Library answers as the signed-in account: not a new one
+            raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+        readable = _library_access(doc)
+        shown = {**snapshot, **{k: v for k, v in (readable or {}).items() if v}}
+        item = ChatLibraryLinkDTO(doc=doc, title=shown.get("title"), kind=shown.get("kind"),
+                                  stage=shown.get("stage"), access=readable is not None)
     return {"links": [item.to_json()]}
 
 

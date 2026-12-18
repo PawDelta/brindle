@@ -828,6 +828,98 @@ def test_account_switch_io_cold_store_changed_after_the_account_check_sends_noth
     assert len(calls) == 1
 
 
+def test_account_switch_io_socket_token_is_never_the_new_accounts(monkeypatch):
+    """The old link's socket takes its token after the bootstrap: a sign-in change in between must not
+    put the new account's token in an auth frame for the old account's channels."""
+    from test_routes_chat import signed_in
+
+    from brindle.pro import analysis_docs, license
+
+    old = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, old)
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: None)
+    owner = {"entitlement": "new-account"}
+    store = SimpleNamespace(load=lambda: {"refresh_token": "r", "access_token": "t",
+                                          "access_expires_at": 2e12, **owner})
+    client = SimpleNamespace(base="https://pro.example")
+    monkeypatch.setattr(license, "verify", lambda token, **kwargs: SimpleNamespace(
+        org_id=old.org, sub="usr_new" if token == "new-account" else old.sub))
+    api = chat_link.ChatApi(old.org, session=lambda: (client, store), device=lambda: "d1")
+    api.pinned_sub = old.sub
+    opened: list = []
+
+    async def open_connection(*args, **kwargs):
+        opened.append(args)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    transport = chat_link.ChatTransport(api.bearer)
+    with pytest.raises(chat_link.ChatError):
+        asyncio.run(transport.connect("wss://127.0.0.1:9/chat"))
+    assert opened == []
+    owner["entitlement"] = "old-account"            # the old account's own record: the socket is opened
+    with pytest.raises(ConnectionRefusedError):
+        asyncio.run(transport.connect("wss://127.0.0.1:9/chat"))
+    assert len(opened) == 1
+
+
+def test_account_switch_io_conflict_answer_never_carries_the_new_owners_conversation(monkeypatch):
+    """A 409 shows the conversation as it is now: read where the cache could already be the new
+    owner's, it is refused instead of raised with the new owner's read position."""
+    from test_routes_chat import signed_in
+
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    old = FakeApi(convs={"c_old": []})
+    signed_in(monkeypatch, old)
+    new = FakeApi(convs={"c_old": []})
+    new.sub = "usr_new"
+    row = chat_cache.conv_row
+
+    def switched(db, org, conv):
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_cache, "conv_row", row)
+            chat_cache.forget_org(db, org)
+            signed_in(patch, new)
+            return row(db, org, conv)
+
+    def lost(version):
+        raise chat_link.ChatError(409, "conflict", "another member changed it first")
+
+    monkeypatch.setattr(chat_cache, "conv_row", switched)
+    link = chat_link.active()
+    with pytest.raises(ServiceError) as raised:
+        routes_chat._change(DB(), old.sub, link, "c_old", 1, lost)
+    assert raised.value.http_status == 503
+
+
+def test_account_switch_io_library_links_answer_is_one_accounts(monkeypatch):
+    """The back-links, the message the snapshot is read from and the Library's access answer are one
+    account's: a sign-in change after the back-links return answers nothing from the new one."""
+    from test_routes_chat import signed_in
+
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    old = FakeApi(convs={"c_old": []})
+    link = signed_in(monkeypatch, old)
+    new = FakeApi(convs={"c_new": []})
+    new.sub = "usr_new"
+    asked: list = []
+
+    def links(doc):
+        chat_cache.forget_org(DB(), old.org)
+        signed_in(monkeypatch, new)
+        return {"links": [{"conv": "c_new", "seq": 1}]}
+
+    monkeypatch.setattr(link.api, "library_links", links, raising=False)
+    monkeypatch.setattr(routes_chat, "_library_access", lambda doc: asked.append(doc) or {"title": "new account's"})
+    with pytest.raises(ServiceError) as raised:
+        routes_chat.chat_library_links(DB(), {"doc": "d1"}, {})
+    assert raised.value.http_status == 503 and asked == []
+
+
 def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
     db = DB()
     rechecks = Rechecks()

@@ -108,6 +108,34 @@ class ChatApi:
 
         return same
 
+    def bearer(self) -> tuple[str, str]:
+        """The base address and an access token for the delivery socket. Pinned, the token is the pinned
+        subject's or none: the sign-in is checked before the token is taken and again after it (warm), or
+        the record it is read from (and the one after a renewal) is, as ``_request`` does for a call."""
+        from brindle.pro import analysis_docs, auth
+
+        if self.pinned_sub is None:
+            return live_docs._bearer()
+        client, store = (self._session or analysis_docs._session)()
+        analysis_docs.require_entitlement(store)
+        self._only_pinned_account()
+        warm = auth.warm_access(client, store)
+        if warm is not None:
+            self._only_pinned_account()
+            return client.base, warm
+        same = self._record_is_pinned(client)
+        cur = store.load() or {}
+        if not same(cur):
+            raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for")
+        if not cur.get("refresh_token"):
+            raise ChatError(401, "not_logged_in", "not logged in to brindle Pro")
+        if float(cur.get("access_expires_at") or 0) <= time.time() + auth.ACCESS_SLACK:
+            auth.refresh(client, store, cur)
+            cur = store.load() or {}
+            if not same(cur):
+                raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for")
+        return client.base, cur.get("access_token") or ""
+
     def _call(self, method: str, tail: str, body: dict | None = None) -> dict:
         """``/orgs/<org>/chat<tail>`` as the signed-in account, with the device id."""
         from brindle.pro import auth
@@ -1461,12 +1489,18 @@ class AccountLink:
                  wait: Callable[[float], Awaitable[None]] = live_docs._elapse,
                  db_factory: Callable[[], DB] = DB) -> None:
         self._account = account
-        self._make = make or (lambda org: ChatLink(ChatApi(org), ChatTransport(), upload=True))
+        self._make = make or (lambda org: self._chat_link(org))
         self._wait = wait
         self._db_factory = db_factory
         self.link: ChatLink | None = None
         self._identity: tuple[str, str] | None = None
         self._task: asyncio.Task | None = None
+
+    @staticmethod
+    def _chat_link(org: str) -> ChatLink:
+        """The daemon's link for ``org``: its socket takes its token from the api, which is pinned."""
+        api = ChatApi(org)
+        return ChatLink(api, ChatTransport(api.bearer), upload=True)
 
     def start(self) -> None:
         self._task = asyncio.get_running_loop().create_task(self.run())
