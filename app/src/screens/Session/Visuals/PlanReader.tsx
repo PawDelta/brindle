@@ -1259,8 +1259,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const drafts = Object.fromEntries(plan.decisions.flatMap((d) => (drafted(d) ? [[d.id, drafted(d)!]] : [])));
   /* Send back: the person's picks and threads go to the supervisor, who writes the next revision.
      Approving and building are their own steps (runStep). */
+  const sendBackOn = JSON.stringify([plan.id, plan.rev, reviewVersion, frozen?.id, open, builds, !!historical]);
+  const sendBackNow = useRef(sendBackOn);
+  sendBackNow.current = sendBackOn;
   const sendBackVerdict = async () => {
     if (historical || readOnly || !client?.decidePlan) return;
+    // The verdict collects posted threads. Finish the open comment first, only on this version.
+    if (draft?.kind === "comment" && drafting?.text.trim() &&
+        (!(await sendDraft()) || !alive.current || sendBackNow.current !== sendBackOn)) return;
     failedControl.current = "changes";
     setSending("changes");
     const version = reviewVersion;

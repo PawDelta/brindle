@@ -273,6 +273,27 @@ const commentOn = async (passage: string) => {
 };
 const mentionRows = () => within(screen.getByTestId("mention-list")).getAllByRole("option");
 
+it("sends the open comment before sending the plan back", async () => {
+  const passage = "Workers run on your machine.";
+  let plan = doc(1, passage);
+  const delivered: string[] = [];
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    ...visuals, ...docWrites(() => plan), plan: async () => plan,
+    commentPlan: async (_id, rev, anchor, text) => (plan = { ...plan, threads: [
+      { id: 1, kind: "comment", rev, anchor: { ...anchor, state: "current" }, author: "person", text, status: "open", at: 1 },
+    ] }),
+    decidePlan: async () => {
+      delivered.push(...(plan.threads ?? []).map(t => t.text));
+      return { ...plan, state: "redirected" };
+    },
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const { box } = await commentOn(passage);
+  fireEvent.change(box, { target: { value: "Which workers?" } });
+  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
+  expect(delivered).toEqual(["Which workers?"]);
+});
+
 it("asks brindle from a teammate's reply on a shared plan", async () => {
   let plan = { ...doc(1, "Read this", { threads: [{ id: 1, rev: 1, author: "u-alex", author_name: "Alex Kim", at: 1, text: "A note.",
     kind: "comment", status: "open", anchor: { kind: "section", section: "summary", state: "current" },
