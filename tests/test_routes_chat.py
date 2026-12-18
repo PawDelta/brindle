@@ -504,6 +504,70 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
             chat_verbs.run(db, "boss", verb, {"area": "library", "query": "x", "id": "x"})
 
 
+@pytest.mark.parametrize("verb, args, hook", [
+    ("team_read", {"id": "chat:{conv}:1:1"}, "thread"),            # A's pending thread read is applied after the switch
+    ("team_read", {"id": "chat:{conv}:1"}, "window"),
+    ("team_list", {"area": "chat", "channel": "shared"}, "window"),
+    ("team_list", {"area": "chat"}, "convs"),
+    ("team_search", {"area": "chat", "query": "secret"}, "search"),
+    ("team_post_message", {"channel": "shared", "kind": "update", "text": "hi"}, "convs"),
+    ("team_list", {"area": "chat"}, "allowed"),                    # B took the cache just after A's offer was checked
+])
+def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_took_the_cache(
+        db, tmp_path, monkeypatch, verb, args, hook):
+    """While account A's verb waits on the server or reads the cache, the account monitor clears A and
+    bootstraps B in the same organization with the same channel. The verb is refused, A's page is not
+    applied to B's cache, and nothing of either account's rows is returned."""
+    from brindle import chat_verbs, plan_outbox
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    conv = "c" * 32
+    root = {"t": "message", "seq": 1, "id": f"{conv}:1", "at": 1, "by": ME, "text": "secret root"}
+    reply = {"t": "message", "seq": 1, "id": f"{conv}:1:1", "root": 1, "at": 2, "by": ME, "text": "A secret reply"}
+    api_a = ThreadApi(convs={conv: [root]})
+    api_a.threads[(conv, 1)] = [reply]
+    api_b = ThreadApi(convs={conv: [{**root, "by": {**ME, "sub": "usr_b"}, "text": "B root"}]})
+    api_b.sub = "usr_b"
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    signed_in(monkeypatch, api_a)
+    synced(db, conv, [root])
+    chat_cache.keep_conv(db, ORG, conv, {"conv": conv, "type": "channel", "name": "shared"})
+    session_log.note_offered(db, "boss", ORG, conv)
+
+    def switch() -> None:
+        chat_cache.forget_org(db, ORG)
+        signed_in(monkeypatch, api_b)
+        synced(db, conv, api_b.log[conv])
+        chat_cache.keep_conv(db, ORG, conv, {"conv": conv, "type": "channel", "name": "shared"})
+        if hook != "allowed":       # B never offered this session
+            session_log.note_offered(db, "boss", ORG, conv)
+
+    def then_switch(read):
+        def wrapped(*a, **kw):
+            got = read(*a, **kw)
+            switch()
+            return got
+        return wrapped
+
+    if hook == "thread":
+        monkeypatch.setattr(api_a, "thread", then_switch(api_a.thread))
+    elif hook == "allowed":
+        monkeypatch.setattr(chat_verbs, "allowed", then_switch(chat_verbs.allowed))
+    else:
+        monkeypatch.setattr(chat_cache, hook, then_switch(getattr(chat_cache, hook)))
+    args = {k: v.format(conv=conv) if isinstance(v, str) else v for k, v in args.items()}
+
+    with pytest.raises(chat_verbs.VerbError) as refused:
+        chat_verbs.run(db, "boss", verb, args)
+    assert "A secret reply" not in str(refused.value)
+    assert chat_cache.messages(db, ORG, conv, thread=1) == []                           # not applied to B's cache
+    for sub in (api_a.sub, api_b.sub):                                                  # nor queued for either
+        assert plan_outbox.chat_rows(db, sub, f"{ORG}/{conv}") == []
+
+
 @pytest.mark.variant("The session GET must return its persisted chat tag before any rename")
 def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
     """F-settings-off-7: the session's chat tag is read back, so the sidebar shows it before a rename."""
@@ -518,3 +582,100 @@ def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
 
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     assert client.get("/v1/chat/sessions/boss").json()["tag"] == "cache2"
+
+
+@pytest.mark.parametrize("during_hold", [
+    pytest.param("file_symlinked", marks=pytest.mark.variant("the file itself is replaced by a symlink")),
+    pytest.param("parent_symlinked", marks=pytest.mark.variant("a parent folder is replaced by a symlink")),
+    "session_private", "org_denies"])
+def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before_dispatch(
+        db, tmp_path, monkeypatch, during_hold):
+    """Spec 5.16: the owner allows the file that was validated, not whatever the path names after the
+    asynchronous wait; and the session and policy are checked again before anything is queued."""
+    from test_chat_library import CONV, LibraryApi
+
+    from brindle import agents, chat_verbs, permission_grants, plan_outbox
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+    from brindle.pro.team_policy import OrgControl
+
+    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
+    synced(db, CONV, [])
+    worktree, outside = tmp_path / "wt", tmp_path / "outside"
+    for folder in (worktree / "docs", outside):
+        folder.mkdir(parents=True)
+    (worktree / "docs" / "plan.md").write_text("the plan\n")
+    (outside / "plan.md").write_text("not the plan\n")
+    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    started = []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+
+    def owner_allows(*_a, **_kw):
+        if during_hold == "file_symlinked":
+            (worktree / "docs" / "plan.md").unlink()
+            (worktree / "docs" / "plan.md").symlink_to(outside / "plan.md")
+        elif during_hold == "parent_symlinked":
+            (worktree / "docs").rename(worktree / "docs-old")
+            (worktree / "docs").symlink_to(outside, target_is_directory=True)
+        elif during_hold == "session_private":
+            session_log.set_private(db, "boss", True)
+        else:
+            monkeypatch.setattr(permission_grants, "org_limits", lambda root: permission_grants.OrgLimits(
+                False, controls=(OrgControl("deny", "no files from sessions", group="chat/attach-file"),)))
+        return "allow_once"
+
+    monkeypatch.setattr(agents, "_hold_for_app", owner_allows)
+    chat_verbs.run(db, "boss", "team_post_message",
+                   {"channel": CONV, "kind": "update", "text": "the plan", "files": ["docs/plan.md"]})
+    started[0]()
+    rows = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
+    staged = [Path(r["body"]["path"]).read_bytes() for r in rows if r["kind"] == "file"]
+    if during_hold in ("session_private", "org_denies"):
+        assert rows == []
+    else:
+        assert staged == [b"the plan\n"]            # what was validated, never the file the symlink names
+
+
+@pytest.mark.parametrize("target", [
+    pytest.param(".git", marks=pytest.mark.variant("a target inside the worktree that validation refuses")),
+    pytest.param("../outside", marks=pytest.mark.variant("a folder outside the worktree"))])
+def test_attachment_approval_refuses_a_parent_swapped_for_a_symlink_just_before_the_file_is_opened(
+        db, tmp_path, monkeypatch, target):
+    """The reviewer's case: validation passed, then a parent becomes a link to a protected or outside
+    folder. The open walks folder by folder and refuses; nothing is asked, uploaded or queued."""
+    from test_chat_library import CONV, LibraryApi
+
+    from brindle import agents, attachments, chat_verbs, plan_outbox
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
+    synced(db, CONV, [])
+    worktree = tmp_path / "wt"
+    for folder in (worktree / "docs", worktree / ".git", tmp_path / "outside"):
+        folder.mkdir(parents=True)
+    for folder in (worktree / "docs", worktree / ".git", tmp_path / "outside"):
+        (folder / "config").write_text(f"{folder.name} config\n")
+    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    started, asked = [], []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: asked.append(a) or "allow_once")
+    opener = attachments._open_file
+
+    def swapped_then_open(path):
+        (worktree / "docs").rename(worktree / "docs-old")
+        (worktree / "docs").symlink_to((worktree / target).resolve(), target_is_directory=True)
+        return opener(path)
+
+    monkeypatch.setattr(attachments, "_open_file", swapped_then_open)
+    with pytest.raises(chat_verbs.VerbError):
+        chat_verbs.run(db, "boss", "team_post_message",
+                       {"channel": CONV, "kind": "update", "text": "cfg", "files": ["docs/config"]})
+    assert started == [] and asked == []
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []

@@ -163,15 +163,32 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
 
     if verb not in VERBS or (verb == "team_propose" and args.get("area") not in ("library", "rules", "learnings")):
         raise VerbError(f"no Team chat verb {verb!r} runs here")
-    root_id = allowed(db, agent_id)
-    if root_id is None:
-        raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
-                        "repository isn't linked to a channel you are in, or Team chat is off")
     try:
-        org, sub, link = _account(db)
+        org, sub, link = _account(db)       # the owner first: the session's offer is checked for this account only
+        with _cache_read(db, sub, link):
+            root_id = allowed(db, agent_id)
+        if root_id is None:
+            raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
+                            "repository isn't linked to a channel you are in, or Team chat is off")
+        ctx = _Ctx(db, org, sub, link, root_id)
+        if verb not in ("team_search", "team_read", "team_list"):
+            return _DAEMON[verb](ctx, args)
+        with _cache_read(db, sub, link):        # rows read for this account are discarded if another took the cache
+            return _DAEMON[verb](ctx, args)
     except ServiceError as e:
         raise VerbError(str(e)) from None
-    return _DAEMON[verb](_Ctx(db, org, sub, link, root_id), args)
+
+
+def _cache_read(db: Any, sub: str, link: Any):
+    from brindle.daemon.routes_chat import _cache_read as owned
+
+    return owned(db, sub, link)
+
+
+def _cache_write(db: Any, sub: str, link: Any):
+    from brindle.daemon.routes_chat import _cache_write as owned
+
+    return owned(db, sub, link)
 
 
 def _data(lines: list[str]) -> str:
@@ -185,7 +202,9 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
     want = str(name or "").strip().lstrip("#")
     if not want:
         raise VerbError("name a channel (#name or its id)")
-    for row in chat_cache.convs(ctx.db, ctx.org):
+    with _cache_read(ctx.db, ctx.sub, ctx.link):        # the channel is the one of the account the verb runs for
+        rows = chat_cache.convs(ctx.db, ctx.org)
+    for row in rows:
         if row.get("ended_at"):
             continue
         try:
@@ -256,9 +275,10 @@ def _read(ctx: _Ctx, args: Args) -> str:
     name = json.loads(row.get("row") or "{}").get("name") or conv
     if root is not None:
         page = _server(ctx, ctx.link.api.thread, conv, root, chat_cache.thread_head(ctx.db, ctx.org, conv, root), 100)
-        chat_cache.apply_thread(ctx.db, ctx.org, conv, root, page)
-        found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=root, after=max(0, seq - 1), limit=1)
-        head, _ = chat_cache.window(ctx.db, ctx.org, conv, after=root - 1, limit=1)
+        with _cache_write(ctx.db, ctx.sub, ctx.link):   # the page is this account's: not applied to the next one's cache
+            chat_cache.apply_thread(ctx.db, ctx.org, conv, root, page)
+            found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=root, after=max(0, seq - 1), limit=1)
+            head, _ = chat_cache.window(ctx.db, ctx.org, conv, after=root - 1, limit=1)
         return _data([_line(conv, name, m) for m in head + found] or ["(not found)"])
     around = max(0, min(int(args.get("around") or 0), 25))
     found, _ = chat_cache.window(ctx.db, ctx.org, conv, after=max(0, seq - around - 1), limit=2 * around + 1)
@@ -316,8 +336,39 @@ def _key(args: Args) -> str:
 def _queue(ctx: _Ctx, conv: str, key: str, tail: str, payload: dict, kind: str) -> None:
     from brindle import plan_outbox
 
-    plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
+    with _cache_write(ctx.db, ctx.sub, ctx.link):       # queued only while this account still owns the outbox
+        plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
     ctx.link.wake(conv)
+
+
+def _request_mark(ctx: _Ctx) -> dict | None:
+    """The accepted request this session works on, from the durable local mark, only while it belongs to
+    the signed-in owner and organization (a mark of another account is no authority here)."""
+    from brindle.pro import session_log
+
+    made = session_log.request_of(ctx.db, ctx.root_id)
+    if made is None or made.get("org") != ctx.org or (made.get("sub") and made["sub"] != ctx.sub):
+        return None
+    return made
+
+
+def _restrict_to_request_thread(ctx: _Ctx, conv: str, root: Any) -> None:
+    """A session accepted under a preset (section 5.12) posts only in its request's thread: the channel
+    and the root message recorded at acceptance. Checked before anything is staged or queued, and closed
+    when the mark is missing or unreadable (the session's own preset entry still says it is bound), belongs
+    to another account, or predates the recorded root."""
+    from brindle import permissions
+    from brindle.pro import session_log
+
+    raw = session_log.request_of(ctx.db, ctx.root_id)
+    if not (raw or {}).get("preset") and permissions.session_preset(ctx.root_id) is None:
+        return
+    made = _request_mark(ctx)
+    if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):
+        raise VerbError("this session's accepted request isn't known here, so it can't post")
+    if conv != made["conv"] or root != made["seq"]:
+        raise VerbError("this session was started for a work request: it posts only in that request's thread "
+                        f"(thread chat:{made['conv']}:{made['seq']})")
 
 
 def _post(ctx: _Ctx, args: Args) -> str:
@@ -336,6 +387,7 @@ def _post(ctx: _Ctx, args: Args) -> str:
         if conv != row["conv"]:
             raise VerbError("thread is a message of that channel")
         payload["root"] = root or seq
+    _restrict_to_request_thread(ctx, row["conv"], payload.get("root"))
     to = args.get("to") or []
     if isinstance(to, str):
         to = [to]
@@ -381,12 +433,21 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         raise VerbError("action is question, answer, complete, fail or reject; a supervisor never accepts")
     concerns = {req.get("session"), (req.get("as") or {}).get("session") if isinstance(req.get("as"), dict) else None,
                 (req.get("from") or {}).get("session") if isinstance(req.get("from"), dict) else None}
-    if ctx.root_id not in concerns:
+    made = _request_mark(ctx)
+    # The server's request names no session for an accepted agent request: the lead that accepted it is
+    # bound by the local mark (this request, this owner and organization, this channel).
+    to = req.get("to") if isinstance(req.get("to"), dict) else {}
+    # Positive owner evidence: at least one of the mark's owner and the request's recipient is named, and
+    # every one named is the signed-in owner (a mark written before it held an owner relies on the recipient).
+    owners = [s for s in (made.get("sub") if made else None, to.get("sub")) if s]
+    accepted = (made is not None and made["request"] == ident and req.get("conv") in (None, made.get("conv"))
+                and bool(owners) and all(s == ctx.sub for s in owners))
+    if ctx.root_id not in concerns and not accepted:
         raise VerbError("this session doesn't work on that request")
     field = {"question": "text", "answer": "text", "complete": "summary", "fail": "reason", "reject": "reason"}[action]
     body = {"action": action, "expect": req.get("state"), field: str(args.get(field) or args.get("text") or ""),
             "as": {"session": ctx.root_id}}
-    conv = req.get("conv") if isinstance(req.get("conv"), str) else None
+    conv = req.get("conv") if isinstance(req.get("conv"), str) else (made or {}).get("conv")
     if not conv:
         from brindle.pro import session_log
 
@@ -421,13 +482,37 @@ def _background(work: Any) -> None:
     threading.Thread(target=work, name="team-chat-attach", daemon=True).start()
 
 
-def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[Any]]:
-    """The session's workspace and each named file inside its worktree, refused without asking when a
-    path is outside it, a protected path, not a regular file, or over the server's size limit."""
+def _snapshot(path: Any, name: Any) -> bytes:
+    """The bytes of ``path`` (already validated as inside the worktree), read through one handle opened by
+    walking one folder at a time from the root, so neither the file nor any parent may be a link at the
+    moment of opening; then checked to be a regular file and read up to the size limit. The owner's allow
+    covers these bytes, whatever the path is made to name while the card is open."""
+    import stat
+
+    from brindle import attachments, safe_dir
+    from brindle.daemon.routes_chat import FILE_MAX
+
+    refused = VerbError(f"{name} is not attached: it is not a file in this session's worktree")
+    try:
+        fd = attachments._open_file(path)
+    except (safe_dir.LinkError, OSError):
+        raise refused from None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise refused
+        data = handle.read(FILE_MAX + 1)
+    if len(data) > FILE_MAX:
+        raise VerbError(f"{name} is not attached: Team chat takes files of at most {FILE_MAX:,} bytes")
+    return data
+
+
+def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[tuple[Any, bytes]]]:
+    """The session's workspace and each named file inside its worktree with its bytes, refused without
+    asking when a path is outside it, a protected path, not a regular file, or over the server's size
+    limit."""
     from pathlib import Path
 
     from brindle import attachments
-    from brindle.daemon.routes_chat import FILE_MAX
 
     agent = ctx.db.get_agent(ctx.root_id)
     ws = ctx.db.get_workspace(agent.workspace_id) if agent else None
@@ -447,9 +532,7 @@ def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[Any]]:
                             "protected path, can be attached")
         if not path.is_file():
             raise VerbError(f"{name} is not attached: it is not a file in this session's worktree")
-        if path.stat().st_size > FILE_MAX:
-            raise VerbError(f"{name} is not attached: Team chat takes files of at most {FILE_MAX:,} bytes")
-        found.append(path)
+        found.append((path, _snapshot(path, name)))
     return ws, found
 
 
@@ -462,7 +545,8 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
     from brindle import permissions
     from brindle.config import load_repo_config
 
-    ws, paths = _session_files(ctx, files)
+    ws, found = _session_files(ctx, files)        # each file's bytes are read now: the allow covers these
+    paths = [p for p, _ in found]
     conv = row["conv"]
     cfg = load_repo_config(ws.repo_root)
     reqs = [permissions.attach_file(conv, p.name, str(p), ws.path, ws.repo_root, ctx.root_id) for p in paths]
@@ -476,7 +560,7 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
         return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.match_type == "exact"
                                  and d.rule.match.startswith(permissions.ATTACH_FILE + ":"))
     if all(d.decision == "allow" and saved(d) for d in decisions):    # only a saved Allow settles it unasked
-        return _attach(ctx, row, key, payload, paths)
+        return _attach(ctx, row, key, payload, found)
     asked = (ctx.root_id, conv, frozenset(str(p) for p in paths))
     with _asking_lock:
         if asked in _asking:
@@ -502,7 +586,11 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
                     always.append(req)
             for req in always:          # as the Inbox's allow-always does: brindle's exact rule, once allowed
                 permissions.add_rule(*permissions.learnable_pattern(req), "allow")
-            _attach(_Ctx(db, ctx.org, ctx.sub, ctx.link, ctx.root_id), row, key, payload, paths)
+            # The owner's answer can come long after the call: the session, the account and the policy
+            # must still allow it before anything is queued.
+            fresh = _still_allowed(db, ctx, reqs)
+            if fresh is not None:
+                _attach(fresh, row, key, payload, found)
         finally:
             with _asking_lock:
                 _asking.pop(asked, None)
@@ -513,11 +601,35 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
             f"posted to #{row['name']} once they do. Nothing is uploaded before that.")
 
 
-def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, paths: list[Any]) -> str:
+def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any]) -> _Ctx | None:
+    """``ctx`` on ``db`` when, after the owner's wait, the session is still an offered lead, the signed-in
+    account is the same and no policy denies a file; else None (unknown counts as no)."""
+    from brindle import permissions
+    from brindle.config import load_repo_config
+    from brindle.daemon.routes_chat import _account
+    from brindle.service.errors import ServiceError
+
+    try:
+        if allowed(db, ctx.root_id) is None:
+            return None
+        org, sub, link = _account(db)
+        if (org, sub) != (ctx.org, ctx.sub):
+            return None
+        repo_root = reqs[0].repo_root if reqs else None
+        cfg = load_repo_config(repo_root)
+        rules = permissions.all_rules(repo_root)
+        if any(permissions.decide(r, checks=cfg.checks, rules=rules).decision == "deny" for r in reqs):
+            return None
+    except (ServiceError, OSError, ValueError):
+        return None
+    return _Ctx(db, org, sub, link, ctx.root_id)
+
+
+def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, found: list[tuple[Any, bytes]]) -> str:
     """Allowed: each file masked and queued as a ``file`` row, then the message naming them."""
     from brindle.daemon.routes_chat import masked_note, stage_file
 
-    staged = [stage_file(ctx.db, ctx.org, ctx.sub, row["conv"], p.name, p.read_bytes()) for p in paths]
+    staged = [stage_file(ctx.db, ctx.org, ctx.sub, row["conv"], p.name, data) for p, data in found]
     masked = [s["name"] for s in staged if s["masked"]]
     text = masked_note(payload["text"], masked)
     _queue(ctx, row["conv"], key, "/messages", {**payload, "text": text, "files": [s["file"] for s in staged]}, "chat")

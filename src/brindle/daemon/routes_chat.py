@@ -1289,35 +1289,55 @@ def chat_rules(db: DB, params: Params, body: Body) -> dict:
         return _rules_reply(org_profiles.load_cached(org))
 
 
-def _push_rules(org: str, publish: list[dict], delete: list[dict]) -> dict:
+def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict]) -> dict:
+    """Send a team rule change, and fetch the library again, for the person whose ``link`` started it:
+    both calls take the link's own credentials and go only with a record that is that subject's, or
+    not at all (the sign-in may have changed to another member's since the route began)."""
     from brindle.pro import auth, credentials, org_profiles
+    from brindle.pro.chat_link import ChatError
 
-    store = credentials.default_store()
-    client = org_profiles.client_for((store.load() or {}).get("base_url"))
+    connecting = ServiceError("chat_connecting", "Team chat is still connecting", 503)
     try:
-        org_profiles.push(client, store, org, publish=publish, delete=delete)
-        return _rules_reply(org_profiles.fetch_library(org, client, store))
+        pin = link.api.library_pin()
+    except ChatError as e:      # the sign-in is no longer the link's person's
+        raise _refusal(e) from None
     except auth.AuthError as e:
+        raise (connecting if e.code == "record_changed" else ServiceError(
+            e.code or "library_refused", str(e), 502)) from None
+    if pin:
+        client, store, expect = pin["client"], pin["store"], pin["expect"]
+    else:
+        store = credentials.default_store()
+        client = org_profiles.client_for((store.load() or {}).get("base_url"))
+        expect = None
+    try:
+        org_profiles.push(client, store, org, publish=publish, delete=delete, expect=expect)
+        return _rules_reply(org_profiles.fetch_library(org, client, store, expect))
+    except auth.AuthError as e:
+        if e.code == "record_changed":
+            raise connecting from None
         raise ServiceError(e.code or "library_refused", str(e), 409 if e.code == "version_conflict" else 502) from None
     except org_profiles.LibraryUnavailable as e:
+        if str(e) == "record_changed":
+            raise connecting from None
         raise ServiceError("library_unavailable", str(e), 502) from None
 
 
 def chat_put_rule(db: DB, params: Params, body: Body) -> dict:
     from brindle.pro import auth, org_profiles
 
-    org, _sub, _link = _account(db)
+    org, _sub, link = _account(db)
     want = ChatTeamRuleDTO.model_validate({**body, "name": params.get("name", "")})
     try:
         item = org_profiles.team_rule_item(want.name, want.text, want.scope)
     except auth.AuthError as e:
         raise ServiceError("invalid", str(e)) from None
-    return _push_rules(org, [item], [])
+    return _push_rules(org, link, [item], [])
 
 
 def chat_delete_rule(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, _link = _account(db)
-    return _push_rules(org, [], [{"kind": "team_rule", "name": params.get("name", "")}])
+    org, _sub, link = _account(db)
+    return _push_rules(org, link, [], [{"kind": "team_rule", "name": params.get("name", "")}])
 
 
 # -- a3: work requests and outside agents --------------------------------------------------------------
@@ -1528,7 +1548,9 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
         check_account()
         # Both recovery paths treat the request mark as proof that all instructions are queued.
         with db.tx():
-            session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset)
+            seq = view.get("seq")
+            session_log.record_request(db, root, str(view["request"]), str(view.get("conv") or ""), org, preset,
+                                       seq if isinstance(seq, int) and not isinstance(seq, bool) else None, sub)
             db.enqueue(root, REQUEST_KICKOFF.format(request=view["request"], owner="your owner",
                                                     repo=launch["workspace"], branch=branch), None)
             title, text = str(view.get("title") or ""), str(view.get("text") or "")
