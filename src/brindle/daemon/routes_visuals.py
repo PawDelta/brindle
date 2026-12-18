@@ -451,6 +451,11 @@ def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
     from brindle import approval_sources, plans
 
     plans.require_kept_owner(db, params["id"])
+    if _get(body, "follow_up", bool):
+        from brindle import plan_followup
+
+        p = plan_followup.send(db, params["id"], body, approval=approval_sources.PERSON_IN_APP)
+        return plans.to_dto(db, p)
     p = plans.decide(db, params["id"], body.get("rev"), _get(body, "approved", bool, required=True),
                      body.get("picks"), body.get("comments"), _get(body, "note"),
                      approval=approval_sources.PERSON_IN_APP,
