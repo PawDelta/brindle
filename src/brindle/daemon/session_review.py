@@ -220,9 +220,8 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
     if forge_head_sha:
         info = git.run(["cat-file", "--batch-check"], ws.path, input=f"{forge_head_sha}\n")
         landed_sha = local_head_sha if info.stdout.strip() == f"{forge_head_sha} missing" else forge_head_sha
-    bases = [landed_sha] if landed_sha else []
-    if ws.base_branch:
-        bases.append(git.base_ref(ws.path, ws.base_branch))
+    base_ref = git.base_ref(ws.path, ws.base_branch) if ws.base_branch else None
+    bases = [ref for ref in (landed_sha, base_ref) if ref]
     upstream_ref = None
     if (default := session_sync.upstream(ws)) and git.remote_branch_exists(ws.path, default):
         upstream_ref = f"origin/{default}"
@@ -257,8 +256,10 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None,
     if count > 0:
         return True
     # A matching intermediate commit may have been reverted. Check the final
-    # forge tree too, since origin/main can still predate the squash.
+    # forge tree and both base views: the local base can already have the
+    # landed changes while the remote-tracking ref is stale.
     if (compare_patches and forge_head_sha and upstream_ref
+            and (not base_ref or git.has_pr_changes(ws.path, base_ref, tip))
             and git.has_pr_changes(ws.path, upstream_ref, tip)
             and git.has_pr_changes(ws.path, forge_head_sha, tip)):
         return True
@@ -1000,7 +1001,7 @@ def _sync_after_merge(db: DB, root_id: str, branch: str | None = None, url: str 
                     "SELECT 1 FROM session_prs LEFT JOIN session_pr_heads USING (root_id, branch) "
                     "WHERE root_id=? AND branch=? AND url=? AND merged_at IS NOT NULL "
                     "AND (head_ref IS NULL OR head_ref=branch)", (root_id, branch, url)).fetchone():
-                disk.delete_pushed_remote(pr_ws, landed)
+                disk.delete_pushed_remote(pr_ws, landed, url)
     except Exception:  # noqa: BLE001 - one session's sync never stops the round
         log.exception("brindle: couldn't sync session %s after its PR merged", root_id)
 

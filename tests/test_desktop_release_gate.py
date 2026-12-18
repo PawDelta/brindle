@@ -370,9 +370,19 @@ STABLE_NAMES = {
 }
 
 
-def test_stable_recovery_after_runner_loss_and_second_failure(tmp_path):
+@pytest.mark.parametrize("failure_at", [
+    "write",
+    pytest.param("backup-read", marks=pytest.mark.variant("a backup GET fails after finding an already moved alias")),
+])
+def test_stable_recovery_after_runner_loss_and_second_failure(tmp_path, failure_at):
     class Interrupted(Bucket):
         moved = 0
+
+        def read(self, key, dest):
+            if (failure_at == "backup-read" and self.moved == 3
+                    and "/alias-recovery/" in key and key.endswith("/brindle_amd64.AppImage")):
+                raise dp.PublishError("recovery copy unavailable")
+            return super().read(key, dest)
 
         def replace(self, upload, etag):
             if upload.phase == "alias" and Path(upload.file).name.startswith(f"brindle_{VERSION}_"):

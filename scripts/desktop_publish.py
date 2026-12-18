@@ -598,15 +598,15 @@ def publish(uploads: list[Upload], bucket, public=public_digest) -> bool:
         kept = []
         # A rerun can regenerate pub_date and notes, but the versioned files are immutable.
         generation = hashlib.sha256(f"{etag}:{pointer_version}".encode()).hexdigest()
-        for n, upload in enumerate(aliases):
-            saved = before / str(n)
-            was = bucket.read(upload.key, saved)
-            prior, moved = _keep_alias(bucket, upload, saved if was is not None else None, generation, Path(scratch))
-            if moved:
-                # The rerun can fail before it reaches this alias again.
-                tried[upload] = prior
-            kept.append((upload, was, prior))
         try:
+            for n, upload in enumerate(aliases):
+                saved = before / str(n)
+                was = bucket.read(upload.key, saved)
+                prior, moved = _keep_alias(bucket, upload, saved if was is not None else None, generation, Path(scratch))
+                if moved:
+                    # The rerun can fail before it reaches this alias again.
+                    tried[upload] = prior
+                kept.append((upload, was, prior))
             for upload, was, prior in kept:
                 tried[upload] = prior
                 write(upload, was)
