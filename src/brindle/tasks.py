@@ -2363,8 +2363,9 @@ def _drop_guard(db: DB, token: str) -> None:
         db.release_start_guard(token)
 
 
-def recover_removal_starts(db: DB, ws: Workspace) -> None:
-    """Settle abandoned launches before removal deletes their registrations."""
+def recover_removal_starts(db: DB, ws: Workspace, *, force: bool = False) -> None:
+    """Settle abandoned launches before removal deletes their registrations.
+    ``force`` also gives up one with no lock to tell whether its launcher lives."""
     def registrations() -> list:
         return db.conn.execute(
             "SELECT t.id, t.forced, g.token FROM task_launches l "
@@ -2376,9 +2377,13 @@ def recover_removal_starts(db: DB, ws: Workspace) -> None:
 
     for claim in registrations():
         task_id, forced, token = claim
-        if not token or bool(forced) != (token == "forced"):
+        verifiable = token and bool(forced) == (token == "forced")
+        path = os.path.realpath(db.path) + ".forced.lock" if forced else _guard_path(db, token or "")
+        if force and not (verifiable and os.path.exists(path)):
+            _release_failed_start(db, db.get_task(task_id), forced=bool(forced))
+            continue
+        if not verifiable:
             raise ValueError(f"Cannot verify the launcher for task {task_id}.")
-        path = os.path.realpath(db.path) + ".forced.lock" if forced else _guard_path(db, token)
         try:
             # A missing lock gives no evidence that the launcher has exited.
             with open(path, "r+b") as guard, filelock.held(guard, blocking=False):
