@@ -615,6 +615,7 @@ def test_a_session_behind_main_gets_no_pr(db, repo, sess, other):
             pass
 
 
+@pytest.mark.variant("Exhausting landing lookups must not move a busy checkout when upstream advances")
 def test_landing_misses_do_not_sync_a_busy_session(db, sess, other, monkeypatch):
     before = git.head(sess.path)
     db.set_status("lead", "processing")
