@@ -260,7 +260,7 @@ def test_task_id_dependency_dispatches(db, dependency_rows, event):
 
 @pytest.mark.parametrize(("interrupted", "ahead"), [
     (False, 1),
-    pytest.param(True, 1, marks=pytest.mark.variant("Deletion removes the interrupted link before unmerged cleanup")),
+    pytest.param(True, 1, marks=pytest.mark.variant("Removal can precede the first sweep after the launcher exits")),
     pytest.param(True, 0, marks=pytest.mark.variant("Abandonment before the first commit also strands dependents")),
 ])
 def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monkeypatch, interrupted, ahead):
@@ -271,11 +271,16 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
     if interrupted:
         task = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,
                              branch="feature", done_when=None, files=None, depends_on=None)
-        assert db.claim_task(task.id)
+        if ahead:
+            Path(tasks._guard_path(db, task.id)).touch()
+            assert db.claim_task(task.id, guard=task.id)
+        else:
+            assert db.claim_task(task.id)
         worker = Agent(agents.new_id(), upstream.id, "developer", "claude", caller.id, "assign",
                        "processing", "", None, time.time())
         db.add_agent(worker, task_id=task.id)
-        assert db.release_failed_start(task.id) == "interrupted"
+        if not ahead:
+            assert db.release_failed_start(task.id) == "interrupted"
     else:
         task, = db.list_tasks(boss.repo_root)
     pending = tasks.enqueue(db, caller, boss, "developer", "dependent", "assign",
