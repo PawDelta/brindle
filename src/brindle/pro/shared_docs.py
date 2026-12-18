@@ -485,6 +485,12 @@ def active_change_requests(view: dict, signed: dict[str, float]) -> list[int]:
             and type(t.get("at")) in (int, float) and signed.get(t["author"], -1) <= t["at"]]
 
 
+def earlier_feedback(thread: dict, view: dict) -> bool:
+    """Only a known earlier Library revision rules out a current objection."""
+    rev, head = thread.get("rev"), view.get("rev")
+    return type(rev) is int and type(head) is int and 0 < rev < head
+
+
 def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
     """Keep the review state the Library answered with. True if it changed."""
     kept = {k: view.get(k) for k in REVIEW}
@@ -492,6 +498,10 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
     # neither, and then nothing is kept of them, so nothing here reads them.
     kept.update({k: view[k] for k in VERSION_KEYS if k in view})
     kept["change_request_threads"] = active_change_requests(view, plans._signed(view))
+    # Imported threads carry the local revision at import, which can be much later
+    # than the Library revision the reviewer actually commented on.
+    kept["earlier_threads"] = [t["id"] for t in view.get("threads") or []
+                               if isinstance(t, dict) and type(t.get("id")) is int and earlier_feedback(t, view)]
     whole = plans._review_rows(kept) is not None        # only a whole answer takes back an access refusal
     with (db.tx() if connection is None else nullcontext(connection)) as c:
         share_ = c.execute("SELECT owner, remote_rev, local_rev, review FROM plan_shares WHERE plan_id=?",

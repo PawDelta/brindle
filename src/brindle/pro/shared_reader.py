@@ -93,6 +93,8 @@ def _gate(view: dict, me: str) -> dict:
     people, rules = read or ({}, [])
     asked: dict[str, float] = {}
     for t in view.get("threads") or []:
+        if isinstance(t, dict) and sd.earlier_feedback(t, view):
+            continue
         if isinstance(t, dict) and t.get("status") == "open" and not t.get("question") and isinstance(t.get("author"), str):
             asked[t["author"]] = max(asked.get(t["author"], 0.0), _at(t.get("at")))
     signed = plans._signed(view)
