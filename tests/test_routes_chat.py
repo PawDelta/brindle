@@ -777,6 +777,7 @@ BEA = {"kind": "person", "sub": "usr_bea", "handle": "bea"}
     ({"thread": "only"}, [(1, 1)]),
     ({"thread": "none", "before": 300}, [(None, 2), (None, 1)]),
 ])
+@pytest.mark.variant("each exposed filter must reach the cache search: a dropped one returns another sender's hit")
 def test_verb_selection_chat_search_honors_the_filters_it_exposes(db, tmp_path, monkeypatch, filters, found):
     from brindle import chat_verbs
 
@@ -794,6 +795,7 @@ def test_verb_selection_chat_search_honors_the_filters_it_exposes(db, tmp_path, 
 
 @pytest.mark.parametrize("filters", [{"thread": "sideways"}, {"after": "last tuesday"}, {"before": "-5"},
                                      {"cursor": "next"}])
+@pytest.mark.variant("each unusable filter is refused, not silently dropped")
 def test_verb_selection_chat_search_refuses_a_filter_it_cannot_apply(db, tmp_path, monkeypatch, filters):
     from brindle import chat_verbs
 
@@ -813,6 +815,7 @@ def test_verb_selection_chat_search_refuses_a_filter_it_cannot_apply(db, tmp_pat
     ("chat:{c}:1:3", 0, (), ["1", "1:3"]),  # a reply, with its root
     ("chat:{c}:1:3", 0, (1,), ["1:3"]),     # its root never reached this copy: the next message is not its head
 ])
+@pytest.mark.variant("an expired, non-message or missing target is reported, never replaced by a neighbouring row")
 def test_verb_selection_read_returns_only_the_requested_item(db, tmp_path, monkeypatch, ident, around, gone, lines):
     from brindle import chat_verbs
 
