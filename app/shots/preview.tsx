@@ -37,6 +37,23 @@ const broke = (text: string) => {
   document.body.appendChild(pre);
   document.documentElement.dataset.ready = "1";
 };
+/* A scene whose setup could not do its job (a button or field it presses is gone) must not look like a
+   good render of its parent page: it is left NOT ready, so shots.mjs (which waits for html[data-ready])
+   fails for that scene, and says why on the page and in the console. */
+const setupFailed = (scene: string, e: unknown) => {
+  const text = `Scene "${scene}" setup failed: ${e instanceof Error ? e.message : String(e)}`;
+  console.error(text);
+  document.documentElement.dataset.setupError = text;
+  const pre = document.createElement("pre");
+  pre.style.cssText = "position:fixed;left:0;right:0;bottom:0;margin:0;padding:12px;background:#b4532a;color:#fff;font:13px/1.4 monospace;white-space:pre-wrap;z-index:9";
+  pre.textContent = text;
+  document.body.appendChild(pre);
+};
+/* The element a scene's setup acts on; throws, naming what it was looking for, when the screen has moved on. */
+const need = <T,>(found: T | null | undefined, what: string): T => {
+  if (found == null) throw new Error(`${what} not found`);
+  return found;
+};
 addEventListener("error", (e) => broke(`${e.message}\n${e.error?.stack ?? ""}`));
 addEventListener("unhandledrejection", (e) => broke(`unhandled rejection: ${e.reason?.stack ?? String(e.reason)}`));
 
@@ -608,7 +625,7 @@ const press = (label: string) => {
   const button = label.startsWith("css:")
     ? document.querySelector<HTMLButtonElement>(label.slice(4))
     : [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
-  button?.click();
+  need(button, `button "${label}"`).click();
 };
 
 /* Some scenes show the flow a step further: the custom agent builder opened from Medium's list. */
@@ -657,7 +674,7 @@ const THEN: Record<string, () => void> = {
     daemon.data.sessions = daemon.data.sessions.filter((s) => s.id !== "sup-42");
     daemon.publish("agent.status", { agent_id: "sup-42", root_id: "sup-42", payload: { status: "paused" } });
   },
-  "session-native-raw": () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((b) => b.textContent?.trim() === "Show raw")?.click(),
+  "session-native-raw": () => need([...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((b) => b.textContent?.trim() === "Show raw"), "menu item Show raw").click(),
   "chat-empty": () => chatEditor()?.focus(),
   "chat-queued": () => chatEditor()?.focus(),
   "chat-long": () => chatTyped(LONG_MESSAGE),
@@ -684,50 +701,61 @@ const THEN: Record<string, () => void> = {
       document.querySelector('[data-testid="terminal-surface"]')?.dispatchEvent(new DragEvent("dragenter", { dataTransfer: carrying(shot), bubbles: true, cancelable: true }))),
   // Claude Code's row, a new key being pasted (write-only): Replace where one is stored, else Add a key.
   "settings-key": () => {
-    const row = document.querySelector('[data-testid="provider-claude"]');
-    [...(row?.querySelectorAll("button") ?? [])].find((b) => ["Add a key", "Replace"].includes(b.textContent?.trim() ?? ""))?.click();
-    row?.scrollIntoView({ block: "center" });
+    const row = need(document.querySelector('[data-testid="provider-claude"]'), "the Claude Code provider row");
+    need([...row.querySelectorAll("button")].find((b) => ["Add a key", "Replace"].includes(b.textContent?.trim() ?? "")), "the Add a key / Replace button").click();
+    row.scrollIntoView({ block: "center" });
   },
   // The Inbox with the comment thread open: read it and reply without leaving.
-  "inbox-thread": () => document.querySelector<HTMLElement>('[data-testid="inbox-row"][data-kind="shared_doc_comment"] [data-testid="row-summary"]')?.click(),
+  "inbox-thread": () => need(document.querySelector<HTMLElement>('[data-testid="inbox-row"][data-kind="shared_doc_comment"] [data-testid="row-summary"]'), "the comment row's summary").click(),
   // About's engine section with Details open: the health list.
   "settings-health": () => {
-    [...document.querySelectorAll<HTMLButtonElement>('[data-testid="engine"] button')].find((b) => b.textContent?.trim().startsWith("Details"))?.click();
-    document.getElementById("engine")?.scrollIntoView({ block: "end" });
+    need([...document.querySelectorAll<HTMLButtonElement>('[data-testid="engine"] button')].find((b) => b.textContent?.trim().startsWith("Details")), "the engine's Details button").click();
+    need(document.getElementById("engine"), "the engine section").scrollIntoView({ block: "end" });
   },
   // The PR diff in its Split layout.
   "session-review-diff-split": () => press("Split"),
   // The sign-in card, up in its provider's row, brought into view.
-  "settings-signin": () => document.querySelector('[data-testid="provider-codex"]')?.scrollIntoView({ block: "center" }),
+  "settings-signin": () => {
+    const row = need(document.querySelector('[data-testid="provider-codex"]'), "the Codex provider row");
+    need(row.querySelector('[data-testid="sign-in-flow"]'), "the Codex sign-in card");
+    row.scrollIntoView({ block: "center" });
+  },
   // A search that finds a decision and the documents' chunks alike.
   "knowledge-search": () => {
-    const box = document.querySelector<HTMLInputElement>('input[aria-label="Search the Library"]');
-    if (!box) return;
+    const box = need(document.querySelector<HTMLInputElement>('input[aria-label="Search the Library"]'), "the Library search box");
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(box, "tmux");
     box.dispatchEvent(new Event("input", { bubbles: true }));
   },
   // The settings with an edit pending: the checks gained a line, workers at once went up.
   "settings-edit": () => {
-    const set = (el: HTMLInputElement | HTMLTextAreaElement | null, value: string) => {
-      if (!el) return;
+    const set = (el: HTMLInputElement | HTMLTextAreaElement | null, value: string, what: string) => {
+      if (!el) throw new Error(`${what} not found`);
       const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
       el.dispatchEvent(new Event("input", { bubbles: true }));
     };
     // A row's id is setting-<key>-<useId>, so match by its prefix.
-    set(document.querySelector<HTMLTextAreaElement>('[id^="setting-checks-"]'), "npm --prefix desktop test -- --run\nnpm --prefix desktop run build\nbash desktop/scripts/smoke_bundle.sh");
-    set(document.querySelector<HTMLInputElement>('[id^="setting-max_agents-"]'), "6");
+    set(document.querySelector<HTMLTextAreaElement>('[id^="setting-checks-"]'), "npm --prefix desktop test -- --run\nnpm --prefix desktop run build\nbash desktop/scripts/smoke_bundle.sh", "the Checks box");
+    set(document.querySelector<HTMLInputElement>('[id^="setting-max_agents-"]'), "6", "the Workers at once field");
   },
 };
 
 // Ready once the first snapshot is in and the terminal has drawn its pane.
 void sync.idle().then(() =>
   setTimeout(() => {
-    if (OPENS[scene]) press(OPENS[scene]);
+    try {
+      if (OPENS[scene]) press(OPENS[scene]);
+    } catch (e) {
+      return setupFailed(scene, e);
+    }
     // What the press opened is on screen by now; what THEN asks the daemon for (a search) too, after its debounce.
     setTimeout(() => {
-      if (Object.hasOwn(THEN, scene)) THEN[scene]();
-      if (libraryUxScene(scene)) playLibraryUx(scene);
+      try {
+        if (Object.hasOwn(THEN, scene)) THEN[scene]();
+        if (libraryUxScene(scene)) playLibraryUx(scene);
+      } catch (e) {
+        return setupFailed(scene, e);
+      }
       setTimeout(() => {
         document.documentElement.dataset.ready = "1";
       }, 600);
