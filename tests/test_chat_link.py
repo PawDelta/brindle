@@ -15,7 +15,7 @@ import pytest
 
 from brindle import chat_cache
 from brindle.db import DB
-from brindle.pro import chat_link
+from brindle.pro import chat_link, live_docs
 from brindle.pro.chat_link import RECHECK, AccountLink, ChatError, ChatLink, channel
 
 ORG = "org_a"
@@ -987,6 +987,182 @@ def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
         await rechecks.next()               # signed out
         assert link._stopping and acct.link is None and chat_link.active() is None
         assert chat_cache.orgs(db) == []
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.variant("A first check that answers signed out must clean up too: only a live sign-out transition did")
+def test_offline_cleanup_a_signed_out_cold_start_deletes_the_cache_an_earlier_run_left():
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "hi")], head=1)
+    assert chat_cache.orgs(db) == [ORG]
+    rechecks = Rechecks()
+
+    async def scenario() -> None:
+        parked = rechecks._parked = asyncio.get_running_loop().create_future()
+        acct = AccountLink(account=lambda: None, wait=rechecks.wait)     # the daemon was stopped before the sign-out
+        task = asyncio.create_task(acct.run())
+        await parked                    # the first check answered: definitively signed out
+        assert acct.link is None and chat_cache.orgs(db) == []
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+class DailyWaits:
+    """A link's injected wait: each wait parks until released, and ``parked`` says which one is waiting."""
+
+    def __init__(self) -> None:
+        self.gates: dict[float, asyncio.Future] = {}
+        self.arrived: dict[float, asyncio.Future] = {}
+
+    def future(self, table: dict[float, asyncio.Future], seconds: float) -> asyncio.Future:
+        """One future per wait until it is released: an arrival that came before ``parked`` is kept."""
+        return table.setdefault(seconds, asyncio.get_running_loop().create_future())
+
+    async def wait(self, seconds: float) -> None:
+        gate = self.future(self.gates, seconds)
+        if not (arrived := self.future(self.arrived, seconds)).done():
+            arrived.set_result(None)
+        await gate
+
+    async def parked(self, seconds: float) -> None:
+        """Until a wait of ``seconds`` is parked; a link that never makes one fails the test, not hangs it."""
+        await asyncio.wait_for(asyncio.shield(self.future(self.arrived, seconds)), 5)
+
+    def release(self, seconds: float) -> None:
+        self.arrived.pop(seconds, None)
+        self.gates.pop(seconds).set_result(None)
+
+
+class DownApi(FakeApi):
+    def bootstrap(self) -> dict:
+        self.calls.append(("bootstrap",))
+        raise OSError("offline")
+
+
+@pytest.mark.variant("Retention must run from run() while the bootstrap keeps failing, not only after a bootstrap succeeds")
+def test_offline_cleanup_retention_sweeps_at_start_and_daily_while_the_bootstrap_fails():
+    db = DB()
+    clock = FakeClock()
+    chat_cache.set_person(db, ORG, "retention_days", 1)
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "old")], head=1)
+    clock.now += 2 * chat_link.DAY                  # the device was off for two days; its cache is past retention
+    backoff, daily = DailyWaits(), DailyWaits()
+
+    async def scenario() -> None:
+        link = ChatLink(DownApi(), FakeTransport(), clock=clock, wait=backoff.wait)
+        link._retain_wait = daily.wait              # (a link without a retention timer ignores this)
+        link.start()
+        await backoff.parked(live_docs.BACKOFF[0])  # the bootstrap failed and the link is waiting to reconnect
+        assert ("bootstrap",) in link.api.calls and not link.live
+        try:
+            await daily.parked(chat_link.DAY)       # the start sweep is done
+        except TimeoutError:                        # no sweep is scheduled: the checks below show what stays
+            pass
+        assert cached(db, "c_general") == []        # nothing readable or searchable stays past retention
+
+        chat_cache.apply_events(db, ORG, "c_general", [{**message("c_general", 2, "new"), "at": int(clock.now)}], head=2)
+        clock.now += 2 * chat_link.DAY
+        daily.release(chat_link.DAY)
+        await daily.parked(chat_link.DAY)           # the daily sweep ran with the bootstrap still failing
+        assert cached(db, "c_general") == []
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+class StricterApi(FakeApi):
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        boot["settings"]["retention_days"] = 1
+        return boot
+
+
+@pytest.mark.variant("A bootstrap that tightens retention after the start sweep stamped the day must sweep again")
+def test_offline_cleanup_a_stricter_bootstrap_policy_sweeps_again_after_the_start_sweep():
+    db = DB()
+    clock = FakeClock()
+    day = chat_link.DAY
+    chat_cache.set_person(db, ORG, "retention_days", 30)
+    old, newer = {**message("c_general", 1, "two days old"), "at": int(clock.now - 2 * day)}, \
+        {**message("c_general", 2, "half a day old"), "at": int(clock.now - day / 2)}
+    chat_cache.apply_events(db, ORG, "c_general", [old, newer], head=2)
+    daily = DailyWaits()
+
+    async def scenario() -> None:
+        link = ChatLink(StricterApi(convs={"c_general": [old, newer]}), FakeTransport(), clock=clock)
+        link._retain_wait = daily.wait
+        retaining = asyncio.create_task(link._retain_daily())
+        await daily.parked(day)                     # the start sweep, from the cached 30 days
+        assert cached(db, "c_general") == [1, 2]
+        clock.now += 10
+        await link.refresh()                        # the server says one day: the same day's sweep runs again
+        assert cached(db, "c_general") == [2]
+        clock.now += day - 10                       # the daily tick is a day after the start, not after the refresh
+        daily.release(day)
+        await daily.parked(day)
+        assert cached(db, "c_general") == []
+        retaining.cancel()
+        await asyncio.gather(retaining, return_exceptions=True)
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.variant("A sweep that failed must not count as done: the next refresh with the same policy repeats it")
+def test_offline_cleanup_a_failed_sweep_is_repeated_by_the_next_refresh(monkeypatch):
+    db = DB()
+    clock = FakeClock()
+    chat_cache.set_person(db, ORG, "retention_days", 30)
+    old = {**message("c_general", 1, "two days old"), "at": int(clock.now - 2 * chat_link.DAY)}
+    chat_cache.apply_events(db, ORG, "c_general", [old], head=1)
+    real, failures = chat_cache.apply_retention, [OSError("the cache is locked")]
+
+    def flaky(db: DB, org: str, days: int, now: float) -> int:
+        if days == 1 and failures:
+            raise failures.pop()
+        return real(db, org, days, now)
+
+    monkeypatch.setattr(chat_cache, "apply_retention", flaky)
+
+    async def scenario() -> None:
+        link = ChatLink(StricterApi(convs={"c_general": [old]}), FakeTransport(), clock=clock)
+        await link._retain()                        # the cached 30 days keep it
+        with pytest.raises(OSError):
+            await link.refresh()                    # the stricter policy is saved, its sweep fails
+        assert cached(db, "c_general") == [1]
+        await link.refresh()                        # the same policy again, the same day
+        assert cached(db, "c_general") == []
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+def test_offline_cleanup_a_link_made_by_a_factory_that_fails_once_is_made_by_the_next_check():
+    rechecks = Rechecks()
+
+    async def scenario() -> None:
+        idle, make = offline_links(ORG)
+        failures = [OSError("the link couldn't be built")]
+
+        def flaky(org: str) -> ChatLink:
+            if failures:
+                raise failures.pop()
+            return make(org)
+
+        parked = rechecks._parked = asyncio.get_running_loop().create_future()
+        acct = AccountLink(account=lambda: (ORG, "usr_me"), make=flaky, wait=rechecks.wait)
+        task = asyncio.create_task(acct.run())
+        await parked
+        assert acct.link is None                    # the first setup failed
+        await rechecks.next()                       # the same account is checked again
+        assert acct.link is not None and chat_link.active() is acct.link
+        await idle[ORG]
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await acct.stop()
