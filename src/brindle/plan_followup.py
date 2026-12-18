@@ -23,7 +23,8 @@ def send(db: DB, plan_id: str, body: dict, *, approval) -> dict:
     with plan_docs.revision_guard(db, plan_id), db.tx() as c:
         p = plans.get(db, plan_id)
         visuals._unlocked(p["root_id"])
-        if p["owner"] and p["owner"] != shared_docs.account():
+        # Signed-out plans store "". A legacy NULL proves no ownership, even when signed out.
+        if p["owner"] != (shared_docs.account() or ""):
             raise ServiceError("forbidden", "only the plan owner can send feedback", 403)
         if rev != p["rev"]:
             raise ServiceError("stale", "read the current plan revision", 409, rev=p["rev"])
