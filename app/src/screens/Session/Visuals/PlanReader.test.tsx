@@ -885,6 +885,19 @@ it("a design doc Send back the engine refuses shows the refusal, stops counting 
   expect(screen.getByTestId("footer-feedback").dataset.count).toBe("1");
 });
 
+it("review_line_no_wrap keeps the completed gate summary on one line", async () => {
+  const plan = doc(1, "Read this", {
+    sections: [{ id: "context", title: "Context", markdown: "Read this" }],
+    gate: { state: "ready", required: 1, signed: 1, waiting_on: [] },
+  });
+  const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+
+  const summary = await screen.findByTestId("approvals-summary");
+  const line = summary.querySelector("[data-waiting='0']")!;
+  expect(line.classList.contains("truncate")).toBe(true);
+});
+
 it("a design doc's build button follows the gate: reviewers listed, disabled with the reason, enabled when ready", async () => {
   const row = (sub: string, status: "signed_off" | "waiting", required = true) => ({ sub, required, status });
   let plan = doc(1, "Workers run on your machine.", { gate: { state: "waiting", reason: "Waiting on u_a (1 of 2 required sign-offs).", required: 2, signed: 1, waiting_on: ["u_a"],
