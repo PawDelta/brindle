@@ -70,7 +70,7 @@ it("gives a reviewer the sign-off action in the bar and their row in the left co
   expect(left.getByTestId("approvals-summary").querySelector<HTMLElement>("[data-waiting]")?.dataset.waiting).toBe("0");
 });
 
-it("keeps Request changes pressable while a comment is open, sending the comment before opening the note", async () => {
+it("requests changes against open feedback including the saved draft only while the review is current", async () => {
   let plan: SharedDesign = { ...visual, id: "drafted", state: "open", markdown: "", lede: "Summary", decisions: [decision], sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
     gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: false };
   const sent: string[] = [];
@@ -79,7 +79,9 @@ it("keeps Request changes pressable while a comment is open, sending the comment
     writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
       sent.push(`${tail}:${String(body.text)}`);
       await hold;
-      plan = { ...plan, threads: [...(plan.threads ?? []), { id: (plan.threads?.length ?? 0) + 1, at: 2, rev: plan.rev, author: plan.me, kind: "comment", status: "open",
+      const id = (plan.threads?.length ?? 0) + 1;
+      plan = { ...plan, gate: { ...gate!, change_request_threads: body.request_changes ? [id] : [] },
+        threads: [...(plan.threads ?? []), { id, at: 2, rev: plan.rev, author: "person", kind: "comment", status: "open",
         question: false, text: String(body.text), anchor: body.anchor as { kind: "decision"; decision: string } }] };
       return plan;
     } };
@@ -108,11 +110,16 @@ it("keeps Request changes pressable while a comment is open, sending the comment
   expect(sent).toEqual(["comments:Why HTTP?", "comments:Why HTTP, not gRPC?"]);
   expect(screen.queryByTestId("thread-draft")).toBeNull();
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
-  // Pressed again, on the revision on screen, it opens.
+  // The returned plan includes the new comment before the reader has rendered it.
+  fireEvent.click(within(screen.getByTestId("plan-decision")).getByRole("button", { name: "Comment" }));
+  fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Cover rollback." } });
   await act(async () => fireEvent.click(request));
-  const panel = within(await screen.findByTestId("request-changes-panel"));
-  expect(screen.getAllByTestId("thread-draft")).toEqual([panel.getByTestId("thread-draft")]);
-  fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
+  expect(plan.gate?.change_request_threads).toEqual([4]);
+  expect(plan.threads).toHaveLength(4);
+  expect(plan.threads![3].text.match(/#\d+/g)).toContain("#3");
+  expect(plan.threads![3].text).not.toContain("Cover rollback.");
+  expect(screen.queryByTestId("request-changes-panel")).toBeNull();
+  expect(request).toHaveProperty("disabled", true);
 });
 
 it("limits the author footer to two buttons", async () => {
@@ -146,10 +153,11 @@ it("records a required change note against the whole plan on a frozen revision",
       if (tail !== "comments" || body.request_changes !== true || body.parent || typeof body.text !== "string" || anchor?.kind !== "section" || !anchor.section) {
         throw new Error("Expected a plan-level review comment");
       }
-      plan = { ...plan, threads: [{ id: 1, at: 2, rev: plan.rev, author: "person", kind: "comment", status: "open",
+      const id = (plan.threads?.length ?? 0) + 1;
+      plan = { ...plan, threads: [...(plan.threads ?? []), { id, at: 2, rev: plan.rev, author: "person", kind: "comment", status: "open",
         question: !!body.question, text: body.text, anchor: { kind: anchor.kind, section: anchor.section } }],
-        outbox: [{ client_id: "request", tail: "/comments", state: "sent", body: { rev: plan.rev, request_changes: true, thread_item: 1 } }],
-        gate: { ...gate!, state: "changes_requested", change_request_threads: [1], reviewers: gate!.reviewers!.map(r =>
+        outbox: [{ client_id: "request", tail: "/comments", state: "sent", body: { rev: plan.rev, request_changes: true, thread_item: id } }],
+        gate: { ...gate!, state: "changes_requested", change_request_threads: [id], reviewers: gate!.reviewers!.map(r =>
         r.sub === plan.me ? { ...r, status: "changes_requested" } : r) } };
       return plan;
     } };
@@ -173,6 +181,14 @@ it("records a required change note against the whole plan on a frozen revision",
   await act(async () => window.dispatchEvent(new Event("online")));
   expect(screen.getByTestId("plan-status").querySelector('[data-stage="changes-requested"]')).toBeNull();
   expect(footer.getByTestId("plan-next").dataset.state).toBe("signed");
+
+  const comment = { ...plan.threads![0], status: "open" as const, text: "Check the migration." };
+  plan = { ...plan, threads: [...plan.threads!, { ...comment, id: 2, author: "bob" }, { ...comment, id: 3, question: true }, { ...comment, id: 4 }] };
+  await act(async () => window.dispatchEvent(new Event("online")));
+  await act(async () => fireEvent.click(footer.getByTestId("plan-request-changes")));
+  expect(plan.gate?.change_request_threads).toEqual([5]);
+  expect(plan.threads![4].text.match(/#\d+/g)).toEqual(["#4"]);
+  expect(screen.queryByTestId("request-changes-panel")).toBeNull();
 });
 
 it("opens the Inbox reviewer in the full-width reader and returns through its back target", async () => {
