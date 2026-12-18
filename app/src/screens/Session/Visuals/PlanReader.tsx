@@ -1731,9 +1731,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const saved = draft && drafting?.text.trim() ? await sendDraft() : plan;
     if (!saved || !alive.current || requestNow.current !== requestOn || !stillApplies(plan, saved) ||
         !keepsRights(plan, saved) || hasOwnRequest(saved, requestRevision)) return;
-    const feedback = saved.threads?.filter(t => t.author === "person" && t.status === "open" && !t.question);
+    const feedback = saved.threads?.filter(t => t.status === "open" && (
+      (t.author === "person" && !t.question) ||
+      t.replies?.some(r => r.author === "person" && !r.question && !r.from_supervisor)
+    ));
     if (!feedback?.length) return startRequest();
-    const text = `Please address my feedback in ${feedback.map(t => `#${t.id}`).join(", ")}.`;
+    const text = `Please address my feedback in Library ${feedback.length === 1 ? "thread" : "threads"} ${feedback.map(t => `#${t.id}`).join(", ")}.`;
     await reviewSend(() => request(requestRevision, { kind: "section", section: LEDE }, text));
   };
   const requestChanges = teammate && canComment && source.requestChanges && open && (designDoc ? (

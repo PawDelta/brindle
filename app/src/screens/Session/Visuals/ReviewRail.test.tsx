@@ -183,11 +183,13 @@ it("records a required change note against the whole plan on a frozen revision",
   expect(footer.getByTestId("plan-next").dataset.state).toBe("signed");
 
   const comment = { ...plan.threads![0], status: "open" as const, text: "Check the migration." };
-  plan = { ...plan, threads: [...plan.threads!, { ...comment, id: 2, author: "bob" }, { ...comment, id: 3, question: true }, { ...comment, id: 4 }] };
+  const reply = { id: 8, at: 3, author: "person", text: "Include a dry run." };
+  plan = { ...plan, threads: [...plan.threads!, { ...comment, id: 2, author: "bob" }, { ...comment, id: 3, question: true },
+    { ...comment, id: 4 }, { ...comment, id: 5, author: "bob", replies: [reply] }] };
   await act(async () => window.dispatchEvent(new Event("online")));
   await act(async () => fireEvent.click(footer.getByTestId("plan-request-changes")));
-  expect(plan.gate?.change_request_threads).toEqual([5]);
-  expect(plan.threads![4].text.match(/#\d+/g)).toEqual(["#4"]);
+  expect(plan.gate?.change_request_threads).toEqual([6]);
+  expect(plan.threads![5].text.match(/#\d+/g)).toEqual(["#4", "#5"]);
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
 });
 
