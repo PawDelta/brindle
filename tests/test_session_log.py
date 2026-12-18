@@ -318,7 +318,7 @@ def logged_texts(db: DB) -> list[str]:
 
 
 @pytest.mark.parametrize("restart", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("The running uploader's cached follower must not read past privacy")),
     pytest.param(True, marks=pytest.mark.variant("A restart reads from the saved log_seq, not the cached follower")),
 ])
 def test_private_boundary_transcript_written_while_private_is_never_uploaded(tmp_path, monkeypatch, restart):
