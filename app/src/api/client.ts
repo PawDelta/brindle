@@ -533,7 +533,7 @@ export interface KeptVisualDTO {
 export type Plan = Omit<PlanDTO, "outbox"> & { outbox?: PlanDeliveryItem[] };
 export type PlanComment = PlanCommentDTO;
 export type PlanDeliveryItem = Omit<import("./schema").PlanDeliveryItemDTO, "body"> & {
-  body: { rev?: number; decision?: string; option?: string; parent?: number; thread_item?: number; text?: string;
+  body: { rev?: number; decision?: string; option?: string; parent?: number; thread_item?: number; text?: string; question?: boolean; maybe_threads?: number[];
     before?: string; after?: string; section?: string; request_changes?: boolean; anchor?: { section?: string; decision?: string } };
 };
 export type SharedDesign = Omit<SharedDesignDTO, "outbox"> & { outbox?: PlanDeliveryItem[] };
@@ -2614,8 +2614,8 @@ export class DaemonClient {
     return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { rev, anchor, text, ...(question ? { question } : {}), submission_id: submissionId });
   }
 
-  replyPlan(id: string, thread: number, text: string, question = false) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { parent: thread, text, ...(question ? { question } : {}) });
+  replyPlan(id: string, thread: number, text: string, question = false, submissionId?: string) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { parent: thread, text, ...(question ? { question } : {}), submission_id: submissionId });
   }
 
   /* Resolve a comment thread, or (resolved false) reopen it. */

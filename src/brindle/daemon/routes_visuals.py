@@ -672,7 +672,7 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
     # Save the same decision we use for immediate delivery so the verdict won't send it again.
     question = question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent))
-    submission = _get(body, "submission_id") if parent is None else None
+    submission = _get(body, "submission_id")
     try:
         submission_id = UUID(submission) if submission is not None else None
     except ValueError:
@@ -682,9 +682,10 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
                                 _get(body, "attachments", list), parent=parent, question=question,
                                 show_visual=show_visual, submission_id=submission_id)
     except plan_docs.AlreadySubmitted as saved:
-        # Saved with the same question decision. If the first reply was never written, its
-        # question was never claimed: this reply sends it (after_reply claims it once).
+        # Use the original question decision. If the first response was lost before delivery,
+        # after_reply can still claim the saved question once.
         tid = saved.thread_id
+        question = saved.question
     if question and not show_visual:
         from brindle.pro import doc_questions
 
@@ -1238,8 +1239,11 @@ def shared_design_receipts(db: DB, params: dict, body: dict) -> Any:
 
 def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
     """A comment, a reply (``parent``), or a question for the person's own
-    supervisor, which starts it only once this answer has been written."""
-    from brindle import plan_docs
+    supervisor, which starts it only once this answer has been written. The
+    outbox keeps the question with the id it was saved as: sent again, it is
+    the same question, and one this can't dispatch (the Library hasn't
+    answered, the daemon ends first) goes with the next shared-plan sync."""
+    from brindle import plan_docs, plan_outbox
 
     doc, repo, parent = params["doc_id"], _get(body, "repo"), _get(body, "parent", int)
     request_changes = _get(body, "request_changes", bool, default=False)
@@ -1252,7 +1256,7 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
 
     show_visual = parent is None and question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
     if show_visual:
-        design, finish = _shared_design(repo, lambda r: r.ask_visual(
+        design, finish = _plan_change(db, body, lambda r: r.ask_visual(
             db, doc, body.get("rev"), _get(body, "anchor", dict), text))
         return JSONResponse(design, background=BackgroundTask(finish)) if finish else design
 
@@ -1262,14 +1266,14 @@ def shared_design_comment(db: DB, params: dict, body: dict) -> Any:
         return r.comment(doc, body.get("rev"), _get(body, "anchor", dict), text, question=question,
                          request_changes=request_changes)
 
-    design = _shared_design(repo, work) if question else _plan_change(db, body, work)
     if not question:
-        return design
+        return _plan_change(db, body, work)
     from brindle.pro import doc_questions, shared_reader
 
-    thread = shared_reader.asked_thread(design, text, parent=parent)
+    with plan_outbox.writing(db, body.get("client_id"), repo) as client_id:
+        design = _shared_design(repo, work)
+    thread = plan_outbox.saved_question(db, design["me"], doc, client_id)
     if thread is None:
-        log.warning("brindle: a question saved on design %s wasn't found in the Library's answer", doc)
         return design
     dispatch = BackgroundTask(doc_questions.after_reply, doc_id=doc, thread_id=thread, owner=design["me"], repo_root=repo)
     if parent is not None:

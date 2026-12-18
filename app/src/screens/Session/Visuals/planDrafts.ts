@@ -65,10 +65,12 @@ export function usePlanDraft<T>(field: string) {
   return [value, update, clear] as const;
 }
 
+export type ReplyDraft = { text: string; picked: PickedMention[]; identity: object };
+
 export function useReplyDraft(thread: number) {
-  const [draft, setDraft, clearDraft] = usePlanDraft<string | { text: string; picked: PickedMention[] }>(`reply:${thread}`);
-  const text = typeof draft === "string" ? draft : draft?.text ?? "";
-  const picked = typeof draft === "object" ? draft?.picked : undefined;
-  const setText = (next: string, mentions: PickedMention[] = []) => setDraft(next ? { text: next, picked: mentions } : null);
-  return { text, picked, setText, clearDraft };
+  const [draft, setDraft, clearDraft] = usePlanDraft<ReplyDraft>(`reply:${thread}`);
+  const setText = (text: string, picked: PickedMention[] = []) => {
+    setDraft(text ? { text, picked, identity: draft?.identity ?? {} } : null);
+  };
+  return { draft, text: draft?.text ?? "", picked: draft?.picked, setText, clearDraft };
 }

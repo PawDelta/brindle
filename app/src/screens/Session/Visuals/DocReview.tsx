@@ -10,7 +10,7 @@
    comments, decisions still to take) and opens it again. */
 
 import { useContext, useState, type FormEvent, type ReactNode } from "react";
-import { useReplyDraft } from "./planDrafts";
+import { useReplyDraft, type ReplyDraft } from "./planDrafts";
 import type { Plan, PlanAnchor } from "../../../api/client";
 import type { PlanThreadDTO } from "../../../api/schema";
 import { NoteStatus, NoteText, PendingNote, PendingReplies, usePendingNotes } from "./PlanDelivery";
@@ -43,7 +43,7 @@ export interface TodoItem {
 }
 
 export interface ThreadActions {
-  reply(thread: number, text: string, picked?: PickedMention[]): Promise<boolean>;
+  reply(thread: number, draft: ReplyDraft): Promise<boolean>;
   resolve(thread: number, resolved: boolean): Promise<boolean>;
   accept(thread: number): Promise<boolean>;
   reject(thread: number): Promise<boolean>;
@@ -87,13 +87,15 @@ function Who({ who, supervisor = false, children }: { who: string; supervisor?: 
   );
 }
 
-export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict">,
+export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" | "rev" | "verdict" | "outbox">,
                                      { repliesReach, replyQuestions }: Pick<MentionScope, "repliesReach" | "replyQuestions">): boolean {
   if (t.status !== "open" || (plan.state !== "open" && plan.state !== "redirected")) return false;
   const reply = t.replies?.at(-1);
   if (reply?.author === "person" && !isBrindleAuthor(reply)
       && ((replyQuestions && reply.question) || (repliesReach && brindleInThread(t)))) return true;
-  if (t.question) return t.author === "person" && !reply;
+  // A thread that may be the saved copy of an undelivered question isn't being answered.
+  if (t.question) return t.author === "person" && !reply && !plan.outbox?.some((item) =>
+    item.state === "unconfirmed" && item.body.maybe_threads?.includes(t.id));
   const latest = reply ?? t;
   return plan.state === "redirected" && plan.verdict?.rev === plan.rev
     && latest.author === "person" && !reply?.from_supervisor && latest.sent === true;
@@ -145,7 +147,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
   judge?: string;
   supervisorReplying: boolean;
 }) {
-  const { text, picked, setText, clearDraft } = useReplyDraft(t.id);
+  const { draft, text, picked, setText, clearDraft } = useReplyDraft(t.id);
   const [replying, setReplying] = useState(!!text);
   const open = t.status === "open";
   const canReply = open && (!limits || limits.reply);
@@ -155,7 +157,7 @@ export function Thread({ thread: t, where, busy, can, accepts = true, limits, ac
   const seesReplies = useContext(Mentions).repliesReach && brindleSeesReplies(t);
   const send = async (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || !(await actions.reply(t.id, text, picked))) return;
+    if (!draft?.text.trim() || !(await actions.reply(t.id, draft))) return;
     clearDraft();
     setReplying(false);
   };
