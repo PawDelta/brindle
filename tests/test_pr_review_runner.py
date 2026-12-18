@@ -168,12 +168,14 @@ def test_review_cleans_up_when_interrupted_while_waiting(db, repo, review, monke
     assert _left_behind(db, repo, review.seen) == (None, False, False)
 
 
-@pytest.mark.parametrize("hooks_path, completes", [
-    (".", False),        # the checkout itself: can't be left out
-    pytest.param(".husky/_", True, marks=pytest.mark.variant(
+@pytest.mark.parametrize("hooks_path, link, completes", [
+    (".", ".husky", False),        # the checkout itself: can't be left out
+    pytest.param(".husky/_", ".husky", True, marks=pytest.mark.variant(
         "hooks under a tracked symlink to another tracked folder: only leaving out the top-level entry stops them")),
+    pytest.param(".husky/_", ".HUSKY", True, marks=pytest.mark.variant(
+        "the symlink tracked in another case, which a case-insensitive disk follows all the same")),
 ])
-def test_review_never_runs_hooks_the_pr_supplies(repo, review, tmp_path, hooks_path, completes):
+def test_review_never_runs_hooks_the_pr_supplies(repo, review, tmp_path, hooks_path, link, completes):
     git.run(["config", "--unset", "core.hooksPath"], repo)
     hook = f"#!/bin/sh\npwd -P >> '{tmp_path / 'hook-ran'}'\n"
     for name in ("post-index-change", "hooks-dir/_/post-index-change"):
@@ -181,13 +183,14 @@ def test_review_never_runs_hooks_the_pr_supplies(repo, review, tmp_path, hooks_p
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(hook)
         path.chmod(0o755)
-    os.symlink("hooks-dir", Path(repo) / ".husky")
-    git.run(["add", "post-index-change", "hooks-dir", ".husky"], repo)
+    os.symlink("hooks-dir", Path(repo) / link)
+    git.run(["add", "post-index-change", "hooks-dir", link], repo)
     git.run(["commit", "-qm", "hooks"], repo)
     git.run(["config", "core.hooksPath", hooks_path], repo)
 
     if completes:
         assert review("approve", git.head(repo)).approved
+        assert link not in review.seen["files"]
     else:
         with pytest.raises(RuntimeError, match="^Review incomplete"):
             review("approve", git.head(repo))

@@ -202,7 +202,9 @@ def _workspace(db: "DB", target: "Target", scratch: Path) -> "Workspace":
         git.run([*quiet, "worktree", "add", "-q", "--no-checkout", "--detach", str(tree),
                  target.head_sha], root)
         git.run([*quiet, "read-tree", "HEAD"], tree)
-        found = git.run([*quiet, "ls-files", "-z", "--", *_left_out(tree)], tree).stdout
+        # Matched in any case: on a case-insensitive disk `.HUSKY` is `.husky`.
+        specs = [f":(icase,literal){p}" for p in _left_out(tree)]
+        found = git.run([*quiet, "ls-files", "-z", "--", *specs], tree).stdout
         paths = [p for p in found.split("\0") if p]
         if paths:
             # Tracked but kept off disk, without the checkout counting as changed.
