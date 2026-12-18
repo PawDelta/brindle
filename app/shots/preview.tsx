@@ -81,12 +81,14 @@ const SCENES: Record<string, Route> = {
   "inbox-many": { screen: "inbox" },
   "inbox-thread": { screen: "inbox" },
   "session-failed": { screen: "session", root: "sup-42", repo: REPO, agent: "e9a0b6c3" },
-  "settings-key": { screen: "settings" },
-  "settings-signin": { screen: "settings" },
+  // Settings is tabs: the key and the sign-in are on Workers & providers, the health list on About.
+  "settings-key": { screen: "settings", tab: "providers" },
+  "settings-signin": { screen: "settings", tab: "providers" },
   "settings-login": { screen: "settings" },
-  "settings-health": { screen: "settings" },
+  "settings-health": { screen: "settings", tab: "about" },
   "knowledge-empty": { screen: "knowledge" },
-  "knowledge-add": { screen: "knowledge" },
+  // The Library is views picked in its sidebar: documents are on Imported, decisions on Decisions.
+  "knowledge-add": { screen: "knowledge", view: "imported" },
   "account-team": { screen: "account" },
   "account-enterprise": { screen: "account" },
   agents: { screen: "agents" },
@@ -105,8 +107,8 @@ const SCENES: Record<string, Route> = {
   "plan-versions": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42", sheet: { kind: "visual", id: "v_versions" } },
   "library-decisions": { screen: "knowledge", view: "decisions" },
   "knowledge-map": { screen: "knowledge", view: "map" },
-  "knowledge-record": { screen: "knowledge" },
-  "knowledge-search": { screen: "knowledge" },
+  "knowledge-record": { screen: "knowledge", view: "decisions" },
+  "knowledge-search": { screen: "knowledge", view: "decisions" },
   settings: { screen: "settings" },
   // Settings › Library for the Library and sharing UX review (shots/libraryUx.ts).
   "settings-library": { screen: "settings" },
@@ -114,7 +116,7 @@ const SCENES: Record<string, Route> = {
   "settings-library-locked": { screen: "settings" },
   "settings-library-admin": { screen: "settings" },
   "settings-usage": { screen: "settings", tab: "usage" },
-  "settings-edit": { screen: "settings" },
+  "settings-edit": { screen: "settings", tab: "project", repo: REPO },
   account: { screen: "account" },
   "account-free": { screen: "account" },
   "account-signed-out": { screen: "account" },
@@ -582,7 +584,6 @@ createRoot(document.getElementById("root")!).render(
    that opens it (an inbox row's sheet, a sign-in's terminal), named by its
    text or, from "css:", a selector. */
 const OPENS: Record<string, string> = {
-  "settings-key": "API keys (optional, for advanced setups)",
   "settings-signin": "Sign in to Codex",
   "agents-make": "New agent",
   "knowledge-record": "Record a decision",
@@ -681,11 +682,19 @@ const THEN: Record<string, () => void> = {
   "chat-drop": () =>
     void screenshot().then((shot) =>
       document.querySelector('[data-testid="terminal-surface"]')?.dispatchEvent(new DragEvent("dragenter", { dataTransfer: carrying(shot), bubbles: true, cancelable: true }))),
-  "settings-key": () => press('css:button[aria-label="Set GEMINI_API_KEY"]'),
+  // Claude Code's row, a new key being pasted (write-only): Replace where one is stored, else Add a key.
+  "settings-key": () => {
+    const row = document.querySelector('[data-testid="provider-claude"]');
+    [...(row?.querySelectorAll("button") ?? [])].find((b) => ["Add a key", "Replace"].includes(b.textContent?.trim() ?? ""))?.click();
+    row?.scrollIntoView({ block: "center" });
+  },
   // The Inbox with the comment thread open: read it and reply without leaving.
   "inbox-thread": () => document.querySelector<HTMLElement>('[data-testid="inbox-row"][data-kind="shared_doc_comment"] [data-testid="row-summary"]')?.click(),
-  // The settings page scrolled to its foot: the engine's health list.
-  "settings-health": () => document.getElementById("engine")?.scrollIntoView({ block: "end" }),
+  // About's engine section with Details open: the health list.
+  "settings-health": () => {
+    [...document.querySelectorAll<HTMLButtonElement>('[data-testid="engine"] button')].find((b) => b.textContent?.trim().startsWith("Details"))?.click();
+    document.getElementById("engine")?.scrollIntoView({ block: "end" });
+  },
   // The PR diff in its Split layout.
   "session-review-diff-split": () => press("Split"),
   // The sign-in card, up in its provider's row, brought into view.
@@ -705,8 +714,9 @@ const THEN: Record<string, () => void> = {
       Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
       el.dispatchEvent(new Event("input", { bubbles: true }));
     };
-    set(document.querySelector<HTMLTextAreaElement>("#setting-checks"), "npm --prefix desktop test -- --run\nnpm --prefix desktop run build\nbash desktop/scripts/smoke_bundle.sh");
-    set(document.querySelector<HTMLInputElement>("#setting-max_agents"), "6");
+    // A row's id is setting-<key>-<useId>, so match by its prefix.
+    set(document.querySelector<HTMLTextAreaElement>('[id^="setting-checks-"]'), "npm --prefix desktop test -- --run\nnpm --prefix desktop run build\nbash desktop/scripts/smoke_bundle.sh");
+    set(document.querySelector<HTMLInputElement>('[id^="setting-max_agents-"]'), "6");
   },
 };
 
