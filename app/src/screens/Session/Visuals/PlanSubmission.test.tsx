@@ -9,7 +9,7 @@ import { PlanReader } from "./PlanReader";
 
 afterEach(cleanup);
 
-it("a retried shared reply keeps its id", async () => {
+it.each([false, true])("a retried shared reply keeps its id (question: %s)", async (question) => {
   const design: SharedDesign = {
     id: "doc_reply_submission", session: "", title: "Workers", rev: 1, state: "open", markdown: "…",
     lede: "", queued: 0, created_at: 1, split: [], sections: [], decisions: [], me: "person",
@@ -35,8 +35,8 @@ it("a retried shared reply keeps its id", async () => {
   };
   const text = "Include the local setup.";
   const id = "saved-reply-draft";
-  await expect(sharedSource(client, design.id).reply(1, 1, text, false, id)).rejects.toMatchObject({ code: "unreachable" });
-  const received = await sharedSource(client, design.id).reply(1, 1, text, false, id);
+  await expect(sharedSource(client, design.id).reply(1, 1, text, question, id)).rejects.toMatchObject({ code: "unreachable" });
+  const received = await sharedSource(client, design.id).reply(1, 1, text, question, id);
   expect(received.threads![0].replies!.map(reply => reply.text)).toEqual([text]);
 });
 
