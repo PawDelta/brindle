@@ -468,7 +468,8 @@ def _accepted(client, repo):
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("Bash", {"command": "git push origin main"}),
+    pytest.param("Bash", {"command": "git push origin main"}, marks=pytest.mark.variant(
+        "A native lead with the repo policy off must be denied a push its preset forbids")),
     pytest.param("assign", {"task": "ship it"}, marks=pytest.mark.variant(
         "A supervisor's own tool is auto-permitted by the native profile, so only the policy can stop it")),
 ])
