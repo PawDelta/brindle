@@ -35,8 +35,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import shutil
 import subprocess
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -591,9 +595,35 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+_pack_lock = threading.RLock()      # one writer of a learned.md at a time: each reads it whole, then replaces it
+
+
+def _replace_file(path: Path, data: bytes) -> None:
+    """``data`` as ``path``'s whole content, or the old file untouched: written to a file of its own in the
+    same folder, then moved over it, so a full disk or a stop mid-write never leaves half a pack."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if path.exists():
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def write_rule(repo_root: str, r: LearnedRule) -> Path:
     """Add ``r`` to learned.md: its text as an entry of the pack's prose, its
     mechanical checks merged into the pack's frontmatter lists."""
+    with _pack_lock:
+        return _write_rule(repo_root, r)
+
+
+def _write_rule(repo_root: str, r: LearnedRule) -> Path:
     from brindle.profiles import _frontmatter, _list, _without_comment, learned_pack_path
 
     path = learned_pack_path(repo_root)
@@ -654,8 +684,7 @@ def write_rule(repo_root: str, r: LearnedRule) -> Path:
             header_lines.extend(f"  - {i}" for i in items)
         body = old.strip() or "Rules brindle learned from review findings that kept recurring in this repo:"
         text = "---\n" + "\n".join(header_lines) + "\n---\n" + body + "\n" + entry + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))
+    _replace_file(path, text.encode("utf-8"))
     return path
 
 
@@ -848,8 +877,9 @@ def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews:
                     rule=text, checks=None, findings="[]", branches=json.dumps(list(range(max(0, reviews)))),
                     status="accepted", created_at=now, decided_at=now)
     path = learned_pack_path(repo_root)
-    if not (path.is_file() and f"; rule {suggestion})" in path.read_text(encoding="utf-8")):
-        path = write_rule(repo_root, r)
+    with _pack_lock:        # the check and the write are one step: two replays add the entry once
+        if not (path.is_file() and f"; rule {suggestion})" in path.read_text(encoding="utf-8")):
+            path = write_rule(repo_root, r)
     push_index_quietly(db, repo_root)
     return path
 

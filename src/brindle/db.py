@@ -600,7 +600,7 @@ CREATE TABLE IF NOT EXISTS chat_decision_intents (
     org TEXT NOT NULL,
     owner TEXT NOT NULL,
     request TEXT NOT NULL,          -- the proposal's or suggestion's id
-    body TEXT NOT NULL,             -- JSON {"rule": {"root", "text", "reviews"}?, "library": {...}?}
+    body TEXT NOT NULL,             -- JSON {"attempt", "confirmed", "rule": {"repo", "text", "reviews"}?, "library": {...}?}
     PRIMARY KEY (org, owner, request)
 );
 -- Each agent's cumulative usage as of its latest history row, so the next row
@@ -7234,6 +7234,14 @@ class DB:
         row = self.conn.execute("SELECT body FROM chat_decision_intents WHERE org=? AND owner=? AND request=?",
                                 (org, owner, request)).fetchone()
         return json.loads(row["body"]) if row else None
+
+    def drop_unconfirmed_chat_intent(self, org: str, owner: str, request: str, attempt: str) -> None:
+        """Drop the intent written by ``attempt``, unless the server has since confirmed it or another
+        attempt's replaced it."""
+        with self.tx() as c:
+            c.execute("DELETE FROM chat_decision_intents WHERE org=? AND owner=? AND request=? "
+                      "AND json_extract(body, '$.attempt')=? AND json_extract(body, '$.confirmed')=0",
+                      (org, owner, request, attempt))
 
     def drop_chat_intent(self, org: str, owner: str, request: str) -> None:
         with self.tx() as c:
