@@ -1918,6 +1918,32 @@ def test_local_author_sees_an_optional_reviewers_request_on_its_imported_thread(
     assert plans.to_dto(db, plans.get(db, pid))["gate"]["change_request_threads"] == []
 
 
+def test_a_library_change_request_notifies_session_once(db, parts):
+    pid, lib, net = parts
+    share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
+    anchor = {"kind": "section", "section": "lede"}
+    lib.threads += [
+        {"id": 91, "rev": lib.rev, "author": "u_a", "kind": "comment", "request": True, "text": "Cover rollback.",
+         "status": "open", "at": 9, "anchor": anchor, "replies": []},
+        {"id": 92, "rev": lib.rev, "author": "u_a", "kind": "comment", "text": "Name the regions.",
+         "status": "open", "at": 9, "anchor": anchor, "replies": []},
+        {"id": 93, "rev": lib.rev, "author": "u_b", "kind": "comment", "text": "Looks fine to me.",
+         "status": "open", "at": 9, "anchor": anchor, "replies": []},
+    ]
+    before, plan = len(messages(db)), plans.get(db, pid)
+    sd.sync(db, pid, **net)
+    told = messages(db)[before:]
+    assert len(told) == 1
+    assert "Cover rollback." in told[0] and "Name the regions." in told[0] and "Looks fine" not in told[0]
+    after = plans.get(db, pid)
+    # Only a notice: no verdict, no new revision, and the gate still waits on the owner's next one.
+    assert (after["state"], after["rev"], after["decision"]) == (plan["state"], plan["rev"], plan["decision"])
+    assert plans.to_dto(db, after)["gate"]["state"] == plans.CHANGES
+
+    sd.sync(db, pid, **net)
+    assert len(messages(db)) == before + 1
+
+
 @pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")
 def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db, parts):
     pid, lib, net = parts
