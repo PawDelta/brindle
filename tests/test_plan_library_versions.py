@@ -149,6 +149,12 @@ def test_a_new_draft_on_a_version_out_for_sign_off_keeps_the_version_and_its_sig
 def test_a_version_frozen_after_text_was_typed_in_the_library_draft_is_that_text_and_can_be_built(db, library, backend):  # noqa: F811
     pid, lib, net = library(newer=True)
     asking(db, pid, lib, net, [{"sub": "u_a"}])
+    comment = {"id": 91, "rev": lib.rev, "author": "u_a", "kind": "comment", "request": True,
+               "text": "Clarify ownership.", "status": "open", "at": 8.0,
+               "anchor": {"kind": "section", "section": "lede"}, "replies": []}
+    lib.threads.append(comment)
+    sd.sync(db, pid, **net)
+    assert plans.gate(db, plans.get(db, pid))["state"] == "changes_requested"
     lib.sign_offs.append({"rev": 2, "sub": "u_a", "at": 9.0})
     sd.sync(db, pid, **net)
     assert plans.start_draft(db, pid, author=plan_docs.PERSON)["started"]
@@ -167,8 +173,13 @@ def test_a_version_frozen_after_text_was_typed_in_the_library_draft_is_that_text
     # The reader shows the version's text, not this machine's copy of the draft, which the typing never reached.
     shown = {s["id"]: s["markdown"] for s in plans.to_dto(db, plans.get(db, pid))["sections"]}
     assert shown["summary"].startswith("Typed there. ")
-    # Its reviewer signs it, and it is approved and built: version 1's sign-off counted for nothing.
+    # Neither the open feedback nor the approval on version 1 decides the new review.
     assert plans.gate(db, plans.get(db, pid))["state"] == "waiting"
+    assert shared_reader.read(DOC, **net)["gate"]["state"] == "waiting"
+    lib.threads.append({**comment, "id": 92, "rev": lib.rev, "at": 9.5})
+    sd.sync(db, pid, **net)
+    assert plans.gate(db, plans.get(db, pid))["state"] == "changes_requested"
+    assert shared_reader.read(DOC, **net)["gate"]["state"] == "changes_requested"
     lib.sign_offs.append({"rev": 3, "sub": "u_a", "at": 10.0})
     sd.sync(db, pid, **net)
     plans.approve_version(db, pid, 2, approval=PERSON_IN_APP)
