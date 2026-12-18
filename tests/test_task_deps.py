@@ -7,6 +7,7 @@ import asyncio
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -17,7 +18,8 @@ import pytest
 
 from conftest import full_text, sh
 from fast_repo import build_repo, copy_tree, moved, no_screen_gap, repo, repo_template, scratch_db  # noqa: F401
-from brindle import agents, bus, cull, filelock, mcp_server, tasks, view, workspaces
+from brindle import (agents, bus, cull, filelock, mcp_server, sessions, spawn, tasks, tmux, view,
+                     workspaces)
 from brindle.db import DB, Agent, Workspace
 from test_merge_order import fake_spawn, quiet_removal
 
@@ -359,8 +361,10 @@ def test_work_merged_by_hand_is_not_cancelled_with_its_interrupted_launch(db, re
 
 @pytest.mark.parametrize("by", [
     pytest.param("kill", marks=pytest.mark.variant("A worker's stop must not depend on git")),
-    pytest.param("kill, git fails", marks=pytest.mark.variant("git raises instead of answering")),
-    pytest.param("supervisor", marks=pytest.mark.variant("The MCP handler cancels dependents itself")),
+    pytest.param("remove", marks=pytest.mark.variant("It asks git again whether to delete the branch")),
+    pytest.param("prune", marks=pytest.mark.variant("A missing folder's records must go")),
+    pytest.param("forget", marks=pytest.mark.variant("A dropped session's records must go")),
+    pytest.param("supervisor", marks=pytest.mark.variant("The base is gone, and the MCP handler cancels dependents itself")),
 ])
 def test_a_worker_goes_and_its_task_stays_when_git_cannot_tell_if_it_merged(db, repo, boss, monkeypatch, by):
     quiet_removal(monkeypatch)
@@ -378,20 +382,35 @@ def test_a_worker_goes_and_its_task_stays_when_git_cannot_tell_if_it_merged(db, 
     dependent = tasks.enqueue(db, caller, boss, "developer", "next", "assign", isolate=True, branch="next",
                               done_when=None, files=None, depends_on=["w1"])
     commit_file(Path(ws.path), "x.py")
-    shutil.rmtree(ws.path)
-    if by == "kill, git fails":
-        def fails(*args):
-            raise workspaces.git.GitError("timed out")
-
-        monkeypatch.setattr(workspaces, "_merged_into_base", fails)
-    else:
+    if by == "supervisor":
         sh("git branch -m trunk", repo)
+    else:
+        read = spawn.read
+
+        def slow(argv, **kwargs):
+            if "for-each-ref" in argv and "refs/heads" in argv:
+                raise subprocess.TimeoutExpired(argv, 1)
+            return read(argv, **kwargs)
+
+        workspaces.git.invalidate_branches()
+        monkeypatch.setattr(spawn, "read", slow)
     if by == "supervisor":
         assert mcp_server.remove_workspace(ws.id).startswith("Removed")
-    else:
+    elif by == "kill":
         agents.kill(db, "w1")
         assert stopped == ["w1"]
-    assert db.get_agent("w1") is None
+    elif by == "remove":
+        workspaces.remove(db, ws)
+    elif by == "prune":
+        shutil.rmtree(ws.path)
+        monkeypatch.setattr(cull.tmux, "list_panes", lambda: None)
+        monkeypatch.setattr(view, "live_agents", lambda *a: set())
+        cull.prune_retired(db)
+    else:
+        monkeypatch.setattr(sessions.tmux, "list_panes", lambda: tmux.PaneSnapshot(tmux.current_server()))
+        worker = db.get_agent("w1")
+        sessions._forget(db, sessions.Session(worker, ws, [worker], [ws.branch]))
+    assert db.get_agent("w1") is None and (by == "kill" or db.get_workspace(ws.id) is None)
     tasks.sweep(db)
     assert (db.get_task(task.id).state, db.get_task(dependent.id).state) == ("interrupted", "pending")
     tasks.cancel(db, caller, task.id)   # the way out

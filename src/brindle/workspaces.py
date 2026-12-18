@@ -953,7 +953,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     deleted, note = False, None
     if delete_branch is None:
         tip = disk.tip(ws.repo_root, ws.branch)   # before judging it: only this commit goes
-        if tip and cfg.delete_merged_branches and _merged_into_base(ws, db):
+        if tip and cfg.delete_merged_branches and _landed(db, ws):
             try:
                 disk.drop_branch(ws.repo_root, ws.branch, tip)   # restorable from refs/brindle-archive/
                 return _forget(db, ws, Removed(True, f"merged branch {ws.branch} deleted", teardown, entry))
