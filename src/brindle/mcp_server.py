@@ -2280,6 +2280,9 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
         learning.capture(db, ws, worker)
     try:
         removed = workspaces.remove(db, ws, force=force, delete_branch=delete_branch)
+        # Archive failure can leave the workspace records even after teardown.
+        if db.get_workspace(ws.id) is not None:
+            raise workspaces.WorkspaceError(removed.branch_note or f"{ws.id} records retained")
     except workspaces.WorkspaceError as e:
         learning.forget_capture(worker)
         return f"Not removed: {e}"

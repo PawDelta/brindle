@@ -340,12 +340,17 @@ def test_mcp_removal_reused_interrupted_launches(db, dependency_rows, monkeypatc
     def refuse(*a, **k):
         raise workspaces.WorkspaceError("disk full")
 
-    monkeypatch.setattr(workspaces, "remove", refuse)
-    mcp_server.remove_workspace(ws.id)
-    assert db.get_task(old.id).state == "interrupted"
-    for task, _, by_task, by_worker in later:
-        assert db.get_task(task.id).state == "interrupted"
-        assert db.get_task(by_task.id).state == db.get_task(by_worker.id).state == "pending"
+    def archive_failed(*a, **k):
+        return workspaces.Removed(True, "archive failed", None)
+
+    for remove in (refuse, archive_failed):
+        monkeypatch.setattr(workspaces, "remove", remove)
+        mcp_server.remove_workspace(ws.id)
+        for task, _, by_task, by_worker in [(old, retained, old_task, old_worker), *later]:
+            assert db.get_task(task.id).state == "interrupted"
+            assert db.get_task(by_task.id).state == db.get_task(by_worker.id).state == "pending"
+        assert not bus.tail(db, kinds=("pipeline.removed",))
+
     monkeypatch.setattr(workspaces, "remove", lambda db, ws, **k:
                         (db.delete_workspace(ws.id) or workspaces.Removed(False, None, None)))
     mcp_server.remove_workspace(ws.id)
