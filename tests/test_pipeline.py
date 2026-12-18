@@ -225,11 +225,16 @@ def test_reviewer_dead_of_provider_failure_moves_to_another_provider(db, repo, m
 
 
 def test_reviewer_without_verdict_gets_fallback_then_an_escalation_event(db, repo, monkeypatch):
+    from brindle.db import Task
+
     root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")  # busy: messages queue
     ws = workspaces.create(db, str(repo), "feat").workspace
     add(db, ws, "w1", "assign", parent="boss", result="done", pipeline="reviewing")
     add(db, ws, "rev0", "review", "review.gemini", parent="boss")
+    db.add_task(Task("task", str(repo), "w1", "boss", root.id, "developer", "do it", "assign", 1,
+                     "feat", None, None, None, "started", time.time(), weight="heavy"))
+    monkeypatch.setattr(pipeline, "load_repo_config", lambda *a, **kw: RepoConfig(second_review={"heavy": "review.gpt"}))
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "boss")
     monkeypatch.setattr(agents, "reconcile", lambda db_, a, **kw: a)  # supervisor stays busy
     monkeypatch.setattr(agents, "command_running", lambda db_, a: False)
@@ -242,6 +247,8 @@ def test_reviewer_without_verdict_gets_fallback_then_an_escalation_event(db, rep
 
     monkeypatch.setattr(agents, "start_review", fallback)
     # A second review's verdict on the same commit isn't rev0's (#172).
+    add(db, ws, "rev-second", "review", "review.gpt", parent="boss")
+    db.update_agent("rev-second", review_slot="review.gpt", result="approved")
     db.add_review(ws.id, gates.head(ws), "rev-second", True, "lgtm")
 
     agents.tell_parent_unreported(db, db.get_agent("rev0"))
@@ -603,14 +610,14 @@ def test_unchanged_branch_is_not_reviewed_again(db, tmp_path, monkeypatch):
     assert len(starts) == 1 and db.get_agent("w1").pipeline == "reviewing"
     assert not drain(db)
 
-    # An approval of the current commit must not be treated as an open finding.
+    # A report on an approved commit goes to the supervisor without another review.
     db.add_review(ws.id, head, None, True, "approved")
     agents.report_result(db, "w1", "Ready to merge.")
-    assert len(starts) == 2 and not drain(db)
+    assert len(starts) == 1 and len(drain(db)) == 1
 
     db.add_review(ws.id, head, None, False, findings)
     agents.report_result(db, "w1", "The new finding also needs a scope decision.")
-    assert len(starts) == 2 and db.get_agent("w1").pipeline is None
+    assert len(starts) == 1 and db.get_agent("w1").pipeline is None
     messages = drain(db)
     assert len(messages) == 1 and findings in messages[0]
 
