@@ -1107,8 +1107,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   // Carry over the text and picks of a comment when it moves to a drawing.
   const begin = (next: Draft, previous?: { text: string; pickedMentions?: PickedMention[] } | null) => {
-    // Moving a note to a figure carries its text. Request changes already submitted the draft.
-    if (!previous && !(next.kind === "comment" && next.rail) && drafting?.text.trim()) {
+    // Moving a note to a figure carries its text. Request changes submits a written note first.
+    const unsentEdit = draftChange && (draftChange.before || draftChange.after);
+    const submitted = next.kind === "comment" && next.rail && drafting?.text.trim();
+    if (!previous && !submitted && (drafting?.text.trim() || unsentEdit)) {
       setPicked(null);
       setError("Send or cancel your current note before starting another.");
       return;
