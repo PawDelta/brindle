@@ -335,7 +335,11 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
         # is shared, and the daemon's link sends what is waiting for its account on its next pass, so
         # queue for the account the sign-in names. Not signed in, or a sign-in that can't be read, is
         # unknown, and nothing is queued; chat never on here (or switched off, which drops the cache)
-        # leaves no ``on_since`` mark, and nothing is queued either.
+        # leaves no ``on_since`` mark, and nothing is queued either. That local mark is read first, so a
+        # machine without Team chat never reads the keychain for a decision.
+        on = chat_cache.chat_on_orgs(db)
+        if not on:
+            return False
         try:
             account = chat_link.signed_in_account()
         except RuntimeError:
@@ -343,7 +347,7 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
         if account is None:
             return False
         org, sub = account
-        if chat_cache.person(db, org, "on_since") is None:
+        if org not in on:
             return False
     if not sub:
         return False
