@@ -748,7 +748,7 @@ def create_from_pr(
     return create(db, repo_path, head, base, start=start, run_setup=run_setup, apply_prefix=False)
 
 
-def adopt_root(db: DB, repo_path: str) -> Workspace:
+def adopt_root(db: DB, repo_path: str, *, base_branch: str | None = None) -> Workspace:
     """Register an existing checkout (usually the main one) so agents can run
     there. Nothing is created on disk; removing it never deletes files."""
     top = git.toplevel(repo_path)
@@ -760,7 +760,7 @@ def adopt_root(db: DB, repo_path: str) -> Workspace:
     branch = git.current_branch(top) or "HEAD"
     is_main = paths.same(top, repo_root)
     name = ROOT_NAME if is_main else _unique_name(db, repo_root, branch)
-    base = git.get_base(repo_root, branch) if branch != "HEAD" else None
+    base = base_branch or (git.get_base(repo_root, branch) if branch != "HEAD" else None)
     if base is None and not is_main:
         base = cfg.base_branch or git.default_branch(repo_root)
     slug = _db_slug(db, repo_root)
