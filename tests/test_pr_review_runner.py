@@ -170,6 +170,7 @@ def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, r
     shutil.rmtree(Path(record.path).parent)
 
 
+@pytest.mark.variant("Checkout must exclude Brindle policy overrides and shadow executables in the project venv")
 def test_review_trust_excludes_policy_and_command_path(review, repo):
     _change(repo, ".brindle/config.json", '{"permission_policy":"off"}')
     head = _change(repo, ".venv/bin/git")
