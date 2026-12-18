@@ -425,17 +425,23 @@ def conversation_path(agent_id: str) -> Path:
 
 
 def permission_decision(db: DB, agent_id: str, ws: Workspace, tool: str, args: dict) -> str | None:
-    """With permission_policy on, the shared rules' word on a native tool call
-    before the profile's own permissions: a deny, an ask a rule makes, or an
-    allow by the person's own rules or saved actions. None leaves it to the
-    profile (an allow a preset makes, or an ask no rule made)."""
+    """With permission_policy on, or for a session under a session preset (a
+    work request's restricted session, whatever the repo says), the shared
+    rules' word on a native tool call before the profile's own permissions: a
+    deny, an ask a rule makes, or an allow by the person's own rules or saved
+    actions. None leaves it to the profile (an allow a preset makes, or an
+    ask no rule made). A session whose mandatory preset is gone is denied
+    everything (agents.preset_missing)."""
     from brindle import permissions
     from brindle.antigravity import tool_names
     from brindle.config import load_repo_config
     from brindle.profiles import profile_rules_for
 
+    required = agents.preset_required(db, agent_id)
+    if required and agents.preset_missing(db, agent_id):
+        return "deny"
     cfg = load_repo_config(ws.repo_root)
-    if cfg.permission_policy != "on":
+    if cfg.permission_policy != "on" and not required and not agents.under_session_preset(db, agent_id):
         return None
     agent = db.get_agent(agent_id)
     if agent is None:
@@ -448,7 +454,7 @@ def permission_decision(db: DB, agent_id: str, ws: Workspace, tool: str, args: d
     req = dataclasses.replace(req, provider="native")
     rules = [*permissions.all_rules(ws.repo_root), *profile_rules_for(agent.profile, ws.repo_root)]
     decision = permissions.decide(req, checks=cfg.checks, rules=rules, session=agents._session_of(db, agent),
-                                  spend=True)
+                                  spend=True, preset_required=required)
     rule = decision.rule
     if decision.decision == "deny" or rule is not None and (
             decision.decision == "ask" or rule.decision == "ask" or rule.source in ("user", "learned")):
