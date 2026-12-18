@@ -598,6 +598,7 @@ class AgentPane:
     agent: str
     alive: bool
     launched: bool      # the launch that opened it finished (mark_launched): one cut off part way isn't set up to run
+    launch: str = ""    # the launch that opened it, as its start command names it
 
 
 @sweep_timing.timed("tmux_agent_panes")
@@ -618,7 +619,8 @@ def agent_panes() -> list[AgentPane]:
         pane, dead, tag, finished, command = line.split("\t", 4)
         named = re.match(names, command)
         if agent := named.group(1) if named else tag:   # what a pane was started as can't be written over
-            panes.append(AgentPane(pane, agent, dead.strip() == "0", bool(named and finished == named.group(2))))
+            panes.append(AgentPane(pane, agent, dead.strip() == "0", bool(named and finished == named.group(2)),
+                                   named.group(2) if named else ""))
     return panes
 
 
@@ -626,18 +628,30 @@ def gated(command: list[str]) -> tuple[list[str], str]:
     """``command`` held back until open_gate is called with the channel
     returned alongside it: a window's layout (the sidebar split beside it)
     is settled first, so the program draws once, at the size it stays.
-    tmux remembers a signal sent before the wait, so the order never hangs."""
+    The gate is a tmux channel lock, taken here and left locked: the pane's own ``wait-for -L`` blocks on
+    it, and open_gate unlocks it. A lock is state, not an event, so the order never hangs (a pane that
+    arrives after the unlock takes the lock at once), and opening the gate again is harmless; a
+    ``wait-for -S`` signal is not (a second one with no waiter cancels the first, and the pane waits
+    forever), which is why an interrupted launch can be finished by opening the gate again."""
     if isinstance(DIALECT, Psmux):
         return DIALECT.gated(command)
     channel = f"brindle-layout-{uuid.uuid4().hex}"
     wait = shlex.join([shutil.which(_bin()) or _bin(), *_base()[1:], "wait-for"])
-    return ["/bin/sh", "-c", f'{wait} "$0" 2>/dev/null && exec "$@"', channel, *command], channel
+    _tmux("wait-for", "-L", channel)
+    # The pane lets the lock go again once through, so none is left behind; a lock already let go by a
+    # second open_gate (or never taken) is no failure of the gate.
+    return ["/bin/sh", "-c", f'{{ {wait} -L "$0" && {{ {wait} -U "$0"; :; }}; }} 2>/dev/null && exec "$@"',
+            channel, *command], channel
 
 
-def open_gate(channel: str) -> None:
+def open_gate(channel: str, *, again: bool = False) -> None:
+    """Let the gated program run. ``again`` repeats an earlier call that may or may not have been made
+    (a channel already gone or unlocked is then the gate being open already, not a failure)."""
     if isinstance(DIALECT, Psmux):
         return DIALECT.open_gate(channel)
-    _tmux("wait-for", "-S", channel)
+    proc = _tmux("wait-for", "-U", channel, check=False)
+    if proc.returncode != 0 and not (again and re.search(r"not (found|locked)", proc.stderr or "")):
+        raise TmuxError(f"tmux wait-for -U: {(proc.stderr or '').strip()}")
 
 
 def discard_gated_launch(pane: str) -> bool:
