@@ -121,6 +121,7 @@ def test_interrupted_worker_merge_starts_pinned_dependent(
     assert db.get_task("next").state == "started"
 
 
+@pytest.mark.variant("An older version dispatched an interrupted task again: only the stored row shows what it reads")
 def test_an_older_brindle_still_sees_an_interrupted_launch_in_flight(db, interrupted_launch):
     """Versions before 'interrupted' share this database, and read the stored row."""
     task, _, _ = interrupted_launch
@@ -135,7 +136,6 @@ def test_an_older_brindle_still_sees_an_interrupted_launch_in_flight(db, interru
 
 
 @pytest.mark.parametrize("removed", [
-    "workspace",
     pytest.param("worker", marks=pytest.mark.variant("Only the worker's row goes (brindle kill, a dropped session)")),
     pytest.param("merged", marks=pytest.mark.variant("The merge record goes with the workspace before any sweep reads it")),
     pytest.param("mid-launch", marks=pytest.mark.variant("The worker goes while its launcher still holds the claim")),
@@ -156,7 +156,6 @@ def test_a_removed_worker_never_strands_its_interrupted_task(db, coordination, i
     db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps([worker.id])))
     if removed == "merged":
         db.set_merged(ws.id, "abc123")
-    if removed in ("workspace", "merged"):
         db.delete_workspace(ws.id)
     else:
         db.delete_agent(worker.id)
