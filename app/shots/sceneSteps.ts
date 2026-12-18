@@ -54,6 +54,13 @@ export const STEPS: Record<string, Step> = {
       need([...document.querySelectorAll("span")].find((s) => /^2 changes/.test(s.textContent?.trim() ?? "")), "the save bar for 2 changes");
     },
   },
+  // A session whose supervisor failed: the card names the failure, not a worker's stopped sign-in.
+  "session-failed": {
+    shows: () => {
+      const card = need(document.querySelector('[data-testid="terminal-surface"]'), "the session's state card").textContent ?? "";
+      if (!card.includes("Its supervisor stopped with an error")) throw new Error("the session's card does not say its supervisor failed");
+    },
+  },
   "knowledge-record": {
     open: "Record a decision",
     shows: () => void need(document.querySelector('[data-testid="record-form"]'), "the record form"),

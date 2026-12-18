@@ -24,6 +24,7 @@ from contextvars import copy_context
 from functools import partial
 from typing import Any, Callable
 from urllib.parse import quote, urlencode
+from uuid import UUID
 
 from brindle import plan_docs, plans
 from brindle.db import DB
@@ -350,10 +351,17 @@ def _call_design(doc_id: str, method: str, tail: str, body: dict | None, client,
     again on the whole figure, so the comment itself still arrives."""
     path, keys = sd._path(doc_id, tail), None
     if body and "idempotency_key" in body:
-        # Masked as a secret, every change would carry the same key, and the Library would drop
-        # an account's second one as a replay of its first.
         body = dict(body)
-        keys = {"idempotency_key": body.pop("idempotency_key")}
+        client_id = body.pop("idempotency_key")
+        try:
+            parsed = UUID(client_id) if isinstance(client_id, str) else None
+        except ValueError:
+            parsed = None
+        if parsed is None or client_id.lower() not in (parsed.hex, str(parsed)):
+            raise ad.Refused("The change needs a UUID client ID.", 422, "invalid_key")
+        # The outbox keeps this ID across attempts. Masking it would give every
+        # write the same key and cause the Library to drop distinct changes.
+        keys = {"idempotency_key": client_id}
     status, resp = ad._call(method, path, body, client=client, store=store, keys=keys)
     pin = (body or {}).get("anchor") or {}
     if tail == "/comments" and sd._refused_pin(status, resp, pin):

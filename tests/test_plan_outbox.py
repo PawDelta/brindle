@@ -3,18 +3,17 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
 from brindle import plan_outbox
 from brindle.pro import analysis_docs, shared_docs, shared_reader
-from brindle.redact import mask_data
+from brindle.redact import REDACTED, mask_data
 from test_pro_remote_learning import login_as
 from brindle.pro.auth import TransportError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
 from test_shared_reader import DESIGN, ROUTE, SECTION, app, lib  # noqa: F401
-
-COMMENT_ID = "0b6f3c1e-7d2a-4e59-9c84-51fa2d7be630"     # shaped as the app sends them: masking must leave it whole
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +102,8 @@ def test_offline_comment_sent_once(app, lib, db, monkeypatch):
     send = lib.calls.routes[route]
     features = ["comment_idempotency"]
     lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, {**lib.view(), "features": features})
-    body = {"client_id": COMMENT_ID, "rev": 1, "anchor": SECTION, "text": "Which VM?"}
+    client_id = uuid4().hex
+    body = {"client_id": client_id, "rev": 1, "anchor": SECTION, "text": "Which VM?"}
     offline = True
 
     def library_write(form, headers):
@@ -127,17 +127,66 @@ def test_offline_comment_sent_once(app, lib, db, monkeypatch):
     assert len(lib.threads) == 1
     now += 30
     delivered = app.get(ROUTE).json()
-    assert [(r["client_id"], r["state"]) for r in delivered.get("outbox", [])] == [(COMMENT_ID, "sent")]
+    assert [(r["client_id"], r["state"]) for r in delivered.get("outbox", [])] == [(client_id, "sent")]
     assert [thread["text"] for thread in delivered["threads"]] == ["Which VM?"]
     # The app discarded that response when a newer visibility read superseded it.
     now += 30
     accepted = app.get(ROUTE).json()
     assert accepted.get("outbox") == delivered["outbox"]
-    assert app.post(f"{ROUTE}/receipts", json={"owner": accepted["me"], "client_ids": [COMMENT_ID]}).is_success
+    assert app.post(f"{ROUTE}/receipts", json={"owner": accepted["me"], "client_ids": [client_id]}).is_success
     now += 30
     assert not app.get(ROUTE).json().get("outbox")
     assert app.post(f"{ROUTE}/comments", json=body).is_success
     assert len(app.get(ROUTE).json()["threads"]) == 1
+
+
+def test_shared_writes_with_distinct_client_ids_are_saved(app, lib):
+    lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (
+        200, {**lib.view(), "features": ["comment_idempotency", "suggestion_idempotency"]})
+    seen = set()
+
+    def dedupe(save):
+        def write(form, headers):
+            identity = ("user_1", form["idempotency_key"])
+            if identity in seen:
+                return lib.answer()
+            status, view = save(form, headers)
+            if status == 200:
+                seen.add(identity)
+            return status, view
+        return write
+
+    lib.calls.routes[f"POST {DESIGN}/comments"] = dedupe(lib.comment)
+    lib.calls.routes[f"POST {DESIGN}/suggestions"] = dedupe(lib.suggest)
+    secret = "ghp_" + "a" * 36
+    writes = [
+        ("comments", {"anchor": SECTION, "text": "Check the workers."}),
+        ("comments", {"anchor": SECTION, "text": f"Check the hosts. {secret}"}),
+        ("suggestions", {"section": "summary", "start": 0, "before": "Workers", "after": "Hosts"}),
+        ("suggestions", {"section": "summary", "start": 0, "before": "Workers", "after": f"Nodes {secret}"}),
+    ]
+    for tail, body in writes:
+        client_id = str(uuid4())
+        response = app.post(f"{ROUTE}/{tail}", json={**body, "client_id": client_id, "rev": 1})
+        assert response.is_success
+        receipt = response.json()["outbox"][-1]
+        assert (receipt["client_id"], receipt["state"]) == (client_id, "sent")
+
+    assert [(t["author"], t["kind"], t.get("after", t["text"])) for t in lib.threads] == [
+        ("user_1", "comment", "Check the workers."),
+        ("user_1", "comment", f"Check the hosts. {REDACTED}"),
+        ("user_1", "suggestion", "Hosts"),
+        ("user_1", "suggestion", f"Nodes {REDACTED}"),
+    ]
+
+
+def test_non_uuid_client_id_stays_out_of_library_write(app, lib):
+    lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, {**lib.view(), "features": ["comment_idempotency"]})
+    client_id = f"{uuid4()}-{'a' * 36}"
+    body = {"client_id": client_id, "rev": 1, "anchor": SECTION, "text": "Check the worker count."}
+    receipt, = app.post(f"{ROUTE}/comments", json=body).json()["outbox"]
+    assert receipt["state"] == "refused" and receipt["body"]["text"] == body["text"]
+    assert f"POST {DESIGN}/comments" not in lib.calls.paths()
 
 
 @pytest.mark.parametrize("attempted", [pytest.param(False, marks=pytest.mark.variant("a refused vote never sent must not block the sign-off queued after it")), True])
@@ -207,6 +256,7 @@ def test_signoff_confirmed_from_history_after_plan_advances(app, lib, db):
     pytest.param("suggestions", True, True, marks=pytest.mark.variant("Suggestions require their own capability for keyed replay.")),
 ])
 def test_lost_response_after_save(app, lib, supported, tail, view_only, db):
+    client_id = str(uuid4())
     feature = "comment_idempotency" if tail == "comments" else "suggestion_idempotency"
     lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, {**lib.view(), "features": [feature] if supported else []})
     route = f"POST {DESIGN}/{tail}"
@@ -237,7 +287,7 @@ def test_lost_response_after_save(app, lib, supported, tail, view_only, db):
         body["after"] = sensitive
     # An identical earlier change must not suppress the new one.
     save(mask_data(body), {})
-    waiting = app.post(f"{ROUTE}/{tail}", json={**body, "client_id": "lost-response"}).json()
+    waiting = app.post(f"{ROUTE}/{tail}", json={**body, "client_id": client_id}).json()
     assert waiting["outbox"][0]["state"] == "waiting"
     read = lib.calls.routes[f"GET {DESIGN}"]
     lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (403, {"error": "forbidden"})
@@ -246,7 +296,7 @@ def test_lost_response_after_save(app, lib, supported, tail, view_only, db):
     assert denied.status_code == 403
     details = denied.json()["error"]
     assert not details.get("refused_changes")
-    assert details["unconfirmed_changes"] == [{"client_id": "lost-response", "tail": f"/{tail}", "rev": 1}]
+    assert details["unconfirmed_changes"] == [{"client_id": client_id, "tail": f"/{tail}", "rev": 1}]
     lib.calls.routes[f"GET {DESIGN}"] = read
     if view_only:
         lib.calls.routes[route] = lambda *_: (403, {"error": "forbidden"})
@@ -259,7 +309,43 @@ def test_lost_response_after_save(app, lib, supported, tail, view_only, db):
     assert sent["outbox"][0]["state"] == ("unconfirmed" if supported and view_only else "sent")
     if not view_only:
         assert "thread_item" not in sent["outbox"][0]["body"]
-    assert keys == ({"lost-response"} if supported else {None})
+    assert keys == ({client_id} if supported else {None})
+
+
+@pytest.mark.parametrize("saved", [
+    pytest.param(False, marks=pytest.mark.variant("a waiting write dropped under the redacted key still reaches the Library")),
+    pytest.param(True, marks=pytest.mark.variant("a waiting write saved under the redacted key can appear twice")),
+])
+def test_waiting_comment_attempted_with_redacted_key(app, lib, db, saved):
+    lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, {**lib.view(), "features": ["comment_idempotency"]})
+    route = f"POST {DESIGN}/comments"
+    client_id = str(uuid4())
+    body = {"rev": 1, "anchor": SECTION, "text": "Check the worker count."}
+    keys = set() if saved else {REDACTED}
+
+    def dedupe(form, headers):
+        key = form["idempotency_key"]
+        if key in keys:
+            return lib.answer()
+        status, view = lib.comment(form, headers)
+        if status == 200:
+            keys.add(key)
+        return status, view
+
+    def lost_redacted_response(form, headers):
+        dedupe({**form, "idempotency_key": REDACTED}, headers)
+        raise TransportError("connection lost", network="offline")
+
+    lib.calls.routes[route] = lost_redacted_response
+    waiting = app.post(f"{ROUTE}/comments", json={**body, "client_id": client_id}).json()
+    assert waiting["outbox"][0]["state"] == "waiting"
+    assert len(lib.threads) == int(saved)
+
+    lib.calls.routes[route] = dedupe
+    shared_docs.sync_open(db)
+    view = app.get(ROUTE).json()
+    assert view["outbox"][0]["state"] == "sent"
+    assert [t["text"] for t in lib.threads] == [body["text"]] * (1 + saved)
 
 
 @pytest.mark.parametrize("keyed", [pytest.param(True, marks=pytest.mark.variant("a keyed server keeps two identical comments with different client ids apart")), pytest.param(False, marks=pytest.mark.variant("without keys, an identical comment from another client id is still sent"))])
@@ -269,16 +355,17 @@ def test_identical_comment_with_another_client_id(app, lib, db, keyed):
     save = lib.calls.routes[route]
     lib.calls.routes[route] = [TransportError("offline", network="offline"), (403, {"error": "forbidden"})]
     body = {"rev": 1, "anchor": SECTION, "text": "Same comment"}
-    assert app.post(f"{ROUTE}/comments", json={**body, "client_id": "first"}).is_success
+    first, second = str(uuid4()), str(uuid4())
+    assert app.post(f"{ROUTE}/comments", json={**body, "client_id": first}).is_success
     shared_docs.sync_open(db)
     assert app.get(ROUTE).json()["outbox"][0]["state"] == "unconfirmed"
     lib.calls.routes[route] = save
-    assert app.post(f"{ROUTE}/comments", json={**body, "client_id": "second"}).is_success
+    assert app.post(f"{ROUTE}/comments", json={**body, "client_id": second}).is_success
     view = app.get(ROUTE).json()
     receipts = {item["client_id"]: item for item in view["outbox"]}
     assert len(view["threads"]) == 1
-    assert receipts["second"]["body"]["thread_item"] == view["threads"][0]["id"]
-    assert receipts["first"]["state"] == "unconfirmed"
+    assert receipts[second]["body"]["thread_item"] == view["threads"][0]["id"]
+    assert receipts[first]["state"] == "unconfirmed"
     if keyed:
         # Another device has no local receipt to exclude. Its words still cannot confirm this key.
         save(body, {})
