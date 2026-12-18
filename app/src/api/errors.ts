@@ -26,6 +26,8 @@ export class DaemonError extends Error {
      when no response came back, or "http" for a response without an error body. */
   readonly code: string;
   readonly status: number;
+  /* The transport confirmed that it failed before sending the request. */
+  requestNotSent?: boolean;
   /* Set on a 409 that lists choices instead of an error (code "conflict"). */
   readonly conflict?: SessionConflict;
   /* Set on a 409 "preflight": what the provider needs before it can be launched. */

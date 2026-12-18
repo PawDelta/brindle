@@ -7,6 +7,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DaemonClient } from "./client";
+import { DaemonError } from "./errors";
 import type { DeepLinkSource } from "../lib/deeplink";
 import type { WebSocketFactory, WebSocketLike } from "./events";
 
@@ -38,6 +39,12 @@ export const tauriFetch: typeof fetch = async (input, init) => {
     method: init?.method ?? "GET",
     path: url.pathname + url.search,
     body: typeof init?.body === "string" ? init.body : null,
+  }).catch((error: unknown) => {
+    const failure = error as { message?: unknown; not_sent?: unknown } | null;
+    if (typeof failure?.message !== "string" || typeof failure.not_sent !== "boolean") throw error;
+    const unreachable = new DaemonError("unreachable", failure.message, 0);
+    unreachable.requestNotSent = failure.not_sent;
+    throw unreachable;
   });
   return new Response(reply.body === "" ? null : reply.body, { status: reply.status });
 };
