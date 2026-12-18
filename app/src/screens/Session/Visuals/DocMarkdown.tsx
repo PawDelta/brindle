@@ -62,7 +62,13 @@ export function DocMarkdown({ plan, state, version, editorFor }: {
     return (
       <div key={section} className="grid" data-section-source={section}>
         {title !== null && <pre className={pre}><span className="text-ink-3">## </span><b className="font-semibold">{title}</b>{"\n\n"}</pre>}
-        {editor ?? <pre className={pre}>{diagram ? <span className="text-ink-3">[Figure · a diagram: edited as a figure, shown here as its caption]{"\n"}</span> : null}<Source text={text} />{"\n\n"}</pre>}
+        {editor ?? (
+          <pre className={pre}>
+            {diagram && <span className="text-ink-3">[Figure · a diagram: edited as a figure, shown here as its caption]{"\n"}</span>}
+            <span data-section={diagram ? undefined : section} data-o={diagram ? undefined : 0}><Source text={text} /></span>
+            {"\n\n"}
+          </pre>
+        )}
       </div>
     );
   };

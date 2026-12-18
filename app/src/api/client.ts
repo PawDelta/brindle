@@ -546,6 +546,8 @@ export type PlanVersionAction = Omit<PlanVersionActionDTO, "plan"> & { plan: Pla
 /* The person's verdict on the plan revision on screen: approve, or redirect with what to change. */
 export interface PlanVerdict {
   withdraw?: boolean;
+  /** Send new threads on a redirected revision without changing the original verdict. */
+  follow_up?: boolean;
   rev: number;
   /* The frozen live version being built, when this is a live doc. */
   version?: number;
@@ -2608,8 +2610,8 @@ export class DaemonClient {
 
   /* The design doc's writes (brindle/plan_docs.py). Each names the revision on screen where the
      engine checks it (a newer one is a 409) and answers with the plan as it is now. */
-  commentPlan(id: string, rev: number, anchor: PlanAnchor, text: string, question = false) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { rev, anchor, text, ...(question ? { question } : {}) });
+  commentPlan(id: string, rev: number, anchor: PlanAnchor, text: string, question = false, submissionId?: string) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/comments`, { rev, anchor, text, ...(question ? { question } : {}), submission_id: submissionId });
   }
 
   replyPlan(id: string, thread: number, text: string, question = false) {
@@ -3614,6 +3616,7 @@ export class DaemonClient {
       });
     } catch (e) {
       if (label) libraryTiming(label, started, performance.now() - started, 0, 0);
+      if (e instanceof DaemonError) throw e;
       throw new DaemonError("unreachable", e instanceof Error ? e.message : String(e), 0);
     }
     const fetched = label ? performance.now() : 0;

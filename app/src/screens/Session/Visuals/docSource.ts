@@ -22,7 +22,7 @@ export interface DocSource<P extends Plan = Plan> {
   restore?(rev: number, from: number): Promise<P>;
   people?: SharePeopleTarget;
   read(): Promise<P>;
-  comment(rev: number, anchor: PlanAnchor, text: string, question: boolean): Promise<P>;
+  comment(rev: number, anchor: PlanAnchor, text: string, question: boolean, submissionId?: string): Promise<P>;
   requestChanges?(rev: number, anchor: PlanAnchor, text: string): Promise<P>;
   /* `question`: explicitly ask the person's supervisor with this reply. */
   reply(rev: number, thread: number, text: string, question?: boolean): Promise<P>;
@@ -74,7 +74,7 @@ export function planSource(client: PlanReaderClient, id: string): DocSource {
     } : undefined,
     restore: client.restorePlan && ((rev, from) => client.restorePlan!(id, rev, from)),
     read: () => client.plan(id),
-    comment: (rev, anchor, text, question) => client.commentPlan(id, rev, anchor, text, question),
+    comment: (rev, anchor, text, question, submissionId) => client.commentPlan(id, rev, anchor, text, question, submissionId),
     reply: (_rev, thread, text, question) => client.replyPlan(id, thread, text, question),
     resolve: (_rev, thread, resolved) => client.resolvePlanThread(id, thread, resolved),
     suggest: (rev, change, text) => client.suggestPlan(id, rev, change, text),
