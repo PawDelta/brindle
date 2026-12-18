@@ -6,15 +6,20 @@ import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
 import { Sidebar } from "../../components/Sidebar";
 import type { Route } from "../../routes";
-import { threadKey, type ChatConvDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
+import { threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
 import { SessionsProvider } from "../../store/sessions";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { UsageProvider } from "../../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
+import { clearChatDrafts } from "../Session/Chat/Composer";
 import { ReadOnlySurface } from "../Session/Native/NativeSurface";
 import { Prose } from "../Session/Native/Prose";
+import { ActiveWorkPanel } from "./ActiveWork";
 import { ChannelView } from "./ChannelView";
+import { PendingRow } from "./Pending";
 import { MessageRow } from "./MessageRow";
 
 afterEach(cleanup);
@@ -66,6 +71,163 @@ describe("Chat", () => {
     fireEvent.click(await screen.findByTestId("reply-box"));
     const panel = await screen.findByTestId("thread-panel");
     expect(panel.textContent).toContain("the answer");
+  });
+});
+
+describe("Chat draft_isolation", () => {
+  const as = (sub: string, org = "org_a"): ChatStateDTO => ({ on: true, link: "live", org, me: { sub, handle: sub },
+    conversations: [{ conv: "c_general", type: "channel", name: "general", head: 2 }] });
+  const open = (first: ChatStateDTO) => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: first });
+    const { client } = fakeChat([message(1, "the question", { replies: 1 }), message(2, "the answer", { root: 1 })]);
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={1} navigate={vi.fn()} /></StoreContext.Provider>);
+    return store;
+  };
+  // The draft store outlives a render (it is module state): each test starts from none, whatever ran before it.
+  beforeEach(clearChatDrafts);
+  // By placeholder: cheap on a big page, where a role-and-name query is slow when runs share a CPU.
+  const box = async (placeholder: string) => (await screen.findByPlaceholderText(placeholder)) as HTMLTextAreaElement;
+
+  it("draft_isolation a second person on the same channel and thread sees none of the first person's unsent text", async () => {
+    const store = open(as("usr_a"));
+    fireEvent.change(await box("Message #general"), { target: { value: "for a only" } });
+    fireEvent.change(await box("Reply in thread"), { target: { value: "a's reply" } });
+
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));   // a direct switch, no sign-out between
+    expect((await box("Message #general")).value).toBe("");
+    expect((await box("Reply in thread")).value).toBe("");
+
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_a") }));   // and back: a's own drafts are still a's
+    expect((await box("Message #general")).value).toBe("for a only");
+    expect((await box("Reply in thread")).value).toBe("a's reply");
+  });
+
+  it("draft_isolation the same person in another organization starts from empty drafts", async () => {
+    const store = open(as("usr_a"));
+    fireEvent.change(await box("Message #general"), { target: { value: "org a note" } });
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_a", "org_b") }));
+    expect((await box("Message #general")).value).toBe("");
+  });
+
+  /* A request begun by the first person, still out when the second signs in directly, answers after. */
+  const deferred = <T,>() => {
+    let done!: (v: T) => void;
+    const promise = new Promise<T>((r) => { done = r; });
+    return { promise, done };
+  };
+  const pendingOf = (store: ReturnType<typeof createAppStore>) => store.getState().chat.open.c_general?.pending ?? [];
+  const waiting: ChatPendingDTO = { client_id: "k1", conv: "c_general", root: null, text: "from a", state: "waiting" };
+  const switchTo = (store: ReturnType<typeof createAppStore>, sub: string) => {
+    act(() => store.dispatch({ type: "chat_state", state: as(sub) }));
+    act(() => store.dispatch({ type: "chat_open", conv: "c_general" }));   // b's own window, as its screen opens it
+  };
+
+  it("draft_isolation a send answered after a direct switch puts no pending row in the next person's window", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    const post = deferred<ChatPendingDTO>();
+    const chatPost = vi.fn(() => post.promise);
+    const { client } = fakeChat([]);
+    render(<StoreContext.Provider value={store}><ChannelView client={{ ...client, chatPost } as unknown as DaemonClient} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    const input = await box("Message #general");
+    fireEvent.change(input, { target: { value: "from a" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(chatPost).toHaveBeenCalled());
+
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
+    await box("Message #general");                                          // b's channel is open
+    await act(async () => { post.done(waiting); await post.promise; });
+    expect(pendingOf(store)).toEqual([]);
+  });
+
+  it("draft_isolation an upload answered after a direct switch posts nothing for the old person", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    const upload = deferred<{ file: string }>();
+    const chatUpload = vi.fn(() => upload.promise);
+    const chatPost = vi.fn(async () => waiting);
+    const { client: base } = fakeChat([]);
+    render(<StoreContext.Provider value={store}><ChannelView client={{ ...base, chatUpload, chatPost } as unknown as DaemonClient} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    const input = await box("Message #general");
+    fireEvent.change(input, { target: { value: "keep me" } });
+    fireEvent.change(screen.getByTestId("chat-file-picker"), { target: { files: [new File(["a"], "a.txt"), new File(["b"], "b.txt")] } });
+    await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(2));
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(chatUpload).toHaveBeenCalled());
+
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
+    expect((await box("Message #general")).value).toBe("");                  // b sees none of a's draft
+    expect(screen.queryAllByTestId("attachment-chip")).toHaveLength(0);
+    await act(async () => { upload.done({ file: "f1" }); await upload.promise; });
+    expect(chatUpload).toHaveBeenCalledTimes(1);                             // no second file for a gone account
+    expect(chatPost).not.toHaveBeenCalled();
+    expect(pendingOf(store)).toEqual([]);
+
+    // Nothing was sent, so a's draft is still there for a: its text and both files.
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_a") }));
+    expect((await box("Message #general")).value).toBe("keep me");
+    expect(screen.getAllByTestId("attachment-chip")).toHaveLength(2);
+  });
+
+  it("draft_isolation Send again and Discard answered after a direct switch leave the next person's window alone", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    const again = deferred<ChatPendingDTO>();
+    const discard = deferred<void>();
+    const client = { chatSendAgain: vi.fn(() => again.promise), chatDiscard: vi.fn(() => discard.promise) } as unknown as DaemonClient;
+    render(<StoreContext.Provider value={store}><PendingRow client={client} pending={{ ...waiting, state: "refused" }} me="usr_a" /></StoreContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    await waitFor(() => expect(client.chatSendAgain).toHaveBeenCalled());
+    switchTo(store, "usr_b");
+    await act(async () => { again.done({ ...waiting, state: "waiting" }); await again.promise; });
+    expect(pendingOf(store)).toEqual([]);
+
+    // Discard: b's window holds a row with the same key; a's late answer must not remove it.
+    act(() => store.dispatch({ type: "chat_pending", pending: waiting }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(client.chatDiscard).toHaveBeenCalled());
+    switchTo(store, "usr_a");
+    switchTo(store, "usr_b");
+    act(() => store.dispatch({ type: "chat_pending", pending: waiting }));
+    await act(async () => { discard.done(); await discard.promise; });
+    expect(pendingOf(store)).toHaveLength(1);
+  });
+
+  it("draft_isolation Tell answered after a direct switch puts no pending row in the next person's window", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    const post = deferred<ChatPendingDTO>();
+    const work = { people: [{ sub: "usr_maya", handle: "maya", sessions: [{ session: "s_cache", tag: "cache", sub: "usr_maya", state: "working" }] }], finished: [] };
+    const client = { chatWork: vi.fn(async () => work), chatPost: vi.fn(() => post.promise) } as unknown as DaemonClient;
+    render(<StoreContext.Provider value={store}><ActiveWorkPanel client={client} conv="c_general" navigate={vi.fn()} onClose={vi.fn()} /></StoreContext.Provider>);
+    fireEvent.click(await screen.findByTestId("work-tell"));
+    fireEvent.change(screen.getByLabelText("What to tell it"), { target: { value: "status?" } });
+    fireEvent.click(screen.getByTestId("tell-send"));
+    await waitFor(() => expect(client.chatPost).toHaveBeenCalled());
+
+    switchTo(store, "usr_b");
+    await act(async () => { post.done(waiting); await post.promise; });
+    expect(pendingOf(store)).toEqual([]);
+  });
+
+  it("draft_isolation a direct switch of person drops the windows and pending rows and invalidates pages asked before it", () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    store.dispatch({ type: "chat_open", conv: "c_general" });
+    store.dispatch({ type: "chat_pending", pending: { conv: "c_general", client_id: "p1", text: "unsent", state: "waiting" } satisfies ChatPendingDTO });
+    const before = store.getState().chat;
+    expect(before.open.c_general?.pending).toHaveLength(1);
+
+    store.dispatch({ type: "chat_state", state: as("usr_b") });
+    const after = store.getState().chat;
+    expect(after.open).toEqual({});
+    expect(after.gen).toBe(before.gen + 1);
+
+    store.dispatch({ type: "chat_open", conv: "c_general" });
+    const page = { messages: [message(1, "from a's read")], pending: [], more: false };
+    store.dispatch({ type: "chat_page", conv: "c_general", page, gen: before.gen, asked: 1, opened: store.getState().chat.opened });
+    expect(store.getState().chat.open.c_general?.messages).toEqual([]);
   });
 });
 

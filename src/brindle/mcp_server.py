@@ -3005,7 +3005,7 @@ def team_propose(area: str, body: dict, idempotency_key: str | None = None) -> s
 @mcp.tool(description=_VERB_HELP["team_post_message"])
 def team_post_message(channel: str, text: str, kind: str, thread: str | None = None,
                       expects_answer: bool | None = None, to: list[str] | None = None,
-                      idempotency_key: str | None = None) -> str:
+                      idempotency_key: str | None = None, files: list[str] | None = None) -> str:
     return _verb("team_post_message", locals())
 
 

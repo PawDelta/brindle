@@ -503,6 +503,11 @@ function withPending(w: ChatWindow, pending: ChatPendingDTO, gone: boolean): Cha
   return { ...w, pending: [...rest, pending] };
 }
 
+/* The key an unsent draft is kept under: the account (organization and person) first, so a second person
+   signing in on this machine never finds, or sends, the first one's text in a shared conversation. */
+export const chatDraftKey = (chat: Pick<ChatState, "org" | "me">, conv: string, root?: number): string =>
+  `chat:${encodeURIComponent(chat.org ?? "")}:${encodeURIComponent(chat.me?.sub ?? "")}:${conv}${root === undefined ? "" : `:${root}`}`;
+
 export function reduceChat(state: ChatState, action: ChatAction | { type: string }): ChatState {
   if (action.type === "stream") return applyStream(state, (action as { type: "stream"; message: StreamMessage }).message);
   if (!isChatAction(action)) return state;
@@ -512,8 +517,11 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const org = s.org ?? null;
       const rows = s.on ? (s.conversations ?? []).filter((r) => !r.ended_at) : [];
       const convs = Object.fromEntries(rows.map((r) => [r.conv, r]));
-      // Signed out, chat turned off, or another organization: nothing read before is this one's.
-      const reset = (state.on && !s.on) || (state.org !== null && org !== state.org);
+      // Signed out, chat turned off, another organization or another person (a direct switch, with no
+      // sign-out between): nothing read before is this one's.
+      const sub = s.me?.sub ?? null;
+      const reset = (state.on && !s.on) || (state.org !== null && org !== state.org)
+        || (state.me?.sub != null && sub !== null && sub !== state.me.sub);
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return { ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
