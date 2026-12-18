@@ -639,6 +639,17 @@ CREATE TABLE IF NOT EXISTS task_requeues (
     original_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     replacement_id TEXT UNIQUE NOT NULL REFERENCES tasks(id) ON DELETE CASCADE
 );
+-- Only claims made under a launch lock are safe to recover. Older launchers
+-- can still share this database and leave unmarked starting rows.
+CREATE TABLE IF NOT EXISTS task_start_guards (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    token TEXT UNIQUE NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS task_start_released AFTER UPDATE OF state ON tasks
+WHEN OLD.state='starting' AND NEW.state<>'starting'
+BEGIN
+    DELETE FROM task_start_guards WHERE task_id=NEW.id;
+END;
 -- A worker registered before delegate returns. A failed spawn that removes
 -- its agent also removes the link. An uncertain launch retains both.
 CREATE TABLE IF NOT EXISTS task_launches (
@@ -7130,17 +7141,30 @@ class DB:
         with self.tx() as c:
             c.execute(f"UPDATE tasks SET {cols} WHERE id=?", (*fields.values(), task_id))
 
-    def claim_task(self, task_id: str) -> bool:
+    def claim_task(self, task_id: str, *, guard: str | None = None) -> bool:
         """Move a pending task to 'starting', atomically: True for the one
         caller that got it, so two sweeps or merges can't both start it.
         A task a plan's end left held for the supervisor (plan_cancel_holds)
         is never claimed here, whatever its caller read before: only the
         supervisor's start_now (claim_forced_task) starts it."""
         with self.tx() as c:
-            return c.execute(
+            claimed = c.execute(
                 "UPDATE tasks SET state='starting', started_at=? WHERE id=? AND state='pending'"
                 " AND id NOT IN (SELECT task_id FROM plan_cancel_holds)", (time.time(), task_id)
             ).rowcount == 1
+            if claimed and guard is not None:
+                c.execute("INSERT INTO task_start_guards (task_id, token) VALUES (?,?)", (task_id, guard))
+            return claimed
+
+    def recover_guarded_start(self, token: str) -> Task | None:
+        """With this token locked, settle only its own still-current claim."""
+        with self.tx() as c:
+            row = c.execute(
+                "UPDATE tasks SET state=CASE WHEN agent_id IS NULL THEN 'interrupted' ELSE 'started' END "
+                "WHERE state='starting' AND COALESCE(forced,0)=0 "
+                "AND id=(SELECT task_id FROM task_start_guards WHERE token=?) RETURNING *", (token,)
+            ).fetchone()
+            return _load(Task, row) if row and row["state"] == "interrupted" else None
 
     def claim_forced_task(self, task_id: str) -> bool:
         """Move a pending task to 'starting' and mark it ``forced`` (a

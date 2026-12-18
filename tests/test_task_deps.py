@@ -570,6 +570,55 @@ def test_requeue_a_cancelled_task_copies_it_and_keeps_dependencies(db, repo, bos
     assert db.list_tasks(str(repo), state="pending") == [latest]
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_requeue_restart_before_registration(db, dependency_rows, monkeypatch, background):
+    caller, boss, _, launched = dependency_rows
+    old = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,
+                        branch=None, done_when=None, files=None, depends_on=None)
+    tasks.cancel(db, caller, old.id)
+    warnings = []
+
+    def vanish(db, *args, task_id, **kwargs):
+        assert tasks.sweep(db) == 0
+        assert db.get_task(task_id).state == "starting"
+        raise SystemExit
+
+    with monkeypatch.context() as launch:
+        launch.setattr(agents, "delegate", vanish)
+        # Model process death without unwinding the launcher's database claim.
+        launch.setattr(tasks, "_release_failed_start", lambda *args: None)
+        if background:
+            launch.setattr(tasks, "room_wait", lambda *args: "busy")
+            tasks.requeue(db, caller, boss, old.id)
+            launch.setattr(tasks, "room_wait", lambda *args: None)
+        with pytest.raises(SystemExit):
+            if background:
+                tasks.sweep(db)
+            else:
+                tasks.requeue(db, caller, boss, old.id)
+    replacement, = db.list_tasks(state="starting")
+    legacy = tasks.enqueue(db, caller, boss, "developer", "legacy", "assign", isolate=True,
+                           branch=None, done_when=None, files=None, depends_on=None)
+    assert db.claim_task(legacy.id)
+    monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: warnings.append(True))
+    restarted = DB(db.path)
+    try:
+        assert tasks.sweep(restarted) == 0
+        assert restarted.get_task(replacement.id).state == "interrupted"
+        assert replacement.id in tasks.requeue(restarted, caller, boss, old.id)
+        assert tasks.sweep(restarted) == 0
+        assert len(warnings) == 1 and not launched
+        assert restarted.get_task(legacy.id).state == "starting"
+        assert len(restarted.list_tasks()) == 3
+        tasks.cancel(restarted, caller, replacement.id)
+        tasks.requeue(restarted, caller, boss, old.id)
+        latest, = restarted.list_tasks(state="started")
+        assert latest.id in tasks.requeue(restarted, caller, boss, old.id)
+        assert launched == [latest.agent_id]
+    finally:
+        restarted.conn.close()
+
+
 def test_requeue_during_and_after_interrupted_launch(db, dependency_rows, monkeypatch):
     caller, boss, _, launched = dependency_rows
     old = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,

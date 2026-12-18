@@ -2308,6 +2308,49 @@ def _claim_admitted(db: DB, t: Task, claim) -> tuple[bool, str | None]:
         return True, None
 
 
+_start_guard: contextvars.ContextVar[str | None] = contextvars.ContextVar("start_guard", default=None)
+
+
+def _guard_path(db: DB, token: str) -> str:
+    return os.path.realpath(db.path) + ".start-" + hashlib.sha256(token.encode()).hexdigest() + ".lock"
+
+
+@contextlib.contextmanager
+def _guarded_claim(db: DB, t: Task) -> Iterator[tuple[bool, str | None, str | None]]:
+    """Publish a locked token with the claim. Keep only its lock through
+    delegate, releasing the machine and repo admission locks before launch."""
+    token = os.urandom(16).hex()
+    path = _guard_path(db, token)
+    try:
+        with filelock.locked(path):
+            previous = _start_guard.set(token)
+            try:
+                result = _claim_fair(db, t)
+            finally:
+                _start_guard.reset(previous)
+            yield result
+    finally:
+        # An unwound launcher can leave a claim just like a dead process.
+        if not db.conn.execute("SELECT 1 FROM task_start_guards WHERE token=?", (token,)).fetchone():
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+
+def _recover_guarded_starts(db: DB) -> None:
+    for token, in db.conn.execute("SELECT token FROM task_start_guards").fetchall():
+        path = _guard_path(db, token)
+        try:
+            # Never recreate a missing lock: its owner's status is unknown.
+            with open(path, "r+b") as guard, filelock.held(guard, blocking=False):
+                interrupted = db.recover_guarded_start(token)
+        except OSError:
+            continue
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        if interrupted:
+            _notify_interrupted(db, interrupted)
+
+
 def _claim_fair(db: DB, t: Task) -> tuple[bool, str | None, str | None]:
     """``_claim_admitted`` with ``db.claim_task``, deciding the machine-wide
     fair share (``fair_share.wait_reason``) again under ``fair_share.machine_lock``
@@ -2320,7 +2363,7 @@ def _claim_fair(db: DB, t: Task) -> tuple[bool, str | None, str | None]:
         why = fair_share.wait_reason(db, t) if agents.launches_process(t.profile, t.repo_root) else None
         if why:
             return False, None, why
-        claimed, refused = _claim_admitted(db, t, db.claim_task)
+        claimed, refused = _claim_admitted(db, t, lambda tid: db.claim_task(tid, guard=_start_guard.get()))
         return claimed, refused, None
 
 
@@ -2415,28 +2458,28 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
     launch, overlap = _launch_overlap(db, t, caller_ws)
     if not launch:
         return False
-    claimed, refused, turn = _claim_fair(db, t)
-    if turn:
-        wait_for_room(db, t, turn)
-        return False
-    if refused:
-        _cancel(db, t.id, f"the repo's policy refused it: {refused}", spare_held=True)
-    if not claimed:
-        return False
-    try:
-        new_worker = start_queued(db, t)
-    except Exception as e:  # noqa: BLE001 - from a detached helper: its caller must hear why
-        state = _release_failed_start(db, t)
-        if isinstance(e, agents.Cancelled):
-            # A stopped resume stays queued if no worker launched.
-            raise
-        if state != "pending":
+    with _guarded_claim(db, t) as (claimed, refused, turn):
+        if turn:
+            wait_for_room(db, t, turn)
             return False
-        reason = str(e).strip()
-        if not isinstance(e, agents.AgentError) or not reason:
-            reason = f"{type(e).__name__}: {reason}" if reason else type(e).__name__
-        _cancel(db, t.id, f"couldn't start a worker on profile {t.profile!r}: {reason}")
-        return False
+        if refused:
+            _cancel(db, t.id, f"the repo's policy refused it: {refused}", spare_held=True)
+        if not claimed:
+            return False
+        try:
+            new_worker = start_queued(db, t)
+        except Exception as e:  # noqa: BLE001 - from a detached helper: its caller must hear why
+            state = _release_failed_start(db, t)
+            if isinstance(e, agents.Cancelled):
+                # A stopped resume stays queued if no worker launched.
+                raise
+            if state != "pending":
+                return False
+            reason = str(e).strip()
+            if not isinstance(e, agents.AgentError) or not reason:
+                reason = f"{type(e).__name__}: {reason}" if reason else type(e).__name__
+            _cancel(db, t.id, f"couldn't start a worker on profile {t.profile!r}: {reason}")
+            return False
     if new_worker is None:
         return False
     if t.caller_id and not _replying.get():
@@ -2487,6 +2530,7 @@ def sweep(db: DB) -> int:
     hand). Recover recorded merges even when launch was interrupted after
     worker registration. Safe to repeat: ``_start_if_ready``
     claims each task. Returns how many started."""
+    _recover_guarded_starts(db)
     # A dead forced launcher may have left the only task in the queue.
     if any(t.forced for t in db.list_tasks(state="starting")):
         with contextlib.ExitStack() as slot:
@@ -2609,25 +2653,26 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
     """Start ``new``, the pending replacement of ``label``, or leave it waiting
     for room. Says which; raises ``ValueError`` if it can't start."""
     why = room_wait(new.repo_root)
-    claimed, refused = False, None
-    if not why:
-        claimed, refused, why = _claim_fair(db, new)   # the slot it takes counts for others
-    if why:
-        wait_for_room(db, new, why)
-        return (f"Requeued {label} as {new.id}, waiting for room: {why}. "
-                "It starts on its own when there's room.")
-    if not claimed:
-        reason = f"the repo's policy refused it: {refused}" if refused else "it was started or cancelled meanwhile"
-        _cancel(db, new.id, reason)
-        raise ValueError(f"Requeued {label} as {new.id}, but it didn't start: {reason}.")
-    try:
-        worker = start_queued(db, new)
-    except BaseException as e:
-        if _release_failed_start(db, new) == "pending":
-            _cancel(db, new.id, f"it could not start: {e}")
-        if isinstance(e, agents.AgentError):
-            raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
-        raise
+    with contextlib.ExitStack() as slot:
+        claimed, refused = False, None
+        if not why:
+            claimed, refused, why = slot.enter_context(_guarded_claim(db, new))
+        if why:
+            wait_for_room(db, new, why)
+            return (f"Requeued {label} as {new.id}, waiting for room: {why}. "
+                    "It starts on its own when there's room.")
+        if not claimed:
+            reason = f"the repo's policy refused it: {refused}" if refused else "it was started or cancelled meanwhile"
+            _cancel(db, new.id, reason)
+            raise ValueError(f"Requeued {label} as {new.id}, but it didn't start: {reason}.")
+        try:
+            worker = start_queued(db, new)
+        except BaseException as e:
+            if _release_failed_start(db, new) == "pending":
+                _cancel(db, new.id, f"it could not start: {e}")
+            if isinstance(e, agents.AgentError):
+                raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
+            raise
     if worker is None:
         return f"Requeued {label} as {new.id}, waiting for Claude Code consent in the Inbox."
     return f"Requeued {label} as {new.id}: nothing to wait on, started worker {worker.id}."
