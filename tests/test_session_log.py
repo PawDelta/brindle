@@ -133,16 +133,21 @@ def signed_in_as_usr_me(monkeypatch):
 
 
 class Deleting(Server):
-    """A server whose transcript delete is cut off (network loss) until ``up``."""
+    """A server whose transcript delete is cut off (network loss) until ``up``, or refused with ``refuse``."""
+
+    org = "org_1"
 
     def __init__(self) -> None:
         super().__init__()
         self.up = False
+        self.refuse = False
         self.deleted: list[str] = []
 
     def log_delete(self, session: str) -> dict:
         from brindle.pro.chat_link import ChatError
 
+        if self.refuse:
+            raise ChatError(403, "denied", "not yours")
         if not self.up:
             raise ChatError(503, "offline", "offline")
         self.deleted.append(session)
@@ -150,24 +155,36 @@ class Deleting(Server):
         return {"deleted": True}
 
 
-def uploaded(db: DB) -> None:
-    """A session that sent its status to #search and shows its log there, for a person signed in as usr_me."""
-    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+def uploaded(db: DB, sub: str = "usr_me") -> None:
+    """A session that sent its status to #search and shows its log there, for the person ``sub``."""
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": sub}, "conversations": [
         {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    session_log.set_private(db, "root_1", False)
     session_log.note_offered(db, "root_1", "org_1", CONV)
     with db.tx() as c:
         session_log._save(c, "root_1", status_at=1, uploaded_seq=3)
 
 
-def deliver_as(db: DB, server: Server, account: tuple[str, str] = ("org_1", "usr_me")) -> None:
-    plan_outbox.deliver_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
-                             lambda tail, body: session_log.send_row(db, server, "root_1", tail, body, account=account),
-                             kind="session")
+def deliver_as(server: Server, sub: str = "usr_me") -> None:
+    """The chat link's own pass over the session's waiting rows, for the person ``sub``."""
+    from test_chat_link import FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    link = ChatLink(server, FakeTransport())
+    link.me = {"sub": sub}
+    asyncio.run(link.deliver_session("root_1"))
 
 
-def waiting_deletes(db: DB) -> int:
+def sign_in(monkeypatch, account: tuple[str, str] | None) -> None:
+    from brindle.pro import chat_link
+
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: account)
+
+
+def waiting_deletes(db: DB, owner: str | None = None) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind='session' AND tail='/log/delete' "
-                           "AND state='waiting'").fetchone()[0]
+                           "AND state='waiting' AND (? IS NULL OR owner=?)", (owner, owner)).fetchone()[0]
 
 
 @pytest.mark.variant("A second private switch must neither queue a second delete nor drop the waiting one")
@@ -192,16 +209,14 @@ def test_private_delete_delivery_goes_before_a_new_upload_of_the_reopened_sessio
     plan_outbox.queue_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
                            ("again", "/status", {"tag": "index"}), kind="session")
     server = Deleting()
-    deliver_as(db, server)
+    deliver_as(server)
     assert server.got == []                     # the new start waits behind the delete that is still cut off
     server.up = True
-    deliver_as(db, server)
+    deliver_as(server)
     assert [kind for kind, _ in server.got] == ["delete", "status"]
 
 
 def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queuing_one(monkeypatch):
-    from brindle.pro import chat_link
-
     db = DB()
     uploaded(db)
     session_log.set_private(db, "root_1", True)
@@ -209,31 +224,37 @@ def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queu
     server.up = True
     # Who is signed in now (not the cache): another person, another organization, nobody.
     for live in (("org_1", "usr_other"), ("org_2", "usr_me"), None):
-        monkeypatch.setattr(chat_link, "signed_in_account", lambda live=live: live)
-        deliver_as(db, server)
+        sign_in(monkeypatch, live)
+        deliver_as(server)
         assert server.deleted == [] and waiting_deletes(db) == 1
-    monkeypatch.setattr(chat_link, "signed_in_account", lambda: ("org_1", "usr_me"))
-    deliver_as(db, server)
+    sign_in(monkeypatch, ("org_1", "usr_me"))
+    deliver_as(server)
     assert server.deleted == ["root_1"]
 
 
-@pytest.mark.variant("Sign-out (forget_org) must not refuse the waiting delete, or the log stays on the server")
+@pytest.mark.variant("Sign-out (forget_org) must not refuse the waiting delete, and another person's delete of the "
+                     "same session must not be taken for it")
 def test_private_delete_delivery_survives_sign_out_and_waits_for_the_next_sign_in(monkeypatch):
-    from brindle.pro import chat_link
-
     db = DB()
     uploaded(db)
     session_log.set_private(db, "root_1", True)
     plan_outbox.queue_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
                            ("later", "/status", {"tag": "index"}), kind="session")
     chat_cache.forget_org(db, "org_1")                  # signed out: the cache and the old rows go
-    assert waiting_deletes(db) == 1                     # the delete is the one thing still owed to the server
+    assert waiting_deletes(db, "usr_me") == 1           # the delete is the one thing still owed to the server
     assert not chat_cache.person(db, "org_1", "me")     # nothing in the cache says who owned it now
+
+    uploaded(db, "usr_b")                               # a colleague signs in and shares the reopened session
+    session_log.set_private(db, "root_1", True)
+    assert waiting_deletes(db, "usr_b") == 1 and waiting_deletes(db, "usr_me") == 1
     server = Deleting()
     server.up = True
-    monkeypatch.setattr(chat_link, "signed_in_account", lambda: ("org_1", "usr_me"))
-    deliver_as(db, server)
-    assert server.deleted == ["root_1"] and waiting_deletes(db) == 0
+    sign_in(monkeypatch, ("org_1", "usr_b"))
+    deliver_as(server, "usr_b")
+    assert server.deleted == ["root_1"] and waiting_deletes(db, "usr_me") == 1     # B's own, not A's
+    sign_in(monkeypatch, ("org_1", "usr_me"))
+    deliver_as(server)                                  # A signs in again
+    assert server.deleted == ["root_1", "root_1"] and waiting_deletes(db) == 0
 
 
 def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_offline(monkeypatch):
@@ -262,6 +283,14 @@ def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_
     server.up = True
     asyncio.run(chat_link.active().deliver_session("root_1"))     # the link's next pass, through the real outbox
     assert server.deleted == ["root_1"] and waiting_deletes(db) == 0
+
+    server.refuse = True                                          # the server refuses a second delete for good
+    refused = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
+    assert refused.status_code == 502 and waiting_deletes(db) == 0
+    server.refuse = False                                         # then the person switches again and it goes
+    again = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
+    assert again.status_code == 200, again.text                  # the old refusal is not this request's answer
+    assert server.deleted == ["root_1", "root_1"]
 
 
 def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():

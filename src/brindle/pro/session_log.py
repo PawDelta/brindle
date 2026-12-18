@@ -187,8 +187,11 @@ def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
     return body
 
 
-def _queue(db: DB, org: str, owner: str, root_id: str, tail: str, body: dict) -> None:
-    plan_outbox.queue_chat(db, owner, doc(org, root_id), (uuid.uuid4().hex, tail, body), kind="session")
+def _queue(db: DB, org: str, owner: str, root_id: str, tail: str, body: dict) -> str:
+    """One row written to the session's outbox doc. Its key (``client_id``)."""
+    key = uuid.uuid4().hex
+    plan_outbox.queue_chat(db, owner, doc(org, root_id), (key, tail, body), kind="session")
+    return key
 
 
 def _queued(root_id: str) -> None:
@@ -246,7 +249,8 @@ def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
     except a log delete), and a session that had sent a status sends ``finish``; when ``delete_log`` says
     so, the delete of the uploaded log is queued in the same transaction as the switch, so a cut-off or a
     restart cannot leave a private session whose log is still there (``send_row`` delivers it). Returns
-    ``{"private", "delete_log", "org"}``."""
+    ``{"private", "delete_log", "org", "delete_id"}`` (``delete_id``: the key of this person's delete row,
+    or None)."""
     with _lock(root_id):
         before = row(db, root_id)
         if private:
@@ -258,20 +262,26 @@ def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
                 except ValueError:
                     finish = None
             owner = _owner(db, before["org"]) if before and before["org"] else None
+            delete_id = None
             with db.tx() as c:
                 if before and before["org"]:
                     where = doc(before["org"], root_id)
                     c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (where,))
                     if finish is not None and owner:
                         _queue(db, before["org"], owner, root_id, "/status", finish)
-                    if delete_log and owner and not c.execute(
-                            "SELECT 1 FROM plan_outbox WHERE doc=? AND tail=? AND state='waiting'",
-                            (where, LOG_DELETE)).fetchone():
-                        _queue(db, before["org"], owner, root_id, LOG_DELETE, {})
+                    if delete_log and owner:
+                        # This person's own waiting delete is the one owed; another account's is not.
+                        waiting = c.execute(
+                            "SELECT client_id FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
+                            "AND tail=? AND state='waiting' ORDER BY seq LIMIT 1",
+                            (where, owner, LOG_DELETE)).fetchone()
+                        delete_id = waiting["client_id"] if waiting else _queue(
+                            db, before["org"], owner, root_id, LOG_DELETE, {})
                 _save(c, root_id, private=1, conv="", pending="[]")
             if finish is not None or delete_log:
                 _queued(root_id)
-            return {"private": True, "delete_log": delete_log, "org": before["org"] if before else None}
+            return {"private": True, "delete_log": delete_log, "org": before["org"] if before else None,
+                    "delete_id": delete_id}
         with db.tx() as c:
             # Offered again at the uploader's next check, as a new start; the server keeps no old log.
             _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={}, status_at=None, session_conv=None)
