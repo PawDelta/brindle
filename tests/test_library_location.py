@@ -394,6 +394,7 @@ def test_location_carries_the_switches_that_need_the_servers(admin, lock, remote
             assert remote.switches[admin] == "on"        # set with the move to the servers, kept by the move back
 
 
+@pytest.mark.variant("A listing refused for now with no account must answer as a service error, not escape as the private carrier")
 def test_kept_listing_without_an_entitlement_still_translates_a_refusal_for_now(monkeypatch):
     """No account to keep a last list under: a listing refused for now answers as the service error it is,
     never the private carrier _for_now raised it as."""

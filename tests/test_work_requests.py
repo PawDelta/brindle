@@ -326,7 +326,7 @@ def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_not
     pytest.param("gated_then_cut", marks=pytest.mark.variant(
         "A stop right after the pane was closed must leave the session failed, never paused as if it ran")),
     pytest.param("released", marks=pytest.mark.variant(
-        "A stop after the gate was released may have started the CLI: the pane is kept, never replaced")),
+        "A pane whose gate signal was sent is kept and never signalled again, never replaced")),
     pytest.param("running", marks=pytest.mark.variant(
         "A pane whose launch finished is the CLI: recovery resumes its root and starts no second one")),
 ])
