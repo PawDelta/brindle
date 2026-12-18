@@ -21,7 +21,11 @@ def test_repeated_comment_sent_once(db, session):
         posted = client.post(path + "/comments", json=body)
         assert posted.status_code == 200
         changed = client.post(path + "/comments", json={**body, "text": "Keep the presets."})
-        sent = client.post(path + "/decide", json={"rev": 1, "approved": False})
+        edit = {"rev": 1, "section": "s2", "before": "Two workers.", "after": "Three workers."}
+        assert client.post(path + "/edit", json=edit).status_code == 200
+        replay = client.post(path + "/comments", json={**body, "rev": 2})
+        assert replay.status_code == 200
+        sent = client.post(path + "/decide", json={"rev": 2, "approved": False})
         assert sent.status_code == 200
     assert sum(message.count(body["text"]) for message in messages(db)) == 1
     assert changed.status_code == 409

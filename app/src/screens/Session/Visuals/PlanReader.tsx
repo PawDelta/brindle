@@ -1196,7 +1196,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const question = canAskBrindle && (mentionsBrindle(drafting.text, drafting.pickedMentions) || (draft.kind as string) === "ask");
     const anchor = on.kind === "text" ? { ...on, start } : on;
     return (await write(() => {
-      const payload = JSON.stringify([plan.rev, anchor, text, question]);
+      // draftStale already checks the source. A revision elsewhere is still the same submission.
+      const payload = JSON.stringify([plan.id, anchor, text, question]);
       const previous = commentSubmissions.get(draft);
       const id = previous?.payload === payload ? previous.id : crypto.randomUUID();
       commentSubmissions.set(draft, { payload, id });

@@ -53,6 +53,8 @@ it("delivers each comment once when Send back loses the response and the reader 
   }
   expect(deliveries).toEqual([]);
   view.unmount();
+  // Another section changes before the reader reopens. The selected passage is unchanged.
+  plan = { ...plan, rev: 2, sections: [...plan.sections, { id: "extra", title: "Extra", markdown: "More context." }] };
   open();
   await screen.findByTestId("thread-draft");
   await sendBack();

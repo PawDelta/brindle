@@ -863,10 +863,12 @@ def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str,
         if submission_id is not None:
             # BEGIN IMMEDIATE keeps the lookup and insert together, even across daemon connections.
             origin = f"local-comment:{p['id']}:{submission_id}"
-            saved = c.execute("SELECT rev, anchor, author, body, attachments, question FROM plan_threads"
+            saved = c.execute("SELECT anchor, author, body, attachments, question FROM plan_threads"
                               " WHERE plan_id=? AND origin=?", (p["id"], origin)).fetchone()
             if saved is not None:
-                if (saved["rev"] != rev or json.loads(saved["anchor"]) != anchor or saved["author"] != author
+                # The current revision and anchor were validated by comment(). An unrelated
+                # edit since the first submission must not create another copy of this note.
+                if (json.loads(saved["anchor"]) != anchor or saved["author"] != author
                         or saved["body"] != text or json.loads(saved["attachments"]) != attachments
                         or saved["question"] != question):
                     raise ServiceError("conflict", "submission_id already used for a different comment", 409)
