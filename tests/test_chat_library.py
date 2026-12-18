@@ -303,9 +303,10 @@ class SettlingApi(FakeApi):
         self.states = {"wr_learn": "submitted", "wr_doc": "submitted"}
         self.acts: list[str] = []
         self.decided: list[str] = []
-        self.dismissed: set[str] = set()        # suggestions already dismissed: a decide answers 409 "dismissed"
+        self.dismissed: set[str] = set()        # suggestions whose add the server refuses for good (a 403)
         self.lose_reply: set[str] = set()       # settled, but the answer never arrives (the server then 503s)
-        self.won: dict[str, dict] = {}          # the scope and text of the add that settled a suggestion
+        self.conflicts: set[str] = set()        # a 409 once: the server was busy, and settled nothing
+        self.rule_text: str | None = None       # what the server answers as the rule's text, if not the one sent
         self.settled_by: list[str] = []         # the thread of each decide that settled one
         self.fail_before: set[str] = set()      # a 503 before the server settles anything
         self.during_decide = lambda: None       # what another request does while a decide is in flight
@@ -334,17 +335,19 @@ class SettlingApi(FakeApi):
             self.fail_before.discard(suggestion)
             raise chat_link.ChatError(503, "unavailable", "never reached the server")
         if suggestion in self.dismissed:
-            raise chat_link.ChatError(409, "suggestion_settled", "already decided", {"decided": "dismissed"})
-        if suggestion in self.decided:       # the decision that settled it is named in the refusal
-            raise chat_link.ChatError(409, "suggestion_settled", "already decided",
-                                      {"decided": "added", **self.won[suggestion]})
-        self.decided.append(suggestion)
-        self.won[suggestion] = {"scope": body.get("scope"), "text": body.get("text")}
-        self.settled_by.append(threading.current_thread().name)
-        if suggestion in self.lose_reply:
-            self.lose_reply.discard(suggestion)
-            raise chat_link.ChatError(503, "unavailable", "the answer was lost")
-        return {"decided": "added", "apply_in_repo": {"kind": "rule", "text": body["text"]}}
+            raise chat_link.ChatError(403, "forbidden", "not yours to add")
+        if suggestion in self.conflicts:     # a busy server (chat_rules: the compare-and-set gave up): nothing settled
+            self.conflicts.discard(suggestion)
+            raise chat_link.ChatError(409, "conflict", "try again")
+        if suggestion not in self.decided:   # an add is settled once, and can be made again: it answers alike
+            self.decided.append(suggestion)
+            self.settled_by.append(threading.current_thread().name)
+            if suggestion in self.lose_reply:
+                self.lose_reply.discard(suggestion)
+                raise chat_link.ChatError(503, "unavailable", "the answer was lost")
+        if body.get("scope") != "repo":
+            return {"decided": "add"}
+        return {"decided": "add", "apply_in_repo": {"repo": "github.com/acme/search", "text": self.rule_text or body["text"]}}
 
 
 def _learned_text(root: Path) -> str:
@@ -441,7 +444,7 @@ def _add(kind: str) -> tuple[dict, dict]:
 
 @pytest.mark.parametrize("kind", [
     pytest.param("proposal", marks=pytest.mark.variant("a proposal someone else already settled leaves no guess behind")),
-    pytest.param("suggestion", marks=pytest.mark.variant("a dismissed suggestion answers 409 and writes nothing"))])
+    pytest.param("suggestion", marks=pytest.mark.variant("a suggestion whose add the server refuses (403) writes nothing"))])
 def test_proposal_recovery_a_refused_accept_leaves_nothing_owed_and_writes_nothing(db, recovering, kind):
     """A first accept the server refuses for good (settled by someone else, or the suggestion dismissed) wrote
     its intent down first: it must not make a later 409 read as this machine's own accept, or show a
@@ -465,10 +468,11 @@ def test_proposal_recovery_a_refused_accept_leaves_nothing_owed_and_writes_nothi
 
 @pytest.mark.parametrize("kind", [
     pytest.param("proposal", marks=pytest.mark.variant("a proposal's evidence is the request's accepted state")),
-    pytest.param("suggestion", marks=pytest.mark.variant("a suggestion's evidence is the 409 saying it was added"))])
+    pytest.param("suggestion", marks=pytest.mark.variant("a suggestion is finished by adding again: the server repeats its answer"))])
 def test_proposal_recovery_a_lost_settlement_reply_is_finished_from_the_kept_intent(db, recovering, kind):
-    """The server settles the request and the answer never arrives: nothing says what to write but the
-    intent kept before asking, and the server's own settled answer is the evidence to finish it."""
+    """The server settles the request and the answer never arrives. A proposal is finished from the intent
+    kept before asking, once the server shows it accepted; a suggestion by adding again, which the server
+    answers like the first time, with the rule's text."""
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
@@ -544,6 +548,9 @@ def test_proposal_recovery_an_interrupted_pack_write_keeps_the_old_pack_and_a_re
     assert text.count("Add the new rule.") == 1 and "Keep the old rule." in text
 
 
+WAIT = 10        # seconds a thread of an overlap test may wait for another: a failure, not a hang, past it
+
+
 class _Watched:
     """A lock that says when a thread had to wait for it."""
 
@@ -572,7 +579,7 @@ def test_proposal_recovery_two_overlapping_replays_add_one_pack_entry(db, tmp_pa
     def hold(*args, **kwargs):
         if threading.current_thread().name == "first":
             inside.set()
-            go.wait()
+            go.wait(WAIT)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(learned_rules, "_write_rule", hold)
@@ -580,21 +587,21 @@ def test_proposal_recovery_two_overlapping_replays_add_one_pack_entry(db, tmp_pa
     replay = lambda: learned_rules.write_team_rule(db, str(tmp_path), "sg_new", "Add the new rule.")  # noqa: E731
     first = threading.Thread(name="first", target=replay)
     first.start()
-    inside.wait()
+    assert inside.wait(WAIT)
     second = threading.Thread(name="second", target=replay)
     second.start()
-    waiting.wait()
+    assert waiting.wait(WAIT)                  # the second has reached the pack: waiting, or past the check
     go.set()
-    first.join()
-    second.join()
+    first.join(WAIT)
+    second.join(WAIT)
     assert (tmp_path / ".brindle" / "rules" / "learned.md").read_text().count("Add the new rule.") == 1
 
 
 @pytest.mark.variant("two adds overlap and the winner's reply is lost: the second must not settle first")
 def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_its_lost_reply(db, recovering, monkeypatch):
     """Two adds of one card overlap and the winner's reply is lost: the second must not settle it ahead of
-    the first (it would win with the first's record in the way), but wait, meet the settled card and finish
-    the first's kept record."""
+    the first (it would win with the first's mark in the way), but wait, and then add again, which the
+    server answers like the first and which finishes the rule."""
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
@@ -605,7 +612,7 @@ def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_it
     def during() -> None:
         if threading.current_thread().name == "first":
             inside.set()
-            go.wait()
+            go.wait(WAIT)
         else:
             arrived.set()                 # past the lock already: it was not held
 
@@ -622,58 +629,48 @@ def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_it
 
     first = threading.Thread(name="first", target=decide, args=("first",))
     first.start()
-    inside.wait()
+    assert inside.wait(WAIT)
     second = threading.Thread(name="second", target=decide, args=("second",))
     second.start()
-    arrived.wait()
+    assert arrived.wait(WAIT)
     go.set()
-    first.join()
-    second.join()
+    first.join(WAIT)
+    second.join(WAIT)
     assert api.settled_by == ["first"] and list(raised) == ["first"]       # the second did not settle it
     assert _learned_text(root).count("Pin the parser.") == 1 and db.chat_intent(ORG, api.sub, "sg_1") is None
 
 
-@pytest.mark.parametrize(("scope", "text", "written"), [
-    pytest.param("org", "Pin the parser.", None, marks=pytest.mark.variant("the org add that lost its reply settled it")),
-    pytest.param("repo", "Pin the parser, edited.", "Pin the parser, edited.",
-                 marks=pytest.mark.variant("an edited repo add that lost its reply settled it: its text is the rule"))])
-def test_proposal_recovery_a_lost_reply_of_another_add_decides_what_the_kept_guess_becomes(
-        db, recovering, scope, text, written):
+def test_proposal_recovery_a_busy_server_keeps_the_mark_and_a_repeated_add_writes_the_servers_text(db, recovering):
+    """A 409 on a suggestion's add is a busy server, not a settled card: the mark that the add was tried is
+    kept, nothing is written from what this machine guessed, and adding again finishes it with the rule
+    text the server answers (which is not the text the person sent)."""
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
     api, root = recovering
     params, body = _add("suggestion")
-    api.fail_before.add("sg_1")
-    with pytest.raises(ServiceError):
-        routes_chat.chat_decide(db, params, body)                       # a guess is kept: unknown outcome
-    api.lose_reply.add("sg_1")
-    with pytest.raises(ServiceError):
-        routes_chat.chat_decide(db, params, {**body, "scope": scope, "text": text})    # settles it, reply lost
-
-    if written is None:
-        with pytest.raises(ServiceError):                               # "added", but not as this repo's rule
-            routes_chat.chat_decide(db, params, body)
-        assert not (root / ".brindle" / "rules" / "learned.md").exists()
-        assert db.chat_intent(ORG, api.sub, "sg_1") is None
-    else:
+    api.conflicts.add("sg_1")
+    api.rule_text = "The server's own wording."
+    with pytest.raises(ServiceError) as busy:
         routes_chat.chat_decide(db, params, body)
-        assert written in _learned_text(root) and "Pin the parser." not in _learned_text(root)
+    assert busy.value.http_status == 409 and db.chat_intent(ORG, api.sub, "sg_1") is not None
+    assert not (root / ".brindle" / "rules" / "learned.md").exists()
+
+    routes_chat.chat_decide(db, params, body)
+    assert "The server's own wording." in _learned_text(root) and "Pin the parser." not in _learned_text(root)
+    assert db.chat_intent(ORG, api.sub, "sg_1") is None
 
 
-def test_proposal_recovery_a_repo_add_that_never_reached_the_server_is_forgotten_once_another_add_settles_it(
+def test_proposal_recovery_a_mark_left_by_an_add_that_never_reached_the_server_goes_when_another_add_settles_it(
         db, recovering):
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
-    api, root = recovering
+    api, _root = recovering
     params, body = _add("suggestion")
     api.fail_before.add("sg_1")
     with pytest.raises(ServiceError):
-        routes_chat.chat_decide(db, params, body)                               # a guess is kept: unknown outcome
-    routes_chat.chat_decide(db, params, {"action": "add", "scope": "org", "text": "Pin the parser.", "conv": CONV})
-    assert db.chat_intent(ORG, api.sub, "sg_1") is None                         # the org add settled it instead
-
-    with pytest.raises(ServiceError):                                           # a repo add now meets "added" ...
         routes_chat.chat_decide(db, params, body)
-    assert not (root / ".brindle" / "rules" / "learned.md").exists()            # ... of the org add: no repo rule
+    assert db.chat_intent(ORG, api.sub, "sg_1") is not None                      # unknown outcome: kept
+    routes_chat.chat_decide(db, params, {"action": "add", "scope": "org", "text": "Pin the parser.", "conv": CONV})
+    assert db.chat_intent(ORG, api.sub, "sg_1") is None                          # the org add settled it instead

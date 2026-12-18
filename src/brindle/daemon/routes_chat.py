@@ -1320,26 +1320,6 @@ def _decision_lock(key: tuple[str, str, str]) -> threading.Lock:
     return _decision_locks[hash(key) % len(_decision_locks)]
 
 
-def _earlier_add(db: DB, org: str, sub: str, suggestion: str, prior: dict | None, e: Any) -> dict | None:
-    """The intent to finish when a repo add is answered 409 (the card is settled): this machine's earlier
-    add, or None when nothing says it was. Only evidence of that decision counts: this machine's record
-    says the server confirmed it, or the server's refusal names the decision that settled the card as an
-    add with scope ``repo`` (and its text, which is then the rule's). Any other settled answer (another
-    scope, a dismissal) means an unconfirmed guess lost, and it is dropped; one that says nothing is
-    kept, to be matched by a later answer that does."""
-    if prior is None:
-        return None
-    if prior.get("confirmed"):
-        return prior
-    said = e.reply if isinstance(e.reply, dict) else {}
-    if said.get("decided") == "added" and said.get("scope") == "repo":
-        text = said.get("text")
-        return {**prior, "rule": {**prior["rule"], "text": text if isinstance(text, str) and text else prior["rule"]["text"]}}
-    if said.get("decided") or said.get("scope"):
-        db.drop_unconfirmed_chat_intent(org, sub, suggestion)
-    return None
-
-
 def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, suggestion: str) -> dict:
     from brindle.pro.chat_link import ChatError
 
@@ -1350,7 +1330,7 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, 
         raise ServiceError("invalid", "adding a rule names its scope")
     if not (want.action == "add" and want.scope == "repo"):
         got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
-        db.drop_unconfirmed_chat_intent(org, sub, suggestion)    # another decision settled it: no repo add is owed
+        db.drop_unconfirmed_chat_intent(org, sub, suggestion)    # decided another way: the mark of a repo add goes
         if got.get("rule"):
             _refetch_library(org)
         return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule")).to_json()
@@ -1358,27 +1338,23 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, 
     if not isinstance(address, str) or _repo_roots(db, [address]).get(address) is None:
         raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
                                           "or choose the channel or org scope", 409)
-    # As for a proposal (_decide_proposal): what is owed in the checkout is written down before the server
-    # settles the suggestion. A later add that the server answers 409 finishes the work from that record,
-    # but only with evidence that the earlier add was the one that settled it (the record says the server
-    # confirmed it, or the refusal itself says the suggestion was added): a suggestion dismissed, or added
-    # elsewhere, answers 409 too and must write nothing.
+    # As for a proposal (_decide_proposal): that a repo add was tried is written down before the server is
+    # asked, and kept when the answer is unknown (a lost reply, a server error, or a 409, which is a busy
+    # server and settles nothing). The server's add can be repeated and answers each time with the rule's
+    # text, so the work is finished by adding again, from that answer: what was written down before it is
+    # only a mark, never what is written in the checkout.
     reviews = _suggestion_rule(db, org, conv, suggestion).get("branches")
     shape = {"repo": address, "text": want.text or "", "reviews": reviews if isinstance(reviews, int) else 0}
-    prior = db.chat_intent(org, sub, suggestion)
     attempt = _begin_intent(db, org, sub, suggestion, {"rule": shape})
     try:
         got = link.api.decide(suggestion, want.model_dump(exclude_none=True))
     except ChatError as e:
-        intent = _earlier_add(db, org, sub, suggestion, prior, e) if e.status == 409 else None
-        if intent is None:
+        if e.status != 409:
             _abandon_intent(db, org, sub, suggestion, attempt, e)
-            raise _refusal(e) from None
-        got = {"decided": "added"}                           # settled by the earlier add: finish its work
-    else:
-        apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
-        intent = {"rule": {**shape, "text": str(apply.get("text") or want.text or "")}} if apply else {}
-        _confirm_intent(db, org, sub, suggestion, intent)
+        raise _refusal(e) from None
+    apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
+    intent = {"rule": {**shape, "text": str(apply.get("text") or want.text or "")}} if apply else {}
+    _confirm_intent(db, org, sub, suggestion, intent)
     committed, _library = _apply_intent(db, org, sub, link, suggestion, intent)
     if got.get("rule"):
         _refetch_library(org)
