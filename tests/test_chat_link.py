@@ -744,6 +744,59 @@ def test_same_org_identity_switch_during_privacy_change_refuses_cached_session(m
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("path, reader, answer", [
+    ("/v1/chat", "convs", lambda r: r.json()["link"] == "connecting" and not r.json().get("conversations")),
+    ("/v1/chat/conversations/c_old/messages", "window", lambda r: r.status_code == 503),
+])
+def test_account_switch_io_cache_read_never_mixes_two_owners(monkeypatch, path, reader, answer):
+    """A same-org sign-in change while a route reads the cache: the answer is the old owner's whole
+    or nothing, never the old owner's identity over the new owner's rows."""
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from test_routes_chat import signed_in
+
+    from brindle.daemon.routes_chat import CHAT_ROUTES
+
+    old = FakeApi(convs={"c_old": []})
+    signed_in(monkeypatch, old)
+    new = FakeApi(convs={"c_new": []})
+    new.sub = "usr_new"
+    read = getattr(chat_cache, reader)
+
+    def switched(db, org, *args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_cache, reader, read)
+            chat_cache.forget_org(db, org)
+            signed_in(patch, new)
+            return read(db, org, *args, **kwargs)
+
+    monkeypatch.setattr(chat_cache, reader, switched)
+    assert answer(TestClient(Starlette(routes=CHAT_ROUTES)).get(path))
+
+
+def test_account_switch_io_old_link_outbox_is_not_sent_with_the_new_credentials(monkeypatch):
+    from test_routes_chat import signed_in
+
+    from brindle import plan_outbox
+    from brindle.pro import auth
+
+    old = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, old)
+    api = chat_link.ChatApi(old.org, session=lambda: (object(), "new-sign-in"), device=lambda: "d1")
+    link = ChatLink(api, FakeTransport())
+    link.me = {"sub": old.sub}
+    link.expected_sub = old.sub
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (old.org, "usr_new"))
+    sent: list = []
+    monkeypatch.setattr(auth, "authed", lambda client, store, *args, **kwargs: sent.append(store) or (200, {}))
+    db = DB()
+    plan_outbox.queue_chat(db, old.sub, f"{old.org}/c_general", ("old-draft", "/messages", {"text": "old account"}))
+    asyncio.run(link.drain_outbox())
+    assert sent == []
+    # Kept for the old account's next sign-in, not refused.
+    assert plan_outbox.chat_row(db, old.sub, f"{old.org}/", "old-draft")["state"] == "waiting"
+
+
 def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
     db = DB()
     rechecks = Rechecks()

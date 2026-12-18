@@ -66,6 +66,21 @@ class ChatApi:
         self.org = org
         self._session = session
         self._device = device
+        self.pinned_sub: str | None = None      # the one subject this api may send for (set by its link)
+
+    def _only_pinned_account(self) -> None:
+        """Refuse to send with credentials of anyone but the pinned subject. The refusal is retryable
+        (503): an outbox row stays waiting for its owner's next sign-in instead of being refused."""
+        from brindle.pro import analysis_docs
+
+        if self.pinned_sub is None:
+            return
+        try:
+            account = signed_in_account()
+        except analysis_docs.SignInBusy:
+            raise ChatError(503, "chat_connecting", "the sign-in could not be read") from None
+        if account != (self.org, self.pinned_sub):
+            raise ChatError(503, "account_changed", "the signed-in account is not the one this link is for")
 
     def _call(self, method: str, tail: str, body: dict | None = None) -> dict:
         """``/orgs/<org>/chat<tail>`` as the signed-in account, with the device id."""
@@ -78,6 +93,7 @@ class ChatApi:
         from brindle.pro import analysis_docs, auth
 
         client, store = (self._session or analysis_docs._session)()
+        self._only_pinned_account()      # after the credentials are taken: they are not newer than this check
         status, reply = auth.authed(client, store, method, path, form, headers={"X-Brindle-Device-Id": self._device()})
         if status >= 400:
             code = reply.get("error") if isinstance(reply.get("error"), str) else f"http_{status}"
@@ -503,7 +519,7 @@ class ChatLink:
         self.api, self.transport = api, transport
         self._upload = upload           # s2: run the session uploader (the daemon's link; a test's needn't)
         self.org = api.org
-        self.expected_sub: str | None = None  # pinned by AccountLink before the first bootstrap
+        self._expected_sub: str | None = None
         self._db_factory, self._clock, self._wait = db_factory, clock, wait
         self._cache: DB | None = None
         self._directory: dict[tuple, tuple[float, Future]] = {}
@@ -538,6 +554,18 @@ class ChatLink:
         from brindle.pro import session_log
 
         self.uploader = session_log.Uploader(db_factory)    # s2: the local sessions' status and log
+
+    @property
+    def expected_sub(self) -> str | None:
+        """The subject this link is for, pinned by AccountLink before the first bootstrap. The server
+        api is pinned to it too, so no call of this link goes out with another account's credentials."""
+        return self._expected_sub
+
+    @expected_sub.setter
+    def expected_sub(self, sub: str | None) -> None:
+        self._expected_sub = sub
+        if isinstance(self.api, ChatApi):
+            self.api.pinned_sub = sub
 
     async def _db(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """``fn(db, *args, **kwargs)`` on the link's database thread."""

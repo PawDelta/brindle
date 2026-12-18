@@ -133,6 +133,22 @@ def _cache_write(db: DB, sub: str, link: Any):
         yield
 
 
+@contextmanager
+def _cache_read(db: DB, sub: str, link: Any):
+    """Answer from the cache only if its owner is still the one the route started with. The account
+    monitor stops the old link and clears its cache before a new owner's rows exist, so an owner that
+    is unchanged after the reads means every row read was the old owner's; a changed one discards them.
+    The owner is re-read from the cache itself (``_account`` compares its ``me`` row), so rows of a
+    new owner are caught even when the daemon's own link looks unchanged."""
+    yield
+    try:
+        owner = _account(db)
+    except ServiceError:
+        owner = None
+    if owner != (link.org, sub, link):
+        raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+
+
 def _conv(db: DB, org: str, params: Params) -> dict:
     """The cached conversation the path names: one the person is not in is refused."""
     row = chat_cache.conv_row(db, org, params.get("conv", ""))
@@ -280,19 +296,26 @@ def chat_state(db: DB, params: Params, body: Body) -> dict:
         return ChatStateDTO(on=False, why_off=link.off, org=org).to_json()
     if not me:
         return ChatStateDTO(on=True, org=org, link="connecting").to_json()
-    rows = [r for r in chat_cache.convs(db, org) if not r.get("ended_at") and r.get("row") not in (None, "", "{}")]
-    addresses = sorted({a for r in rows for a in (json.loads(r["row"]).get("links") or []) if isinstance(a, str)})
-    roots = _repo_roots(db, addresses)
+    try:
+        with _cache_read(db, me["sub"], link):
+            rows = [r for r in chat_cache.convs(db, org) if not r.get("ended_at") and r.get("row") not in (None, "", "{}")]
+            addresses = sorted({a for r in rows for a in (json.loads(r["row"]).get("links") or []) if isinstance(a, str)})
+            roots = _repo_roots(db, addresses)
+            settings = chat_cache.person(db, org, "settings")
+            conversations = [_conv_dto(r, roots=roots) for r in rows]
+    except ServiceError as e:
+        if e.code != "chat_connecting":
+            raise
+        return ChatStateDTO(on=True, org=org, link="connecting").to_json()      # the owner changed mid-read
     running = link._task is not None and not link._task.done()
     return ChatStateDTO(on=True, org=org, link="live" if link.live else ("connecting" if running else "offline"),
-                        me=ChatMeDTO.model_validate(me),
-                        settings=chat_cache.person(db, org, "settings"),
-                        conversations=[_conv_dto(r, roots=roots) for r in rows]).to_json()
+                        me=ChatMeDTO.model_validate(me), settings=settings, conversations=conversations).to_json()
 
 
 def chat_messages(db: DB, params: Params, body: Body) -> dict:
-    org, sub, _link_ = _account(db)
-    return _page(db, org, sub, _conv(db, org, params), params)
+    org, sub, link = _account(db)
+    with _cache_read(db, sub, link):
+        return _page(db, org, sub, _conv(db, org, params), params)
 
 
 def chat_thread(db: DB, params: Params, body: Body) -> dict:
@@ -444,7 +467,8 @@ def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
     change = patch.model_dump(exclude_none=True, exclude={"if_version"})
     got = _change(db, sub, link, conv, patch.if_version,
                   lambda version: link.api.patch_conv(conv, {**change, "if_version": version}))
-    return _conv_dto(chat_cache.conv_row(db, org, conv), got)
+    with _cache_read(db, sub, link):
+        return _conv_dto(chat_cache.conv_row(db, org, conv), got)
 
 
 def _members(link: Any, sub: str, conv: str) -> dict:
@@ -490,8 +514,9 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
         roots[address] = root
     conv = _change(db, sub, link, cached["conv"], want.if_version,
                    lambda version: link.api.set_links(cached["conv"], list(roots), version))
-    return _conv_dto(chat_cache.conv_row(db, org, cached["conv"]), conv,
-                     roots=_repo_roots(db, [a for a in conv.get("links") or [] if isinstance(a, str)]))
+    with _cache_read(db, sub, link):
+        return _conv_dto(chat_cache.conv_row(db, org, cached["conv"]), conv,
+                         roots=_repo_roots(db, [a for a in conv.get("links") or [] if isinstance(a, str)]))
 
 
 def chat_people(db: DB, params: Params, body: Body) -> dict:
@@ -524,13 +549,15 @@ def chat_repos(db: DB, params: Params, body: Body) -> dict:
 def chat_search(db: DB, params: Params, body: Body) -> dict:
     """Search on the device: the cache and nothing else (spec.md 5.4), with the search bar's filters
     (UC-15): ``conv``, ``sender``, ``after`` and ``before`` (epoch seconds) and ``thread``."""
-    org, _sub, _link_ = _account(db)
+    org, sub, link = _account(db)
     limit = max(1, min(_int(params, "limit", 20) or 20, 100))
     thread = params.get("thread") or None
     if thread is not None and thread not in chat_cache.SEARCH_THREAD:
         raise ServiceError("invalid", f"thread must be one of {', '.join(chat_cache.SEARCH_THREAD)}")
-    hits = chat_cache.search(db, org, params.get("q", ""), params.get("conv") or None, params.get("sender") or None,
-                             limit, after=_int(params, "after"), before=_int(params, "before"), thread=thread)
+    with _cache_read(db, sub, link):
+        hits = chat_cache.search(db, org, params.get("q", ""), params.get("conv") or None,
+                                 params.get("sender") or None, limit, after=_int(params, "after"),
+                                 before=_int(params, "before"), thread=thread)
     return {"hits": [ChatHitDTO.model_validate(h).to_json() for h in hits], "source": "device"}
 
 
@@ -763,8 +790,9 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     root_id = _session_root(db, params)
     tell = ChatTellDTO.model_validate(body)
     org, sub, link = _account(db)
-    cached = _conv(db, org, {"conv": tell.conv})
-    found, _ = chat_cache.window(db, org, cached["conv"], thread=tell.root or 0, after=tell.seq - 1, limit=1)
+    with _cache_read(db, sub, link):
+        cached = _conv(db, org, {"conv": tell.conv})
+        found, _ = chat_cache.window(db, org, cached["conv"], thread=tell.root or 0, after=tell.seq - 1, limit=1)
     message = (found[0].get("message") or {}) if found and found[0]["seq"] == tell.seq else {}
     text = str(message.get("text") or "")
     if not text:
@@ -919,10 +947,11 @@ def chat_file(db: DB, params: Params, body: Body) -> Any:
     file = params.get("file", "")
     if not _FILE_ID.match(file):
         raise ServiceError("invalid", "that is not a file id")
-    cached = chat_cache.cached_file(db, org, file)
-    if cached is not None:
-        _conv(db, org, {"conv": cached["conv"]})        # a conversation the person left is deleted, files too
-        return _file_reply(Path(cached["path"]).read_bytes(), cached["name"])
+    with _cache_read(db, sub, link):
+        cached = chat_cache.cached_file(db, org, file)
+        if cached is not None:
+            _conv(db, org, {"conv": cached["conv"]})        # a conversation the person left is deleted, files too
+            return _file_reply(Path(cached["path"]).read_bytes(), cached["name"])
     found = chat_cache.file_message(db, org, file)
     if found is None:
         raise ServiceError("not_found", "no message in your conversations carries that file", 404)
@@ -1135,14 +1164,15 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
     server posted in the person's conversations (``conv`` narrows it to one), each one's state read from
     the server, which keeps it. The board shows them as Drafting cards marked with the agent's name; a
     proposal decided or no longer readable is left out."""
-    org, _sub, link = _account(db)
+    org, sub, link = _account(db)
     conv = params.get("conv") or None
-    if conv:
-        _conv(db, org, {"conv": conv})
-    rows = db.conn.execute(
-        "SELECT conv, seq, at, message FROM chat_messages WHERE org=? AND (? IS NULL OR conv=?) AND "
-        f"{_rule_field('proposal')} IS NOT NULL AND {_rule_field('area')}='library' "
-        "ORDER BY at DESC, seq DESC LIMIT ?", (org, conv, conv, PROPOSALS_SHOWN)).fetchall()
+    with _cache_read(db, sub, link):
+        if conv:
+            _conv(db, org, {"conv": conv})
+        rows = db.conn.execute(
+            "SELECT conv, seq, at, message FROM chat_messages WHERE org=? AND (? IS NULL OR conv=?) AND "
+            f"{_rule_field('proposal')} IS NOT NULL AND {_rule_field('area')}='library' "
+            "ORDER BY at DESC, seq DESC LIMIT ?", (org, conv, conv, PROPOSALS_SHOWN)).fetchall()
     from brindle.pro.chat_link import ChatError
 
     found: list[ChatProposalDTO] = []
