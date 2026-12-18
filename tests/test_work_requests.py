@@ -11,7 +11,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from brindle import agents, permissions, plan_outbox
+from brindle import agents, permissions, plan_outbox, tmux
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
@@ -290,14 +290,32 @@ def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_not
     with monkeypatch.context() as patch:
         patch.setattr(sessions, "launch", consumed_before_launch)
         asyncio.run(chat_link.active().drain_outbox())
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     assert not launched
     assert {a["status"] for a in db.conn.execute("SELECT status FROM agents").fetchall()} == {"failed"}
+    # Whoever consumed the intent owns the request: this abandoned spawn failed nobody's work.
+    assert api.requests["req_1"]["state"] == "working" and [a for a in api.acts if a[1]["action"] == "fail"] == []
+    assert not db.conn.execute("SELECT 1 FROM plan_outbox WHERE state='waiting'").fetchone()
 
 
-def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accepting, monkeypatch):
+@pytest.mark.parametrize("pane", [
+    "none",
+    pytest.param("gated", marks=pytest.mark.variant(
+        "A pane made but never opened waits forever: it must be closed and replaced by one running CLI")),
+    pytest.param("running", marks=pytest.mark.variant(
+        "A pane whose launch finished is the CLI: recovery resumes its root and starts no second one")),
+])
+def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accepting, monkeypatch, pane):
     api, launched, _, repo = accepting
     db = DB()
     _queue_accept(db, api, repo)
+    panes: list[tmux.AgentPane] = []
+    monkeypatch.setattr(tmux, "agent_panes", lambda: list(panes))
+
+    def kill_window(target):
+        panes[:] = [p for p in panes if p.pane != target]
+
+    monkeypatch.setattr(tmux, "kill_window", kill_window)
 
     def cut_before_cli(*args, **kwargs):
         raise Cut
@@ -309,10 +327,18 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     reserved = json.loads(db.conn.execute(
         "SELECT launch FROM plan_outbox WHERE client_id='act-accept-req_1'").fetchone()["launch"])["root"]
     assert db.get_agent(reserved).status == "starting" and not launched
+    if pane != "none":      # the window exists and is recorded; only the gated one never started its CLI
+        db.update_agent(reserved, tmux_window="%9")
+        panes.append(tmux.AgentPane("%9", reserved, True, pane == "running"))
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    if pane == "running":
+        assert not launched and session_log.session_for_request(db, "req_1") == reserved
+        assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (reserved,)).fetchone()[0] == 2
+        return
     root, = launched
-    assert root != reserved and db.get_agent(reserved).status == "failed"
+    assert root != reserved and db.get_agent(reserved).status == "failed" and not panes
     assert session_log.session_for_request(db, "req_1") == root
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0] == 2
 
 
 def test_queued_accept_from_an_older_client_can_be_recovered_explicitly(accepting):

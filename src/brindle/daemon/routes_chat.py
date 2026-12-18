@@ -1411,7 +1411,12 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
     return None
 
 
-class _AccountChanged(ServiceError):
+class _LeaveForRetry(ServiceError):
+    """Stop this attempt and leave the confirmed launch as it is, to be finished by a later drain: the
+    request is not failed, and nothing this attempt does not own is cleared."""
+
+
+class _AccountChanged(_LeaveForRetry):
     """Leave the confirmed launch for the original account's next drain."""
 
 
@@ -1456,7 +1461,9 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
             if not db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
                                    "AND state='sent' AND launch IS NOT NULL",
                                    (json.dumps(launch), *where)).rowcount:
-                raise ServiceError("request_settled", "the accepted launch is no longer pending", 409)
+                # Another attempt consumed the intent: this spawn is abandoned, and the request
+                # (now that attempt's) is neither cleared nor failed here.
+                raise _LeaveForRetry("request_settled", "the accepted launch is no longer pending", 409)
 
         started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
                                  preset=preset, before_launch=check_account, on_row=reserve,
@@ -1475,10 +1482,25 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
 
 
 def _never_started(db: DB, root: str) -> bool:
-    """A reserved root whose CLI did not start: no row, a failed one, or one still ``starting``
-    with no window made. The caller holds the request's lock, so no launch is racing this look."""
+    """A reserved root whose CLI did not start, and whose leftovers are now gone. A status past
+    ``starting`` is the CLI's own hooks, so it ran. While ``starting``, only tmux can say: a pane
+    whose launch finished (``@brindle_launched``) is running, and any other pane (a window made but
+    its gate never opened, which waits forever) is closed here. When tmux can't say, or a pane
+    won't close, the attempt is left for a later drain. The caller holds the request's lock."""
+    from brindle import agents, tmux
+
     agent = db.get_agent(root)
-    return agent is None or agent.status == "failed" or (agent.status == "starting" and not agent.tmux_window)
+    if agent is None or agent.status == "failed":
+        return True
+    if agent.status != "starting":
+        return False
+    try:
+        if any(p.agent == root and p.alive and p.launched for p in tmux.agent_panes()):
+            return False
+        agents.settle_panes(db, [agent])
+    except (tmux.TmuxError, agents.StrayPane, OSError) as e:
+        raise _LeaveForRetry("chat_connecting", "the reserved session's pane can't be checked yet", 503) from e
+    return True
 
 
 def resume_accept(db: DB, link: Any, sub: str, doc: str, request: str) -> None:
@@ -1522,7 +1544,7 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
     if root is None:
         try:
             root = _start_for_request(db, sub, org, link, view, launch)
-        except _AccountChanged:
+        except _LeaveForRetry:
             raise
         except Exception:
             with db.tx():
