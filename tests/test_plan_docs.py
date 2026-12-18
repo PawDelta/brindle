@@ -91,7 +91,7 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
 
 @pytest.mark.variant("a reply must reach the supervisor whether it started the thread or answered in it")
 @pytest.mark.parametrize("supervisor_started", [False, True], ids=["answer", "note"])
-def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, supervisor_started, monkeypatch):
+def test_person_reply_reaches_supervisor_and_skips_send_back(db, session, supervisor_started, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN)["id"]
@@ -143,7 +143,28 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
         assert client.post(path, json={"parent": people_thread, "text": missed, "question": True}).status_code == 200
     replies = next(t for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == people_thread)["replies"]
     assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
-    assert not any(missed in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+    message, record, ids = plan_docs.pending(db, plans.get(db, pid))
+    for reply in replies[-2:]:
+        assert reply["id"] not in ids
+        assert all(reply["text"] not in line for line in message + record)
+
+
+@pytest.mark.variant("resolving a comment hides its unsent replies until reopened, unlike accepting a suggestion")
+def test_send_back_replies_after_resolve_and_reopen(db, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    thread = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "s1"}, "Check scope.")
+    reply = plan_docs.comment(db, pid, 1, None, "Include new orgs.", parent=thread)
+    suggestion = plan_docs.suggest(db, pid, 1, "s1", 0, "", "Today, ")
+    follow_up = plan_docs.comment(db, pid, 1, None, "Also update the rollout.", parent=suggestion)
+    plan_docs.accept(db, pid, suggestion, 1)
+    plan = plans.get(db, pid)
+
+    plan_docs.resolve(db, pid, thread, author=plan_docs.PERSON)
+    assert plan_docs.pending(db, plan)[2] == [follow_up]
+    plan_docs.resolve(db, pid, thread, resolved=False, author=plan_docs.PERSON)
+    assert plan_docs.pending(db, plan)[2] == [thread, reply, follow_up]
 
 
 @pytest.mark.variant("a comment committed just before the verdict must reach the supervisor's wake prompt")
