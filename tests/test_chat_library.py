@@ -345,7 +345,7 @@ def recovering(db, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("fails_after_writing", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("the write itself fails: the rule is lost unless it is replayed")),
     pytest.param(True, marks=pytest.mark.variant("the rule is on disk when the route dies: a replay must not add it twice"))])
 @pytest.mark.parametrize("kind", ["proposal", "suggestion"])
 def test_proposal_recovery_a_rule_the_server_accepted_is_written_once_on_the_next_accept(
