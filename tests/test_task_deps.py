@@ -305,7 +305,10 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
     assert bus.tail(db, kinds=("pipeline.removed",))[0]["agent_id"] is not None
 
 
-@pytest.mark.parametrize("by", ["person", "supervisor"])
+@pytest.mark.parametrize("by", [
+    pytest.param("person", marks=pytest.mark.variant("The app and CLI remove a workspace without the MCP handler")),
+    "supervisor",
+])
 def test_work_merged_by_hand_is_not_cancelled_with_its_interrupted_launch(db, repo, boss, monkeypatch, by):
     quiet_removal(monkeypatch)
     monkeypatch.setattr(mcp_server, "DB", lambda: db)
