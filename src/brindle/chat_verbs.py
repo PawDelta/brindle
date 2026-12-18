@@ -691,19 +691,35 @@ def _keyed_proposal(receipt: Path, stem: str, markdown: str) -> str:
 
     draft = receipt.with_suffix(".draft")
     pending = receipt.with_suffix(".pending")
-    try:
-        name = receipt.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        # After an interrupted rename, the two names still refer to the same file
-        # even if a person has edited its contents. A collision has a different inode.
+    published = receipt.with_suffix(".published")
+
+    def recorded(path: Path) -> str | None:
         try:
-            name = pending.read_text(encoding="utf-8")
-            published = draft.samefile(receipt.with_name(name))
+            return path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            published = False
-        if not published:
-            name = _publish_proposal(draft, stem, markdown, pending)
-        private_file.replace(pending, receipt)
+            return None
+
+    name = recorded(receipt)
+    if name is None:
+        name = recorded(published)
+        if name is None:
+            name = recorded(pending)
+            if name is None:
+                name = _publish_proposal(draft, stem, markdown, pending)
+            else:
+                # Interrupted between choosing the candidate and recording success.
+                # Finish an absent link exclusively. An occupied name could be an
+                # atomic edit or an unrelated file, so require proof before claiming it.
+                path = receipt.with_name(name)
+                try:
+                    os.link(draft, path)
+                except FileExistsError:
+                    if not draft.samefile(path):
+                        raise VerbError(f"Cannot verify the interrupted proposal at {name}") from None
+            # Record success independently of the Markdown inode before finalization.
+            os.link(pending, published)
+        private_file.replace(published, receipt)
+    pending.unlink(missing_ok=True)
     draft.unlink(missing_ok=True)
     return name
 
@@ -721,6 +737,8 @@ def _publish_proposal(draft: Path, stem: str, markdown: str, pending: Path | Non
             os.link(draft, path)  # Publish only complete markdown, exclusively.
             return path.name
         except FileExistsError:
+            if pending is not None:
+                pending.unlink()
             number += 1
             path = draft.with_name(f"{stem}-{number}.md")
 

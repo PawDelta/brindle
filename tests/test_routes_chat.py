@@ -521,7 +521,7 @@ def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, t
         with pytest.raises(OSError):
             propose("Recovery", K2)
     published, = set(folder.glob("*.md")) - before
-    published.write_text("Edited before recovery")
+    private_file.write_text(published, "Edited before recovery")
     recovered = propose("Recovery", K2)
     assert published.name in recovered
     assert set(folder.glob("*.md")) == before | {published}
