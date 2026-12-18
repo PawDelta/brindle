@@ -244,15 +244,20 @@ def take(db: DB, agent: Agent) -> tuple[str, list] | None:
     if nothing. A failure part way puts back what it had taken. The nonce
     is recorded before the text leaves, so the prompt Claude Code wakes the
     model with is known as brindle's, never the person speaking (handed_over)."""
+    from brindle import agents
+
     nonce = secrets.token_hex(8)
     taken: list = []
     parts = []
     try:
         while (msg := db.pop_pending(agent.id, waiter_pid=os.getpid())) is not None:
             taken.append(msg)
-            parts.append(frame(db, msg.body, msg.sender_id, nonce))
+            parts.append(frame(db, agents.queued_message_text(db, msg), msg.sender_id, nonce))
         if parts:
             _record_nonce(db, agent.id, nonce)
+        if any(m.recovered_peer for m in taken) and agents.recovered_recipient(db, agent) is None:
+            give_back(db, agent.id, taken)
+            return None
     except BaseException:
         give_back(db, agent.id, taken)
         raise

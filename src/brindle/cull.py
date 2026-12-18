@@ -54,7 +54,7 @@ from pathlib import Path
 
 from brindle import agents, config, filelock, git, procs, status_cache, sweep_timing, tmux
 from brindle.config import CONFIG_DIR, WORKTREES_DIR, brindle_home, load_repo_config, worktrees_dir
-from brindle.db import DB, Agent, GoalArchiveError, Workspace
+from brindle.db import DB, PEER_MAIL_GRACE, Agent, GoalArchiveError, Workspace
 from brindle.pro import route_health
 
 # An agent this new may not have its window recorded yet.
@@ -62,7 +62,7 @@ LAUNCH_GRACE = agents.LAUNCH_GRACE
 LOCK_MAX_AGE = 24 * 3600   # a lock file untouched this long is cleaned up
 # How long a message waits for its normal delivery (a hook, the start-up
 # flush) before a sweep retries it.
-FLUSH_RETRY_AFTER = 30.0
+FLUSH_RETRY_AFTER = PEER_MAIL_GRACE
 
 
 # What runs the sweep on a clock (each sidebar, the daemon's watch) runs one a
@@ -365,16 +365,13 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     for a in db.list_agents():
         if a.status != "idle" or a.headless or a.dismissed_at is not None or not agents.runs_process(a):
             continue
-        oldest = db.oldest_pending(a.id)
-        # Give any queued notice its normal chance to deliver first.
-        if oldest is None and (a.mode != "interactive" or a.parent_id is not None):
-            continue
         if not here(a) or not alive(a):
             continue
-        if oldest is None:
-            if not db.queue_held_peers(a.id, now - FLUSH_RETRY_AFTER):
-                continue
-        elif now - oldest < FLUSH_RETRY_AFTER:
+        before = now - FLUSH_RETRY_AFTER
+        if a.mode == "interactive" and a.parent_id is None:
+            db.queue_held_peers(a.id, before)
+        oldest = db.oldest_pending(a.id)
+        if oldest is None or oldest > before:
             continue
         try:
             if agents.flush(db, a.id):
