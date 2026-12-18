@@ -10,7 +10,7 @@ import conftest
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, mcp_server, plan_docs, plans, providers, spawn, visual_offers
+from brindle import agents, bus, mcp_server, plan_docs, plans, providers, spawn, visual_offers, wake
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
 from brindle.service import inbox
@@ -20,6 +20,7 @@ from test_plans import AUTH, DECISIONS, PLAN, TOKEN, messages, session, work  # 
 SUMMARY = "Workers run on a machine the customer controls. Code never passes through PawDelta."
 QUOTE = "a machine the customer controls"
 REAL_IS_ALIVE = agents.is_alive   # the session fixture replaces it
+REAL_SILENT = wake.silent  # conftest disables silent delivery
 
 
 async def _post_as_uvicorn_serves(app, path: str, body: dict) -> list[dict]:
@@ -143,6 +144,37 @@ def test_a_person_reply_reaches_the_supervisor_in_its_thread(db, session, superv
     replies = next(t for t in plans.to_dto(db, plans.get(db, pid))["threads"] if t["id"] == people_thread)["replies"]
     assert [r["author"] for r in replies[-2:]] == [plan_docs.PERSON, "system"]
     assert not any(missed in line for line in plan_docs.pending(db, plans.get(db, pid))[0])
+
+
+@pytest.mark.variant("a comment committed just before the verdict must reach the supervisor's wake prompt")
+def test_send_back_comments_saved_before_the_verdict(db, session, monkeypatch):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    path = f"/v1/plans/{pid}"
+    db.conn.execute("UPDATE agents SET headless=0 WHERE id=?", (boss.id,))
+    monkeypatch.setattr(wake, "silent", REAL_SILENT)
+    wake.arm_poke(boss.id)
+    feedback = "Keep the presets private to each org."
+    guard = plan_docs.revision_guard
+
+    def finish_post(db, plan_id):
+        # The comment request finishes while Send back is preparing its transaction.
+        with TestClient(build_app(TOKEN), headers=AUTH) as other:
+            posted = other.post(path + "/comments", json={
+                "rev": 1, "anchor": {"kind": "section", "section": "lede"}, "text": feedback})
+            assert posted.status_code == 200
+        return guard(db, plan_id)
+
+    monkeypatch.setattr(plan_docs, "revision_guard", finish_post)
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        sent = client.post(path + "/decide", json={
+            "rev": 1, "approved": False, "picks": {}, "comments": [], "note": ""})
+        assert sent.status_code == 200
+    assert wake.poke_path(boss.id).read_text()
+    prompt, _ = wake.take(db, db.get_agent(boss.id))
+    assert feedback in prompt
+    assert sent.json()["threads"][0]["sent"]
 
 
 @pytest.mark.variant("regression: a revision must publish an event to the open plan reader; failed on base")
