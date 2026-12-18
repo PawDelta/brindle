@@ -3240,7 +3240,7 @@ def review_pr(
     try:
         target = pr_review.resolve_target(os.getcwd(), number, base)
         typer.echo(f"Reviewing {target.base_sha}...{target.head_sha}")
-        verdict = pr_review.review(target)
+        verdict = pr_review.run_reviewer(target)
     except (OSError, RuntimeError, ValueError) as exc:
         typer.echo(f"Review incomplete: {exc}", err=True)
         raise typer.Exit(2) from exc

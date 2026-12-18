@@ -1,5 +1,4 @@
 """Behavior contracts for the independently staged PR review entry points."""
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -48,21 +47,6 @@ def test_review_pr_cli_prints_the_pinned_diff_from_the_reviewer(repo, monkeypatc
     result = CliRunner().invoke(cli.app, ["review", "pr", "--base", "release"])
     assert result.exit_code == 0, result.output
     assert "new-file" in result.output and "already-in-base" not in result.output
-
-
-def test_review_reuses_approval_only_while_both_commits_match(repo, monkeypatch):
-    base = git.head(repo)
-    first = _change(repo, "first")
-    second = _change(repo, "second")
-    verdicts = iter([pr_review.Verdict(True, "one"), pr_review.Verdict(True, "two"),
-                     pr_review.Verdict(False, "three")])
-    monkeypatch.setattr(pr_review, "run_reviewer", lambda target: next(verdicts))
-    target = pr_review.Target(str(repo), base, first)
-    approved = pr_review.review(target)
-    assert approved.approved and pr_review.review(target) == approved
-    advanced = replace(target, head_sha=second)
-    assert pr_review.review(advanced).approved
-    assert not pr_review.review(replace(advanced, base_sha=first)).approved
 
 
 @pytest.fixture

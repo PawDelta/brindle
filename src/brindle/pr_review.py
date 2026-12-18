@@ -27,14 +27,3 @@ def resolve_target(path: str, number: int | None = None, base: str | None = None
 def run_reviewer(target: Target) -> Verdict:
     """Run the configured read-only agent on the pinned diff with the packaged pr_review.md."""
     raise NotImplementedError("PR reviewer launch")
-
-
-def review(target: Target) -> Verdict:
-    """Share in-flight work and reuse approvals only for this repository and commit pair.
-
-    Delegate new work to run_reviewer. Findings and launch failures are advisory
-    at submission time and must never count as approvals.
-    """
-    from brindle import pr_review_cache
-
-    return pr_review_cache.review(target, run_reviewer)
