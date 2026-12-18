@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DaemonError, type DaemonClient, type OrgSettingName, type OrgSettings, type ProviderUpdateMode } from "../../api/client";
-import { plain } from "../../api/wording";
+import { plainError } from "../../api/wording";
 import { alert, field, h2, label, main, quiet } from "../../components/ui";
 import { PROVIDER_UPDATE_CHOICES } from "./ProviderUpdatesSetting";
 
@@ -68,7 +68,7 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
     client.orgSettings().then(got => {
       if (generation.current === current) setState(got);
     }, e => {
-      if (generation.current === current) setError(plain(String(e)));
+      if (generation.current === current) setError(plainError(e));
     });
     return () => { generation.current++; };
   }, [client, reload]);
@@ -117,9 +117,9 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
               setError("These settings changed. The current values are shown; open the row to make your change again.");
             }
           } catch (readError) {
-            if (generation.current === current) setError(plain(String(readError)));
+            if (generation.current === current) setError(plainError(readError));
           }
-        } else setError(plain(String(e)));
+        } else setError(plainError(e));
       }
     } finally {
       saving.current = false;
