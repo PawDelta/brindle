@@ -84,7 +84,7 @@ def _asked(db):
 
 
 @pytest.mark.parametrize("ask,keyed,lost", [
-    ("comment", True, "app"),
+    pytest.param("comment", True, "app", marks=pytest.mark.variant("the app lost our answer, so its second send must not ask twice")),
     pytest.param("comment", True, "website", marks=pytest.mark.variant("the key finds the question the first send saved")),
     pytest.param("comment", True, "exit", marks=pytest.mark.variant("the next pass delivers what the last daemon saved")),
     pytest.param("reply", True, "app", marks=pytest.mark.variant("a reply's question is flagged only on this machine")),
@@ -257,7 +257,7 @@ def test_a_replay_finds_its_question_after_the_passage_moved(app, db, lib, asker
 
 
 @pytest.mark.parametrize("lost", [
-    "app", pytest.param("website", marks=pytest.mark.variant("the visual is answered once its question is found again"))])
+    pytest.param("app", marks=pytest.mark.variant("the app lost our answer, so the visual must not be answered twice")), pytest.param("website", marks=pytest.mark.variant("the visual is answered once its question is found again"))])
 def test_a_replayed_ask_for_a_visual_is_answered_once(app, db, lib, asker, lost):
     website, before = Website(lib), db.pending_count(asker.id)
     website.lose = int(lost == "website")
