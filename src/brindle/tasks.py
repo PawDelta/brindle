@@ -1650,6 +1650,14 @@ def _release_failed_start(db: DB, t: Task, *, forced: bool = False) -> str | Non
     return state
 
 
+class ForcedStartBusy(ValueError):
+    """A different launcher owns the manual-start slot."""
+
+    def __init__(self) -> None:
+        super().__init__("Another worker is still starting despite the load. "
+                         "Try again once it is up, or let this one wait for room.")
+
+
 def _take_forced_slot(db: DB, slot: contextlib.ExitStack) -> bool:
     """Recover an abandoned claim only while holding the launcher's slot."""
     try:
@@ -1703,12 +1711,15 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     # slow start nor a stale read can be mistaken for a dead launcher.
     with contextlib.ExitStack() as slot:
         if not _take_forced_slot(db, slot):
-            raise ValueError("Another worker was just started despite the load and is still starting; "
-                             "try again once it is up, or let this one wait for room.")
+            raise ForcedStartBusy()
         claimed, refused = _claim_admitted(db, t, lambda key: db.claim_forced_task(key, guarded=True))
         if refused:
             raise ValueError(f"Task {task_id} can't start now: the repo's policy refused it: {refused}")
         if not claimed:
+            # A pre-upgrade launcher can own the database slot without the file lock.
+            now = db.get_task(t.id)
+            if now is not None and now.state == "pending":
+                raise ForcedStartBusy()
             raise ValueError(f"Task {task_id} was just started or cancelled.")
         try:
             worker = start_queued(db, t)
