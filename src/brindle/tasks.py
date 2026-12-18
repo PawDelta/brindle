@@ -2559,8 +2559,16 @@ def sweep(db: DB) -> int:
     return started
 
 
-def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None) -> None:
-    """``ws`` was removed while its branch still had commits not in its base:
+def interrupted_launch(db: DB, worker: Agent) -> Task | None:
+    """Capture the registered launch before removal deletes the worker."""
+    row = db.conn.execute("SELECT task_id FROM task_launches WHERE agent_id=?", (worker.id,)).fetchone()
+    task = db.get_task(row[0]) if row else None
+    return task if task and task.state == "interrupted" else None
+
+
+def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None,
+                        interrupted: Task | None = None) -> None:
+    """``ws`` was removed with unmerged commits or an interrupted launch:
     cancel any pending task depending on it -- and, recursively, any pending
     task that in turn depends on those -- and tell each one's caller. Pass
     ``worker`` when successful removal has already deleted its agent row:
@@ -2568,6 +2576,15 @@ def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None) -
     worker = worker or agents.workspace_worker(db, ws)
     dep_ref = worker.id if worker else ws.branch
     worker_id = worker.id if worker else None
+    if interrupted:
+        with db.tx() as c:
+            cancelled = c.execute(
+                "UPDATE tasks SET state='cancelled' WHERE id=? AND state='interrupted' "
+                "AND agent_id IS NULL AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id)",
+                (interrupted.id,),
+            ).rowcount
+        if cancelled:
+            _notify_cancelled(db, interrupted, f"{dep_ref} was removed unmerged.", spare_held=False)
     for t in queued(db):
         caller_ws = db.get_workspace(t.caller_ws_id)
         if not caller_ws:

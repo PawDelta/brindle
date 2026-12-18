@@ -258,25 +258,40 @@ def test_task_id_dependency_dispatches(db, dependency_rows, event):
     assert tasks.known_dependency(db, boss.repo_root, upstream.id)
 
 
-def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monkeypatch):
+@pytest.mark.parametrize(("interrupted", "ahead"), [(False, 1), (True, 1), (True, 0)])
+def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monkeypatch, interrupted, ahead):
     caller, boss, workspace, _ = dependency_rows
-    upstream = workspace("upstream", branch="feature", tracked=True)
+    upstream = workspace("upstream", branch="feature", tracked=not interrupted)
     db.conn.execute("UPDATE workspaces SET kind='worktree' WHERE id=?", (upstream.id,))
     Path(upstream.path).mkdir(parents=True)
+    if interrupted:
+        task = tasks.enqueue(db, caller, boss, "developer", "work", "assign", isolate=True,
+                             branch="feature", done_when=None, files=None, depends_on=None)
+        assert db.claim_task(task.id)
+        worker = Agent(agents.new_id(), upstream.id, "developer", "claude", caller.id, "assign",
+                       "processing", "", None, time.time())
+        db.add_agent(worker, task_id=task.id)
+        assert db.release_failed_start(task.id) == "interrupted"
+    else:
+        task, = db.list_tasks(boss.repo_root)
     pending = tasks.enqueue(db, caller, boss, "developer", "dependent", "assign",
                             isolate=True, branch="dependent", done_when=None, files=None,
-                            depends_on=[db.list_tasks(boss.repo_root)[0].id])
+                            depends_on=[f"task:{task.id}" if interrupted else task.id])
     monkeypatch.setattr(mcp_server, "_caller", lambda db: (caller, boss))
-    monkeypatch.setattr(mcp_server.git, "ahead_behind", lambda *a: (0, 1))
+    monkeypatch.setattr(mcp_server.git, "ahead_behind", lambda *a: (0, ahead))
     def refuse(*a, **k):
         raise workspaces.WorkspaceError("disk full")
     monkeypatch.setattr(workspaces, "remove", refuse)
     mcp_server.remove_workspace(upstream.id)
+    if interrupted:
+        assert db.get_task(task.id).state == "interrupted"
     assert db.get_task(pending.id).state == "pending"
     assert not bus.tail(db, kinds=("pipeline.removed",))
     monkeypatch.setattr(workspaces, "remove", lambda db, ws, **k:
                         (db.delete_workspace(ws.id) or workspaces.Removed(False, None, None)))
     mcp_server.remove_workspace(upstream.id)
+    if interrupted:
+        assert db.get_task(task.id).state == "cancelled"
     assert db.get_task(pending.id).state == "cancelled"
     assert bus.tail(db, kinds=("pipeline.removed",))[0]["agent_id"] is not None
 
