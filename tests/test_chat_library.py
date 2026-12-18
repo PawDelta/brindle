@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import threading
 from pathlib import Path
 
 import pytest
@@ -291,3 +292,385 @@ def test_rule_account_mutation_and_refresh_are_sent_only_for_the_initiating_acco
             routes_chat.chat_delete_rule(DB(), {"name": "tests"}, {})
     assert raised.value.http_status == 503
     assert [s[0] for s in sent] == ["POST"] * sent_for_old
+
+
+class SettlingApi(FakeApi):
+    """The server settles a proposal or suggestion once: a repeat accept is ``request_settled``, as the
+    server answers it (chat_requests.decide_proposal), and its state is then ``accepted``."""
+
+    def __init__(self) -> None:
+        super().__init__(convs={CONV: []})
+        self.states = {"wr_learn": "submitted", "wr_doc": "submitted"}
+        self.acts: list[str] = []
+        self.decided: list[str] = []
+        self.dismissed: set[str] = set()        # suggestions whose add the server refuses for good (a 403)
+        self.lose_reply: set[str] = set()       # settled, but the answer never arrives (the server then 503s)
+        self.conflicts: set[str] = set()        # a 409 once: the server was busy, and settled nothing
+        self.rule_text: str | None = None       # what the server answers as the rule's text, if not the one sent
+        self.settled_by: list[str] = []         # the thread of each decide that settled one
+        self.fail_before: set[str] = set()      # a 503 before the server settles anything
+        self.during_decide = lambda: None       # what another request does while a decide is in flight
+
+    def request(self, request: str) -> dict:
+        return {"request": {"request": request, "kind": "proposal", "state": self.states[request], "conv": CONV}}
+
+    def act(self, request: str, body: dict) -> dict:
+        if self.states[request] != body["expect"]:
+            raise chat_link.ChatError(409, "request_settled", "already decided")
+        self.acts.append(request)
+        self.states[request] = "accepted"
+        if request in self.lose_reply:
+            self.lose_reply.discard(request)
+            raise chat_link.ChatError(503, "unavailable", "the answer was lost")
+        reply: dict = {"request": {"request": request, "kind": "proposal", "state": "accepted"}}
+        if request == "wr_learn":
+            reply["apply_in_repo"] = {"kind": "learning", "repo": "github.com/acme/search", "text": "Pin the parser."}
+        else:
+            reply["create_in_library"] = {"what": "backlog_item", "title": "Nightly fuzzing", "text": "Fuzz it."}
+        return reply
+
+    def decide(self, suggestion: str, body: dict) -> dict:
+        self.during_decide()
+        if suggestion in self.fail_before:
+            self.fail_before.discard(suggestion)
+            raise chat_link.ChatError(503, "unavailable", "never reached the server")
+        if suggestion in self.dismissed:
+            raise chat_link.ChatError(403, "forbidden", "not yours to add")
+        if suggestion in self.conflicts:     # a busy server (chat_rules: the compare-and-set gave up): nothing settled
+            self.conflicts.discard(suggestion)
+            raise chat_link.ChatError(409, "conflict", "try again")
+        if suggestion not in self.decided:   # an add is settled once, and can be made again: it answers alike
+            self.decided.append(suggestion)
+            self.settled_by.append(threading.current_thread().name)
+            if suggestion in self.lose_reply:
+                self.lose_reply.discard(suggestion)
+                raise chat_link.ChatError(503, "unavailable", "the answer was lost")
+        if body.get("scope") != "repo":
+            return {"decided": "add"}
+        return {"decided": "add", "apply_in_repo": {"repo": "github.com/acme/search", "text": self.rule_text or body["text"]}}
+
+
+def _learned_text(root: Path) -> str:
+    return (root / ".brindle" / "rules" / "learned.md").read_text()
+
+
+@pytest.fixture
+def recovering(db, tmp_path, monkeypatch):
+    from test_work_requests import _checkout, _proposal_card
+
+    api = SettlingApi()
+    signed_in(monkeypatch, api)
+    root = _checkout(db, tmp_path)
+    chat_cache.apply_events(db, ORG, CONV, [
+        _proposal_card(1, "wr_learn", "learnings", repo="github.com/acme/search", text="Pin the parser."),
+        _proposal_card(2, "wr_doc", "library", what="backlog_item", title="Nightly fuzzing", text="Fuzz it."),
+        {"t": "message", "seq": 3, "id": f"{CONV}:3", "at": 3, "kind": "suggestion", "text": "Pin the parser.",
+         "by": {"kind": "brindle"}, "rule": {"suggestion": "sg_1", "repo": "github.com/acme/search"}}])
+    return api, root
+
+
+@pytest.mark.parametrize("fails_after_writing", [
+    pytest.param(False, marks=pytest.mark.variant("the write itself fails: the rule is lost unless it is replayed")),
+    pytest.param(True, marks=pytest.mark.variant("the rule is on disk when the route dies: a replay must not add it twice"))])
+@pytest.mark.parametrize("kind", ["proposal", "suggestion"])
+def test_proposal_recovery_a_rule_the_server_accepted_is_written_once_on_the_next_accept(
+        db, recovering, monkeypatch, kind, fails_after_writing):
+    """The server settles the request before the checkout is written: when that write fails (or the daemon
+    stops right after it), the next accept finds the request settled, so the rule was never written (or,
+    replayed naively, was written twice). The intent is kept until it is applied, and replay is idempotent."""
+    from brindle import learned_rules
+    from brindle.daemon import routes_chat
+
+    api, root = recovering
+    real = learned_rules.write_team_rule
+    broken = [True]
+
+    def flaky(*args, **kwargs):
+        if not broken:
+            return real(*args, **kwargs)
+        broken.clear()
+        if fails_after_writing:
+            real(*args, **kwargs)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(learned_rules, "write_team_rule", flaky)
+    if kind == "proposal":
+        decide, key, settled = {"suggestion": "wr_learn"}, "wr_learn", lambda: api.acts
+    else:
+        decide, key, settled = {"suggestion": "sg_1"}, "sg_1", lambda: api.decided
+    body = {"action": "add", "conv": CONV, **({"scope": "repo", "text": "Pin the parser."} if kind == "suggestion" else {})}
+    with pytest.raises(OSError):
+        routes_chat.chat_decide(db, decide, body)
+    assert settled() == [key]                                       # the server has decided it
+
+    got = routes_chat.chat_decide(db, decide, body)
+    assert got["committed"] and _learned_text(root).count("Pin the parser.") == 1
+    assert settled() == [key]                                       # and was asked once
+    assert db.chat_intent(ORG, api.sub, key) is None                # nothing is left owed
+
+
+def test_proposal_recovery_an_accepted_library_proposal_stays_on_the_board_until_its_item_is_queued(
+        db, recovering, monkeypatch):
+    from brindle.daemon import routes_chat
+
+    api, _root = recovering
+    real = plan_outbox.queue_chat
+    broken = [True]
+
+    def flaky(*args, **kwargs):
+        if broken:
+            broken.clear()
+            raise OSError("database is locked")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(plan_outbox, "queue_chat", flaky)
+    boards = lambda: [p["proposal"] for p in routes_chat.chat_proposals(db, {"conv": CONV}, {})["proposals"]]  # noqa: E731
+    with pytest.raises(OSError):
+        routes_chat.chat_decide(db, {"suggestion": "wr_doc"}, {"action": "add", "conv": CONV})
+    assert api.states["wr_doc"] == "accepted" and boards() == ["wr_doc"]      # still there to finish
+
+    got = routes_chat.chat_decide(db, {"suggestion": "wr_doc"}, {"action": "add", "conv": CONV})
+    assert got["library"] == "Nightly fuzzing" and api.acts == ["wr_doc"]
+    queued = db.conn.execute("SELECT tail, payload FROM plan_outbox WHERE kind = 'decision'").fetchall()
+    assert [t for t, _p in queued] == ["/library"] and boards() == []
+
+
+def _add(kind: str) -> tuple[dict, dict]:
+    """The route's params and body for adding a proposal or a repo suggestion."""
+    if kind == "proposal":
+        return {"suggestion": "wr_learn"}, {"action": "add", "conv": CONV}
+    return {"suggestion": "sg_1"}, {"action": "add", "scope": "repo", "text": "Pin the parser.", "conv": CONV}
+
+
+@pytest.mark.parametrize("kind", [
+    pytest.param("proposal", marks=pytest.mark.variant("a proposal someone else already settled leaves no guess behind")),
+    pytest.param("suggestion", marks=pytest.mark.variant("a suggestion whose add the server refuses (403) writes nothing"))])
+def test_proposal_recovery_a_refused_accept_leaves_nothing_owed_and_writes_nothing(db, recovering, kind):
+    """A first accept the server refuses for good (settled by someone else, or the suggestion dismissed) wrote
+    its intent down first: it must not make a later 409 read as this machine's own accept, or show a
+    completed Library proposal on the board again."""
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, root = recovering
+    api.states["wr_doc"] = "accepted"                   # the Library proposal was completed elsewhere
+    api.dismissed.add("sg_1")
+    params, body = _add(kind)
+    if kind == "proposal":
+        params = {"suggestion": "wr_doc"}
+    for _ in range(2):
+        with pytest.raises(ServiceError):
+            routes_chat.chat_decide(db, params, body)
+    assert db.chat_intent(ORG, api.sub, params["suggestion"]) is None
+    assert not (root / ".brindle" / "rules" / "learned.md").exists()
+    assert "wr_doc" not in [p["proposal"] for p in routes_chat.chat_proposals(db, {"conv": CONV}, {})["proposals"]]
+
+
+@pytest.mark.parametrize("kind", [
+    pytest.param("proposal", marks=pytest.mark.variant("a proposal's evidence is the request's accepted state")),
+    pytest.param("suggestion", marks=pytest.mark.variant("a suggestion is finished by adding again: the server repeats its answer"))])
+def test_proposal_recovery_a_lost_settlement_reply_is_finished_from_the_kept_intent(db, recovering, kind):
+    """The server settles the request and the answer never arrives. A proposal is finished from the intent
+    kept before asking, once the server shows it accepted; a suggestion by adding again, which the server
+    answers like the first time, with the rule's text."""
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, root = recovering
+    params, body = _add(kind)
+    key = params["suggestion"]
+    api.lose_reply.add(key)
+    with pytest.raises(ServiceError) as lost:
+        routes_chat.chat_decide(db, params, body)
+    assert lost.value.http_status == 503 and not (root / ".brindle" / "rules" / "learned.md").exists()
+    assert db.chat_intent(ORG, api.sub, key) is not None                      # kept: the outcome is unknown
+
+    got = routes_chat.chat_decide(db, params, body)
+    assert got["committed"] and _learned_text(root).count("Pin the parser.") == 1
+    assert db.chat_intent(ORG, api.sub, key) is None
+
+
+def test_proposal_recovery_a_moved_checkout_is_found_again_and_the_old_path_is_left_alone(
+        db, recovering, monkeypatch, tmp_path):
+    from brindle import learned_rules
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, old = recovering
+    real, now = routes_chat._repo_roots, {}
+    monkeypatch.setattr(routes_chat, "_repo_roots", lambda d, addresses: now.get("roots", real(d, addresses)))
+    broken = [True]
+    write = learned_rules.write_team_rule
+
+    def flaky(*args, **kwargs):
+        if broken:
+            broken.clear()
+            raise OSError("disk full")
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(learned_rules, "write_team_rule", flaky)
+    params, body = _add("suggestion")
+    with pytest.raises(OSError):
+        routes_chat.chat_decide(db, params, body)
+
+    now["roots"] = {}                                                 # the repository is not on this machine now
+    with pytest.raises(ServiceError):
+        routes_chat.chat_decide(db, params, body)
+    assert db.chat_intent(ORG, api.sub, "sg_1") is not None            # still owed
+
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    now["roots"] = {"github.com/acme/search": str(moved)}
+    routes_chat.chat_decide(db, params, body)
+    assert "Pin the parser." in _learned_text(moved) and not (old / ".brindle" / "rules" / "learned.md").exists()
+
+
+def test_proposal_recovery_an_interrupted_pack_write_keeps_the_old_pack_and_a_replay_adds_one_entry(
+        db, tmp_path, monkeypatch):
+    from brindle import learned_rules
+
+    pack = tmp_path / ".brindle" / "rules" / "learned.md"
+    learned_rules.write_team_rule(db, str(tmp_path), "sg_old", "Keep the old rule.")
+    before = pack.read_bytes()
+
+    def full(fd):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(learned_rules.os, "fsync", full)
+    with pytest.raises(OSError):
+        learned_rules.write_team_rule(db, str(tmp_path), "sg_new", "Add the new rule.")
+    monkeypatch.undo()
+    assert pack.read_bytes() == before and [p.name for p in pack.parent.iterdir()] == ["learned.md"]
+
+    for _ in range(2):
+        learned_rules.write_team_rule(db, str(tmp_path), "sg_new", "Add the new rule.")
+    text = pack.read_text()
+    assert text.count("Add the new rule.") == 1 and "Keep the old rule." in text
+
+
+WAIT = 10        # seconds a thread of an overlap test may wait for another: a failure, not a hang, past it
+
+
+class _Watched:
+    """A lock that says when a thread had to wait for it."""
+
+    def __init__(self, inner, on_wait) -> None:
+        self.inner, self.on_wait = inner, on_wait
+
+    def __enter__(self):
+        if not self.inner.acquire(blocking=False):
+            self.on_wait()
+            self.inner.acquire()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.inner.release()
+
+
+@pytest.mark.variant("two replays overlap: the marker check must wait for the other's write")
+def test_proposal_recovery_two_overlapping_replays_add_one_pack_entry(db, tmp_path, monkeypatch):
+    """The second replay reaches the pack while the first is writing it: it must wait and then find the
+    first's entry, not check before the write and add it again."""
+    from brindle import learned_rules
+
+    real = learned_rules._write_rule
+    inside, go, waiting = threading.Event(), threading.Event(), threading.Event()
+
+    def hold(*args, **kwargs):
+        if threading.current_thread().name == "first":
+            inside.set()
+            go.wait(WAIT)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(learned_rules, "_write_rule", hold)
+    monkeypatch.setattr(learned_rules, "_pack_lock", _Watched(threading.RLock(), waiting.set))
+    replay = lambda: learned_rules.write_team_rule(db, str(tmp_path), "sg_new", "Add the new rule.")  # noqa: E731
+    first = threading.Thread(name="first", target=replay)
+    first.start()
+    assert inside.wait(WAIT)
+    second = threading.Thread(name="second", target=replay)
+    second.start()
+    assert waiting.wait(WAIT)                  # the second has reached the pack: waiting, or past the check
+    go.set()
+    first.join(WAIT)
+    second.join(WAIT)
+    assert (tmp_path / ".brindle" / "rules" / "learned.md").read_text().count("Add the new rule.") == 1
+
+
+@pytest.mark.variant("two adds overlap and the winner's reply is lost: the second must not settle first")
+def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_its_lost_reply(db, recovering, monkeypatch):
+    """Two adds of one card overlap and the winner's reply is lost: the second must not settle it ahead of
+    the first (it would win with the first's mark in the way), but wait, and then add again, which the
+    server answers like the first and which finishes the rule."""
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, root = recovering
+    params, body = _add("suggestion")
+    inside, go, arrived = threading.Event(), threading.Event(), threading.Event()
+
+    def during() -> None:
+        if threading.current_thread().name == "first":
+            inside.set()
+            go.wait(WAIT)
+        else:
+            arrived.set()                 # past the lock already: it was not held
+
+    api.during_decide = during
+    api.lose_reply.add("sg_1")
+    monkeypatch.setattr(routes_chat, "_decision_lock", lambda key, gate=_Watched(threading.Lock(), arrived.set): gate)
+    raised: dict = {}
+
+    def decide(name: str) -> None:
+        try:
+            routes_chat.chat_decide(DB(), params, body)
+        except ServiceError as e:
+            raised[name] = e
+
+    first = threading.Thread(name="first", target=decide, args=("first",))
+    first.start()
+    assert inside.wait(WAIT)
+    second = threading.Thread(name="second", target=decide, args=("second",))
+    second.start()
+    assert arrived.wait(WAIT)
+    go.set()
+    first.join(WAIT)
+    second.join(WAIT)
+    assert api.settled_by == ["first"] and list(raised) == ["first"]       # the second did not settle it
+    assert _learned_text(root).count("Pin the parser.") == 1 and db.chat_intent(ORG, api.sub, "sg_1") is None
+
+
+def test_proposal_recovery_a_busy_server_keeps_the_mark_and_a_repeated_add_writes_the_servers_text(db, recovering):
+    """A 409 on a suggestion's add is a busy server, not a settled card: the mark that the add was tried is
+    kept, nothing is written from what this machine guessed, and adding again finishes it with the rule
+    text the server answers (which is not the text the person sent)."""
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, root = recovering
+    params, body = _add("suggestion")
+    api.conflicts.add("sg_1")
+    api.rule_text = "The server's own wording."
+    with pytest.raises(ServiceError) as busy:
+        routes_chat.chat_decide(db, params, body)
+    assert busy.value.http_status == 409 and db.chat_intent(ORG, api.sub, "sg_1") is not None
+    assert not (root / ".brindle" / "rules" / "learned.md").exists()
+
+    routes_chat.chat_decide(db, params, body)
+    assert "The server's own wording." in _learned_text(root) and "Pin the parser." not in _learned_text(root)
+    assert db.chat_intent(ORG, api.sub, "sg_1") is None
+
+
+def test_proposal_recovery_a_mark_left_by_an_add_that_never_reached_the_server_goes_when_another_add_settles_it(
+        db, recovering):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, _root = recovering
+    params, body = _add("suggestion")
+    api.fail_before.add("sg_1")
+    with pytest.raises(ServiceError):
+        routes_chat.chat_decide(db, params, body)
+    assert db.chat_intent(ORG, api.sub, "sg_1") is not None                      # unknown outcome: kept
+    routes_chat.chat_decide(db, params, {"action": "add", "scope": "org", "text": "Pin the parser.", "conv": CONV})
+    assert db.chat_intent(ORG, api.sub, "sg_1") is None                          # the org add settled it instead
