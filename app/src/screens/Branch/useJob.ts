@@ -48,13 +48,15 @@ export function useJob() {
     const after = store.getState().lastEventId;
     seen.current = after;
     onDone.current = done;
-    setJob({ label, status: "starting", progress: [] });
+    const starting: JobState = { label, status: "starting", progress: [] };
+    setJob(starting);
     try {
       const started = await run();
       followCompletion(store, started, after);
-      setJob({ label, status: "running", id: started.job, progress: [] });
+      // A restart or clear can supersede this request before its response arrives.
+      setJob((current) => current === starting ? { ...starting, status: "running", id: started.job } : current);
     } catch (e) {
-      setJob({ label, status: "failed", progress: [], error: message(e), code: (e as { code?: string }).code });
+      setJob((current) => current === starting ? { ...starting, status: "failed", error: message(e), code: (e as { code?: string }).code } : current);
     }
   };
 
