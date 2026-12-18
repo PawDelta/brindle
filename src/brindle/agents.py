@@ -4087,11 +4087,8 @@ def _ensure_message_recipient(agent: Agent) -> None:
         raise AgentError(f"agent {agent.id} is not running")
 
 
-def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
-                  condensed: bool = False, notice: bool = False, person: bool = False,
-                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
-    _ensure_message_recipient(agent)
-    provider = get_provider(agent.provider)
+def _message_text(db: DB, agent: Agent, body: str, sender_id: str | None, *,
+                  condensed: bool, notice: bool = False) -> str:
     if condensed:
         # The full text is kept, already read, for read_messages(message_id=...).
         kept = db.enqueue_held(agent.id, body, sender_id, publish=False)
@@ -4102,6 +4099,47 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
     if agent.provider == "antigravity" and not (condensed or notice):
         from brindle.antigravity import format_delivered_message
         text = format_delivered_message(text)
+    return text
+
+
+def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], bool]) -> bool:
+    """Commit a caller's claim and the corresponding message in one transaction.
+
+    Pull delivery also saves any needed notice before attempting its handover.
+    """
+    from brindle import identity_lock
+
+    agent = get(db, to_id)
+    identity_lock.ensure(agent)
+    _ensure_message_recipient(agent)
+    pull = pulls_messages(db, agent)
+    with db.tx():
+        if not claim():
+            return False
+        if pull:
+            db.enqueue_held(agent.id, body, None)
+            unread = db.claim_notice(agent.id)
+            if unread is None:
+                return True
+            text = unread_notice(db, unread)
+        else:
+            text = _message_text(db, agent, body, None,
+                                 condensed=agent.mode == "interactive" and agent.provider != "shell")
+        message_id = db.enqueue(agent.id, text, None, notice=pull)
+    if not agent.headless:
+        try:
+            _hand_over(db, agent, message_id, text, None)
+        except Exception as e:  # the message is already queued for delivery
+            log.warning("brindle: could not hand over queued message %s (%s)", message_id, type(e).__name__)
+    return True
+
+
+def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
+                  condensed: bool = False, notice: bool = False, person: bool = False,
+                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
+    _ensure_message_recipient(agent)
+    provider = get_provider(agent.provider)
+    text = _message_text(db, agent, body, sender_id, condensed=condensed, notice=notice)
     if agent.headless:
         # Its runner starts the next turn with this, or the Stop hook hands it
         # over if a turn is still running. A native runner tells the person's

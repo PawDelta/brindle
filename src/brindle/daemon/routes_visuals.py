@@ -21,6 +21,7 @@ from threading import Lock
 from time import monotonic
 from typing import Any
 from urllib.parse import quote
+from uuid import UUID
 
 from starlette.requests import Request
 from starlette.background import BackgroundTask
@@ -451,6 +452,11 @@ def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
     from brindle import approval_sources, plans
 
     plans.require_kept_owner(db, params["id"])
+    if _get(body, "follow_up", bool):
+        from brindle import plan_followup
+
+        p = plan_followup.send(db, params["id"], body, approval=approval_sources.PERSON_IN_APP)
+        return plans.to_dto(db, p)
     p = plans.decide(db, params["id"], body.get("rev"), _get(body, "approved", bool, required=True),
                      body.get("picks"), body.get("comments"), _get(body, "note"),
                      approval=approval_sources.PERSON_IN_APP,
@@ -664,9 +670,22 @@ def plan_comment(db: DB, params: dict, body: dict) -> Any:
     question = _comment_question(body)
     text = body.get("text")
     show_visual = question and isinstance(text, str) and plan_docs.asks_to_show_visual(text)
-    tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), text,
-                           _get(body, "attachments", list), parent=parent, question=question, show_visual=show_visual)
-    if not show_visual and (question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent))):
+    # Save the same decision we use for immediate delivery so the verdict won't send it again.
+    question = question or (parent is not None and plan_docs.supervisor_in_thread(db, plan_id, parent))
+    submission = _get(body, "submission_id") if parent is None else None
+    try:
+        submission_id = UUID(submission) if submission is not None else None
+    except ValueError:
+        raise ServiceError("invalid", "submission_id must be a UUID", 400) from None
+    try:
+        tid = plan_docs.comment(db, plan_id, body.get("rev"), _get(body, "anchor", dict), text,
+                                _get(body, "attachments", list), parent=parent, question=question,
+                                show_visual=show_visual, submission_id=submission_id)
+    except plan_docs.AlreadySubmitted as saved:
+        # Saved with the same question decision. If the first reply was never written, its
+        # question was never claimed: this reply sends it (after_reply claims it once).
+        tid = saved.thread_id
+    if question and not show_visual:
         from brindle.pro import doc_questions
 
         return JSONResponse(_plan_now(db, plan_id), background=BackgroundTask(
