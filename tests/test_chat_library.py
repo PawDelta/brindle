@@ -243,9 +243,14 @@ def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_a
     assert len(started) == 2
 
 
-@pytest.mark.parametrize("verb", ["put", "delete"])
-@pytest.mark.parametrize(("switch_after", "sent_for_old"), [(None, 0), (1, 1)],
-                         ids=["before_the_push", "between_push_and_refresh"])
+@pytest.mark.parametrize("verb", [
+    pytest.param("put", marks=pytest.mark.variant("PUT hands its own link to the push")),
+    pytest.param("delete", marks=pytest.mark.variant("DELETE hands its own link to the push, apart from PUT"))])
+@pytest.mark.parametrize(("switch_after", "sent_for_old"), [
+    pytest.param(None, 0, id="before_the_push",
+                 marks=pytest.mark.variant("the push itself goes only with the pinned record")),
+    pytest.param(1, 1, id="between_push_and_refresh",
+                 marks=pytest.mark.variant("the refresh after a push is pinned too"))])
 def test_rule_account_mutation_and_refresh_are_sent_only_for_the_initiating_account(
         monkeypatch, verb, switch_after, sent_for_old):
     """A team rule change is sent for the person whose link started it: the store holding another
