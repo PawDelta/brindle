@@ -510,9 +510,17 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
         return reply
     if tail == LOG_DELETE:
         # Sent whatever the switch says now: the person made the session private to have it gone. Only the
-        # account that queued it may send it; any other leaves it waiting for that account's next sign-in.
-        if account and _owner(db, account[0]) != account[1]:
-            raise ChatError(503, "other_account", "the delete waits for the account that queued it")
+        # account that queued it may send it, read from the sign-in as it is now (the cache may be gone or
+        # another person's); any other leaves it waiting for that account's next sign-in.
+        if account:
+            from brindle.pro import analysis_docs, chat_link
+
+            try:
+                live = chat_link.signed_in_account()
+            except analysis_docs.SignInBusy:
+                raise ChatError(503, "chat_connecting", "the sign-in could not be read") from None
+            if live is None or tuple(live) != tuple(account):
+                raise ChatError(503, "account_changed", "the signed-in account is not the one that queued the delete")
         try:
             return api.log_delete(root_id)
         except ChatError as e:

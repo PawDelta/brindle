@@ -124,6 +124,14 @@ def test_selected_log_is_discarded_when_session_goes_private(reopen):
     assert session_log.row(db, "root_1")["uploaded_seq"] == 0
 
 
+@pytest.fixture(autouse=True)
+def signed_in_as_usr_me(monkeypatch):
+    """Who is signed in, as the delete's send reads it (a test changes it to sign someone else in)."""
+    from brindle.pro import chat_link
+
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: ("org_1", "usr_me"))
+
+
 class Deleting(Server):
     """A server whose transcript delete is cut off (network loss) until ``up``."""
 
@@ -191,14 +199,39 @@ def test_private_delete_delivery_goes_before_a_new_upload_of_the_reopened_sessio
     assert [kind for kind, _ in server.got] == ["delete", "status"]
 
 
-def test_private_delete_delivery_is_not_sent_for_another_account():
+@pytest.mark.parametrize("live", [("org_1", "usr_other"), ("org_2", "usr_me"), None])
+def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queuing_one(live, monkeypatch):
+    from brindle.pro import chat_link
+
     db = DB()
     uploaded(db)
     session_log.set_private(db, "root_1", True)
     server = Deleting()
     server.up = True
-    deliver_as(db, server, account=("org_1", "usr_other"))   # signed in as someone else by now
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: live)     # who is signed in now, not the cache
+    deliver_as(db, server)
     assert server.deleted == [] and waiting_deletes(db) == 1
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: ("org_1", "usr_me"))
+    deliver_as(db, server)
+    assert server.deleted == ["root_1"]
+
+
+def test_private_delete_delivery_survives_sign_out_and_waits_for_the_next_sign_in(monkeypatch):
+    from brindle.pro import chat_link
+
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    plan_outbox.queue_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
+                           ("later", "/status", {"tag": "index"}), kind="session")
+    chat_cache.forget_org(db, "org_1")                  # signed out: the cache and the old rows go
+    assert waiting_deletes(db) == 1                     # the delete is the one thing still owed to the server
+    assert not chat_cache.person(db, "org_1", "me")     # nothing in the cache says who owned it now
+    server = Deleting()
+    server.up = True
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: ("org_1", "usr_me"))
+    deliver_as(db, server)
+    assert server.deleted == ["root_1"] and waiting_deletes(db) == 0
 
 
 def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_offline(monkeypatch):
