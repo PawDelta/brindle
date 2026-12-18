@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+import pytest
 from starlette.testclient import TestClient
 
 from brindle import plans, visual_offers
@@ -32,6 +33,7 @@ def test_repeated_comment_sent_once(db, session):
     assert [t["sent"] for t in sent.json()["threads"]] == [True]
 
 
+@pytest.mark.variant("a reply replayed after a lost response, where only top-level comments were protected")
 def test_plan_reply_replay_saves_once(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
