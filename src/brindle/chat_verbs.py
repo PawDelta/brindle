@@ -421,33 +421,27 @@ def _background(work: Any) -> None:
     threading.Thread(target=work, name="team-chat-attach", daemon=True).start()
 
 
-def _snapshot(root: Any, path: Any, name: Any) -> bytes:
-    """The bytes of ``path``, read through one handle opened without following a symlink and checked to
-    be a regular file, and only when ``path`` still names that same file inside ``root`` afterwards.
-    The owner's allow then covers these bytes, whatever the path is made to name while the card is open."""
+def _snapshot(path: Any, name: Any) -> bytes:
+    """The bytes of ``path`` (already validated as inside the worktree), read through one handle opened by
+    walking one folder at a time from the root, so neither the file nor any parent may be a link at the
+    moment of opening; then checked to be a regular file and read up to the size limit. The owner's allow
+    covers these bytes, whatever the path is made to name while the card is open."""
     import stat
 
+    from brindle import attachments, safe_dir
     from brindle.daemon.routes_chat import FILE_MAX
 
     refused = VerbError(f"{name} is not attached: it is not a file in this session's worktree")
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
+        fd = attachments._open_file(path)
+    except (safe_dir.LinkError, OSError):
         raise refused from None
     with os.fdopen(fd, "rb") as handle:
-        opened = os.fstat(handle.fileno())
-        if not stat.S_ISREG(opened.st_mode):
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise refused
         data = handle.read(FILE_MAX + 1)
     if len(data) > FILE_MAX:
         raise VerbError(f"{name} is not attached: Team chat takes files of at most {FILE_MAX:,} bytes")
-    try:        # a parent swapped for a symlink between the checks and the open would lead outside
-        again = path.resolve()
-        same = again.is_relative_to(root) and os.path.samestat(os.stat(again), opened)
-    except OSError:
-        same = False
-    if not same:
-        raise refused
     return data
 
 
@@ -477,7 +471,7 @@ def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[tuple[Any, bytes]]]
                             "protected path, can be attached")
         if not path.is_file():
             raise VerbError(f"{name} is not attached: it is not a file in this session's worktree")
-        found.append((path, _snapshot(root, path, name)))
+        found.append((path, _snapshot(path, name)))
     return ws, found
 
 

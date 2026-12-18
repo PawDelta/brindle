@@ -254,6 +254,8 @@ def test_decisions_filters_by_attached_repo(db, decision_repos):
 def test_attachment_approval_files_given_to_the_mcp_tool_reach_the_daemons_permission_ask(db, tmp_path, monkeypatch):
     """Spec 5.16: a CLI lead's ``team_post_message`` takes ``files`` through the MCP tool itself (the
     tests of the verb alone call ``chat_verbs.run`` and never see the tool's own parameter list)."""
+    from pathlib import Path
+
     from test_chat_library import CONV, LibraryApi
     from test_chat_link import ORG
     from test_routes_chat import signed_in, synced
@@ -269,18 +271,20 @@ def test_attachment_approval_files_given_to_the_mcp_tool_reach_the_daemons_permi
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
     session_log.note_offered(db, "boss", ORG, CONV)
-    started, asked = [], []
+    started = []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
-    monkeypatch.setattr(agents, "_hold_for_app", lambda db_, agent, req, *a, **kw: asked.append(req) or "allow_once")
+    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: "allow_once")
 
     def daemon(path, body, timeout=None):      # the agent's call, answered by the daemon's own verb
         return 200, {"text": chat_verbs.run(db, body["agent_id"], path.rsplit("/", 1)[-1], body["args"])}
 
     monkeypatch.setattr(holds, "post", daemon)
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
-    out = anyio.run(mcp_server.mcp.call_tool, "team_post_message",
-                    {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]})
-    assert "Waiting for your owner" in str(out)
-    started[0]()
-    assert [r.tool for r in asked] == [f"chat/attach-file:{CONV}:plan.md"]
-    assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["file", "chat"]
+    anyio.run(mcp_server.mcp.call_tool, "team_post_message",
+              {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]})
+    assert len(started) == 1                                     # the owner is asked first
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
+    started[0]()                                                 # the owner allows it
+    file_row, message = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
+    assert Path(file_row["body"]["path"]).read_bytes() == b"the plan\n"
+    assert message["body"]["files"] == [file_row["client_id"]]

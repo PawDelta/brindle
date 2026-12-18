@@ -573,3 +573,44 @@ def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before
         assert rows == []
     else:
         assert staged == [b"the plan\n"]            # what was validated, never the file the symlink names
+
+
+@pytest.mark.parametrize("target", [
+    ".git", pytest.param("../outside", marks=pytest.mark.variant("a folder outside the worktree"))])
+def test_attachment_approval_refuses_a_parent_swapped_for_a_symlink_just_before_the_file_is_opened(
+        db, tmp_path, monkeypatch, target):
+    """The reviewer's case: validation passed, then a parent becomes a link to a protected or outside
+    folder. The open walks folder by folder and refuses; nothing is asked, uploaded or queued."""
+    from test_chat_library import CONV, LibraryApi
+
+    from brindle import agents, attachments, chat_verbs, plan_outbox
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
+    synced(db, CONV, [])
+    worktree = tmp_path / "wt"
+    for folder in (worktree / "docs", worktree / ".git", tmp_path / "outside"):
+        folder.mkdir(parents=True)
+    for folder in (worktree / "docs", worktree / ".git", tmp_path / "outside"):
+        (folder / "config").write_text(f"{folder.name} config\n")
+    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    started, asked = [], []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: asked.append(a) or "allow_once")
+    opener = attachments._open_file
+
+    def swapped_then_open(path):
+        (worktree / "docs").rename(worktree / "docs-old")
+        (worktree / "docs").symlink_to((worktree / target).resolve(), target_is_directory=True)
+        return opener(path)
+
+    monkeypatch.setattr(attachments, "_open_file", swapped_then_open)
+    with pytest.raises(chat_verbs.VerbError):
+        chat_verbs.run(db, "boss", "team_post_message",
+                       {"channel": CONV, "kind": "update", "text": "cfg", "files": ["docs/config"]})
+    assert started == [] and asked == []
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
