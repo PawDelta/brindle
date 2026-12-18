@@ -34,7 +34,6 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -190,28 +189,22 @@ def _workspace(db: "DB", target: "Target", scratch: Path) -> "Workspace":
     root = git.main_repo_root(target.repo_root)
     tree = scratch / "tree"
     (scratch / "no-hooks").mkdir()
+    quiet = _no_hooks(scratch)
     try:
-        git.run([*_no_hooks(scratch), "worktree", "add", "-q", "--detach", str(tree),
+        # The files are written only once what is left out is marked, so they never land.
+        git.run([*quiet, "worktree", "add", "-q", "--no-checkout", "--detach", str(tree),
                  target.head_sha], root)
-        left_out = _left_out(tree)
-        found = git.run([*_no_hooks(scratch), "ls-files", "-z", "--", *left_out], tree).stdout
+        git.run([*quiet, "read-tree", "HEAD"], tree)
+        found = git.run([*quiet, "ls-files", "-z", "--", *_left_out(tree)], tree).stdout
         paths = [p for p in found.split("\0") if p]
         if paths:
-            # Tracked but absent from disk, without the checkout counting as changed.
-            git.run([*_no_hooks(scratch), "update-index", "--skip-worktree", "--", *paths], tree)
+            # Tracked but kept off disk, without the checkout counting as changed.
+            git.run([*quiet, "update-index", "--skip-worktree", "--", *paths], tree)
+        git.run([*quiet, "checkout-index", "-a", "-u"], tree)
     except git.GitError as e:
         raise Incomplete(f"couldn't check out the head commit for review: {e}") from e
-    for name in left_out:
-        path = tree / name
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
-        elif path.exists() or path.is_symlink():
-            path.unlink()
     # An existing checkout as far as brindle is concerned: removing it deletes no files.
-    # Its base is the pinned commit, not the repo's base branch.
-    ws = workspaces.adopt_root(db, str(tree))
-    db.set_workspace_base(ws.id, target.base_sha)
-    return replace(ws, base_branch=target.base_sha)
+    return workspaces.adopt_root(db, str(tree), base_branch=target.base_sha)
 
 
 def _check_untouched(scratch: Path, head: str) -> None:
