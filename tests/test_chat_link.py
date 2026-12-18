@@ -155,40 +155,33 @@ class JoiningApi(FakeApi):
 
 
 class GapConnection(FakeConnection):
-    """Posts the message into ``conv`` as its subscription is sent, then confirms the subscription."""
+    """Posts a message into each of ``convs`` as its subscription is sent, then confirms the subscription."""
 
-    def __init__(self, api: FakeApi, conv: str = "c_new") -> None:
+    def __init__(self, api: FakeApi, *convs: str) -> None:
         super().__init__([])
-        self.api, self.conv = api, conv
+        self.api, self.convs = api, convs
 
     async def send(self, text: str) -> None:
         await super().send(text)
         frame = json.loads(text)
-        if frame.get("type") == "subscribe" and frame["channel"] == channel(ORG, self.conv):
-            log = self.api.log[self.conv]
-            log.append(message(self.conv, len(log) + 1, "posted in the gap"))
-            self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
+        for conv in self.convs:
+            if frame.get("type") == "subscribe" and frame["channel"] == channel(ORG, conv):
+                log = self.api.log[conv]
+                log.append(message(conv, len(log) + 1, "posted in the gap"))
+                self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
 
 
-def test_f3_a_message_posted_before_a_new_conversations_subscription_is_confirmed_is_fetched():
-    api = JoiningApi(convs={"c_general": []})
+def test_f3_initial_subscription_fetches_a_message_posted_before_it_is_confirmed():
+    """A new conversation, and one already joined and cached up to the bootstrap's head (so no catch-up
+    starts for it): a message posted before the subscription is confirmed sends no thin event here."""
+    before = [message("c_general", 1, "before")]
+    api = JoiningApi(convs={"c_general": list(before)})
     db = DB()
-    link = ChatLink(api, FakeTransport(GapConnection(api)), clock=FakeClock())
+    chat_cache.apply_events(db, ORG, "c_general", before, head=1)
+    link = ChatLink(api, FakeTransport(GapConnection(api, "c_new", "c_general")), clock=FakeClock())
     asyncio.run(link.resume())
 
     assert cached(db, "c_new") == [1]
-
-
-def test_f3_initial_subscription_of_an_already_joined_channel_fetches_a_message_posted_in_the_gap():
-    """The conversation is cached up to the bootstrap's head, so no catch-up is started for it; a message
-    posted before its first subscription is confirmed reaches no socket here and sends no thin event."""
-    log = [message("c_general", 1, "before")]
-    api = FakeApi(convs={"c_general": list(log)})
-    db = DB()
-    chat_cache.apply_events(db, ORG, "c_general", log, head=1)
-    link = ChatLink(api, FakeTransport(GapConnection(api, "c_general")), clock=FakeClock())
-    asyncio.run(link.resume())
-
     assert cached(db, "c_general") == [1, 2]
 
 
