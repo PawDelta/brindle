@@ -14,6 +14,7 @@ import { UsageProvider } from "../../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
+import { clearChatDrafts } from "../Session/Chat/Composer";
 import { ReadOnlySurface } from "../Session/Native/NativeSurface";
 import { Prose } from "../Session/Native/Prose";
 import { ActiveWorkPanel } from "./ActiveWork";
@@ -83,7 +84,10 @@ describe("Chat draft_isolation", () => {
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={1} navigate={vi.fn()} /></StoreContext.Provider>);
     return store;
   };
-  const box = async (name: string) => (await screen.findByRole("textbox", { name })) as HTMLTextAreaElement;
+  // The draft store outlives a render (it is module state): each test starts from none, whatever ran before it.
+  beforeEach(clearChatDrafts);
+  // By placeholder: cheap on a big page, where a role-and-name query is slow when runs share a CPU.
+  const box = async (placeholder: string) => (await screen.findByPlaceholderText(placeholder)) as HTMLTextAreaElement;
 
   it("draft_isolation a second person on the same channel and thread sees none of the first person's unsent text", async () => {
     const store = open(as("usr_a"));
