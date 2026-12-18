@@ -5242,6 +5242,9 @@ def _handle_report(db: DB, agent: Agent, ws: Workspace | None, result: str, firs
         if not merged or merged != _branch_head(ws):
             warm_checks(ws)
         if forward and pipeline.on_report(db, agent, ws, forwarded, outbox_id=outbox_id):
+            row = db.outbox_get(outbox_id) if outbox_id is not None else None
+            if row and (row["delivery"] or "").startswith("message "):
+                return "result recorded and sent to your supervisor"
             return ("result recorded. brindle is having your branch reviewed; it will merge it, "
                     "or send you the review's findings to fix.")
         if forward:
@@ -6352,7 +6355,7 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
             profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
         request_key = _review_request_key(profile, slot, automatic, second)
         sha = gates.head(ws)
-        _require_unmerged_review(db, ws, sha)
+        _require_open_review(db, cfg, ws, sha)
         existing = (_live_reviewer(db, ws, sha, slot=slot) if automatic or second or slot == ""
                     else _live_reviewer(db, ws, sha, profile))
         if existing:
@@ -6518,7 +6521,7 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
             sha = gates.head(ws)
             existing = (_live_reviewer(db, ws, sha, slot=slot) if auto_profile or second or slot == ""
                         else _live_reviewer(db, ws, sha, profile))
-            if existing or db.merged_sha(ws.id) == sha:
+            if existing or pipeline.review_complete_reason(db, cfg, ws, sha):
                 return None
             try:
                 # In the check queue as of the report (#186): a run restarted
@@ -6548,7 +6551,7 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     return None   # superseded, or its report is over: the checks failed, or a newer one came
                 if gates.head(ws) != sha:
                     continue   # moved while waiting for the lock: check the new commit
-                if db.merged_sha(ws.id) == sha:
+                if pipeline.review_complete_reason(db, cfg, ws, sha):
                     return None
                 if summary and gates.summary_failed(summary):
                     pipeline.on_checks_failed(db, ws, sha, since, text, caller)
@@ -6577,7 +6580,7 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                                           second=second, slot=slot, expected_sha=sha)
                 except ReviewHeadMoved:
                     continue
-                except ReviewAlreadyMerged:
+                except ReviewAlreadyComplete:
                     return None
         pipeline.on_moved_during_checks(db, ws)
         return None
@@ -6634,13 +6637,15 @@ class ReviewHeadMoved(AgentError):
     """The branch moved off the commit whose check results a review was to carry."""
 
 
-class ReviewAlreadyMerged(AgentError):
-    """The requested commit has already merged."""
+class ReviewAlreadyComplete(AgentError):
+    """The requested commit has the approvals it needs or has already merged."""
 
 
-def _require_unmerged_review(db: DB, ws: Workspace, sha: str) -> None:
-    if db.merged_sha(ws.id) == sha:
-        raise ReviewAlreadyMerged(f"{ws.branch} at {sha[:8]} already merged into {ws.base_branch}.")
+def _require_open_review(db: DB, cfg: RepoConfig, ws: Workspace, sha: str) -> None:
+    from brindle import pipeline
+
+    if reason := pipeline.review_complete_reason(db, cfg, ws, sha):
+        raise ReviewAlreadyComplete(reason)
 
 
 def _review_claim_slot(profile: str | None, slot: str | None) -> str:
@@ -6741,7 +6746,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     sha = gates.head(ws)
     if expected_sha is not None and sha != expected_sha:
         raise ReviewHeadMoved(f"{ws.branch} moved off {expected_sha[:8]} before its reviewer started")
-    _require_unmerged_review(db, ws, sha)
+    _require_open_review(db, cfg, ws, sha)
     failed = None
     for old in db.list_agents(ws.id):
         if old.mode != "review" or old.result is not None:
@@ -6908,7 +6913,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     # Automatic reviews share the primary slot even if the learner changes
     # its pick. Explicit profiles and required second reviews have their own
     # claims, so a different live holder cannot swallow the requested identity.
-    _require_unmerged_review(db, ws, sha)
+    _require_open_review(db, cfg, ws, sha)
     token, holder = _claim_review(db, ws, sha, slot)
     if token is None:
         return holder
