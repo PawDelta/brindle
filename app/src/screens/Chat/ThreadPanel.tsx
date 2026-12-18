@@ -11,7 +11,7 @@ import { useAppState } from "../../store/useStore";
 import { chatDraftKey, chatWindow } from "../../store/chat";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
 import { RailShell } from "../Session/Visuals/ReviewRail";
-import { MessageList } from "./MessageList";
+import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useChatSend } from "./Pending";
 import { useChatWindow } from "./useChat";
@@ -21,7 +21,7 @@ export interface ThreadPanelProps {
   conv: string;
   root: number;
   /* A reply (its thread_seq) to bring into view, a search hit's. */
-  at?: number;
+  at?: Chosen;
   onClose(): void;
   folded?: boolean;
   navigate(route: Route): void;
@@ -33,7 +33,7 @@ export function ThreadPanel({ client, conv, root, at, onClose, folded = false, n
   const loaded = !!hold.window?.loaded;
   const through = hold.through;
   useEffect(() => {
-    if (at !== undefined && loaded) void through(at);
+    if (at && loaded) void through(at.seq);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at, loaded, conv, root]);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));

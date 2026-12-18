@@ -18,7 +18,7 @@ import { ActiveWorkToggle, ChannelHeader, MuteToggle, convTitle } from "./Channe
 import { ConflictNote, conflictOf } from "./conflict";
 import { LibraryLink } from "./LibraryLink";   // l2
 import { Members } from "./Members";
-import { MessageList } from "./MessageList";
+import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useChatSend } from "./Pending";
 import { ChatPeopleProvider } from "./people";
@@ -93,20 +93,22 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   // `at` names a row of the log the route opens: the thread's (a reply, numbered by thread_seq, which can
   // equal a channel message's seq) when a thread is open, else the channel's.
   const [root, setRoot] = useState(thread);
-  const [target, setTarget] = useState(thread ? undefined : at);
-  const [replyAt, setReplyAt] = useState(thread ? at : undefined);
+  // Each pick (a route, a hit) is a new object: picking the same row again scrolls to it again.
+  const picked = (seq: number | undefined): Chosen | undefined => (seq === undefined ? undefined : { seq });
+  const [target, setTarget] = useState(() => picked(thread ? undefined : at));
+  const [replyAt, setReplyAt] = useState(() => picked(thread ? at : undefined));
   const [route, setRoute] = useState({ thread, at });
   if (route.thread !== thread || route.at !== at) {
     setRoute({ thread, at });
     setRoot(thread);
-    setTarget(thread ? undefined : at);
-    setReplyAt(thread ? at : undefined);
+    setTarget(picked(thread ? undefined : at));
+    setReplyAt(picked(thread ? at : undefined));
   }
   // A message older than the window's rows is read in before it is scrolled to.
   const loaded = !!w?.loaded;
   const through = hold.through;
   useEffect(() => {
-    if (target !== undefined && loaded) void through(target);
+    if (target && loaded) void through(target.seq);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, loaded, conv]);
 
@@ -143,9 +145,9 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
       // A reply: its thread opens on it (the reply's seq is the thread's, not the channel's).
       setRoot(hit.root);
       setTarget(undefined);
-      setReplyAt(hit.seq);
+      setReplyAt(picked(hit.seq));
       navigate({ screen: "chat", conv, thread: hit.root, ...(hit.seq ? { at: hit.seq } : {}) });
-    } else setTarget(hit.seq);
+    } else setTarget(picked(hit.seq));
   };
   const title = convTitle(row);
   const markRead = useReadMarker(client, row);
