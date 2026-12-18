@@ -4828,6 +4828,28 @@ class DB:
         ).fetchone()
         return int(row[0])
 
+    def queue_held_peers(self, agent_id: str, before: float) -> bool:
+        """Older senders batched supervisor handoffs behind an unrelated notice.
+        Move those rows in place so a concurrent read or sweep can only win once."""
+        from brindle.agents import format_message
+
+        rows = self.conn.execute(
+            "SELECT i.id, i.body, i.sender_id FROM inbox i JOIN agents s ON s.id=i.sender_id "
+            "WHERE i.agent_id=? AND i.held=1 AND i.delivered_at IS NULL AND i.created_at<=? "
+            "AND s.id<>i.agent_id AND s.mode='interactive' AND s.parent_id IS NULL",
+            (agent_id, before),
+        ).fetchall()
+        queued = 0
+        if rows:
+            with self.tx() as c:
+                for row in rows:
+                    queued += c.execute(
+                        "UPDATE inbox SET held=0, noticed_at=NULL, body=? "
+                        "WHERE id=? AND agent_id=? AND held=1 AND delivered_at IS NULL",
+                        (format_message(self, row["body"], row["sender_id"]), row["id"], agent_id),
+                    ).rowcount
+        return bool(queued)
+
     def oldest_pending(self, agent_id: str) -> float | None:
         """When the oldest message ``pending_count`` counts was queued."""
         row = self.conn.execute(

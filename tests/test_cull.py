@@ -611,6 +611,23 @@ def test_sweep_on_another_server_leaves_a_stale_looking_worker_alone(db, ws, oth
         assert a.dismissed_at is None and a.status == ("idle" if aid == "w1" else "processing")
 
 
+def test_sweep_delivers_peer_mail_held_by_older_sender(db, ws, monkeypatch):
+    for name, window in (("boss", "@998"), ("peer", "@999")):
+        add(db, ws, name, mode="interactive", provider="codex", profile="supervisor", tmux_window=window)
+    db.enqueue_held("boss", "worker update", None)
+    db.claim_notice("boss")
+    db.enqueue_held("boss", "branch ready", "peer")
+    pasted = []
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: _live_panes())
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: "› \n  ? for shortcuts")
+    monkeypatch.setattr(tmux, "paste", lambda target, text, **k: pasted.append(text))
+    later = time.time() + cull.FLUSH_RETRY_AFTER + 1
+    cull.sweep(db, now=later)
+    cull.sweep(db, now=later)
+    assert len(pasted) == 1 and "branch ready" in pasted[0] and "peer" in pasted[0]
+    assert [m.body for m in db.read_held("boss")] == ["worker update"]
+
+
 def test_sweep_retries_a_flush_the_pane_blocked(db, ws, monkeypatch):
     """A flush that found the person typing leaves the message queued; with no
     turn-end hook (agy) nothing else retries it, so the next sweep must once

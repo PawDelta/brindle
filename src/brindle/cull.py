@@ -363,15 +363,24 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
 
     wake.reclaim(db)
     for a in db.list_agents():
+        if a.status != "idle" or a.headless or a.dismissed_at is not None or not agents.runs_process(a):
+            continue
         oldest = db.oldest_pending(a.id)
-        if (oldest is not None and now - oldest >= FLUSH_RETRY_AFTER and a.status == "idle"
-                and not a.headless and a.dismissed_at is None and agents.runs_process(a)
-                and here(a) and alive(a)):
-            try:
-                if agents.flush(db, a.id):
-                    done.append(f"delivered a queued message to {a.id}")
-            except (agents.AgentError, tmux.TmuxError):
-                pass  # stays queued for the next sweep
+        # Give any queued notice its normal chance to deliver first.
+        if oldest is None and (a.mode != "interactive" or a.parent_id is not None):
+            continue
+        if not here(a) or not alive(a):
+            continue
+        if oldest is None:
+            if not db.queue_held_peers(a.id, now - FLUSH_RETRY_AFTER):
+                continue
+        elif now - oldest < FLUSH_RETRY_AFTER:
+            continue
+        try:
+            if agents.flush(db, a.id):
+                done.append(f"delivered a queued message to {a.id}")
+        except (agents.AgentError, tmux.TmuxError):
+            pass  # stays queued for the next sweep
 
     # 3. Launches stopped on a startup prompt; workers stuck on a prompt
     # nobody is answering, or gone silent.
