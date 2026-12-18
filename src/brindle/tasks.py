@@ -2460,6 +2460,14 @@ def _launch_warnings(worker: Agent, ws: Workspace | None) -> list[str]:
     return [w for w in found if w]
 
 
+def _worker_merged(db: DB, workspace_id: str, created_at: float) -> bool:
+    """A reused workspace can still carry its previous worker's merge."""
+    return db.conn.execute(
+        "SELECT 1 FROM merges WHERE workspace_id=? AND merged_at>=? AND sha<>''",
+        (workspace_id, created_at),
+    ).fetchone() is not None
+
+
 def sweep(db: DB) -> int:
     """Start every pending task whose dependencies are all merged, whatever
     stranded it (a merge run cut off before ``on_merged``, a branch merged by
@@ -2473,19 +2481,19 @@ def sweep(db: DB) -> int:
     # A registered worker can merge before the launcher links its task.
     # Recover that link even if there are no dependents waiting yet.
     launches = db.conn.execute(
-        "SELECT w.repo_root, w.id, l.agent_id FROM task_launches l "
+        "SELECT w.repo_root, w.id, l.agent_id, a.created_at FROM task_launches l "
         "JOIN tasks t ON t.id=l.task_id JOIN agents a ON a.id=l.agent_id "
         "JOIN workspaces w ON w.id=a.workspace_id WHERE t.state='interrupted'"
     ).fetchall()
-    for root, workspace_id, worker_id in launches:
-        if db.merged_sha(workspace_id):
+    for root, workspace_id, worker_id, created_at in launches:
+        if _worker_merged(db, workspace_id, created_at):
             db.merge_worker_tasks(root, worker_id)
     pending = db.list_tasks(state="pending")
     if not pending:
         return 0
     for t in db.list_tasks(state="started"):
         agent = db.get_agent(t.agent_id) if t.agent_id else None
-        if agent and db.merged_sha(agent.workspace_id):
+        if agent and _worker_merged(db, agent.workspace_id, agent.created_at):
             db.update_task(t.id, state="merged")
     started = 0
     for t in pending:

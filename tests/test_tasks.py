@@ -59,7 +59,8 @@ def interrupted_launch(db, coordination):
     db.add_task(task)
     assert db.claim_forced_task(task.id)
     ws = c.workspace("lost-ws", task.branch, "session")
-    worker = replace(db.get_agent("worker"), id="registered", workspace_id=ws.id)
+    worker = replace(db.get_agent("worker"), id="registered", workspace_id=ws.id,
+                     created_at=db.get_task(task.id).started_at)
     db.add_agent(worker, task_id=task.id)
     db.recover_forced_start()
     assert db.get_task(task.id).state == "interrupted"
@@ -68,6 +69,10 @@ def interrupted_launch(db, coordination):
 
 def test_sweep_recovers_interrupted_merge_without_pending_tasks(db, interrupted_launch):
     task, ws, worker = interrupted_launch
+    db.conn.execute("INSERT INTO merges (workspace_id, sha, merged_at) VALUES (?, ?, ?)",
+                    (ws.id, "old", worker.created_at - 1))
+    assert tasks.sweep(db) == 0
+    assert db.get_task(task.id).state == "interrupted"
     db.set_merged(ws.id, "abc123")
     assert tasks.sweep(db) == 0
     merged = db.get_task(task.id)
@@ -79,6 +84,10 @@ def test_interrupted_worker_merge_starts_pinned_dependent(db, coordination, monk
     c = coordination
     task, ws, worker = interrupted_launch
     db.add_task(replace(task, id="next", branch="next", depends_on=tasks._dumps(["task:lost"])))
+    # The started worker also reused a workspace from a previous merge.
+    db.conn.execute("UPDATE agents SET created_at=? WHERE id=?", (worker.created_at, c.held.agent_id))
+    db.conn.execute("INSERT INTO merges (workspace_id, sha, merged_at) VALUES (?, ?, ?)",
+                    (c.w.id, "old", worker.created_at - 1))
 
     def delegate(db, caller, caller_ws, *args, task_id, **kwargs):
         next_ws = c.workspace("next-ws", "next", "session")
@@ -91,6 +100,11 @@ def test_interrupted_worker_merge_starts_pinned_dependent(db, coordination, monk
     monkeypatch.setattr(tasks.agents, "delegate", delegate)
     monkeypatch.setattr(tasks.agents, "send_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(tasks, "_launch_warnings", lambda *args: [])
+    assert tasks.sweep(db) == 0
+    assert db.get_task(c.held.id).state == "started"
+    db.set_merged(c.w.id, "abc123")
+    assert tasks.sweep(db) == 0
+    assert db.get_task(c.held.id).state == "merged"
     tasks.on_merged(db, ws)
     merged = db.get_task(task.id)
     assert (merged.state, merged.agent_id) == ("merged", worker.id)
