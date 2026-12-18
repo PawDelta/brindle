@@ -772,6 +772,8 @@ BEA = {"kind": "person", "sub": "usr_bea", "handle": "bea"}
     ({"sender": "@bea"}, [(None, 3)]),              # or by the handle a result line shows
     ({"after": 300}, [(None, 3)]),
     ({"after": "1970-01-01T00:06:40+00:00"}, []),   # an ISO time is read as that instant (400 s)
+    ({"after": "1970-01-01T00:05:00.500Z"}, []),    # half a second past 300: not the message at 300
+    ({"before": "1970-01-01T00:05:00.500Z", "thread": "none"}, [(None, 3), (None, 2), (None, 1)]),   # but it is
     ({"before": 200}, [(None, 1)]),
     ({"thread": "only", "sender": "usr_bea"}, []),  # a reply of a thread, but not by that sender: out of range
     ({"thread": "only"}, [(1, 1)]),
@@ -783,7 +785,10 @@ def test_verb_selection_chat_search_honors_the_filters_it_exposes(db, tmp_path, 
 
     events = [{"t": "message", "seq": s, "id": f"c:{s}", "at": s * 100, "by": BEA if s == 3 else ME,
                "text": f"warm {s}"} for s in (1, 2, 3)]
+    events.append({"t": "message", "seq": 4, "id": "c:4", "at": 400, "by": {**BEA, "sub": "usr_gone", "handle": "gone"},
+                   "text": "warm"})
     conv = _verb_session(db, tmp_path, monkeypatch, events)
+    db.conn.execute("UPDATE chat_messages SET message='', deleted=1 WHERE org=? AND conv=? AND seq=4", (ORG, conv))
     chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [
         {"t": "message", "seq": 1, "id": "c:1:1", "at": 250, "by": ME, "text": "warm reply"}]})
 

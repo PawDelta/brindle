@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -246,7 +247,8 @@ def _instant(args: Args, name: str) -> int | None:
         when = datetime.fromisoformat(raw)
     except ValueError:
         raise VerbError(f"{name} is epoch seconds or an ISO 8601 date or time, not {raw!r}") from None
-    return int((when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp())
+    # messages carry whole seconds: rounding a fraction up keeps both ``at >= after`` and ``at < before`` exact
+    return math.ceil((when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp())
 
 
 def _sender(ctx: _Ctx, sender: Any) -> str | None:
@@ -257,7 +259,7 @@ def _sender(ctx: _Ctx, sender: Any) -> str | None:
         return None
     handle = want.lstrip("@").partition(".")[0]
     row = ctx.db.conn.execute("SELECT by_sub FROM chat_messages WHERE org=? AND by_sub!='' AND by_sub!=? "
-                              "AND json_extract(message, '$.by.handle')=? LIMIT 1", (ctx.org, want, handle)).fetchone()
+                              "AND json_extract(NULLIF(message, ''), '$.by.handle')=? LIMIT 1", (ctx.org, want, handle)).fetchone()
     return row[0] if row else want
 
 
