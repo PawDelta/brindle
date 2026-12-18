@@ -8256,6 +8256,21 @@ def _chat_turn_ended(db: DB, before: Agent, payload: dict) -> None:
         log.exception("brindle: couldn't release the chat queue at turn end")
 
 
+def _record_supervisor_turn_usage(db: DB, agent: Agent) -> None:
+    if agent.mode != "interactive" or agent.profile != SUPERVISOR:
+        return
+    from brindle import history
+
+    try:
+        # This hook may have just learned the transcript path or Codex thread ID.
+        current = db.get_agent(agent.id)
+        ws = db.get_workspace(current.workspace_id) if current else None
+        if ws is not None:
+            history.record_safely(db, ws.repo_root, "supervisor_turn", agent=current, with_usage=True)
+    except Exception:  # noqa: BLE001 -- must never break the turn-end hook
+        log.exception("brindle: couldn't record supervisor turn usage")
+
+
 def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
     if event == "codex-pre-tool":
         return _codex_pre_tool_hook(db, agent_id, payload)
@@ -8437,6 +8452,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
+        _record_supervisor_turn_usage(db, agent)
         if payload.get(TURN_ABORTED) is not True:
             turn_succeeded(db, agent)
         # A request left to the person with no PostToolUse by the end of the
@@ -8506,6 +8522,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         except OSError:
             pass
         if payload.get("type") == "agent-turn-complete":
+            _record_supervisor_turn_usage(db, agent)
             turn_succeeded(db, agent)
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):

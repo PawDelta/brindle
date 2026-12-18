@@ -11,7 +11,7 @@ import time
 import pytest
 from typer.testing import CliRunner
 
-from brindle import autopilot, budget, cost, cost_estimate, git, history, mcp_server, quota
+from brindle import agents, autopilot, budget, cost, cost_estimate, git, history, mcp_server, quota
 from brindle import usage as usage_mod
 from brindle import watch, watch_costs, workspaces
 from brindle.cli import app
@@ -115,6 +115,29 @@ def test_transcript_usage_becomes_history_rows_without_double_counting(db, repo,
     assert spent.total.dollars == pytest.approx(68.0)
     assert spent.by_model["claude-sonnet-5-5"].dollars == pytest.approx(68.0)
     assert "$68.00" in cli.invoke(app, ["cost"]).output
+
+
+def test_cost_counts_turns_after_merge(db, root, tmp_path):
+    ws = workspaces.adopt_root(db, root)
+    transcript = tmp_path / "supervisor.jsonl"
+    before_merge = assistant("merge", {"input": 2_500_000})
+    transcript.write_text(before_merge)
+    supervisor = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "processing", "",
+                       None, time.time(), transcript_path=str(transcript))
+    db.add_agent(supervisor)
+    # The merge recorded usage so far. The supervisor keeps working in its own workspace.
+    history.record_safely(db, root, "merge", agent=supervisor, with_usage=True, branch="feat/worker")
+    assert cost.summary(db, root).total.tokens == 2_500_000
+
+    transcript.write_text(before_merge + assistant("milestone", {"input": 800_000}))
+    agents.handle_hook(db, supervisor.id, "stop", {})
+    with transcript.open("a") as f:
+        f.write(assistant("final", {"output": 420_000}))
+    db.set_status(supervisor.id, "processing")
+    agents.handle_hook(db, supervisor.id, "stop", {})
+    agents.handle_hook(db, supervisor.id, "stop", {})
+
+    assert cost.summary(db, root).total.tokens == 3_720_000
 
 
 # -- pricing --------------------------------------------------------------------------------------
