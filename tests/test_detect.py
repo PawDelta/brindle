@@ -7,7 +7,8 @@ from brindle.detect import detect
     ("lockfile", "install"),
     [
         pytest.param(None, "npm install --no-package-lock", id="no_lockfile"),
-        pytest.param("npm-shrinkwrap.json", "npm ci", id="shrinkwrap"),
+        pytest.param("npm-shrinkwrap.json", "npm ci", id="shrinkwrap",
+                     marks=pytest.mark.variant("a shrinkwrap is a lockfile: npm ci, not a lockfile-free install")),
     ],
 )
 def test_node_setup(tmp_path, lockfile, install):
