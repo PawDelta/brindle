@@ -451,7 +451,9 @@ def test_proposal_recovery_a_refused_accept_leaves_nothing_owed_and_writes_nothi
     assert "wr_doc" not in [p["proposal"] for p in routes_chat.chat_proposals(db, {"conv": CONV}, {})["proposals"]]
 
 
-@pytest.mark.parametrize("kind", ["proposal", "suggestion"])
+@pytest.mark.parametrize("kind", [
+    pytest.param("proposal", marks=pytest.mark.variant("a proposal's evidence is the request's accepted state")),
+    pytest.param("suggestion", marks=pytest.mark.variant("a suggestion's evidence is the 409 saying it was added"))])
 def test_proposal_recovery_a_lost_settlement_reply_is_finished_from_the_kept_intent(db, recovering, kind):
     """The server settles the request and the answer never arrives: nothing says what to write but the
     intent kept before asking, and the server's own settled answer is the evidence to finish it."""
