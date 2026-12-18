@@ -16,11 +16,13 @@ an instruction (section 5.11).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import threading
 import uuid
+from pathlib import Path
 from typing import Any
 
 Args = dict[str, Any]
@@ -510,8 +512,6 @@ def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[tuple[Any, bytes]]]
     """The session's workspace and each named file inside its worktree with its bytes, refused without
     asking when a path is outside it, a protected path, not a regular file, or over the server's size
     limit."""
-    from pathlib import Path
-
     from brindle import attachments
 
     agent = ctx.db.get_agent(ctx.root_id)
@@ -646,7 +646,7 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
     """A Library item a person decides on, as brindle already keeps one: a decision is proposed
     (``knowledge.propose_decision``) until someone records it; a document or backlog item is written to
     the branch's docs folder, which goes to the person's Library only when the branch merges."""
-    from brindle import knowledge
+    from brindle import filelock, knowledge
     from brindle.pro import analysis_brief
 
     body = args.get("body") if isinstance(args.get("body"), dict) else {}
@@ -665,9 +665,82 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
     folder = analysis_brief.docs_dir(ws.repo_root, ws.branch)
     folder.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60] or "proposal"
-    path = folder / f"{'backlog-' if what == 'backlog_item' else ''}{slug}.md"
-    path.write_text(f"# {title}\n\n{text}\n", encoding="utf-8")
-    return f"Written to {path.name} in this branch's docs; it reaches the Library when a person merges the branch."
+    stem = f"{'backlog-' if what == 'backlog_item' else ''}{slug}"
+    key = args.get("idempotency_key")
+    markdown = f"# {title}\n\n{text}\n"
+    if key:
+        identity = json.dumps([ctx.org, ctx.sub, what, key]).encode()
+        digest = hashlib.sha256(identity).hexdigest()
+        receipt = folder / f".proposal-{digest}"
+        # A document name alone cannot prove ownership. Serialize the first allocation
+        # with its receipt so concurrent calls and later title changes reuse it.
+        with filelock.locked(folder / ".proposals.lock"):
+            name = _keyed_proposal(receipt, f"{stem}-{digest[:32]}", markdown)
+    else:
+        draft = folder / f".proposal-{uuid.uuid4().hex}.tmp"
+        try:
+            name = _publish_proposal(draft, stem, markdown)
+        finally:
+            draft.unlink(missing_ok=True)
+    return f"Written to {name} in this branch's docs; it reaches the Library when a person merges the branch."
+
+
+def _keyed_proposal(receipt: Path, stem: str, markdown: str) -> str:
+    """Called under the branch lock. Keep proof of publication until the receipt is final."""
+    from brindle import private_file
+
+    draft = receipt.with_suffix(".draft")
+    pending = receipt.with_suffix(".pending")
+    published = receipt.with_suffix(".published")
+
+    def recorded(path: Path) -> str | None:
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+
+    name = recorded(receipt)
+    if name is None:
+        name = recorded(published)
+        if name is None:
+            name = recorded(pending)
+            if name is None:
+                name = _publish_proposal(draft, stem, markdown, pending)
+            else:
+                # Interrupted between choosing the candidate and recording success.
+                # Finish an absent link exclusively. An occupied name could be an
+                # atomic edit or an unrelated file, so require proof before claiming it.
+                path = receipt.with_name(name)
+                try:
+                    os.link(draft, path)
+                except FileExistsError:
+                    if not draft.samefile(path):
+                        raise VerbError(f"Cannot verify the interrupted proposal at {name}") from None
+            # Record success independently of the Markdown inode before finalization.
+            os.link(pending, published)
+        private_file.replace(published, receipt)
+    pending.unlink(missing_ok=True)
+    draft.unlink(missing_ok=True)
+    return name
+
+
+def _publish_proposal(draft: Path, stem: str, markdown: str, pending: Path | None = None) -> str:
+    from brindle import private_file
+
+    private_file.write_text(draft, markdown)
+    path = draft.with_name(f"{stem}.md")
+    number = 1
+    while True:
+        if pending is not None:
+            private_file.write_text(pending, path.name)
+        try:
+            os.link(draft, path)  # Publish only complete markdown, exclusively.
+            return path.name
+        except FileExistsError:
+            if pending is not None:
+                pending.unlink()
+            number += 1
+            path = draft.with_name(f"{stem}-{number}.md")
 
 
 # -- r2 ---------------------------------------------------------------------------------------------
