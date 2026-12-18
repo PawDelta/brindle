@@ -986,6 +986,7 @@ def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
     asyncio.run(scenario())
 
 
+@pytest.mark.variant("A first check that answers signed out must clean up too: only a live sign-out transition did")
 def test_offline_cleanup_a_signed_out_cold_start_deletes_the_cache_an_earlier_run_left():
     db = DB()
     chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "hi")], head=1)
