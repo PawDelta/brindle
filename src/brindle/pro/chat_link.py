@@ -1031,11 +1031,15 @@ class ChatLink:
             log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
             return
         self.stats["fetches"] += 1
-        got = await self._db(self._apply, conv, epoch, page)
+        try:
+            got = await self._take_page(conv, epoch, page, have)
+        except ChatError as e:
+            if e.code != "not_a_member" and e.status != 404:
+                raise
+            got = _REMOVED
         if got is _REMOVED:
             await self.drop(conv)
         elif got:
-            self.stats["applied"] += got
             self._kick(conv)        # more than a page: the head the page gave is now cached
 
     async def catch_up(self, conv: str) -> int:
@@ -1053,30 +1057,39 @@ class ChatLink:
                 return applied
             page = await self._server(self.api.events, conv, have, PAGE)
             self.stats["fetches"] += 1
-            got = await self._db(self._apply, conv, epoch, page)
+            got = await self._take_page(conv, epoch, page, have)
             if got is _REMOVED:
                 await self.drop(conv)
                 return applied
             if not got:     # discarded (the conversation moved on), or a gap in the page
                 return applied
             applied += got
-            self.stats["applied"] += got
-            # An edit event names its message and carries no text: the message is read again (c1).
-            for target in sorted({e["target"] for e in page.get("events") or []
-                                  if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
-                                  and e["seq"] > have and isinstance(e.get("target"), int) and not e.get("root")}):
-                await self.reread(conv, target, epoch)
-            for root, target in sorted({(e["root"], e["target"]) for e in page.get("events") or []
-                                        if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
-                                        and e["seq"] > have and isinstance(e.get("target"), int)
-                                        and isinstance(e.get("root"), int)}):
-                await self.reread_reply(conv, root, target, epoch)
-            # A conv event says what changed (a name, a Slack link: b2) and never the new value: the
-            # conversation is read again.
-            if any(isinstance(e, dict) and e.get("t") == "conv" and isinstance(e.get("seq"), int) and e["seq"] > have
-                   for e in page.get("events") or []):
-                await self.reread_conv(conv, epoch)
         return applied
+
+    async def _take_page(self, conv: str, epoch: tuple[int, int], page: dict, have: int) -> Any:
+        """A fetched page applied, then what its events leave to read again: the same for a catch-up and
+        for the read after a subscription is confirmed. ``have`` is what the cache had before the page.
+        How many events were applied, or ``_REMOVED``."""
+        got = await self._db(self._apply, conv, epoch, page)
+        if got is _REMOVED or not got:
+            return got
+        self.stats["applied"] += got
+        # An edit event names its message and carries no text: the message is read again (c1).
+        for target in sorted({e["target"] for e in page.get("events") or []
+                              if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
+                              and e["seq"] > have and isinstance(e.get("target"), int) and not e.get("root")}):
+            await self.reread(conv, target, epoch)
+        for root, target in sorted({(e["root"], e["target"]) for e in page.get("events") or []
+                                    if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
+                                    and e["seq"] > have and isinstance(e.get("target"), int)
+                                    and isinstance(e.get("root"), int)}):
+            await self.reread_reply(conv, root, target, epoch)
+        # A conv event says what changed (a name, a Slack link: b2) and never the new value: the
+        # conversation is read again.
+        if any(isinstance(e, dict) and e.get("t") == "conv" and isinstance(e.get("seq"), int) and e["seq"] > have
+               for e in page.get("events") or []):
+            await self.reread_conv(conv, epoch)
+        return got
 
     async def reread_conv(self, conv: str, epoch: tuple[int, int] | None = None) -> bool:
         """The conversation read again from the server (after a ``conv`` event) and kept on the cached

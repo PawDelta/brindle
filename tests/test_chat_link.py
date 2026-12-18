@@ -185,6 +185,36 @@ def test_f3_initial_subscription_fetches_a_message_posted_before_it_is_confirmed
     assert cached(db, "c_general") == [1, 2]
 
 
+class EditGapConnection(GapConnection):
+    """As ``GapConnection``, but what is posted in the gap is an edit of the conversation's first message."""
+
+    async def send(self, text: str) -> None:
+        await FakeConnection.send(self, text)
+        frame = json.loads(text)
+        for conv in self.convs:
+            if frame.get("type") == "subscribe" and frame["channel"] == channel(ORG, conv):
+                log = self.api.log[conv]
+                log.append({"t": "edit", "id": f"e{len(log) + 1}", "seq": len(log) + 1, "target": 1, "root": None,
+                            "at": 1765238500, "by": {"kind": "person", "sub": "usr_maya", "device": "d1"}})
+                self.api.current[(conv, 1)] = message(conv, 1, "edited in the gap")
+                self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
+
+
+def test_f3_joined_edits_in_the_subscription_gap_reread_the_cached_message():
+    """An edit posted before the subscription is confirmed reaches the cache through the joined read, which
+    must read the message again as a catch-up does: nothing later starts past the edit."""
+    before = [message("c_general", 1, "before")]
+    api = JoiningApi(convs={"c_general": list(before)})
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", before, head=1)
+    link = ChatLink(api, FakeTransport(EditGapConnection(api, "c_general")), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert chat_cache.conv_row(db, ORG, "c_general")["have"] == 2
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert [m["message"]["text"] for m in shown] == ["edited in the gap"]
+
+
 class BlockingApi(FakeApi):
     """A fetch for ``hold`` waits inside the server call until the test lets it answer."""
 
