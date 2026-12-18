@@ -419,13 +419,28 @@ export function changeBetween(source: string, next: string): { start: number; be
 export function selectedRange(root: HTMLElement, selection: Selection | null): { section: string; start: number; end: number } | null {
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0);
-  const hit = [...root.querySelectorAll<HTMLElement>("[data-o]")].filter((el) => range.intersectsNode(el));
-  const first = hit[0];
-  const last = hit[hit.length - 1];
-  if (!first) return null;
-  const section = first.closest<HTMLElement>("[data-section]")?.dataset.section;
-  if (!section || last.closest<HTMLElement>("[data-section]")?.dataset.section !== section) return null;
-  const start = Number(first.dataset.o) + (range.startContainer === first.firstChild ? range.startOffset : 0);
-  const end = Number(last.dataset.o) + (range.endContainer === last.firstChild ? range.endOffset : (last.textContent ?? "").length);
-  return end > start ? { section, start, end } : null;
+  // Source view nests syntax spans. Count only the text before the endpoint, even
+  // when the endpoint itself is an element offset between children.
+  const offset = (leaf: HTMLElement, node: Node, index: number, outside: number) => {
+    if (!leaf.contains(node)) return outside;
+    if (node.nodeType === Node.TEXT_NODE && node === leaf.firstChild) return index;
+    const prefix = document.createRange();
+    prefix.selectNodeContents(leaf);
+    prefix.setEnd(node, index);
+    return prefix.toString().length;
+  };
+  let result: { section: string; start: number; end: number } | null = null;
+  for (const leaf of root.querySelectorAll<HTMLElement>("[data-o]")) {
+    if (!range.intersectsNode(leaf)) continue;
+    const from = offset(leaf, range.startContainer, range.startOffset, 0);
+    const to = offset(leaf, range.endContainer, range.endOffset, leaf.textContent?.length ?? 0);
+    // A drag ending at the next section's first character touches it but selects none of it.
+    if (from >= to) continue;
+    const section = leaf.closest<HTMLElement>("[data-section]")?.dataset.section;
+    if (!section || (result && result.section !== section)) return null;
+    const base = Number(leaf.dataset.o);
+    if (result) result.end = base + to;
+    else result = { section, start: base + from, end: base + to };
+  }
+  return result;
 }
