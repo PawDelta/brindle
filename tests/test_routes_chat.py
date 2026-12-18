@@ -576,7 +576,8 @@ def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before
 
 
 @pytest.mark.parametrize("target", [
-    ".git", pytest.param("../outside", marks=pytest.mark.variant("a folder outside the worktree"))])
+    pytest.param(".git", marks=pytest.mark.variant("a target inside the worktree that validation refuses")),
+    pytest.param("../outside", marks=pytest.mark.variant("a folder outside the worktree"))])
 def test_attachment_approval_refuses_a_parent_swapped_for_a_symlink_just_before_the_file_is_opened(
         db, tmp_path, monkeypatch, target):
     """The reviewer's case: validation passed, then a parent becomes a link to a protected or outside
