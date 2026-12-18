@@ -35,4 +35,6 @@ def review(target: Target) -> Verdict:
     Delegate new work to run_reviewer. Findings and launch failures are advisory
     at submission time and must never count as approvals.
     """
-    raise NotImplementedError("PR review dispatch")
+    from brindle import pr_review_cache
+
+    return pr_review_cache.review(target, run_reviewer)
