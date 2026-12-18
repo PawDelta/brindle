@@ -4529,14 +4529,18 @@ class DB:
 
     def resend_stranded(self, agent_id: str, before: float, render: Callable[[Message], str], *,
                         pane_mark: Callable[[Message], str] | None = None,
-                        inbox_send: bool = False) -> tuple[Message, int] | None:
+                        inbox_send: bool = False) -> tuple[Message, Message] | None:
         """Replace the ``stranded_handoff`` with an ordinary message carrying
         ``render`` of it, the original kept as read. Returns the new message
-        and the original's id (for ``withdraw_resent``), or None.
+        and the original (for ``withdraw_resent``), or None.
 
         With ``pane_mark`` (as in ``pop_pending``) or ``inbox_send`` (as in
         ``claim_delivery``) the new message is born claimed by that send, so no
-        other path ever sees it queued. With neither it is queued."""
+        other path ever sees it queued. With neither it is queued.
+
+        An ``inbox_send`` leaves the original unread until ``finish_resent``:
+        unlike a queued row or a pane's mark, nothing would take up the send of
+        a process that died in it, so a repeat is risked rather than a loss."""
         now = time.time()
         with self.tx() as c:
             if _pane_delivery_message(c, agent_id) is not None or _restart_holds(c, agent_id, now):
@@ -4548,19 +4552,29 @@ class DB:
                             "VALUES (?,?,?,?,?)",
                             (agent_id, held.sender_id, mask(render(held)), now, now if inbox_send else None))
             msg = _load(Message, c.execute("SELECT * FROM inbox WHERE id=?", (cur.lastrowid,)).fetchone())
-            c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, held.id))
             if inbox_send:
                 c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
                           (agent_id, f"{INBOX_SEND}{msg.id}", json.dumps({"at": now})))
-            elif pane_mark is not None:
-                c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?,'pane-delivery',?)",
-                          (agent_id, pane_mark(msg)))
+            else:
+                c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, held.id))
+                if pane_mark is not None:
+                    c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) "
+                              "VALUES (?,'pane-delivery',?)", (agent_id, pane_mark(msg)))
         bus.publish_agent(self, "message.queued", agent_id, message_id=msg.id, sender_id=msg.sender_id)
-        return msg, held.id
+        return msg, held
 
-    def withdraw_resent(self, msg: Message, original_id: int) -> None:
+    def finish_resent(self, msg: Message, original: Message) -> None:
+        """A ``resend_stranded`` inbox send went: only now is the original read."""
+        with self.tx() as c:
+            c.execute("UPDATE inbox SET delivered_at=? WHERE id=? AND delivered_at IS NULL",
+                      (time.time(), original.id))
+            c.execute("DELETE FROM agent_marks WHERE kind=?", (f"{INBOX_SEND}{msg.id}",))
+
+    def withdraw_resent(self, msg: Message, original: Message) -> None:
         """Undo a ``resend_stranded`` whose send failed: the original is held
-        unread again, and nothing stays queued ahead of other mail. One partly
+        unread again (unless it was read meanwhile), and nothing stays queued
+        ahead of other mail. A Stop's reminder given since the claim doesn't
+        count as covering it, so it is still a ``stranded_handoff``. One partly
         typed into the pane stays its mark's to finish, like any other."""
         with self.tx() as c:
             self._drop_unwritten_pane_mark(c, msg.agent_id, msg.id)
@@ -4568,7 +4582,10 @@ class DB:
                 return
             c.execute("DELETE FROM agent_marks WHERE kind=?", (f"{INBOX_SEND}{msg.id}",))
             c.execute("DELETE FROM inbox WHERE id=?", (msg.id,))
-            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=?", (original_id,))
+            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
+                      (original.id, msg.created_at))
+            c.execute("UPDATE agents SET stop_reminded_at=? WHERE id=? AND stop_reminded_at>=?",
+                      (math.nextafter(original.created_at, 0), msg.agent_id, original.created_at))
 
     # -- permission requests left to the person (brindle.permissions) --
 

@@ -1,4 +1,5 @@
 import json
+import multiprocessing
 import os
 import subprocess
 import sys
@@ -10,10 +11,11 @@ import pytest
 from conftest import run_scenario
 
 from brindle import agents, cull, inbox, launch_health, pidctl, procs, status_cache, tasks, tmux, view, wake, workspaces
-from brindle.db import Agent, Task, Workspace
+from brindle.db import DB, Agent, Task, Workspace
 
 SLEEPER = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
 CULL_AGENT = "ab" + "c12345"
+REAL_SILENT = wake.silent   # conftest patches it off
 
 
 def launch_as(agent_id, *, argv_config=True, env_only=False):
@@ -794,6 +796,120 @@ def test_sweep_hands_stranded_peer_mail_to_the_waiter(db, peer_mail):
     text, taken = wake.take(db, db.get_agent("boss"))
     assert len(taken) == 2 and "branch ready" in text and "use the other branch" in text
     assert db.message_delivered(mid)
+
+
+@pytest.mark.variant("A watched session is poked for a handoff even before its first waiter has registered")
+def test_sweep_pokes_a_watched_session_before_its_first_waiter(db, peer_mail, monkeypatch):
+    monkeypatch.setattr(wake, "silent", REAL_SILENT)
+    mid = queue_stranded_peer_mail(db)
+    db.update_agent("boss", provider="claude")
+    wake.arm_poke("boss")
+    before = wake.poke_path("boss").read_text()
+    cull.sweep(db)
+    assert wake.poke_path("boss").read_text() != before
+    text, _ = wake.take(db, db.get_agent("boss"))
+    assert "branch ready" in text and db.message_delivered(mid)
+
+
+def _exit_before_the_send():
+    """A sweep in a process of its own that ends once it holds the handoff, before any of it is sent."""
+    tmux.list_panes = lambda *a, **k: _live_panes()
+    inbox.usable = lambda a: True
+    inbox.send = lambda *a, **k: os._exit(9)
+    agents.recover_handoff(DB(), "boss", time.time() - cull.FLUSH_RETRY_AFTER)
+
+
+@pytest.mark.variant("A process that dies between its claim and its send must not take the handoff with it")
+def test_handoff_outlives_a_sweep_that_exits_before_sending(db, peer_mail, monkeypatch):
+    mid = queue_stranded_peer_mail(db)
+    db.update_agent("boss", provider="claude")
+    dying = multiprocessing.get_context("spawn").Process(target=_exit_before_the_send)
+    dying.start()
+    dying.join()
+    assert dying.exitcode == 9
+    assert mid in [m.id for m in db.unread("boss")]
+    sent = []
+    monkeypatch.setattr(inbox, "usable", lambda a: a.id == "boss")
+    monkeypatch.setattr(inbox, "send", lambda a, text, **k: sent.append(text) or True)
+    cull.sweep(db)
+    assert len(sent) == 1 and "branch ready" in sent[0]
+    assert db.message_delivered(mid)
+
+
+@pytest.mark.variant("A read during the send takes the handoff: the send must neither repeat it nor put it back")
+def test_handoff_read_during_its_send_is_not_sent_or_put_back(db, peer_mail, monkeypatch):
+    mid = queue_stranded_peer_mail(db)
+    db.update_agent("boss", provider="claude")
+    sent = []
+    sock = SimpleNamespace(settimeout=lambda t: None, close=lambda: None, sendall=sent.append,
+                           connect=lambda path: db.read_held("boss"))
+    monkeypatch.setattr(inbox, "usable", lambda a: a.id == "boss")
+    monkeypatch.setattr(inbox, "socket", SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=lambda *a: sock))
+    cull.sweep(db)
+    assert sent == []
+    assert db.message_delivered(mid) and db.unread("boss") == []
+
+
+@pytest.mark.variant("A Stop's reminder during a failed send must not make the handoff look reminded of")
+def test_failed_send_leaves_handoff_recoverable_after_a_stop_reminder(db, peer_mail, monkeypatch):
+    mid = queue_stranded_peer_mail(db)
+    db.update_agent("boss", provider="claude")
+    sent = []
+
+    def fail_as_a_stop_reminds(agent, text, **kwargs):
+        monkeypatch.setattr(inbox, "send", lambda a, text, **k: sent.append(text) or True)
+        agents.handle_hook(db, "boss", "stop", {})
+        return False
+
+    monkeypatch.setattr(inbox, "usable", lambda a: a.id == "boss")
+    monkeypatch.setattr(inbox, "send", fail_as_a_stop_reminds)
+    cull.sweep(db)
+    assert len(sent) == 1 and "read_messages" in sent.pop()
+    assert not db.message_delivered(mid)
+    db.set_status("boss", "idle")
+    cull.sweep(db)
+    assert len(sent) == 1 and "branch ready" in sent[0]
+
+
+@pytest.mark.parametrize("recovered, stage, replaced", [
+    pytest.param(True, "lead", "during", marks=pytest.mark.variant("The pane changes hands as the rest is typed")),
+    pytest.param(False, "body", "before", marks=pytest.mark.variant(
+        "A replacement's empty composer must not read as this delivery's, cleared: that requeues and types it")),
+], ids=["handoff", "ordinary"])
+def test_partly_typed_mail_never_resumes_into_a_replaced_pane(db, peer_mail, monkeypatch, recovered, stage, replaced):
+    if recovered:
+        queue_stranded_peer_mail(db)
+    else:
+        db.enqueue("boss", "next task", "peer")
+
+    def interrupted(target, text, *, authorize, progress, **kwargs):
+        authorize()
+        progress(stage)
+        raise tmux.TmuxError("interrupted")
+
+    monkeypatch.setattr(tmux, "paste", interrupted)
+    if recovered:
+        cull.sweep(db)
+    else:
+        with pytest.raises(tmux.TmuxError):
+            agents.flush(db, "boss")
+    assert json.loads(db.mark("boss", "pane-delivery"))["stage"] == stage
+    typed = []
+
+    def replace():
+        peer_mail.tags["@998"] = {agents.AGENT_TAG: "replacement"}
+
+    def paste(target, text, *, authorize, **kwargs):
+        replace()
+        authorize()
+        typed.append(text)
+
+    monkeypatch.setattr(tmux, "paste", paste)
+    if replaced == "before":
+        replace()
+    agents.flush(db, "boss")
+    assert typed == []
+    assert db.pending_count("boss") == 1   # kept for the session's own pane
 
 
 def test_sweep_retries_a_flush_the_pane_blocked(db, ws, monkeypatch):

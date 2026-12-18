@@ -450,6 +450,8 @@ def test_person_typing_mid_paste_stops_it_and_message_goes_in_once_later(db, ws,
                    else CLAUDE_IDLE.replace("❯ ", "❯ " + s["composer"]))
         elif args[0] == "list-clients" and s["typed"]:
             out = f"@0\t{int(s['typed'])}\n"
+        elif args[0] == "list-panes":
+            out = "@0\t@0\t0\t\t\n"   # its pane, alive: a resumed delivery looks first
         elif args[0] == "display-message" and isinstance(tmux.DIALECT, tmux.Psmux):
             # psmux: capture asks the width to join wrapped rows; pane_input asks for keys typed in a view
             out = "200\n" if args[-1] == "#{pane_width}" else f"{args[3]}\t{int(s['typed'] or 0) or ''}\n"

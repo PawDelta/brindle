@@ -4630,6 +4630,8 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
         db.set_mark(agent.id, "pane-delivery", None)
         _flush_messages(db, agent.id)
         return True
+    if not _pane_reachable(db, agent):
+        return False  # another session's pane by now: neither its composer nor its keys are this delivery's
     if state["stage"] != "submitted":
         stage = "body" if _partial_composer(agent, state, "body") else "lead"
         if stage == "lead" and (state["stage"] != "lead" or not _partial_composer(agent, state, "lead")):
@@ -4658,7 +4660,8 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
                 return False  # a hook changed it meanwhile: the next flush looks again
             stage = None
         try:
-            _paste_message(db, agent, state["body"], state["lead"], row["id"], resume=stage)
+            _paste_message(db, agent, state["body"], state["lead"], row["id"], resume=stage,
+                           recheck=lambda: _pane_reachable(db, agent))
         except _PasteBlocked:
             return False
     db.mark_delivered(row["id"])
@@ -4781,23 +4784,19 @@ def recover_handoff(db: DB, agent_id: str, before: float) -> bool:
     with delivery_lock(agent_id):
         agent = db.get_agent(agent_id)
         if (agent is None or agent.status != "idle" or db.stranded_handoff(agent_id, before) is None
-                or not _handoff_reachable(db, agent)):
+                or not _pane_reachable(db, agent)):
             return False
 
         def render(m):
             return _message_text(db, agent, m.body, m.sender_id, condensed=False)
 
         # The same choice of transport as _flush_messages.
+        if wake.live(agent) or wake.pokeable(agent):
+            while db.resend_stranded(agent_id, before, render) is not None:
+                pass
+            return _flush_messages(db, agent_id)   # left to its waiter, or poked for one
         if wake.enabled(agent):
-            live = wake.live(agent)
-            if live or wake.pokeable(agent):
-                while db.resend_stranded(agent_id, before, render) is not None:
-                    pass
-                if not live:
-                    wake.poke(agent)
-            return False
-        if wake.pokeable(agent):
-            return False   # its first waiter hasn't registered yet
+            return False   # launched before pokes: its next Stop's waiter comes first
         if not inbox.usable(agent):
             return not wake.silent(agent) and _flush_pane(db, agent_id, before)
         delivered = False
@@ -4807,10 +4806,11 @@ def recover_handoff(db: DB, agent_id: str, before: float) -> bool:
             try:
                 baseline = launch_health.before_delivery(db, agent)
                 identity_lock.ensure(get(db, agent_id))
-                sent = inbox.send(agent, msg.body, authorize=lambda: _handoff_reachable(db, agent))
+                sent = inbox.send(agent, msg.body, authorize=lambda: (
+                    _pane_reachable(db, agent) and not db.message_delivered(original.id)))
             finally:
                 if sent:
-                    db.finish_delivery(msg.id)
+                    db.finish_resent(msg, original)
                 else:
                     db.withdraw_resent(msg, original)
             if not sent:
@@ -4820,9 +4820,10 @@ def recover_handoff(db: DB, agent_id: str, before: float) -> bool:
         return delivered
 
 
-def _handoff_reachable(db: DB, agent: Agent) -> bool:
+def _pane_reachable(db: DB, agent: Agent) -> bool:
     """Whether ``agent``'s session, as it was read, can still take a recovered
-    handoff: at work or idle, in the same pane, which is still its own."""
+    handoff or the rest of a partly typed message: at work or idle, in the
+    same pane, which is still its own."""
     try:
         panes = own_panes(agent)
     except tmux.TmuxError:
@@ -4934,7 +4935,7 @@ def _flush_pane(db: DB, agent_id: str, stranded_before: float | None = None) -> 
         if _paste_blocked(agent):  # last look, after preparation: a draft may have appeared
             raise _PasteBlocked
         _paste_message(db, agent, msg.body, lead, msg.id,
-                       recheck=(lambda: _handoff_reachable(db, agent)) if recovering else None)
+                       recheck=(lambda: _pane_reachable(db, agent)) if recovering else None)
     except BaseException as exc:
         # pop_pending claimed this row before the external send. Release the
         # same row and our idle claim so the next flush can try it once more.
