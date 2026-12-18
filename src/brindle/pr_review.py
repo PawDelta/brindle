@@ -27,5 +27,11 @@ def resolve_target(path: str, number: int | None = None, base: str | None = None
 
 
 def run_reviewer(target: Target) -> Verdict:
-    """Run the configured read-only agent on the pinned diff with the packaged pr_review.md."""
-    raise NotImplementedError("PR reviewer launch")
+    """Run the configured read-only agent on the pinned diff with the packaged pr_review.md.
+
+    Fails closed: a launch failure or an incomplete or invalid review raises
+    ``pr_review_runner.Incomplete`` (a RuntimeError with secrets masked),
+    never a verdict."""
+    from brindle import pr_review_runner
+
+    return pr_review_runner.run(target)

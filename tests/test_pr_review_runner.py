@@ -1,0 +1,205 @@
+"""The PR review launch (brindle.pr_review_runner) through brindle's real
+review dispatch, with a fake reviewer in place of the provider CLI."""
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+
+from brindle import agents, airgap, git, pr_review, pr_review_runner, tmux
+from brindle.db import Agent
+
+SECRET = "ghp_" + "a1B2" * 9
+
+
+def _change(path, name, text=None):
+    file = Path(path) / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text or name)
+    git.run(["add", name], path)
+    git.run(["commit", "-qm", name], path)
+    return git.head(path)
+
+
+@pytest.fixture
+def review(db, repo, tmp_path, monkeypatch):
+    """``run(mode)`` reviews the pinned range of ``repo``. The fake reviewer
+    stands in at agents.spawn, where the configured reviewer's CLI would
+    start: it records what it was given and saw, then answers through the
+    real submit_review as ``mode`` says ("silent": never answers; "edits":
+    writes into its checkout first; "crash": its launch fails)."""
+    seen = {}
+
+    def spawn(db_, ws, profile, *, prompt=None, mode="interactive", review_sha=None, **kw):
+        files = sorted(n for n in os.listdir(ws.path) if n != ".git")
+        # What a tool reloading the workspace (workspace_diff) would compare it with.
+        stored = db_.get_workspace(ws.id).base_branch
+        changed = git.out(["diff", "--name-only", f"{stored}...HEAD"], ws.path).split()
+        seen.update(profile=profile, prompt=prompt, ws=ws, files=files, changed=changed)
+        for flag in ("--skip-worktree", "--no-skip-worktree"):     # index writes, as a reviewer's git makes
+            git.run(["update-index", flag, "on-pr"], ws.path)
+        if seen["mode"] == "crash":
+            raise tmux.TmuxError(f"no pane: token {SECRET}")
+        rid = f"rev-{len(db_.list_agents(ws.id))}"
+        db_.add_agent(Agent(rid, ws.id, profile, "claude", kw.get("parent_id"), mode, "idle",
+                            f"%fake-{rid}", None, time.time(), review_sha=review_sha))
+        if seen["mode"] == "edits":
+            (Path(ws.path) / "note.txt").write_text("x")
+        if seen["mode"] != "silent":
+            agents.submit_review(db_, rid, seen["mode"] == "approve", "saw " + " ".join(files))
+        return db_.get_agent(rid)
+
+    monkeypatch.setattr(agents, "spawn", spawn)
+    base = git.head(repo)
+    # The PR's own agent settings, and git hooks it would run on checkout and on any index write.
+    _change(repo, ".claude/settings.json", "{}")
+    _change(repo, ".codex/config.toml", "")
+    for name in ("post-checkout", "post-index-change"):
+        _change(repo, f".githooks/{name}", f"#!/bin/sh\npwd -P >> '{tmp_path / 'hook-ran'}'\n")
+        (Path(repo) / ".githooks" / name).chmod(0o755)
+    git.run(["add", ".githooks"], repo)
+    git.run(["commit", "-qm", "hook mode", "--allow-empty"], repo)
+    pin = pr_review.Target(str(repo), base, _change(repo, "on-pr"))
+    git.run(["config", "core.hooksPath", ".githooks"], repo)
+
+    def run(mode, head=None):
+        seen["mode"] = mode
+        return pr_review.run_reviewer(pr_review.Target(pin.repo_root, pin.base_sha, head or pin.head_sha))
+
+    run.seen, run.pin = seen, pin
+    return run
+
+
+def _left_behind(db, repo, seen):
+    """What of the review is still there: its workspace record, git's worktree entry, its folder."""
+    ws = seen["ws"]
+    return (db.get_workspace(ws.id), ws.path in git.out(["worktree", "list"], repo),
+            os.path.exists(ws.path))
+
+
+@pytest.mark.parametrize("profile, approved", [
+    pytest.param("review.gpt", False,
+                 marks=pytest.mark.variant("a Codex reviewer's findings come back as a negative verdict")),
+    pytest.param("review.gemini", True, marks=pytest.mark.variant("an agy reviewer goes through the same path")),
+    pytest.param("review.opencode", True,
+                 marks=pytest.mark.variant("an OpenCode reviewer goes through the same path")),
+    pytest.param("review.qwen3-coder", True,
+                 marks=pytest.mark.variant("a native local reviewer goes through the same path")),
+])
+def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db, repo, review, tmp_path,
+                                                                              monkeypatch, profile, approved):
+    from brindle import local_setup
+
+    stub = tmp_path / "agent-cli"     # never run: the fake reviewer stands in for it
+    stub.write_text("")
+    stub.chmod(0o755)
+    for name in ("BRINDLE_CODEX_BIN", "BRINDLE_AGY_BIN", "BRINDLE_OPENCODE_BIN"):
+        monkeypatch.setenv(name, str(stub))
+    monkeypatch.setattr(local_setup, "memory_problem", lambda p: None)   # the local model fits
+    config = Path(repo) / ".brindle" / "config.local.json"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(json.dumps({"review_profile": profile}))
+    local = _change(repo, "local-only")
+    # Another worktree whose folder is away for now: its record isn't the review's to drop.
+    away = tmp_path / "away"
+    git.run(["-c", f"core.hooksPath={tmp_path / 'no-hooks'}", "worktree", "add", "-q", "--detach", str(away)], repo)
+    shutil.rmtree(away)
+
+    verdict = review("approve" if approved else "findings")
+
+    assert verdict.approved is approved
+    seen = review.seen
+    assert seen["profile"] == profile
+    assert review.pin.head_sha in seen["prompt"] and "Whole-PR review" in seen["prompt"]
+    assert "on-pr" in seen["changed"]      # against the pinned base, though main is past the head
+    assert "on-pr" in seen["files"] and "local-only" not in seen["files"]
+    assert ".claude" not in seen["files"] and ".codex" not in seen["files"]
+    assert verdict.summary.endswith("saw " + " ".join(seen["files"]))
+    ran = tmp_path / "hook-ran"     # the test's own commands in the person's checkout run its hooks
+    assert set(ran.read_text().split()) <= {str(Path(repo).resolve())}
+    assert git.head(repo) == local
+    assert _left_behind(db, repo, seen) == (None, False, False)
+    listed = git.out(["worktree", "list", "--porcelain"], repo).split("\nworktree ")
+    assert len(listed) == 2 and listed[1].startswith(str(away))
+
+
+@pytest.mark.parametrize("mode", ["silent", "edits", "crash"])
+def test_review_fails_closed_without_a_verdict_for_the_untouched_head(db, repo, review, mode):
+    with pytest.raises(RuntimeError, match="^Review incomplete") as raised:
+        review(mode)
+    assert SECRET not in str(raised.value)
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+
+
+def _refuse(db_, agent):
+    raise agents.AgentError("can't stop it")
+
+
+@pytest.mark.parametrize("stop", [
+    _refuse,
+    pytest.param(lambda db_, agent: None, id="returns-but-still-running"),
+])
+def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, review, monkeypatch, stop):
+    def cleanup(db_, ws, repo_, scratch):
+        # From cleanup on, the reviewer is still running, and stopping it doesn't end it.
+        monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
+        monkeypatch.setattr(agents, "_stop", stop)
+        return real(db_, ws, repo_, scratch)
+
+    real = pr_review_runner._cleanup
+    monkeypatch.setattr(pr_review_runner, "_cleanup", cleanup)
+    with pytest.raises(RuntimeError, match="^Review incomplete"):
+        review("approve")
+    record, listed, present = _left_behind(db, repo, review.seen)
+    assert record is not None and listed and present
+    git.run(["worktree", "remove", "--force", record.path], repo)
+    shutil.rmtree(Path(record.path).parent)
+
+
+def test_review_cleans_up_when_interrupted_while_waiting(db, repo, review, monkeypatch):
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(agents, "wait_for_result", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        review("silent")
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+
+
+@pytest.mark.parametrize("hooks_path, link, completes", [
+    (".", ".husky", False),        # the checkout itself: can't be left out
+    pytest.param(".husky/_", ".husky", True, marks=pytest.mark.variant(
+        "hooks under a tracked symlink to another tracked folder: only leaving out the top-level entry stops them")),
+    pytest.param(".husky/_", ".HUSKY", True, marks=pytest.mark.variant(
+        "the symlink tracked in another case, which a case-insensitive disk follows all the same")),
+])
+def test_review_never_runs_hooks_the_pr_supplies(repo, review, tmp_path, hooks_path, link, completes):
+    git.run(["config", "--unset", "core.hooksPath"], repo)
+    hook = f"#!/bin/sh\npwd -P >> '{tmp_path / 'hook-ran'}'\n"
+    for name in ("post-index-change", "hooks-dir/_/post-index-change"):
+        path = Path(repo) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(hook)
+        path.chmod(0o755)
+    os.symlink("hooks-dir", Path(repo) / link)
+    git.run(["add", "post-index-change", "hooks-dir", link], repo)
+    git.run(["commit", "-qm", "hooks"], repo)
+    git.run(["config", "core.hooksPath", hooks_path], repo)
+
+    if completes:
+        assert review("approve", git.head(repo)).approved
+        assert link not in review.seen["files"]
+    else:
+        with pytest.raises(RuntimeError, match="^Review incomplete"):
+            review("approve", git.head(repo))
+    ran = tmp_path / "hook-ran"
+    assert not ran.exists() or set(ran.read_text().split()) <= {str(Path(repo).resolve())}
+
+
+def test_review_stops_before_a_reviewer_starts_when_the_shared_gate_refuses(review, monkeypatch):
+    monkeypatch.setenv(airgap.ENV, "1")    # the variable, not a config: a config arms the whole process
+    with pytest.raises(RuntimeError, match="^Review incomplete"):
+        review("approve")
+    assert "prompt" not in review.seen
