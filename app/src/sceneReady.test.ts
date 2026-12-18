@@ -1,39 +1,43 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { markReady, need } from "../shots/sceneReady";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runScene } from "../shots/sceneReady";
+import { STEPS } from "../shots/sceneSteps";
 
+/* The settings-key scene's own entry (the one preview.tsx runs), over a page whose Claude Code row has a Replace
+   button: a working one opens the key box, an inert one (disabled, or its handler gone) opens nothing. */
+function pageWith(replace: "opens" | "inert") {
+  document.body.innerHTML = '<div data-testid="provider-claude"><button>Replace</button></div>';
+  const row = document.querySelector('[data-testid="provider-claude"]')!;
+  if (replace === "opens") row.querySelector("button")!.addEventListener("click", () => row.appendChild(document.createElement("input")));
+}
 
-/* A scene's setup presses a button; the page it should reach has the key box that button opens. */
-const page = (opens: boolean) => {
-  document.body.innerHTML = '<div data-testid="row"><button>Replace</button></div>';
-  const row = document.querySelector('[data-testid="row"]')!;
-  // An inert button (disabled, or its handler gone) is found and clicked, and nothing opens.
-  if (opens) row.querySelector("button")!.addEventListener("click", () => row.appendChild(document.createElement("input")));
-  need(row.querySelector("button"), "the Replace button").click();
-  return () => void need(row.querySelector("input"), "the key box");
-};
-
-describe("a scene's readiness", () => {
+describe("a screenshot scene's readiness", () => {
+  const failures: string[] = [];
+  const fail = (scene: string, e: unknown) => failures.push(`${scene}: ${(e as Error).message}`);
+  beforeEach(() => {
+    failures.length = 0;
+    Element.prototype.scrollIntoView = () => {};
+  });
   afterEach(() => {
     document.documentElement.removeAttribute("data-ready");
     document.documentElement.removeAttribute("data-setup-error");
   });
 
-  it("stays unset when the target exists but its press did nothing, and is set when it opened what the scene names", () => {
-    const failures: string[] = [];
-    const fail = (scene: string, e: unknown) => failures.push(`${scene}: ${(e as Error).message}`);
-
-    markReady("settings-key", page(false), document.documentElement, fail);
+  it("settings-key stays unready when its Replace button exists but opens nothing, and is ready when the key box opens", () => {
+    pageWith("inert");
+    runScene("settings-key", STEPS["settings-key"], document.documentElement, fail);
     expect(document.documentElement.dataset.ready).toBeUndefined();
-    expect(failures).toEqual(["settings-key: the key box not found"]);
+    expect(failures).toEqual(["settings-key: no key box opened in the Claude Code row"]);
 
-    markReady("settings-key", page(true), document.documentElement, fail);
+    pageWith("opens");
+    runScene("settings-key", STEPS["settings-key"], document.documentElement, fail);
     expect(document.documentElement.dataset.ready).toBe("1");
     expect(failures).toHaveLength(1);
   });
 
-  it("stays unset after a page error even when the screen looks right", () => {
+  it("stays unready after a page error even when the screen looks right", () => {
+    pageWith("opens");
     document.documentElement.dataset.setupError = "TypeError: x is not a function";
-    markReady("session", undefined, document.documentElement, () => {});
+    runScene("settings-key", STEPS["settings-key"], document.documentElement, fail);
     expect(document.documentElement.dataset.ready).toBeUndefined();
   });
 });
