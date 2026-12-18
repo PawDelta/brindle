@@ -8256,8 +8256,12 @@ def _chat_turn_ended(db: DB, before: Agent, payload: dict) -> None:
         log.exception("brindle: couldn't release the chat queue at turn end")
 
 
-def _record_supervisor_turn_usage(db: DB, agent: Agent) -> None:
-    if agent.mode != "interactive" or agent.profile != SUPERVISOR:
+def _record_turn_usage(db: DB, agent: Agent) -> None:
+    if agent.mode == "review":  # Branch reviews and completion audits.
+        kind = "review_turn"
+    elif agent.mode == "interactive" and agent.profile == SUPERVISOR:
+        kind = "supervisor_turn"
+    else:
         return
     from brindle import history
 
@@ -8266,9 +8270,10 @@ def _record_supervisor_turn_usage(db: DB, agent: Agent) -> None:
         current = db.get_agent(agent.id)
         ws = db.get_workspace(current.workspace_id) if current else None
         if ws is not None:
-            history.record_safely(db, ws.repo_root, "supervisor_turn", agent=current, with_usage=True)
+            history.record_safely(db, ws.repo_root, kind, agent=current, with_usage=True,
+                                  branch=ws.branch if kind == "review_turn" else None)
     except Exception:  # noqa: BLE001 -- must never break the turn-end hook
-        log.exception("brindle: couldn't record supervisor turn usage")
+        log.exception("brindle: couldn't record turn usage for %s", agent.id)
 
 
 def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
@@ -8452,7 +8457,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
-        _record_supervisor_turn_usage(db, agent)
+        _record_turn_usage(db, agent)
         if payload.get(TURN_ABORTED) is not True:
             turn_succeeded(db, agent)
         # A request left to the person with no PostToolUse by the end of the
@@ -8522,7 +8527,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         except OSError:
             pass
         if payload.get("type") == "agent-turn-complete":
-            _record_supervisor_turn_usage(db, agent)
+            _record_turn_usage(db, agent)
             turn_succeeded(db, agent)
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):
