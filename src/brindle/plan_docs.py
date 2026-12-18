@@ -834,9 +834,20 @@ def _thread(db: DB, p: dict, thread_id: Any) -> dict:
 
 
 def supervisor_in_thread(db: DB, plan_id: str, thread_id: int) -> bool:
-    return db.conn.execute(
-        "SELECT 1 FROM plan_threads WHERE plan_id=? AND author=? AND (id=? OR parent_id=?) LIMIT 1",
-        (plan_id, SUPERVISOR, thread_id, thread_id)).fetchone() is not None
+    """Match the reader's brindleSeesReplies, including questions awaiting their first answer."""
+    pending: dict[int, None] = {}
+    for row in db.conn.execute(
+        "SELECT id,author,question,failed_question_id FROM plan_threads"
+        " WHERE plan_id=? AND (id=? OR parent_id=?) ORDER BY id", (plan_id, thread_id, thread_id)
+    ):
+        if row["author"] == SUPERVISOR:
+            return True
+        if row["author"] == PERSON and row["question"]:
+            pending[row["id"]] = None
+        elif row["author"] == "system" and pending:
+            # Older delivery failures lacked an id and answered the oldest outstanding question.
+            pending.pop(row["failed_question_id"] or next(iter(pending)), None)
+    return bool(pending)
 
 
 def _add(db: DB, p: dict, rev: int, kind: str, anchor: dict | None, author: str, text: str,
