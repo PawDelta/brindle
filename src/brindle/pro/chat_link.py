@@ -69,8 +69,8 @@ class ChatApi:
         self.pinned_sub: str | None = None      # the one subject this api may send for (set by its link)
 
     def _only_pinned_account(self) -> None:
-        """Refuse to send with credentials of anyone but the pinned subject. The refusal is retryable
-        (503): an outbox row stays waiting for its owner's next sign-in instead of being refused."""
+        """Refuse to send with credentials of anyone but the pinned subject. The refusal is a 503, which
+        leaves an outbox row waiting for its owner's next sign-in instead of refusing it."""
         from brindle.pro import analysis_docs
 
         if self.pinned_sub is None:
@@ -81,6 +81,20 @@ class ChatApi:
             raise ChatError(503, "chat_connecting", "the sign-in could not be read") from None
         if account != (self.org, self.pinned_sub):
             raise ChatError(503, "account_changed", "the signed-in account is not the one this link is for")
+
+    def _record_is_pinned(self, client: Any) -> Callable[[dict], bool]:
+        """For ``auth.authed``: whether the stored record it is about to send with is the pinned subject's
+        (read from the very store it uses, so a cold store changed since the check above is caught)."""
+        def same(record: dict) -> bool:
+            from brindle.pro import license
+
+            try:
+                ent = license.verify(record.get("entitlement") or "", issuer=getattr(client, "base", None))
+            except Exception:  # noqa: BLE001 - a record whose owner can't be told is not the pinned one
+                return False
+            return (ent.org_id, ent.sub) == (self.org, self.pinned_sub)
+
+        return same
 
     def _call(self, method: str, tail: str, body: dict | None = None) -> dict:
         """``/orgs/<org>/chat<tail>`` as the signed-in account, with the device id."""
@@ -94,7 +108,14 @@ class ChatApi:
 
         client, store = (self._session or analysis_docs._session)()
         self._only_pinned_account()      # after the credentials are taken: they are not newer than this check
-        status, reply = auth.authed(client, store, method, path, form, headers={"X-Brindle-Device-Id": self._device()})
+        extra = {} if self.pinned_sub is None else {"expect": self._record_is_pinned(client)}
+        try:
+            status, reply = auth.authed(client, store, method, path, form,
+                                        headers={"X-Brindle-Device-Id": self._device()}, **extra)
+        except auth.AuthError as e:
+            if e.code != "record_changed" or self.pinned_sub is None:
+                raise
+            raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for") from None
         if status >= 400:
             code = reply.get("error") if isinstance(reply.get("error"), str) else f"http_{status}"
             raise ChatError(status, code, str(reply.get("error_description") or ""), reply)

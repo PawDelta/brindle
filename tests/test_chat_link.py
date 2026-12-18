@@ -746,7 +746,8 @@ def test_same_org_identity_switch_during_privacy_change_refuses_cached_session(m
 
 @pytest.mark.parametrize("path, reader, answer", [
     ("/v1/chat", "convs", lambda r: r.json()["link"] == "connecting" and not r.json().get("conversations")),
-    ("/v1/chat/conversations/c_old/messages", "window", lambda r: r.status_code == 503),
+    pytest.param("/v1/chat/conversations/c_old/messages", "window", lambda r: r.status_code == 503,
+                 marks=pytest.mark.variant("a message page is a second reader: it marks rows mine by the old sub")),
 ])
 def test_account_switch_io_cache_read_never_mixes_two_owners(monkeypatch, path, reader, answer):
     """A same-org sign-in change while a route reads the cache: the answer is the old owner's whole
@@ -795,6 +796,36 @@ def test_account_switch_io_old_link_outbox_is_not_sent_with_the_new_credentials(
     assert sent == []
     # Kept for the old account's next sign-in, not refused.
     assert plan_outbox.chat_row(db, old.sub, f"{old.org}/", "old-draft")["state"] == "waiting"
+
+
+def test_account_switch_io_cold_store_changed_after_the_account_check_sends_nothing(monkeypatch):
+    """The store is read by ``auth.authed`` itself: a cold store that changed to another account after
+    the signed-in check but before its record was read must send nothing."""
+    from test_routes_chat import signed_in
+
+    from brindle import plan_outbox
+    from brindle.pro import license
+
+    old = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, old)                     # the account check still says the old account
+    owner = {"entitlement": "new-account"}
+    store = SimpleNamespace(load=lambda: {"refresh_token": "r", "access_token": "t",
+                                          "access_expires_at": 2e12, **owner})
+    calls: list = []
+    client = SimpleNamespace(base="https://pro.example", call=lambda *args, **kwargs: calls.append(args) or (200, {}))
+    monkeypatch.setattr(license, "verify", lambda token, **kwargs: SimpleNamespace(
+        org_id=old.org, sub="usr_new" if token == "new-account" else old.sub))
+    api = chat_link.ChatApi(old.org, session=lambda: (client, store), device=lambda: "d1")
+    link = ChatLink(api, FakeTransport())
+    link.me = {"sub": old.sub}
+    link.expected_sub = old.sub
+    db = DB()
+    plan_outbox.queue_chat(db, old.sub, f"{old.org}/c_general", ("cold-draft", "/messages", {"text": "old account"}))
+    asyncio.run(link.drain_outbox())
+    assert calls == []
+    owner["entitlement"] = "old-account"            # the old account signs back in: the same row now goes
+    asyncio.run(link.drain_outbox())
+    assert len(calls) == 1
 
 
 def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
