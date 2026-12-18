@@ -358,9 +358,17 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
         lines += [f"Applies to: {', '.join(decision['scope'])}", ""]
     if not str(decision.get("repo_key") or "").startswith(("/", "\\")) and ":" not in str(decision.get("repo_key") or ""):
         lines += [f"Repository: {decision['repo_key']}", ""]
-    queued = plan_outbox.queue_chat(db, str(sub), f"{org}/library", (decision["id"], "/library", {
+    item = (decision["id"], "/library", {
         "title": f"Decision: {decision['topic']}", "text": "\n".join(lines),
-        "ref": f"decision {decision['id'][:8]}"}), kind="decision")
+        "ref": f"decision {decision['id'][:8]}"})
+    with db.tx():
+        # The daemon can make the session private, or switch chat off and drop the cache, while the
+        # sign-in was read: what the checks above saw is stale, so they are read again with the write.
+        if session and (session_log.row(db, session) or {}).get("private"):
+            return False
+        if link is None and org not in chat_cache.chat_on_orgs(db):
+            return False
+        queued = plan_outbox.queue_chat(db, str(sub), f"{org}/library", item, kind="decision")
     if link is not None:
         link.wake("library")
     return queued
