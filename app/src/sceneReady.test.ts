@@ -34,6 +34,19 @@ describe("a screenshot scene's readiness", () => {
     expect(failures).toHaveLength(1);
   });
 
+  it("session-failed is ready only on the card of a failed supervisor, not on a stopped worker's", () => {
+    const card = (text: string) => (document.body.innerHTML = `<div data-testid="terminal-surface"><h2>${text}</h2></div>`);
+    card("Claude Code stopped Its credentials need attention: claude auth login");
+    runScene("session-failed", STEPS["session-failed"], document.documentElement, fail);
+    expect(document.documentElement.dataset.ready).toBeUndefined();
+    expect(failures).toHaveLength(1);
+
+    card("The session failed Its supervisor stopped with an error.");
+    runScene("session-failed", STEPS["session-failed"], document.documentElement, fail);
+    expect(document.documentElement.dataset.ready).toBe("1");
+    expect(failures).toHaveLength(1);
+  });
+
   it("stays unready after a page error even when the screen looks right", () => {
     pageWith("opens");
     document.documentElement.dataset.setupError = "TypeError: x is not a function";
