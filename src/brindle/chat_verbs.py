@@ -16,9 +16,11 @@ an instruction (section 5.11).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import tempfile
 import threading
 import uuid
 from typing import Any
@@ -646,6 +648,8 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
     """A Library item a person decides on, as brindle already keeps one: a decision is proposed
     (``knowledge.propose_decision``) until someone records it; a document or backlog item is written to
     the branch's docs folder, which goes to the person's Library only when the branch merges."""
+    from pathlib import Path
+
     from brindle import knowledge
     from brindle.pro import analysis_brief
 
@@ -665,8 +669,27 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
     folder = analysis_brief.docs_dir(ws.repo_root, ws.branch)
     folder.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60] or "proposal"
-    path = folder / f"{'backlog-' if what == 'backlog_item' else ''}{slug}.md"
-    path.write_text(f"# {title}\n\n{text}\n", encoding="utf-8")
+    stem = f"{'backlog-' if what == 'backlog_item' else ''}{slug}"
+    key = args.get("idempotency_key")
+    if key:
+        identity = json.dumps([ctx.org, ctx.sub, what, key]).encode()
+        stem += "-" + hashlib.sha256(identity).hexdigest()[:32]
+    path = folder / f"{stem}.md"
+    # Publish only complete markdown. A hard link creates the destination exclusively,
+    # even when another proposal wins the same name while we write.
+    with tempfile.TemporaryDirectory(dir=folder) as staging:
+        draft = Path(staging) / "draft"
+        draft.write_text(f"# {title}\n\n{text}\n", encoding="utf-8")
+        number = 1
+        while True:
+            try:
+                os.link(draft, path)
+                break
+            except FileExistsError:
+                if key:
+                    break  # The same proposal already landed, possibly edited since.
+                number += 1
+                path = folder / f"{stem}-{number}.md"
     return f"Written to {path.name} in this branch's docs; it reaches the Library when a person merges the branch."
 
 

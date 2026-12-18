@@ -464,6 +464,38 @@ def test_uc17_a_plan_title_read_for_one_account_is_not_shown_to_the_next_one_sig
     assert routes_chat._plan_title(db, "doc_secret", ("org_b", "usr_b")) is None
 
 
+def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, tmp_path, monkeypatch):
+    from brindle import chat_verbs
+    from brindle.db import Agent, Workspace
+    from brindle.pro import analysis_brief, session_log
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    signed_in(monkeypatch, FakeApi(convs={"c_general": []}))
+    session_log.note_offered(db, "boss", ORG, "c_general")
+    folder = analysis_brief.docs_dir(ws.repo_root, ws.branch)
+
+    def propose(title, key):
+        body = {"what": "document", "title": title, "text": "Draft"}
+        return chat_verbs.run(db, "boss", "team_propose", {"area": "library", "body": body, "idempotency_key": key})
+
+    prefix = "a" * 60
+    propose(prefix + " first", None)
+    first, = folder.glob("*.md")
+    first.write_text("Manual edit")
+    propose(prefix + " second", None)
+    assert first.read_text() == "Manual edit"
+    second, = set(folder.glob("*.md")) - {first}
+    assert "second" in second.read_text()
+    result = propose(prefix + " third", K1)
+    third, = set(folder.glob("*.md")) - {first, second}
+    third.write_text("Reviewed")
+    assert propose(prefix + " third", K1) == result
+    assert set(folder.glob("*.md")) == {first, second, third}
+    assert third.read_text() == "Reviewed"
+
+
 def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, monkeypatch):
     """Spec 5.15 and UC-92: once the server says Team chat is off, every chat route refuses with
     chat_off (the state route says it is off), and an offered session's seven verbs are gone."""
