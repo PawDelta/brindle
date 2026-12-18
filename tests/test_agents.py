@@ -115,8 +115,8 @@ def test_forced_recovery_dead_launcher(db, ws, monkeypatch):
     assert orphan.started_at and ordinary.started_at
 
 
-@pytest.mark.parametrize("forced", [True, False])
-def test_forced_recovery_partial_launch(db, ws, monkeypatch, forced):
+@pytest.mark.parametrize("launch", ["forced", "requeue", "background"])
+def test_forced_recovery_partial_launch(db, ws, monkeypatch, launch):
     from brindle import tasks
 
     boss = fake_agent(db, ws, agent_id="boss")
@@ -124,23 +124,29 @@ def test_forced_recovery_partial_launch(db, ws, monkeypatch, forced):
                          branch=None, done_when=None, files=None, depends_on=None)
     db.update_task(task.id, waiting="busy")
 
+    failure = agents.AgentError()
+
     def partial(*args, **kwargs):
-        raise agents.AgentError
+        raise failure
 
     monkeypatch.setattr(agents, "_count_usage", partial)
     db.update_agent(boss.id, headless=True)
     monkeypatch.setattr(agents, "is_alive", lambda a: True)
-    if forced:
-        with pytest.raises(ValueError):
-            tasks.start_now(db, boss, task.id)
-    else:
+    if launch == "background":
         assert not tasks._start_if_ready(db, db.get_task(task.id), "room", check_room=False)
-        assert db.outstanding(boss.id, task.id)
+    else:
+        with pytest.raises(ValueError) as exc:
+            if launch == "forced":
+                tasks.start_now(db, boss, task.id)
+            else:
+                monkeypatch.setattr(tasks, "room_wait", lambda repo: None)
+                tasks.start_requeued(db, task, "previous task")
+        assert exc.value.__cause__ is failure
+    assert db.outstanding(boss.id, task.id)
     assert db.get_task(task.id).state == "interrupted"
     assert tasks.room_duplicate(db, boss.id, ws.repo_root, task.task_text).id == task.id
     assert tasks.sweep(db) == 0 and len(db.list_agents()) == 2
-    if not forced:
-        assert db.pending_count(boss.id) == 1
+    assert db.pending_count(boss.id) == 1
     # A retained launch still belongs to this task after its worker detaches.
     worker = next(a for a in db.list_agents() if a.id != boss.id)
     db.update_agent(worker.id, parent_id=None)

@@ -1628,6 +1628,15 @@ def _notify_interrupted(db: DB, t: Task) -> None:
             )
 
 
+def _release_failed_start(db: DB, t: Task, *, forced: bool = False) -> str | None:
+    """Warn only on a new interruption, without masking the launch error."""
+    state = db.release_failed_start(t.id, forced=forced)
+    if state == "interrupted":
+        with contextlib.suppress(Exception):
+            _notify_interrupted(db, t)
+    return state
+
+
 def _take_forced_slot(db: DB, slot: contextlib.ExitStack) -> bool:
     """Recover an abandoned claim only while holding the launcher's slot."""
     try:
@@ -1691,7 +1700,7 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
         try:
             worker = start_queued(db, t)
         except BaseException as e:
-            db.release_failed_start(t.id, forced=True)
+            _release_failed_start(db, t, forced=True)
             if isinstance(e, agents.AgentError):
                 raise ValueError(f"It could not start: {e}") from e
             raise
@@ -2404,9 +2413,7 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
     try:
         new_worker = start_queued(db, t)
     except Exception as e:  # noqa: BLE001 - from a detached helper: its caller must hear why
-        state = db.release_failed_start(t.id)
-        if state == "interrupted":
-            _notify_interrupted(db, t)
+        state = _release_failed_start(db, t)
         if isinstance(e, agents.Cancelled):
             # A stopped resume stays queued if no worker launched.
             raise
@@ -2592,7 +2599,7 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
     try:
         worker = start_queued(db, new)
     except BaseException as e:
-        if db.release_failed_start(new.id) == "pending":
+        if _release_failed_start(db, new) == "pending":
             _cancel(db, new.id, f"it could not start: {e}")
         if isinstance(e, agents.AgentError):
             raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
