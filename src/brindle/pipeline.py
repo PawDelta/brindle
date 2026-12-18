@@ -567,7 +567,10 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
         return False
     if _report_only(worker, ws):
         return False   # nothing to review or merge: the report goes straight to the supervisor
-    review = gates.verdict(db, ws.id, gates.head(ws))
+    sha = gates.head(ws)
+    if db.merged_sha(ws.id) == sha:
+        return False   # forward the report without reclaiming the merged branch
+    review = gates.verdict(db, ws.id, sha)
     if review is not None and not review.approved:
         # A report without a new commit cannot resolve the review. A delivered
         # supervisor message since that verdict is already its handoff, even
@@ -716,6 +719,9 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
                 if started is not None:
                     agents.close(db, started.id)   # don't leave a lone first review running
                 raise
+    except agents.ReviewAlreadyMerged:
+        if still_claimed(db, ws, report):
+            db.update_agent(worker.id, pipeline=None)
     except agents.AgentError as e:
         review_start_failed(db, ws, report, str(e))
 

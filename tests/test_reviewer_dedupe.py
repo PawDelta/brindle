@@ -91,6 +91,35 @@ def run_helper(ws, argv):
                                 **slot)
 
 
+def test_no_review_after_approved_merge(db, ws, boss, monkeypatch):
+    cfg = RepoConfig(review=True, review_profile="reviewer")
+    queued = piped_worker(db, ws, boss, monkeypatch, cfg)
+    started = fake_spawn(monkeypatch)
+    monkeypatch.setattr(agents, "unusable", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "_notify_supervisor", lambda *a: None)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", boss.id)
+    sha = gates.head(ws)
+    db.add_review(ws.id, sha, "previous-reviewer", True, "approved")
+    # A squash merge keeps the worker's commit out of the base's ancestry.
+    pipeline.merge(db, boss, ws, squash=True)
+    assert db.merged_sha(ws.id) == sha
+
+    agents.report_result(db, "worker", "Updated report after the merge")
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer-codex"))
+    cfg.checks = ["suite"]
+    agents.report_result(db, "worker", "Additional details after the merge")
+    asyncio.run(mcp_server.request_review(ws.id, profile="reviewer"))
+
+    assert started == queued == []
+    assert db.get_agent("worker").pipeline is None
+
+    (Path(ws.path) / "more.py").write_text("y = 2\n")
+    sh("git add more.py && git commit -qm follow-up", Path(ws.path))
+    cfg.checks = []
+    agents.report_result(db, "worker", "Follow-up commit")
+    assert [reviewer.review_sha for reviewer in started] == [gates.head(ws)]
+
+
 @pytest.mark.parametrize("checks", [
     pytest.param([], marks=pytest.mark.variant("#262: real MCP requests with a live holder of a different profile")),
     pytest.param(["suite"], marks=pytest.mark.variant("#262: real MCP requests with a live holder of a different profile")),
