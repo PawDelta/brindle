@@ -249,3 +249,38 @@ def test_decisions_filters_by_attached_repo(db, decision_repos):
     reply = mcp_server.decisions(query="Runtime", repo="web")
     assert selected["id"][:8] in reply
     assert own["id"][:8] not in reply
+
+
+def test_attachment_approval_files_given_to_the_mcp_tool_reach_the_daemons_permission_ask(db, tmp_path, monkeypatch):
+    """Spec 5.16: a CLI lead's ``team_post_message`` takes ``files`` through the MCP tool itself (the
+    tests of the verb alone call ``chat_verbs.run`` and never see the tool's own parameter list)."""
+    from test_chat_library import CONV, LibraryApi
+    from test_chat_link import ORG
+    from test_routes_chat import signed_in, synced
+
+    from brindle import agents, chat_verbs, plan_outbox
+    from brindle.daemon import holds
+    from brindle.pro import session_log
+
+    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
+    synced(db, CONV, [])
+    (tmp_path / "plan.md").write_text("the plan\n")
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    started, asked = [], []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+    monkeypatch.setattr(agents, "_hold_for_app", lambda db_, agent, req, *a, **kw: asked.append(req) or "allow_once")
+
+    def daemon(path, body, timeout=None):      # the agent's call, answered by the daemon's own verb
+        return 200, {"text": chat_verbs.run(db, body["agent_id"], path.rsplit("/", 1)[-1], body["args"])}
+
+    monkeypatch.setattr(holds, "post", daemon)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    out = anyio.run(mcp_server.mcp.call_tool, "team_post_message",
+                    {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]})
+    assert "Waiting for your owner" in str(out)
+    started[0]()
+    assert [r.tool for r in asked] == [f"chat/attach-file:{CONV}:plan.md"]
+    assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["file", "chat"]

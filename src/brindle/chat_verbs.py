@@ -421,13 +421,43 @@ def _background(work: Any) -> None:
     threading.Thread(target=work, name="team-chat-attach", daemon=True).start()
 
 
-def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[Any]]:
-    """The session's workspace and each named file inside its worktree, refused without asking when a
-    path is outside it, a protected path, not a regular file, or over the server's size limit."""
+def _snapshot(root: Any, path: Any, name: Any) -> bytes:
+    """The bytes of ``path``, read through one handle opened without following a symlink and checked to
+    be a regular file, and only when ``path`` still names that same file inside ``root`` afterwards.
+    The owner's allow then covers these bytes, whatever the path is made to name while the card is open."""
+    import stat
+
+    from brindle.daemon.routes_chat import FILE_MAX
+
+    refused = VerbError(f"{name} is not attached: it is not a file in this session's worktree")
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        raise refused from None
+    with os.fdopen(fd, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            raise refused
+        data = handle.read(FILE_MAX + 1)
+    if len(data) > FILE_MAX:
+        raise VerbError(f"{name} is not attached: Team chat takes files of at most {FILE_MAX:,} bytes")
+    try:        # a parent swapped for a symlink between the checks and the open would lead outside
+        again = path.resolve()
+        same = again.is_relative_to(root) and os.path.samestat(os.stat(again), opened)
+    except OSError:
+        same = False
+    if not same:
+        raise refused
+    return data
+
+
+def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[tuple[Any, bytes]]]:
+    """The session's workspace and each named file inside its worktree with its bytes, refused without
+    asking when a path is outside it, a protected path, not a regular file, or over the server's size
+    limit."""
     from pathlib import Path
 
     from brindle import attachments
-    from brindle.daemon.routes_chat import FILE_MAX
 
     agent = ctx.db.get_agent(ctx.root_id)
     ws = ctx.db.get_workspace(agent.workspace_id) if agent else None
@@ -447,9 +477,7 @@ def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[Any]]:
                             "protected path, can be attached")
         if not path.is_file():
             raise VerbError(f"{name} is not attached: it is not a file in this session's worktree")
-        if path.stat().st_size > FILE_MAX:
-            raise VerbError(f"{name} is not attached: Team chat takes files of at most {FILE_MAX:,} bytes")
-        found.append(path)
+        found.append((path, _snapshot(root, path, name)))
     return ws, found
 
 
@@ -462,7 +490,8 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
     from brindle import permissions
     from brindle.config import load_repo_config
 
-    ws, paths = _session_files(ctx, files)
+    ws, found = _session_files(ctx, files)        # each file's bytes are read now: the allow covers these
+    paths = [p for p, _ in found]
     conv = row["conv"]
     cfg = load_repo_config(ws.repo_root)
     reqs = [permissions.attach_file(conv, p.name, str(p), ws.path, ws.repo_root, ctx.root_id) for p in paths]
@@ -476,7 +505,7 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
         return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.match_type == "exact"
                                  and d.rule.match.startswith(permissions.ATTACH_FILE + ":"))
     if all(d.decision == "allow" and saved(d) for d in decisions):    # only a saved Allow settles it unasked
-        return _attach(ctx, row, key, payload, paths)
+        return _attach(ctx, row, key, payload, found)
     asked = (ctx.root_id, conv, frozenset(str(p) for p in paths))
     with _asking_lock:
         if asked in _asking:
@@ -502,7 +531,11 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
                     always.append(req)
             for req in always:          # as the Inbox's allow-always does: brindle's exact rule, once allowed
                 permissions.add_rule(*permissions.learnable_pattern(req), "allow")
-            _attach(_Ctx(db, ctx.org, ctx.sub, ctx.link, ctx.root_id), row, key, payload, paths)
+            # The owner's answer can come long after the call: the session, the account and the policy
+            # must still allow it before anything is queued.
+            fresh = _still_allowed(db, ctx, reqs)
+            if fresh is not None:
+                _attach(fresh, row, key, payload, found)
         finally:
             with _asking_lock:
                 _asking.pop(asked, None)
@@ -513,11 +546,35 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
             f"posted to #{row['name']} once they do. Nothing is uploaded before that.")
 
 
-def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, paths: list[Any]) -> str:
+def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any]) -> _Ctx | None:
+    """``ctx`` on ``db`` when, after the owner's wait, the session is still an offered lead, the signed-in
+    account is the same and no policy denies a file; else None (unknown counts as no)."""
+    from brindle import permissions
+    from brindle.config import load_repo_config
+    from brindle.daemon.routes_chat import _account
+    from brindle.service.errors import ServiceError
+
+    try:
+        if allowed(db, ctx.root_id) is None:
+            return None
+        org, sub, link = _account(db)
+        if (org, sub) != (ctx.org, ctx.sub):
+            return None
+        repo_root = reqs[0].repo_root if reqs else None
+        cfg = load_repo_config(repo_root)
+        rules = permissions.all_rules(repo_root)
+        if any(permissions.decide(r, checks=cfg.checks, rules=rules).decision == "deny" for r in reqs):
+            return None
+    except (ServiceError, OSError, ValueError):
+        return None
+    return _Ctx(db, org, sub, link, ctx.root_id)
+
+
+def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, found: list[tuple[Any, bytes]]) -> str:
     """Allowed: each file masked and queued as a ``file`` row, then the message naming them."""
     from brindle.daemon.routes_chat import masked_note, stage_file
 
-    staged = [stage_file(ctx.db, ctx.org, ctx.sub, row["conv"], p.name, p.read_bytes()) for p in paths]
+    staged = [stage_file(ctx.db, ctx.org, ctx.sub, row["conv"], p.name, data) for p, data in found]
     masked = [s["name"] for s in staged if s["masked"]]
     text = masked_note(payload["text"], masked)
     _queue(ctx, row["conv"], key, "/messages", {**payload, "text": text, "files": [s["file"] for s in staged]}, "chat")

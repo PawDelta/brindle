@@ -518,3 +518,55 @@ def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
 
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     assert client.get("/v1/chat/sessions/boss").json()["tag"] == "cache2"
+
+
+@pytest.mark.parametrize("during_hold", ["file_symlinked", "parent_symlinked", "session_private", "org_denies"])
+def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before_dispatch(
+        db, tmp_path, monkeypatch, during_hold):
+    """Spec 5.16: the owner allows the file that was validated, not whatever the path names after the
+    asynchronous wait; and the session and policy are checked again before anything is queued."""
+    from test_chat_library import CONV, LibraryApi
+
+    from brindle import agents, chat_verbs, permission_grants, plan_outbox
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+    from brindle.pro.team_policy import OrgControl
+
+    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
+    synced(db, CONV, [])
+    worktree, outside = tmp_path / "wt", tmp_path / "outside"
+    for folder in (worktree / "docs", outside):
+        folder.mkdir(parents=True)
+    (worktree / "docs" / "plan.md").write_text("the plan\n")
+    (outside / "plan.md").write_text("not the plan\n")
+    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    started = []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+
+    def owner_allows(*_a, **_kw):
+        if during_hold == "file_symlinked":
+            (worktree / "docs" / "plan.md").unlink()
+            (worktree / "docs" / "plan.md").symlink_to(outside / "plan.md")
+        elif during_hold == "parent_symlinked":
+            (worktree / "docs").rename(worktree / "docs-old")
+            (worktree / "docs").symlink_to(outside, target_is_directory=True)
+        elif during_hold == "session_private":
+            session_log.set_private(db, "boss", True)
+        else:
+            monkeypatch.setattr(permission_grants, "org_limits", lambda root: permission_grants.OrgLimits(
+                False, controls=(OrgControl("deny", "no files from sessions", group="chat/attach-file"),)))
+        return "allow_once"
+
+    monkeypatch.setattr(agents, "_hold_for_app", owner_allows)
+    chat_verbs.run(db, "boss", "team_post_message",
+                   {"channel": CONV, "kind": "update", "text": "the plan", "files": ["docs/plan.md"]})
+    started[0]()
+    rows = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
+    staged = [Path(r["body"]["path"]).read_bytes() for r in rows if r["kind"] == "file"]
+    if during_hold in ("session_private", "org_denies"):
+        assert rows == []
+    else:
+        assert staged == [b"the plan\n"]            # what was validated, never the file the symlink names
