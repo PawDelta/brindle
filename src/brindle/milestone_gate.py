@@ -5,7 +5,7 @@ check on the exact code that merges, beside the repo's checks, in
 branch scoping (``brindle.check_scope``) never narrows or skips it. A failure
 blocks the merge like a failed repo check; after a clean merge the
 milestone is recorded as passed at the merged commit (when that commit's
-tree is the one checked, with no untracked files beside it), and the goal
+tree is the one checked, allowing untracked Python bytecode caches), and the goal
 moves on as ``check_milestone`` would move it (``autopilot.settle_checked``).
 
 A milestone whose last run took over ``SLOW_SECONDS`` also runs before the
@@ -85,7 +85,7 @@ def untracked(ws: Workspace) -> str | None:
     beside the commit (the gates refuse tracked changes; these are untracked
     and not ignored) that the check would see and the merge wouldn't carry."""
     # Ignored files aren't listed: every repo check runs with them too (they hold the setup, .venv and the like).
-    files = git.dirty_files(ws.path)
+    files = git.dirty_files(ws.path, ignore_python_bytecode=True)
     if not files:
         return None
     shown = ", ".join(files[:8]) + (" ..." if len(files) > 8 else "")
@@ -138,11 +138,12 @@ def _parts_left(db: DB, root: str, title: str, task_id: str) -> bool:
 def _run(db: DB, ws: Workspace, cfg: RepoConfig, gate: Gate) -> Outcome:
     # The merge gates refuse tracked changes; an untracked file (a fixture
     # left lying there, a check's output) doesn't merge, but the check sees it.
-    clean = not git.dirty_files(ws.path)
+    clean = not git.dirty_files(ws.path, ignore_python_bytecode=True)
     tree = git.out(["rev-parse", "HEAD^{tree}"], ws.path) if clean else None
     ok, out = gates.run_checked(db, ws, gate.milestone.check_cmd, workspaces.workspace_env(ws, cfg),
                                 cfg.check_timeout, full=True)
-    if tree is not None and (git.dirty_files(ws.path) or git.out(["rev-parse", "HEAD^{tree}"], ws.path) != tree):
+    if tree is not None and (git.dirty_files(ws.path, ignore_python_bytecode=True)
+                             or git.out(["rev-parse", "HEAD^{tree}"], ws.path) != tree):
         tree = None
     return Outcome(ok, out, tree)
 
@@ -160,7 +161,7 @@ def early(db: DB, ws: Workspace, gate: Gate) -> Early | None:
             or (db.check_duration(ws.repo_root, gate.milestone.check_cmd) or 0) <= SLOW_SECONDS):
         return None
     try:
-        if git.dirty_files(ws.path):
+        if git.dirty_files(ws.path, ignore_python_bytecode=True):
             return None
         head, base = gates.head(ws), _base_sha(ws)
         if not git.ok(["merge-base", "--is-ancestor", base, head], ws.path):
@@ -188,7 +189,7 @@ def unverified(ws: Workspace, gate: Gate) -> str:
     worktree changed while the check ran (new commits, or files the check
     left behind), so the pass isn't one of exactly what would merge."""
     m = gate.milestone
-    left = ", ".join(git.dirty_files(ws.path)[:8])
+    left = ", ".join(git.dirty_files(ws.path, ignore_python_bytecode=True)[:8])
     return (f"milestone {m.position} ({m.title}) passed in {ws.branch}, but its worktree changed while "
             f"the check ran{f' (it left {left})' if left else ''}, so the pass may rest on files that "
             "don't merge. Commit or delete them (or have the check clean up after itself), then merge again.")
@@ -232,7 +233,7 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
     in_home = os.path.realpath(target) == os.path.realpath(home.path)
     # An attached repo's milestone (``repo``) ran in its own checkout: its sha says nothing of this one's.
     if in_home and all(x.status == "passed" and not x.repo and x.checked_sha == sha for x in others):
-        head = None if git.dirty_files(target) else sha
+        head = None if git.dirty_files(target, ignore_python_bytecode=True) else sha
         _ms, done, audit, ap = autopilot.settle_checked(db, gate.root_id, session_cfg, head, newly_passed=newly,
                                                         position=m.position)
         if done and audit is None:

@@ -1,12 +1,44 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import type { VisualDTO } from "../../../api/client";
+import type { SharedDesign, VisualDTO } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
 import { atPhase, versionSteps } from "../../../test/planSteps";
-import type { PlanDocClient, PlansClient, VisualsClient } from "./client";
+import type { PlanDocClient, PlansClient, SharedDesignClient, VisualsClient } from "./client";
+import { sharedSource } from "./docSource";
 import { PlanReader } from "./PlanReader";
 
 afterEach(cleanup);
+
+it("a retried shared reply keeps its id", async () => {
+  const design: SharedDesign = {
+    id: "doc_reply_submission", session: "", title: "Workers", rev: 1, state: "open", markdown: "…",
+    lede: "", queued: 0, created_at: 1, split: [], sections: [], decisions: [], me: "person",
+    threads: [{ id: 1, kind: "comment", rev: 1, author: "teammate", text: "Check the setup.", status: "open", at: 1,
+      anchor: { kind: "section", section: "summary", state: "current" }, replies: [] }],
+  };
+  const saved = new Set<unknown>();
+  let responseLost = true;
+  const client: SharedDesignClient = {
+    sharedDesign: async () => design, libraryPeople: async () => ({ people: [] }),
+    writeSharedDesign: async (_doc, _tail, body) => {
+      if (!body.client_id || !saved.has(body.client_id)) {
+        saved.add(body.client_id);
+        const replies = design.threads![0].replies!;
+        replies.push({ id: replies.length + 2, author: design.me, text: String(body.text), at: 2 });
+      }
+      if (responseLost) {
+        responseLost = false;
+        throw new DaemonError("unreachable", "Connection closed", 0);
+      }
+      return design;
+    },
+  };
+  const text = "Include the local setup.";
+  const id = "saved-reply-draft";
+  await expect(sharedSource(client, design.id).reply(1, 1, text, false, id)).rejects.toMatchObject({ code: "unreachable" });
+  const received = await sharedSource(client, design.id).reply(1, 1, text, false, id);
+  expect(received.threads![0].replies!.map(reply => reply.text)).toEqual([text]);
+});
 
 async function startSubmission(outcome: (text: string) => "lost" | "received" | "refused" | "unsent") {
   const visual: VisualDTO = { id: "v_submission", session: "boss", title: "Workers", by: "supervisor", kind: "plan",
@@ -103,4 +135,53 @@ it("bounds ambiguous Send back attempts across remounts without spending history
   received = true;
   await sendBack(ambiguous[1]);
   expect(deliveries).toEqual([[...ambiguous, ambiguous[0]]]);
+});
+
+it("resends a saved reply draft with its original submission id after a lost response", async () => {
+  const visual: VisualDTO = { id: "v_reply_submission", session: "boss", title: "Workers", by: "supervisor", kind: "plan",
+    rev: 1, kept: false, unread: false, created_at: 1 };
+  let plan = atPhase({ id: visual.id, session: "boss", title: visual.title, rev: 1, state: "open", markdown: "…",
+    lede: "", queued: 0, created_at: 1, split: [], sections: [{ id: "summary", title: "Summary", markdown: "Workers run locally." }],
+    decisions: [], threads: [{ id: 1, kind: "comment", rev: 1, author: "person", text: "Check the setup.", status: "open", at: 1,
+      anchor: { kind: "section", section: "summary", state: "current" } }] }, "asking");
+  const read = async () => plan;
+  const submissions = new Set<string>();
+  let responseLost = true;
+  const client: PlansClient & PlanDocClient & VisualsClient = {
+    visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual,
+    keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
+    plan: read, commentPlan: read, resolvePlanThread: read, suggestPlan: read, acceptPlanSuggestion: read,
+    rejectPlanSuggestion: read, editPlan: read, confirmPlan: read, decidePlan: read, ...versionSteps(() => plan),
+    replyPlan: async (_id, _thread, text, _question, submissionId) => {
+      if (!submissionId || !submissions.has(submissionId)) {
+        if (submissionId) submissions.add(submissionId);
+        const thread = plan.threads![0];
+        const replies = thread.replies ?? [];
+        plan = { ...plan, threads: [{ ...thread, replies: [...replies, { id: replies.length + 2, author: "person", text, at: 2 }] }] };
+      }
+      if (responseLost) {
+        responseLost = false;
+        throw new DaemonError("unreachable", "Connection closed", 0);
+      }
+      return plan;
+    },
+  };
+  const open = () => render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const view = open();
+  const thread = () => within(screen.getByTestId("thread-1"));
+  const send = () => act(async () => fireEvent.click(thread().getByRole("button", { name: "Send" })));
+  fireEvent.click(await within(await screen.findByTestId("thread-1")).findByRole("button", { name: "Reply" }));
+  const text = "Include the local setup.";
+  fireEvent.change(thread().getByRole("textbox"), { target: { value: text } });
+  await send();
+  view.unmount();
+  open();
+  expect((await within(await screen.findByTestId("thread-1")).findByRole<HTMLInputElement>("textbox")).value).toBe(text);
+  await send();
+  expect(thread().getAllByText(text)).toHaveLength(1);
+  expect(thread().queryByRole("textbox")).toBeNull();
+  fireEvent.click(thread().getByRole("button", { name: "Reply" }));
+  fireEvent.change(thread().getByRole("textbox"), { target: { value: text } });
+  await send();
+  expect(thread().getAllByText(text)).toHaveLength(2);
 });
