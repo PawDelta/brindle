@@ -1,6 +1,7 @@
 // @vitest-environment node
+import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -96,6 +97,35 @@ describe("rollbackManifest", () => {
     }
     return dir;
   }
+
+  // Exercise the Ubuntu job's actual barrier, with a disposable production key.
+  it.skipIf(process.platform === "win32")("release signature checks stop a stale same-key signature before planning", () => {
+    const workflow = readFileSync(new URL("../../.github/workflows/app-release.yml", import.meta.url), "utf8");
+    const preflight = workflow.split("id: plan")[1].split("run: |")[1].split("python3 scripts/desktop_publish.py plan")[0];
+    const cwd = mkdtempSync(join(tmpdir(), "release-"));
+    try {
+      mkdirSync(join(cwd, "app/scripts"), { recursive: true });
+      mkdirSync(join(cwd, "app/src-tauri"));
+      copyFileSync(new URL("./feed_rollback.mjs", import.meta.url), join(cwd, "app/scripts/feed_rollback.mjs"));
+      writeFileSync(join(cwd, "app/src-tauri/tauri.conf.json"), JSON.stringify({ plugins: { updater: { pubkey: production.pubkey } } }));
+      const check = () => execFileSync("bash", ["-ec", preflight], {
+        cwd, env: { ...process.env, DIR: cwd, VERSION: "0.2.9" }, stdio: "pipe",
+      });
+      // Stage the same four files the plan will upload.
+      const staged = join(cwd, "0.2.9");
+      renameSync(windows(published("0.2.9", production)), staged);
+      check();
+      for (const suffix of ["aarch64.app.tar.gz", "arm64-setup.exe"]) {
+        const sig = join(staged, `brindle_0.2.9_${suffix}.sig`);
+        const valid = readFileSync(sig);
+        writeFileSync(sig, minisignSig(production, Buffer.from("previous build")));
+        expect(check).toThrow();
+        writeFileSync(sig, valid);
+      }
+    } finally {
+      rmSync(cwd, { recursive: true });
+    }
+  });
 
   it("rolls back to a whole release the writer promoted", () => {
     const manifest = rollbackManifest({ version: "0.2.9", site: SITE, dir: writer(windows(published("0.2.9", production)), true), pubkey: production.pubkey });
