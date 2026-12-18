@@ -753,8 +753,22 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     if done["delete_log"]:
         if _account(db) != (org, sub, link):
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
-        link.wake_session(root_id)
-        _server(link.api.log_delete, root_id)
+        # The delete is already in the outbox with the switch: send what is waiting now, in order, and answer
+        # the server's refusal. A cut-off leaves it waiting for the link's next pass (or a restart).
+        outcome = plan_outbox.deliver_chat(
+            db, sub, session_log.doc(org, root_id),
+            lambda tail, body: session_log.send_row(db, link.api, root_id, tail, body, account=(org, sub)),
+            kind="session")
+        if not done.get("delete_id"):
+            raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+        # This request's own delete, by its key: an earlier refusal of another switch is not this answer.
+        stuck = next((r for r in outcome["rows"] if r["client_id"] == done["delete_id"]), None)
+        if stuck is not None and stuck["state"] == "waiting":
+            raise ServiceError("chat_offline", "the uploaded log is not deleted yet; it will be as soon as "
+                                               "the server answers", 503)
+        if stuck is not None:
+            raise ServiceError(stuck["code"] or "refused", "the server refused to delete the uploaded log; "
+                                                          "switch again to try once more", 502)
     with _cache_write(db, sub, link):
         if done.get("org"):
             _publish(db, done["org"], "session", root_id=root_id, session=root_id)
@@ -1441,7 +1455,12 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
     return None
 
 
-class _AccountChanged(ServiceError):
+class _LeaveForRetry(ServiceError):
+    """Stop this attempt and leave the confirmed launch as it is, to be finished by a later drain: the
+    request is not failed, and nothing this attempt does not own is cleared."""
+
+
+class _AccountChanged(_LeaveForRetry):
     """Leave the confirmed launch for the original account's next drain."""
 
 
@@ -1465,17 +1484,34 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
         preset = "restricted"      # the server's Settle 6: an agent's work is never unrestricted
     branch = _branch_for(view)
     root = launch.get("root")
+    where = (sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}")
+    if root and _never_started(db, root):
+        # A stop landed between the reservation and the CLI's start: that session never ran, so it
+        # is retired (failed, its panes closed) and a fresh one takes its place. A started session is
+        # always resumed instead.
+        for key in ("root", "workspace"):
+            launch.pop(key, None)
+        db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
+                        "AND state='sent' AND launch IS NOT NULL", (json.dumps(launch), *where))
+        root = None
     if not root:
+        def reserve(agent: Any) -> None:
+            # The session's row exists and its CLI has not started: keep its id before anything runs,
+            # so a stop at any later point resumes on this root and never starts a second CLI. The
+            # same keeps it for only the original account when the sign-in switches mid-start. If the
+            # intent is no longer there to hold it, nothing launches (spawn fails the session).
+            launch.update(root=agent.id, workspace=db.get_workspace(agent.workspace_id).repo_root)
+            if not db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
+                                   "AND state='sent' AND launch IS NOT NULL",
+                                   (json.dumps(launch), *where)).rowcount:
+                # Another attempt consumed the intent: this spawn is abandoned, and the request
+                # (now that attempt's) is neither cleared nor failed here.
+                raise _LeaveForRetry("request_settled", "the accepted launch is no longer pending", 409)
+
         started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
-                                 preset=preset, before_launch=check_account,
+                                 preset=preset, before_launch=check_account, on_row=reserve,
                                  write_files=bool((view.get("allow") or {}).get("write_files")))
         root = started.agent.id
-        # The CLI may have started just as the account switched. Keep its id so only the
-        # original account can finish delivering the request, without starting a second CLI.
-        launch.update(root=root, workspace=started.workspace.repo_root)
-        db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
-                        "AND state='sent' AND launch IS NOT NULL",
-                        (json.dumps(launch), sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}"))
     with cache_lock:
         check_account()
         # Both recovery paths treat the request mark as proof that all instructions are queued.
@@ -1486,6 +1522,47 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
             title, text = str(view.get("title") or ""), str(view.get("text") or "")
             db.enqueue(root, f"{title}\n\n{text}".strip(), _sender_name(view.get("from") or {}))
     return root
+
+
+def _never_started(db: DB, root: str) -> bool:
+    """A reserved root whose CLI did not start, retired here (its leftovers gone) so a fresh one can
+    take its place. A status past ``starting`` is the CLI's own hooks, so it ran. While ``starting``,
+    only tmux and the launch's own record can say:
+    - a pane whose launch finished (``@brindle_launched``) is running;
+    - a pane whose gate release was recorded (``GATE_RELEASING``, written before the release) may
+      already be running its CLI, so it is kept: the gate is opened again, which is harmless whether or
+      not the first opening happened or was used (tmux.gated is a lock, never a signal a repeat could
+      cancel), and the launch marked finished, which it was cut off before;
+    - any other pane has no record of a release, so its gate is positively still shut and it waits
+      forever: it is closed with the session.
+    Retiring marks the session failed before closing its panes, so a stop part way leaves it failed
+    (and this runs again), never a state a later drain would read as running. When tmux can't say, or
+    a pane won't close, the attempt is left for a later drain. The caller holds the request's lock."""
+    from brindle import agents, tmux
+
+    agent = db.get_agent(root)
+    if agent is None:
+        return True
+    try:
+        if agent.status == "starting":
+            held, _, channel = (db.mark(root, agents.GATE_RELEASING) or "").partition(":")
+            for pane in (p for p in tmux.agent_panes() if p.agent == root and p.alive):
+                if pane.launched:
+                    return False
+                if channel and pane.launch and pane.launch == held:
+                    tmux.open_gate(channel, again=True)
+                    owned = tmux.NewPane(pane.pane)
+                    owned.launch = pane.launch
+                    tmux.mark_launched(owned)
+                    return False
+        elif agent.status != "failed":
+            return False
+        db.set_status(root, "failed")
+        agent.status = "failed"
+        agents.settle_panes(db, [agent])
+    except (tmux.TmuxError, agents.StrayPane, OSError) as e:
+        raise _LeaveForRetry("chat_connecting", "the reserved session's pane can't be checked yet", 503) from e
+    return True
 
 
 def resume_accept(db: DB, link: Any, sub: str, doc: str, request: str) -> None:
@@ -1529,7 +1606,7 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
     if root is None:
         try:
             root = _start_for_request(db, sub, org, link, view, launch)
-        except _AccountChanged:
+        except _LeaveForRetry:
             raise
         except Exception:
             with db.tx():

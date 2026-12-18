@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from brindle import agents, permissions, plan_outbox
+from brindle import agents, permissions, plan_outbox, tmux
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
@@ -44,6 +45,7 @@ class RequestsApi(FakeApi):
         self.requests = {"req_1": work_request("req_1", "Rewrite the index", REQUEST_TEXT),
                          "req_2": work_request("req_2", "Bump the parser")}
         self.acts: list[tuple[str, dict]] = []
+        self.accepted_by_device = ""      # set: another client's device made the accept
 
     def request(self, request: str) -> dict:
         return {"request": dict(self.requests[request])}
@@ -58,6 +60,9 @@ class RequestsApi(FakeApi):
         row["state"] = {"accept": "working", "reject": "rejected", "fail": "failed", "delete": "canceled"}[action]
         if action == "accept":
             row["preset"] = "restricted"
+            # The server's exchange names who acted, from the authenticated caller (chat._by).
+            row["exchange"] = [*row["exchange"], {"at": 1, "type": "accepted", "text": "", "by": {
+                "kind": "person", "sub": row["to"]["sub"], "device": self.accepted_by_device or self.device_id()}}]
         return {"request": dict(row)}
 
 
@@ -206,6 +211,186 @@ def test_queued_accept_resumes_both_messages_on_the_same_root_after_interruption
     mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id=? ORDER BY id", (root,)).fetchall()
     assert [row["sender_id"] for row in mail] == [None, "remote:agent:planner-bot"]
     assert REQUEST_TEXT not in mail[0]["body"] and REQUEST_TEXT in mail[1]["body"]
+
+
+class Cut(BaseException):
+    """The daemon stopping at an exact point, as a crash would."""
+
+
+class TmuxGate:
+    """One gate channel as tmux.gated keeps it: locked when the pane is made, unlocked by open_gate. The
+    pane passes whenever the channel is unlocked, whether it started waiting before or after; unlocking a
+    channel that isn't locked is tmux's "not locked" error, which only a repeated open_gate tolerates."""
+
+    def __init__(self) -> None:
+        self.locked = True
+        self.opened = 0
+
+    def open(self, again: bool = False) -> None:
+        self.opened += 1
+        if not self.locked and not again:
+            raise tmux.TmuxError("tmux wait-for -U: channel not locked")
+        self.locked = False
+
+    def passes(self) -> bool:
+        """Whether the pane's shell, waiting now or later, is let through."""
+        return not self.locked
+
+
+def _queue_accept(db, api, repo):
+    plan_outbox.queue_chat(db, api.sub, f"{api.org}/{CONV}",
+                           ("act-accept-req_1", "/requests/req_1/act", {"action": "accept", "expect": "submitted"}),
+                           kind="request", launch={"request": "req_1", "repo": repo, "provider": "claude"})
+
+
+@pytest.mark.parametrize("own", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("Another client's accept must never be claimed as this one's")),
+])
+def test_accept_crash_boundary_after_the_server_accepted_before_the_receipt(accepting, monkeypatch, own):
+    api, launched, _, repo = accepting
+    db = DB()
+    _queue_accept(db, api, repo)
+    send = api.outbox_send
+
+    def cut_after_server_accept(*args, **kwargs):
+        send(*args, **kwargs)
+        raise Cut
+
+    if own:
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "outbox_send", cut_after_server_accept)
+            with pytest.raises(Cut):
+                asyncio.run(chat_link.active().drain_outbox())
+    else:
+        api.accepted_by_device = "e" * 32
+        api.act("req_1", {"action": "accept", "expect": "submitted"})
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    row = plan_outbox.chat_row(db, api.sub, f"{api.org}/", "act-accept-req_1")
+    assert api.requests["req_1"]["state"] == "working"
+    if own:
+        root = session_log.session_for_request(db, "req_1")
+        assert row["state"] == "sent" and root and launched == [root]
+    else:
+        assert row["state"] == "refused" and not launched and session_log.session_for_request(db, "req_1") is None
+
+
+@pytest.mark.variant("A session whose CLI already started must be resumed on its root, never replaced")
+def test_accept_crash_boundary_after_the_session_started_before_its_root_was_recorded(accepting, monkeypatch):
+    api, launched, _, repo = accepting
+    db = DB()
+    _queue_accept(db, api, repo)
+    start = sessions.start
+
+    def cut_after_start(*args, **kwargs):
+        start(*args, **kwargs)
+        raise Cut
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sessions, "start", cut_after_start)
+        with pytest.raises(Cut):
+            asyncio.run(chat_link.active().drain_outbox())
+    root, = launched
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    assert launched == [root] and session_log.session_for_request(db, "req_1") == root
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0] == 2
+
+
+@pytest.mark.variant("A reservation that holds no pending intent must block the launch")
+def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_nothing(accepting, monkeypatch):
+    api, launched, _, repo = accepting
+    db = DB()
+    _queue_accept(db, api, repo)
+    launch = sessions.launch
+
+    def consumed_before_launch(*args, **kwargs):
+        db.conn.execute("UPDATE plan_outbox SET launch=NULL WHERE client_id='act-accept-req_1'")
+        return launch(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sessions, "launch", consumed_before_launch)
+        asyncio.run(chat_link.active().drain_outbox())
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    assert not launched
+    assert {a["status"] for a in db.conn.execute("SELECT status FROM agents").fetchall()} == {"failed"}
+    # Whoever consumed the intent owns the request: this abandoned spawn failed nobody's work.
+    assert api.requests["req_1"]["state"] == "working" and [a for a in api.acts if a[1]["action"] == "fail"] == []
+    assert not db.conn.execute("SELECT 1 FROM plan_outbox WHERE state='waiting'").fetchone()
+
+
+@pytest.mark.parametrize("pane", [
+    pytest.param("none", marks=pytest.mark.variant(
+        "A session row with no pane at all never ran: it must be retired, not resumed")),
+    pytest.param("gated", marks=pytest.mark.variant(
+        "A pane made but never opened waits forever: it must be closed and replaced by one running CLI")),
+    pytest.param("gated_then_cut", marks=pytest.mark.variant(
+        "A stop right after the pane was closed must leave the session failed, never paused as if it ran")),
+    pytest.param("released", marks=pytest.mark.variant(
+        "A release recorded but cut off before the gate opened: the pane is let through, never replaced")),
+    pytest.param("released_and_used", marks=pytest.mark.variant(
+        "A gate opened and used before the stop: a live CLI is kept, and opening again changes nothing")),
+    pytest.param("running", marks=pytest.mark.variant(
+        "A pane whose launch finished is the CLI: recovery resumes its root and starts no second one")),
+])
+def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accepting, monkeypatch, pane):
+    api, launched, _, repo = accepting
+    db = DB()
+    _queue_accept(db, api, repo)
+    panes: list[tmux.AgentPane] = []
+    gate = TmuxGate()
+    monkeypatch.setattr(tmux, "agent_panes", lambda: list(panes))
+    monkeypatch.setattr(tmux, "open_gate", lambda channel, again=False: gate.open(again))
+    monkeypatch.setattr(tmux, "mark_launched", lambda target: panes.__setitem__(
+        slice(None), [replace(p, launched=True) if p.pane == target else p for p in panes]))
+
+    def kill_window(target):
+        panes[:] = [p for p in panes if p.pane != target]
+
+    monkeypatch.setattr(tmux, "kill_window", kill_window)
+
+    def cut_before_cli(*args, **kwargs):
+        raise Cut
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agents, "_launch", cut_before_cli)
+        with pytest.raises(Cut):
+            asyncio.run(chat_link.active().drain_outbox())
+    reserved = json.loads(db.conn.execute(
+        "SELECT launch FROM plan_outbox WHERE client_id='act-accept-req_1'").fetchone()["launch"])["root"]
+    assert db.get_agent(reserved).status == "starting" and not launched
+    if pane != "none":      # the window exists and is recorded; only the gated one never started its CLI
+        db.update_agent(reserved, tmux_window="%9")
+        panes.append(tmux.AgentPane("%9", reserved, True, pane == "running", "a" * 12))
+    if pane in ("released", "released_and_used"):   # the launch recorded the release, then was cut off
+        db.set_mark(reserved, agents.GATE_RELEASING, f"{'a' * 12}:chan-1")
+        if pane == "released_and_used":     # after its gate opened and the shell started the CLI
+            gate.open()
+    if pane == "gated_then_cut":
+        settle = agents.settle_panes
+
+        def cut_after_settle(*args, **kwargs):
+            settle(*args, **kwargs)
+            raise Cut
+
+        with monkeypatch.context() as patch:
+            patch.setattr(agents, "settle_panes", cut_after_settle)
+            with pytest.raises(Cut):
+                asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+        assert not panes and db.get_agent(reserved).status == "failed"     # not left reading as a paused session
+        assert not launched
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    if pane in ("running", "released", "released_and_used"):
+        assert not launched and session_log.session_for_request(db, "req_1") == reserved
+        assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (reserved,)).fetchone()[0] == 2
+        assert panes and all(p.launched for p in panes) and db.get_agent(reserved).status != "failed"
+        if pane != "running":       # the pane was never closed, and its gate is open now, however often asked
+            assert gate.passes()
+        return
+    root, = launched
+    assert root != reserved and db.get_agent(reserved).status == "failed" and not panes
+    assert session_log.session_for_request(db, "req_1") == root
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0] == 2
 
 
 def test_queued_accept_from_an_older_client_can_be_recovered_explicitly(accepting):

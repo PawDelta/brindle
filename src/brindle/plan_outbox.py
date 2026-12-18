@@ -358,11 +358,13 @@ def chat_docs_waiting(db, owner, prefix):
 
 def refuse_chat(conn, doc_or_prefix, *, prefix=False):
     """A conversation (or an organization) is gone: its waiting chat rows become refused,
-    ``forbidden``, and are kept for the person to copy or discard; they are never sent."""
+    ``forbidden``, and are kept for the person to copy or discard; they are never sent. Except the
+    delete of a private session's uploaded log: it is owed to the server whatever happens to the cache,
+    so it keeps waiting for its account's next sign-in."""
     where = "substr(doc, 1, ?)=?" if prefix else "doc=?"
     args = (len(doc_or_prefix), doc_or_prefix) if prefix else (doc_or_prefix,)
     conn.execute(f"UPDATE plan_outbox SET state='refused', code='forbidden' WHERE kind!='plan' "
-                 f"AND state='waiting' AND {where}", args)
+                 f"AND state='waiting' AND NOT (kind='session' AND tail='/log/delete') AND {where}", args)
 
 
 def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):

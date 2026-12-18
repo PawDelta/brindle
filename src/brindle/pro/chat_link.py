@@ -45,6 +45,18 @@ class ChatError(RuntimeError):
         self.reply = reply or {}
 
 
+def accepted_here(view: dict, request: str, device: str) -> bool:
+    """Whether the working request was accepted by its assignee on ``device``. The server records who
+    acted in the request's exchange, from the authenticated caller; another person's or another
+    device's accept is theirs, and is never claimed."""
+    if view.get("request") != request or view.get("state") != "working":
+        return False
+    accepted = [e for e in view.get("exchange") or [] if isinstance(e, dict) and e.get("type") == "accepted"]
+    by = accepted[-1].get("by") if accepted else None
+    return (isinstance(by, dict) and by.get("kind") == "person" and bool(by.get("sub"))
+            and by.get("sub") == (view.get("to") or {}).get("sub") and by.get("device") == device)
+
+
 def channel(org: str, conv: str) -> str:
     """A conversation's delivery channel: each segment the id with ``_`` written as ``-``."""
     return f"/chat/{org.replace('_', '-')}/c/{conv.replace('_', '-')}"
@@ -427,10 +439,19 @@ class ChatApi:
         """Called by the outbox (kind "request"): accept, reject, cancel, ... with ``expect``, the state
         the person saw; and, waited on, by a person's decision on an outside agent's proposal (r2's
         decide route). The route takes no key (it refuses fields it does not know): a repeat answers
-        ``request_settled``."""
+        ``request_settled``, except for an accept this device already made: the daemon can stop after
+        the server commits it and before the outbox records the answer, and the resend must not read
+        as a refusal (see ``_accepted_here``)."""
         fields = ("action", "expect", "reason", "text", "as", "summary")
-        return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
-                          {k: body[k] for k in fields if k in body})
+        try:
+            return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
+                              {k: body[k] for k in fields if k in body})
+        except ChatError as e:
+            if body.get("action") == "accept" and e.status == 409 and e.code == "request_settled":
+                view = self.request(request).get("request") or {}
+                if accepted_here(view, request, self.device_id()):
+                    return {"request": view}
+            raise
 
     def agents(self) -> dict:
         return self._call("GET", "/agents")
@@ -758,14 +779,12 @@ class ChatLink:
         self.off = None
         self.me = me
         self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
-        rows = [r for r in boot.get("conversations") or [] if isinstance(r, dict) and isinstance(r.get("conv"), str)]
-        members = {r["conv"] for r in rows if not r.get("ended_at")
-                   and self._epoch.get(r["conv"], 0) == epochs.get(r["conv"], 0)}
+        gone, saved = await self._db(self._save, boot, read_at, versions)
+        members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
         for conv in self.members - members:
             self._moved_on(conv)
         self.members = members
-        for conv in await self._db(self._save, boot, read_at, versions):
-            self.members.discard(conv)
+        for conv in gone:
             await self._unsubscribe(conv)
         await self._register_device()
         await self._retain()
@@ -777,8 +796,9 @@ class ChatLink:
                     if int(row["head"]) > int(row["have"]):
                         self._kick(row["conv"])
 
-    def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int]) -> list[str]:
-        gone = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
+    def _save(self, db: DB, boot: dict, read_at: int,
+              versions: dict[str, int | None]) -> tuple[list[str], set[str]]:
+        gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
         if chat_cache.person(db, self.org, "on_since") is None:
             # s2: when chat came on here; a session started before it is private without a switch (5.11).
             chat_cache.set_person(db, self.org, "on_since", self._clock())
@@ -788,7 +808,7 @@ class ChatLink:
         for conv in gone:
             self._publish(db, "conv", conv=conv)
         self._publish(db, "state")
-        return gone
+        return gone, saved
 
     async def switched_off(self, code: str) -> None:
         """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15)."""
