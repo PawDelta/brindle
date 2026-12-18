@@ -141,7 +141,8 @@
 # Apple; the .app's staple and Gatekeeper's checks retry in place.
 # app/docs/release-failures.md has every failed run and what fixed it.
 #
-# If all three OS builds succeeded and desktop-publish failed, re-run only
+# For an automated RC, cut a new RC instead of manually rerunning the bot.
+# For approved tags, if only desktop-publish failed, re-run only
 # desktop-publish with those same build artifacts. For other tag failures
 # (including startup), fix the cause and push a new version's tag.
 #
@@ -232,9 +233,15 @@ jobs:
   # Only an initial attempt with rc-automation's exact auto=true skips the
   # environment. A re-run of this job can inherit that output, so it must use
   # the current attempt too. rc-automation failing skips every dependent job.
+  # A partial rerun can reuse both the automation decision and a successful
+  # gate. Each tag job needs that decision directly and checks the current
+  # trigger against the original actor (verified by rc-automation for auto=true).
+  # Only explicit auto=false allows a different actor after reviewer approval.
   release-gate:
     needs: rc-automation
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag'
+      && (needs.rc-automation.outputs.auto == 'false' || (needs.rc-automation.outputs.auto == 'true' && github.triggering_actor == github.actor))
     runs-on: ubuntu-latest
     # (Not `== 'true' && '' || ...`: '' is falsy, so that always gives the || side.)
     environment: ${{ (github.run_attempt != '1' || needs.rc-automation.outputs.auto != 'true') && 'release-gate' || '' }}
@@ -339,9 +346,10 @@ jobs:
   macos:
     # A staff build starts once its identity is known, without waiting for
     # CI; only release-publish, which needs staff-gate's go, publishes it.
-    needs: [staff-identity, release-gate]
+    needs: [staff-identity, rc-automation, release-gate]
     if: >-
-      !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success')
+      !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success'
+           && (needs.rc-automation.outputs.auto == 'false' || (needs.rc-automation.outputs.auto == 'true' && github.triggering_actor == github.actor)))
       || (github.event_name == 'workflow_dispatch' && !inputs.nightly)
       || needs.staff-identity.result == 'success')
     name: macos (${{ matrix.arch }})
@@ -776,9 +784,10 @@ jobs:
     if: >-
       !cancelled() && needs.macos.result == 'success'
       && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success'
-           && needs.linux.result == 'success' && needs.windows.result == 'success')
+           && needs.linux.result == 'success' && needs.windows.result == 'success'
+           && (needs.rc-automation.outputs.auto == 'false' || (needs.rc-automation.outputs.auto == 'true' && github.triggering_actor == github.actor)))
           || (github.event_name == 'workflow_dispatch' && !inputs.nightly))
-    needs: [release-gate, staff-gate, macos, linux, windows]
+    needs: [rc-automation, release-gate, staff-gate, macos, linux, windows]
     # One tag publish per channel at a time (the rc channel's and the stable
     # one's write disjoint keys), whatever the tag: two releases' publishes
     # never interleave their stable names and feed. A manual run publishes
@@ -919,6 +928,7 @@ jobs:
           DIR: ${{ steps.collect.outputs.dir }}
           MANIFEST: ${{ steps.collect.outputs.manifest }}
         run: |
+          node app/scripts/feed_rollback.mjs --verify-release "$VERSION" "$DIR/$VERSION"
           python3 scripts/desktop_publish.py plan --version "$VERSION" --rc "$RC" --path "$DEST_PATH" \
             --dir "$DIR/$VERSION" --status-dir "$RUNNER_TEMP/handoff" --windows-dir "$RUNNER_TEMP/windows" \
             --feed "${MANIFEST:-$DIR/latest.json}" --site "$SITE_DOWNLOADS" --prefix "$S3_PREFIX" \
@@ -1185,9 +1195,11 @@ jobs:
   # Builds and smoke-tests the AppImage and the .deb and hands both over to
   # desktop-publish; it reads no secrets and publishes nothing itself.
   linux:
-    needs: release-gate
+    needs: [rc-automation, release-gate]
     if: >-
-      !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly))
+      !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success'
+           && (needs.rc-automation.outputs.auto == 'false' || (needs.rc-automation.outputs.auto == 'true' && github.triggering_actor == github.actor)))
+      || (github.event_name == 'workflow_dispatch' && !inputs.nightly))
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
@@ -1280,9 +1292,10 @@ jobs:
     # A staff build (a main push) starts once its identity is known, as the
     # macos job does, without waiting for CI; it publishes nothing itself:
     # release-publish, which needs staff-gate's go, publishes its installer.
-    needs: [staff-identity, release-gate]
+    needs: [staff-identity, rc-automation, release-gate]
     if: >-
-      !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success')
+      !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success'
+           && (needs.rc-automation.outputs.auto == 'false' || (needs.rc-automation.outputs.auto == 'true' && github.triggering_actor == github.actor)))
       || (github.event_name == 'workflow_dispatch' && !inputs.nightly)
       || needs.staff-identity.result == 'success')
     # One build per architecture, as the macos job's: x64, and for a tag, a
@@ -1576,7 +1589,8 @@ jobs:
             exit 1
           done
           build="$(tr -d '\r\n' < "$engine/BUILD")"
-          want="brindle $(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)"
+          # Wheel metadata spells the desktop prerelease X.Y.Z-rc.N as X.Y.ZrcN.
+          want="brindle $(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1 | sed -E 's/-rc\.([0-9]+)$/rc\1/')"
           home="$(cygpath -w "$RUNNER_TEMP/smoke-home")"
           mkdir -p "$RUNNER_TEMP/smoke-home"
           clean=(env -i SYSTEMROOT="${SYSTEMROOT:-C:\\Windows}" USERPROFILE="$home" TEMP="$home" TMP="$home" LOCALAPPDATA="$home" APPDATA="$home")
