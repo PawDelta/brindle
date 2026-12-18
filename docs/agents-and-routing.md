@@ -220,6 +220,25 @@ Your choices are never overridden. To keep a choice fixed:
 - **Turn learning off** with `"learning": "off"` in `.brindle/config.json` or
   `~/.brindle/config.json`.
 
+## Review a whole pull request
+
+Type `/pr-review` in supervisor chat to ask for findings without changing
+or publishing anything. From a terminal in the repository, use
+`brindle review pr` for the current branch, `brindle review pr --base origin/main`
+to choose the target, or `brindle review pr 123` to inspect a published PR.
+Commit local edits first so the review includes them.
+
+The supervisor also runs this review before opening a PR or pushing an
+update. One reviewer traces the integrated change through its callers,
+checks repository rules, and looks for conflicting settings, changes in
+ownership, concurrent edits and interrupted operations. An approval applies
+only to the reviewed base and head. The supervisor checks blocking findings
+and requests another review after fixes.
+
+This is a supervisor instruction. Running Git or GitHub commands directly
+does not trigger it. Worker branch reviews and native Codex `/review`
+remain available separately.
+
 ## Org policy (Enterprise)
 
 An organization can limit which providers and models people may use. Its
