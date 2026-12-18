@@ -2256,8 +2256,18 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
             unmerged = ahead > 0
         except git.GitError:
             pass
-    worker = agents.workspace_worker(db, ws)
-    abandoned = bool(worker and worker.result is None and not db.merged_sha(ws.id))
+    try:
+        tasks.recover_removal_starts(db, ws)
+    except ValueError as e:
+        return f"Not removed: {e}"
+    launches = tasks.interrupted_launches(db, ws)
+    # The earliest worker may belong to a previous, already merged attempt.
+    interrupted = next((launch.worker for launch in launches if not launch.merged), None)
+    worker = interrupted or agents.workspace_worker(db, ws)
+    if unmerged and worker and any(launch.merged and launch.worker.id == worker.id for launch in launches):
+        # Later commits do not belong to this already merged launch.
+        worker = None
+    abandoned = bool(interrupted or (worker and worker.result is None and not db.merged_sha(ws.id)))
     # reported, yet its branch never moved from where it started (not merely
     # level with its base, which a plain-git merge also leaves) and no merge
     # recorded: it produced nothing, which the learner counts as a failure
@@ -2265,11 +2275,7 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
                  and not db.merged_sha(ws.id) and not learning.settled(worker.id)
                  and learning.produced_nothing(worker, ws))
     its_agents = [a.id for a in db.list_agents(ws.id)]
-    interrupted = None
     if unmerged or abandoned or empty:
-        # Deleting the worker cascades to task_launches before we can settle it.
-        if worker:
-            interrupted = tasks.interrupted_launch(db, worker)
         # the worktree and the reviewers' rows go with the removal
         learning.capture(db, ws, worker)
     try:
@@ -2280,9 +2286,10 @@ def remove_workspace(workspace: str, delete_branch: bool | None = None, force: b
     # Removal can refuse dirty, busy or unwritable checkouts. Only settle
     # dependencies and publish its outcome after it succeeds. The worker's
     # row may already be gone, so use the identity captured above.
+    tasks.settle_removed_launches(db, launches)
     if unmerged or abandoned or empty:
         if unmerged or interrupted:
-            tasks.on_removed_unmerged(db, ws, worker=worker, interrupted=interrupted)
+            tasks.on_removed_unmerged(db, ws, worker=worker)
         pipeline.note_removed_unmerged(db, ws, actor=caller, worker=worker)
     else:
         pipeline.note_removed_merged(db, ws, actor=caller, worker=worker)

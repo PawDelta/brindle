@@ -2607,15 +2607,45 @@ def sweep(db: DB) -> int:
     return started
 
 
-def interrupted_launch(db: DB, worker: Agent) -> Task | None:
-    """Capture the registered launch before removal deletes the worker."""
-    row = db.conn.execute("SELECT task_id FROM task_launches WHERE agent_id=?", (worker.id,)).fetchone()
-    task = db.get_task(row[0]) if row else None
-    return task if task and task.state == "interrupted" else None
+@dataclass
+class RemovalLaunch:
+    task: Task
+    worker: Agent
+    merged: bool
 
 
-def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None,
-                        interrupted: Task | None = None) -> None:
+def interrupted_launches(db: DB, ws: Workspace) -> list[RemovalLaunch]:
+    """Removal cascades to both the registrations and the workspace merge."""
+    rows = db.conn.execute(
+        "SELECT l.task_id, a.id FROM task_launches l JOIN agents a ON a.id=l.agent_id "
+        "JOIN tasks t ON t.id=l.task_id WHERE a.workspace_id=? AND t.state='interrupted' "
+        "ORDER BY a.created_at DESC", (ws.id,),
+    ).fetchall()
+    launches = []
+    for task_id, worker_id in rows:
+        task, worker = db.get_task(task_id), db.get_agent(worker_id)
+        if task and worker:
+            launches.append(RemovalLaunch(task, worker, _worker_merged(db, ws.id, worker.created_at)))
+    return launches
+
+
+def settle_removed_launches(db: DB, launches: list[RemovalLaunch]) -> None:
+    """After successful deletion, settle only the registrations it removed."""
+    for launch in launches:
+        task, worker = launch.task, launch.worker
+        with db.tx() as c:
+            changed = c.execute(
+                "UPDATE tasks SET state=?, agent_id=? WHERE id=? AND state='interrupted' "
+                "AND agent_id IS NULL AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id)",
+                ("merged" if launch.merged else "cancelled", worker.id if launch.merged else None, task.id),
+            ).rowcount
+        if changed and not launch.merged:
+            # Branch names can be shared across attempts. Match this task and worker only.
+            _notify_cancelled(db, replace(task, agent_id=worker.id, branch=None),
+                              f"{worker.id} was removed unmerged.", spare_held=False)
+
+
+def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None) -> None:
     """``ws`` was removed with unmerged commits or an interrupted launch:
     cancel any pending task depending on it -- and, recursively, any pending
     task that in turn depends on those -- and tell each one's caller. Pass
@@ -2624,15 +2654,6 @@ def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None,
     worker = worker or agents.workspace_worker(db, ws)
     dep_ref = worker.id if worker else ws.branch
     worker_id = worker.id if worker else None
-    if interrupted:
-        with db.tx() as c:
-            cancelled = c.execute(
-                "UPDATE tasks SET state='cancelled' WHERE id=? AND state='interrupted' "
-                "AND agent_id IS NULL AND NOT EXISTS (SELECT 1 FROM task_launches WHERE task_id=tasks.id)",
-                (interrupted.id,),
-            ).rowcount
-        if cancelled:
-            _notify_cancelled(db, interrupted, f"{dep_ref} was removed unmerged.", spare_held=False)
     for t in queued(db):
         caller_ws = db.get_workspace(t.caller_ws_id)
         if not caller_ws:
@@ -2645,7 +2666,8 @@ def on_removed_unmerged(db: DB, ws: Workspace, *, worker: Agent | None = None,
                 matches = True
                 break
             upstream = db.get_task(d.removeprefix("task:"))
-            if upstream and worker_id is not None and upstream.agent_id == worker_id:
+            if (upstream and upstream.state != "merged" and worker_id is not None
+                    and upstream.agent_id == worker_id):
                 matches = True
                 break
             if d == ws.branch and ws.repo_root in session_roots:

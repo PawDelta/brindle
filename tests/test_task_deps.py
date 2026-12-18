@@ -300,6 +300,59 @@ def test_failed_mcp_removal_keeps_dependencies_pending(db, dependency_rows, monk
     assert bus.tail(db, kinds=("pipeline.removed",))[0]["agent_id"] is not None
 
 
+@pytest.mark.parametrize(("ahead", "reused"), [
+    (0, True),
+    pytest.param(1, True, marks=pytest.mark.variant("A retained worker must not mask later registrations")),
+    pytest.param(1, False, marks=pytest.mark.variant("Later commits do not undo a registered worker's merge")),
+])
+def test_mcp_removal_reused_interrupted_launches(db, dependency_rows, monkeypatch, ahead, reused):
+    caller, boss, workspace, _ = dependency_rows
+    ws = workspace("reused", branch="feature")
+    db.conn.execute("UPDATE workspaces SET kind='worktree' WHERE id=?", (ws.id,))
+    Path(ws.path).mkdir(parents=True)
+    monkeypatch.setattr(mcp_server, "_caller", lambda db: (caller, boss))
+    monkeypatch.setattr(mcp_server.git, "ahead_behind", lambda *a: (0, ahead))
+
+    def enqueue(name, dep=None):
+        return tasks.enqueue(db, caller, boss, "developer", name, "assign", isolate=True,
+                             branch=name if dep else ws.branch, done_when=None, files=None,
+                             depends_on=[dep] if dep else None)
+
+    def register(name, created):
+        task = enqueue(name)
+        assert db.claim_task(task.id)
+        worker = Agent(agents.new_id(), ws.id, "developer", "claude", caller.id, "assign",
+                       "done", "", "done", created)
+        db.add_agent(worker, task_id=task.id)
+        assert db.release_failed_start(task.id) == "interrupted"
+        return task, worker, enqueue(name + "-task", f"task:{task.id}"), enqueue(name + "-worker", worker.id)
+
+    old, retained, old_task, old_worker = register("old", 1)
+    db.set_merged(ws.id, "landed")
+    db.conn.execute("UPDATE merges SET merged_at=2 WHERE workspace_id=?", (ws.id,))
+    later = [register("second", 3), register("third", 4)] if reused else []
+
+    def refuse(*a, **k):
+        raise workspaces.WorkspaceError("disk full")
+
+    monkeypatch.setattr(workspaces, "remove", refuse)
+    mcp_server.remove_workspace(ws.id)
+    assert db.get_task(old.id).state == "interrupted"
+    for task, _, by_task, by_worker in later:
+        assert db.get_task(task.id).state == "interrupted"
+        assert db.get_task(by_task.id).state == db.get_task(by_worker.id).state == "pending"
+    monkeypatch.setattr(workspaces, "remove", lambda db, ws, **k:
+                        (db.delete_workspace(ws.id) or workspaces.Removed(False, None, None)))
+    mcp_server.remove_workspace(ws.id)
+    assert db.get_workspace(ws.id) is None
+    for task, _, by_task, by_worker in later:
+        assert db.get_task(task.id).state == "cancelled"
+        assert db.get_task(by_task.id).state == db.get_task(by_worker.id).state == "cancelled"
+    assert db.get_task(old.id).state == "merged"
+    assert db.get_task(old.id).agent_id == retained.id
+    assert db.get_task(old_task.id).state == db.get_task(old_worker.id).state == "pending"
+
+
 @pytest.mark.parametrize(("event", "upstream_kind"), [
     ("removed", "task"), ("requeue_merged", "task"), ("requeue_pending", "workspace"),
 ])
