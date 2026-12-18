@@ -14,6 +14,8 @@ from brindle.pro.auth import TransportError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
 from test_shared_reader import DESIGN, ROUTE, SECTION, app, lib  # noqa: F401
 
+COMMENT_ID = "0b6f3c1e-7d2a-4e59-9c84-51fa2d7be630"     # shaped as the app sends them: masking must leave it whole
+
 
 @pytest.fixture(autouse=True)
 def delivery_jobs(monkeypatch):
@@ -101,7 +103,7 @@ def test_offline_comment_sent_once(app, lib, db, monkeypatch):
     send = lib.calls.routes[route]
     features = ["comment_idempotency"]
     lib.calls.routes[f"GET {DESIGN}"] = lambda *_: (200, {**lib.view(), "features": features})
-    body = {"client_id": "comment-one", "rev": 1, "anchor": SECTION, "text": "Which VM?"}
+    body = {"client_id": COMMENT_ID, "rev": 1, "anchor": SECTION, "text": "Which VM?"}
     offline = True
 
     def library_write(form, headers):
@@ -125,13 +127,13 @@ def test_offline_comment_sent_once(app, lib, db, monkeypatch):
     assert len(lib.threads) == 1
     now += 30
     delivered = app.get(ROUTE).json()
-    assert [(r["client_id"], r["state"]) for r in delivered.get("outbox", [])] == [("comment-one", "sent")]
+    assert [(r["client_id"], r["state"]) for r in delivered.get("outbox", [])] == [(COMMENT_ID, "sent")]
     assert [thread["text"] for thread in delivered["threads"]] == ["Which VM?"]
     # The app discarded that response when a newer visibility read superseded it.
     now += 30
     accepted = app.get(ROUTE).json()
     assert accepted.get("outbox") == delivered["outbox"]
-    assert app.post(f"{ROUTE}/receipts", json={"owner": accepted["me"], "client_ids": ["comment-one"]}).is_success
+    assert app.post(f"{ROUTE}/receipts", json={"owner": accepted["me"], "client_ids": [COMMENT_ID]}).is_success
     now += 30
     assert not app.get(ROUTE).json().get("outbox")
     assert app.post(f"{ROUTE}/comments", json=body).is_success

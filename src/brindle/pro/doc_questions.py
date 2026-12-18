@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 import time
 
 from brindle import agents, identity_lock, paths, plan_docs, plans, spawn
@@ -187,6 +188,15 @@ def _start(db: DB, owner: str, doc_id: str) -> Agent:
     return root
 
 
+_dispatch_lock = threading.Lock()
+_dispatching: set[tuple[str, str, int, str]] = set()     # the questions this process is delivering now
+
+
+def _assignment(db: DB, doc_id: str, thread_id: int, owner: str) -> dict:
+    return dict(db.conn.execute("SELECT agent_id, state FROM doc_questions WHERE doc_id=? AND thread_id=? AND owner=?",
+                                (doc_id, thread_id, owner)).fetchone())
+
+
 def dispatch(db: DB, doc_id: str, thread_id: int, *, repo_root: str | None = None,
              client=None, store=None, expected_owner: str | None = None) -> dict:
     """Deliver a saved question once, immediately, on the asker's machine.
@@ -198,15 +208,34 @@ def dispatch(db: DB, doc_id: str, thread_id: int, *, repo_root: str | None = Non
     owner = sd._require_team(store).sub
     if expected_owner is not None and expected_owner != owner:
         raise ServiceError("forbidden", "the signed-in account changed", 403)
+    key = (db.path, doc_id, thread_id, owner)
+    with _dispatch_lock:
+        if key in _dispatching:
+            return {"agent_id": None, "state": "starting"}
+        _dispatching.add(key)
+    try:
+        return _dispatch(db, doc_id, thread_id, owner, repo_root, client, store)
+    finally:
+        with _dispatch_lock:
+            _dispatching.discard(key)
+
+
+def _dispatch(db: DB, doc_id: str, thread_id: int, owner: str, repo_root: str | None, client, store) -> dict:
     view = _view(doc_id, client, store)
     thread, question = _question_item(view, thread_id, owner)
     with db.tx() as c:
-        held = c.execute("INSERT OR IGNORE INTO doc_questions (doc_id, thread_id, owner, state)"
-                         " VALUES (?,?,?,'starting')", (doc_id, thread_id, owner)).rowcount
-    if not held:
-        return dict(db.conn.execute("SELECT agent_id, state FROM doc_questions"
-                                    " WHERE doc_id=? AND thread_id=? AND owner=?",
-                                    (doc_id, thread_id, owner)).fetchone())
+        c.execute("INSERT OR IGNORE INTO doc_questions (doc_id, thread_id, owner, state)"
+                  " VALUES (?,?,?,'starting')", (doc_id, thread_id, owner))
+    row = _assignment(db, doc_id, thread_id, owner)
+    if row["state"] != "starting":
+        return row
+    # Still 'starting' with nobody at work on it here: the daemon that took it ended first.
+
+    def claim(agent_id: str | None, state: str) -> bool:
+        return db.conn.execute("UPDATE doc_questions SET agent_id=?, state=? WHERE doc_id=? AND thread_id=?"
+                               " AND owner=? AND state='starting'",
+                               (agent_id, state, doc_id, thread_id, owner)).rowcount == 1
+
     try:
         root = _target(db, doc_id, owner, view, repo_root)
         prompt = _prompt(doc_id, thread, question, view)
@@ -216,15 +245,13 @@ def dispatch(db: DB, doc_id: str, thread_id: int, *, repo_root: str | None = Non
             root = _start(db, owner, doc_id)
         if sd._require_team(store).sub != owner:
             raise ServiceError("forbidden", "the signed-in account changed", 403)
-        # Store the assignment before delivering the first prompt, including
-        # on a freshly started root: a fast answer must find its assignment.
-        db.conn.execute("UPDATE doc_questions SET agent_id=?, state='sent'"
-                        " WHERE doc_id=? AND thread_id=? AND owner=?", (root.id, doc_id, thread_id, owner))
-        agents.send_message(db, root.id, prompt)
-        return {"agent_id": root.id, "state": "sent"}
+        # The assignment and its message are stored together: a fast answer finds its
+        # assignment, and a daemon that ends here leaves both or neither.
+        agents.send_system_message_once(db, root.id, prompt, lambda: claim(root.id, "sent"))
+        return _assignment(db, doc_id, thread_id, owner)
     except Exception:  # provider errors can contain credentials; never echo or log them
-        db.conn.execute("UPDATE doc_questions SET state='unavailable' WHERE doc_id=? AND thread_id=? AND owner=?",
-                        (doc_id, thread_id, owner))
+        if not claim(None, "unavailable"):
+            return _assignment(db, doc_id, thread_id, owner)
         _post(db, doc_id, thread_id, owner, UNAVAILABLE, False, client, store)
         return {"agent_id": None, "state": "unavailable"}
 

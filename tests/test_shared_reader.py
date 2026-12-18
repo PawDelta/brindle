@@ -367,7 +367,7 @@ def test_reader_places_pins_against_the_displayed_diagram():
 
 @pytest.mark.parametrize("question", [
     pytest.param(False, id="outbox", marks=pytest.mark.variant("the outbox must match the comment it re-sent")),
-    pytest.param(True, id="question", marks=pytest.mark.variant("a question skips the outbox")),
+    pytest.param(True, id="question", marks=pytest.mark.variant("a question must be matched to the whole-figure thread it was saved as")),
 ])
 def test_an_older_library_takes_a_teammates_pin_on_the_whole_figure(lib, app, question):
     def old_comment(form, headers):
@@ -382,6 +382,5 @@ def test_an_older_library_takes_a_teammates_pin_on_the_whole_figure(lib, app, qu
     assert got.status_code == 200, got.text
     [delivered] = lib.threads
     assert delivered["text"] == "Too tight." and "node" not in delivered["anchor"]
-    if not question:
-        [item] = got.json()["outbox"]
-        assert item["state"] == "sent" and item["body"]["thread_item"] == delivered["id"]
+    [item] = got.json()["outbox"]
+    assert item["state"] == "sent" and item["body"]["thread_item"] == delivered["id"]
