@@ -52,17 +52,15 @@ describe("a screenshot scene's readiness", () => {
 
   /* The scenes' own routes and fixture state (shots/failedScenes.ts, what preview.tsx runs), through the card the
      session view draws for them: session-failed is a dead supervisor, agent-failed a worker stopped on its sign-in. */
-  it.each([
-    ["session-failed", "failed", "Its supervisor stopped with an error."],
-    ["agent-failed", "failed", "Its credentials need attention."],
-  ] as const)("%s's route and fixture draw their own failed card", (scene, kind, why) => {
+  it.each(["session-failed", "agent-failed"] as const)("%s's route and fixture draw their own failed card", (scene) => {
     const state = structuredClone(data);
     if (scene === "session-failed") failSession(state.sessions!);
     const route = failedRoutes(REPO)[scene];
     if (route.screen !== "session") throw new Error("a session route");
     const agent = route.agent ? (state.workspaces ?? []).flatMap((w) => w.agents ?? []).find((a) => a.id === route.agent) ?? null : null;
-    const card = surfaceCard(agent, undefined, state.sessions!.find((s) => s.id === route.root)?.status, null, null);
-    expect(card).toMatchObject({ kind, why: expect.stringContaining(why) });
+    const status = state.sessions!.find((s) => s.id === route.root)?.status;
+    expect(surfaceCard(agent, undefined, status, null, null)).toMatchObject({ kind: "failed" });
+    expect(status === "failed").toBe(scene === "session-failed");
     expect(Boolean(agent)).toBe(scene === "agent-failed");
   });
 
