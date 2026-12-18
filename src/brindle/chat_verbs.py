@@ -20,7 +20,6 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 import threading
 import uuid
 from typing import Any
@@ -648,9 +647,7 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
     """A Library item a person decides on, as brindle already keeps one: a decision is proposed
     (``knowledge.propose_decision``) until someone records it; a document or backlog item is written to
     the branch's docs folder, which goes to the person's Library only when the branch merges."""
-    from pathlib import Path
-
-    from brindle import knowledge
+    from brindle import knowledge, private_file
     from brindle.pro import analysis_brief
 
     body = args.get("body") if isinstance(args.get("body"), dict) else {}
@@ -677,9 +674,10 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
     path = folder / f"{stem}.md"
     # Publish only complete markdown. A hard link creates the destination exclusively,
     # even when another proposal wins the same name while we write.
-    with tempfile.TemporaryDirectory(dir=folder) as staging:
-        draft = Path(staging) / "draft"
-        draft.write_text(f"# {title}\n\n{text}\n", encoding="utf-8")
+    fd, draft = private_file.create_temp(folder, ".proposal-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(f"# {title}\n\n{text}\n")
         number = 1
         while True:
             try:
@@ -690,6 +688,8 @@ def _propose_library(ctx: _Ctx, args: Args) -> str:
                     break  # The same proposal already landed, possibly edited since.
                 number += 1
                 path = folder / f"{stem}-{number}.md"
+    finally:
+        os.unlink(draft)
     return f"Written to {path.name} in this branch's docs; it reaches the Library when a person merges the branch."
 
 
