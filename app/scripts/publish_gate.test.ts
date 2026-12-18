@@ -199,7 +199,7 @@ describe("app-release publish gate", () => {
     expect(text).toMatch(/name: macos \(\$\{\{ matrix\.arch \}\}\)\n[\s\S]*?runs-on: macos-latest\n/);
     const publish = jobOf(text, "desktop-publish");
     // The one writer of latest.json waits for every build (scripts/desktop_manifest.py builds it).
-    expect(publish).toContain("    needs: [release-gate, staff-gate, macos, linux, windows]\n");
+    expect(publish).toContain("    needs: [rc-automation, release-gate, staff-gate, macos, linux, windows]\n");
     expect(publish).toContain("python3 scripts/desktop_manifest.py");
     const build = text.slice(text.indexOf("\n  macos:\n"), text.indexOf("\n  desktop-publish:\n"));
     expect(build).not.toContain("publish_gate.sh");
@@ -252,19 +252,20 @@ describe("app-release publish gate", () => {
     // A scheduled run builds no release (and so signs and publishes nothing): only the nightly smoke runs.
     // A release-branch push builds the Apple Silicon Mac and Windows at once, and publishes them only from release-publish, past staff-gate's go.
     // A pushed tag builds only past release-gate: its commit on main, approved in the secret-free release-gate environment.
-    const release = "(github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly)";
+    const tag = "github.event_name == 'push' && github.ref_type == 'tag'";
+    const release = `(${tag} && needs.release-gate.result == 'success'`;
     for (const name of ["macos", "desktop-publish", "linux", "windows"]) {
-      expect(job(name), name).toContain(release.split(" || ")[0].slice(0, -1));
+      expect(job(name), name).toContain(release);
       expect(job(name), name).toMatch(/\n {4}needs: (release-gate|\[.*\brelease-gate\b.*\])\n/);
     }
-    expect(job("release-gate")).toContain("if: github.event_name == 'push' && github.ref_type == 'tag'\n");
+    expect(job("release-gate")).toContain(tag);
     // On a partial re-run GitHub can carry forward auto=true from the first attempt.
     expect(job("release-gate")).toContain("environment: ${{ (github.run_attempt != '1' || needs.rc-automation.outputs.auto != 'true') && 'release-gate' || '' }}\n");
     expect(jobOf(text, "release-gate")).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
-    expect(job("linux")).toContain(release);
+    expect(job("linux")).toContain("|| (github.event_name == 'workflow_dispatch' && !inputs.nightly)");
     for (const name of ["macos", "windows"]) {
       expect(job(name), name).toContain("|| needs.staff-identity.result == 'success')");
-      expect(job(name), name).toContain("    needs: [staff-identity, release-gate]\n");
+      expect(job(name), name).toContain("    needs: [staff-identity, rc-automation, release-gate]\n");
     }
     expect(job("release-publish")).toContain("needs.staff-gate.outputs.go == 'true'");
     expect(job("staff-identity")).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/main'");

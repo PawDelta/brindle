@@ -524,7 +524,10 @@ stops without writing into it, and it stays a rollback target. A version's files
 change once published. Each is written only if absent, and one already there
 must be the same bytes.
 
-If all three OS builds succeeded and `desktop-publish` failed or was
+For an automated release candidate, fix the cause and bump the RC number.
+A manual rerun cannot reuse the automation bot’s approval exemption.
+
+For a reviewer-approved tag, if all three OS builds succeeded and `desktop-publish` failed or was
 cancelled, fix the cause and re-run only that job. It reuses the original
 build artifacts and saves the combined artifact with the attempt number in
 its name. For other tag failures, including a run that failed to start, fix
