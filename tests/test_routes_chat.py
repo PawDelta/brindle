@@ -152,6 +152,27 @@ class CreateApi(FakeApi):
         return {"conversation": {"conv": conv, "links": addresses, "version": version + 1}}
 
 
+def test_bootstrap_concurrent_create(monkeypatch):
+    api = CreateApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    boot = api.bootstrap()
+
+    def bootstrap():
+        result = client.post("/v1/chat/conversations", json={"type": "channel", "name": "new", "members": []})
+        assert result.json()["conv"] == "c_new"
+        return boot
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "bootstrap", bootstrap)
+        asyncio.run(link.refresh())
+    assert {row["conv"] for row in client.get("/v1/chat").json()["conversations"]} == link.members == {"c_general", "c_new"}
+    # A later omission is authoritative.
+    asyncio.run(link.refresh())
+    assert "c_new" not in link.members
+    assert not chat_cache.conv_row(DB(), api.org, "c_new")
+
+
 def test_bootstrap_channel_edit_keeps_rename_and_repo_link_while_refreshing_counts(monkeypatch):
     class ChannelApi(VersionedApi):
         def set_links(self, conv, addresses, version):

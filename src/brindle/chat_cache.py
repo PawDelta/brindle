@@ -384,11 +384,11 @@ def removals(db: DB, org: str) -> int:
     return int((person(db, org, "removed") or {}).get("gen") or 0)
 
 
-def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int]]:
+def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int | None]]:
     """Removal count and known conversation versions before requesting a bootstrap."""
     read_at = removals(db, org)
     rows = db.conn.execute("SELECT conv, json_extract(row, '$.version') FROM chat_convs WHERE org=?", (org,))
-    return read_at, {conv: version for conv, version in rows if version is not None}
+    return read_at, dict(rows)
 
 
 def _removed(c: sqlite3.Connection, org: str) -> dict[str, Any]:
@@ -407,10 +407,10 @@ def _mark_removed(c: sqlite3.Connection, org: str, conv: str) -> None:
 
 
 def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
-                   versions: dict[str, int] | None = None) -> list[str]:
+                   versions: dict[str, int | None] | None = None) -> tuple[list[str], set[str]]:
     """The bootstrap's settings, person, delivery and every ``ConvRow``, in one transaction that first
-    deletes each cached conversation the bootstrap no longer lists, or lists as ended. Returns the
-    conversations it deleted, and those it lists but that were removed after it was read.
+    drops ended conversations and omissions present at the start of the read. Returns the
+    conversations to unsubscribe from and the resulting membership in the same transaction.
 
     ``read_at`` is ``removals`` as it stood before the bootstrap was requested: a conversation removed
     since then is not saved again, since the bootstrap was read before the removal. Without it every
@@ -428,8 +428,16 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
             # A marker this bootstrap was read after has done its work: the bootstrap is the newer word.
             _set(c, org, "removed", {"gen": int(marks.get("gen") or 0), "convs": later})
         cached = dict(c.execute("SELECT conv, row FROM chat_convs WHERE org=?", (org,)))
+        saved = set(live)
+        listed = {r["conv"] for r in rows}
         for conv in cached:
             if conv not in live:
+                # An omission cannot revoke a channel created after this read began.
+                # Explicit endings and empty event placeholders still get removed.
+                if (versions is not None and conv not in versions and conv not in listed
+                        and json.loads(cached[conv]).get("conv") == conv):
+                    saved.add(conv)
+                    continue
                 _forget(c, org, conv)
                 gone.append(conv)
         for conv, r in live.items():
@@ -458,7 +466,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
     _unlink(paths)
     for conv in gone:
         _remove(files_dir(org, conv))
-    return gone
+    return gone, saved
 
 
 def set_conv_version(db: DB, org: str, conv: str, version: int) -> None:

@@ -730,14 +730,12 @@ class ChatLink:
         self.off = None
         self.me = me
         self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
-        rows = [r for r in boot.get("conversations") or [] if isinstance(r, dict) and isinstance(r.get("conv"), str)]
-        members = {r["conv"] for r in rows if not r.get("ended_at")
-                   and self._epoch.get(r["conv"], 0) == epochs.get(r["conv"], 0)}
+        gone, saved = await self._db(self._save, boot, read_at, versions)
+        members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
         for conv in self.members - members:
             self._moved_on(conv)
         self.members = members
-        for conv in await self._db(self._save, boot, read_at, versions):
-            self.members.discard(conv)
+        for conv in gone:
             await self._unsubscribe(conv)
         await self._register_device()
         await self._retain()
@@ -749,8 +747,9 @@ class ChatLink:
                     if int(row["head"]) > int(row["have"]):
                         self._kick(row["conv"])
 
-    def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int]) -> list[str]:
-        gone = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
+    def _save(self, db: DB, boot: dict, read_at: int,
+              versions: dict[str, int | None]) -> tuple[list[str], set[str]]:
+        gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
         if chat_cache.person(db, self.org, "on_since") is None:
             # s2: when chat came on here; a session started before it is private without a switch (5.11).
             chat_cache.set_person(db, self.org, "on_since", self._clock())
@@ -760,7 +759,7 @@ class ChatLink:
         for conv in gone:
             self._publish(db, "conv", conv=conv)
         self._publish(db, "state")
-        return gone
+        return gone, saved
 
     async def switched_off(self, code: str) -> None:
         """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15)."""
