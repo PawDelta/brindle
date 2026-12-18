@@ -84,16 +84,18 @@ it("keeps a queued pick selected and dims a queued reply", async () => {
   expect(screen.getByTestId("shared-design-reader").querySelector('[data-state="sent"]')).toBeNull();
 });
 
-it("says a question was not delivered, and not that brindle is answering its saved copy", async () => {
+it("says a question was not delivered, and shows brindle answering only the one asked again", async () => {
   const { doc, refresh } = await open("waiting");
   const text = "@brindle why here?";
-  await refresh({ threads: [{ ...doc.threads[0], text, question: true }], outbox: [
-    { client_id: "ask", tail: "/comments", state: "unconfirmed", body: { rev: 1, text, question: true, anchor: { section: "s" } } },
+  const asked = { ...doc.threads[0], text, question: true };
+  await refresh({ threads: [asked, { ...asked, id: 2 }], outbox: [
+    { client_id: "ask", tail: "/comments", state: "unconfirmed", body: { rev: 1, text, question: true, anchor: { section: "s" }, maybe_threads: [1] } },
     { client_id: "ask-reply", tail: "/comments", state: "unconfirmed", body: { rev: 1, text, question: true, parent: 1 } },
   ] });
   const reader = screen.getByTestId("shared-design-reader");
   expect(reader.querySelectorAll('[data-undelivered="question"]')).toHaveLength(2);
-  expect(reader.querySelector('[data-state="supervisor-replying"]')).toBeNull();
+  expect(screen.getByTestId("thread-1").querySelector('[data-state="supervisor-replying"]')).toBeNull();
+  expect(screen.getByTestId("thread-2").querySelector('[data-state="supervisor-replying"]')).toBeTruthy();
 });
 
 it("opens the refused pick on its card with its previous choice marked", async () => {

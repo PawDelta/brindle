@@ -93,9 +93,9 @@ export function isSupervisorReplying(t: PlanThreadDTO, plan: Pick<Plan, "state" 
   const reply = t.replies?.at(-1);
   if (reply?.author === "person" && !isBrindleAuthor(reply)
       && ((replyQuestions && reply.question) || (repliesReach && brindleInThread(t)))) return true;
-  // The saved copy of a question that was never delivered isn't being answered.
+  // A thread that may be the saved copy of an undelivered question isn't being answered.
   if (t.question) return t.author === "person" && !reply && !plan.outbox?.some((item) =>
-    item.state === "unconfirmed" && item.body.question && item.body.parent === undefined && item.body.text === t.text);
+    item.state === "unconfirmed" && item.body.maybe_threads?.includes(t.id));
   const latest = reply ?? t;
   return plan.state === "redirected" && plan.verdict?.rev === plan.rev
     && latest.author === "person" && !reply?.from_supervisor && latest.sent === true;

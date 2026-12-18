@@ -119,7 +119,7 @@ def test_a_replayed_question_is_saved_and_delivered_once(app, db, lib, asker, mo
 @pytest.mark.parametrize("ask,saved,elsewhere", [
     pytest.param("reply", False, True, marks=pytest.mark.variant("another device's identical reply must not be taken for the lost one")),
     pytest.param("comment", False, True, marks=pytest.mark.variant("another device's identical thread must not be taken for the lost one")),
-    pytest.param("reply", True, False, marks=pytest.mark.variant("a saved question can't be told from another device's, so it isn't dispatched")),
+    pytest.param("reply", True, False, marks=pytest.mark.variant("one plausible saved reply is no proof that it is this question, so it isn't dispatched")),
     pytest.param("reply", False, False, marks=pytest.mark.variant("a lost send may still arrive, so it isn't sent again")),
 ])
 def test_a_question_lost_by_a_library_without_keys_is_left_unconfirmed(app, db, lib, asker, delivery_jobs, ask, saved, elsewhere):
@@ -228,9 +228,18 @@ def test_a_replay_that_cannot_tell_its_question_apart_asks_nobody(app, db, lib, 
     website.save({"rev": 1, "text": TEXT, "question": True, **ask}, {})
     item, = app.post(f"{ROUTE}/comments", json=body).json()["outbox"]
     shared_docs.sync_open(db)
-    assert len(website.mine(ask)) == 2
-    assert item["state"] == "unconfirmed"
+    either = website.mine(ask)
+    assert len(either) == 2
+    assert item["state"] == "unconfirmed" and item["body"]["maybe_threads"] == either
     assert not _asked(db) and db.pending_count(asker.id) == before
+
+    # Asked again in the same words: that one is delivered, and is not a copy of the lost one.
+    design = app.post(f"{ROUTE}/comments", json={**body, "client_id": str(UUID(int=2))}).json()
+    again = website.mine(ask)[-1]
+    assert _asked(db) == [(again, "sent")] and again not in either
+    for shown in (design, app.get(ROUTE).json()):
+        lost = next(i for i in shown["outbox"] if i["client_id"] == body["client_id"])
+        assert lost["state"] == "unconfirmed" and lost["body"]["maybe_threads"] == either
 
 
 @pytest.mark.variant("the plan was revised before the replay, so the saved question's passage has moved")

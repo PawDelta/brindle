@@ -134,7 +134,23 @@ def read_design(db, owner, doc, load):
     # Take the receipt snapshot first so a concurrent write cannot appear sent
     # alongside a design fetched before that write reached the Library.
     items = _items(db.conn, owner, doc)
-    return _read_for_delivery(db, owner, doc, load), items
+    view = _read_for_delivery(db, owner, doc, load)
+    return view, _name_candidates(db.conn, owner, doc, items, view)
+
+
+def _name_candidates(conn, owner, doc, items, view):
+    """Add to each undelivered question the threads in ``view`` it may have been saved as
+    (``maybe_threads``), so the reader doesn't show those as being answered. A thread that a sent
+    question was saved as isn't one of them, even with the same words: that one was delivered."""
+    for item in items:
+        if item["state"] != "unconfirmed" or not item["body"].get("question") or "parent" in item["body"]:
+            continue
+        row = conn.execute("SELECT payload, prior_match FROM plan_outbox WHERE owner=? AND doc=? AND client_id=?",
+                           (owner, doc, item["client_id"])).fetchone()
+        item["body"]["maybe_threads"] = sorted(_unclaimed_matches(
+            conn, owner, doc, item["tail"], mask_data(json.loads(row["payload"])), view, row["prior_match"],
+            anchored=False))
+    return items
 
 
 DECIDED = (400, 403, 404, 409, 422)
@@ -311,7 +327,8 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                                  (owner, doc, tail, row["seq"], body.get("decision"), body.get("rev")))
                 conn.execute("UPDATE plan_outbox SET state='sent', sent_at=NULL, payload=? WHERE seq=?",
                              (json.dumps(target), row["seq"]))
-        return view, _items(conn, owner, doc)
+        items = _items(conn, owner, doc)
+        return view, items if view is None else _name_candidates(conn, owner, doc, items, view)
 
 
 def _items(conn, owner, doc):
