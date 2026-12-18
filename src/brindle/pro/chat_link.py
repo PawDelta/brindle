@@ -45,6 +45,18 @@ class ChatError(RuntimeError):
         self.reply = reply or {}
 
 
+def accepted_here(view: dict, request: str, device: str) -> bool:
+    """Whether the working request was accepted by its assignee on ``device``. The server records who
+    acted in the request's exchange, from the authenticated caller; another person's or another
+    device's accept is theirs, and is never claimed."""
+    if view.get("request") != request or view.get("state") != "working":
+        return False
+    accepted = [e for e in view.get("exchange") or [] if isinstance(e, dict) and e.get("type") == "accepted"]
+    by = accepted[-1].get("by") if accepted else None
+    return (isinstance(by, dict) and by.get("kind") == "person" and bool(by.get("sub"))
+            and by.get("sub") == (view.get("to") or {}).get("sub") and by.get("device") == device)
+
+
 def channel(org: str, conv: str) -> str:
     """A conversation's delivery channel: each segment the id with ``_`` written as ``-``."""
     return f"/chat/{org.replace('_', '-')}/c/{conv.replace('_', '-')}"
@@ -390,10 +402,19 @@ class ChatApi:
         """Called by the outbox (kind "request"): accept, reject, cancel, ... with ``expect``, the state
         the person saw; and, waited on, by a person's decision on an outside agent's proposal (r2's
         decide route). The route takes no key (it refuses fields it does not know): a repeat answers
-        ``request_settled``."""
+        ``request_settled``, except for an accept this device already made: the daemon can stop after
+        the server commits it and before the outbox records the answer, and the resend must not read
+        as a refusal (see ``_accepted_here``)."""
         fields = ("action", "expect", "reason", "text", "as", "summary")
-        return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
-                          {k: body[k] for k in fields if k in body})
+        try:
+            return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
+                              {k: body[k] for k in fields if k in body})
+        except ChatError as e:
+            if body.get("action") == "accept" and e.status == 409 and e.code == "request_settled":
+                view = self.request(request).get("request") or {}
+                if accepted_here(view, request, self.device_id()):
+                    return {"request": view}
+            raise
 
     def agents(self) -> dict:
         return self._call("GET", "/agents")

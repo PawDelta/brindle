@@ -44,6 +44,7 @@ class RequestsApi(FakeApi):
         self.requests = {"req_1": work_request("req_1", "Rewrite the index", REQUEST_TEXT),
                          "req_2": work_request("req_2", "Bump the parser")}
         self.acts: list[tuple[str, dict]] = []
+        self.accepted_by_device = ""      # set: another client's device made the accept
 
     def request(self, request: str) -> dict:
         return {"request": dict(self.requests[request])}
@@ -58,6 +59,9 @@ class RequestsApi(FakeApi):
         row["state"] = {"accept": "working", "reject": "rejected", "fail": "failed", "delete": "canceled"}[action]
         if action == "accept":
             row["preset"] = "restricted"
+            # The server's exchange names who acted, from the authenticated caller (chat._by).
+            row["exchange"] = [*row["exchange"], {"at": 1, "type": "accepted", "text": "", "by": {
+                "kind": "person", "sub": row["to"]["sub"], "device": self.accepted_by_device or self.device_id()}}]
         return {"request": dict(row)}
 
 
@@ -206,6 +210,69 @@ def test_queued_accept_resumes_both_messages_on_the_same_root_after_interruption
     mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id=? ORDER BY id", (root,)).fetchall()
     assert [row["sender_id"] for row in mail] == [None, "remote:agent:planner-bot"]
     assert REQUEST_TEXT not in mail[0]["body"] and REQUEST_TEXT in mail[1]["body"]
+
+
+class Cut(BaseException):
+    """The daemon stopping at an exact point, as a crash would."""
+
+
+def _queue_accept(db, api, repo):
+    plan_outbox.queue_chat(db, api.sub, f"{api.org}/{CONV}",
+                           ("act-accept-req_1", "/requests/req_1/act", {"action": "accept", "expect": "submitted"}),
+                           kind="request", launch={"request": "req_1", "repo": repo, "provider": "claude"})
+
+
+@pytest.mark.parametrize("own", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("Another client's accept must never be claimed as this one's")),
+])
+def test_accept_crash_boundary_after_the_server_accepted_before_the_receipt(accepting, monkeypatch, own):
+    api, launched, _, repo = accepting
+    db = DB()
+    _queue_accept(db, api, repo)
+    send = api.outbox_send
+
+    def cut_after_server_accept(*args, **kwargs):
+        send(*args, **kwargs)
+        raise Cut
+
+    if own:
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "outbox_send", cut_after_server_accept)
+            with pytest.raises(Cut):
+                asyncio.run(chat_link.active().drain_outbox())
+    else:
+        api.accepted_by_device = "e" * 32
+        api.act("req_1", {"action": "accept", "expect": "submitted"})
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    row = plan_outbox.chat_row(db, api.sub, f"{api.org}/", "act-accept-req_1")
+    assert api.requests["req_1"]["state"] == "working"
+    if own:
+        root = session_log.session_for_request(db, "req_1")
+        assert row["state"] == "sent" and root and launched == [root]
+    else:
+        assert row["state"] == "refused" and not launched and session_log.session_for_request(db, "req_1") is None
+
+
+def test_accept_crash_boundary_after_the_session_started_before_its_root_was_recorded(accepting, monkeypatch):
+    api, launched, _, repo = accepting
+    db = DB()
+    _queue_accept(db, api, repo)
+    start = sessions.start
+
+    def cut_after_start(*args, **kwargs):
+        start(*args, **kwargs)
+        raise Cut
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sessions, "start", cut_after_start)
+        with pytest.raises(Cut):
+            asyncio.run(chat_link.active().drain_outbox())
+    root, = launched
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    assert launched == [root] and session_log.session_for_request(db, "req_1") == root
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0] == 2
 
 
 def test_queued_accept_from_an_older_client_can_be_recovered_explicitly(accepting):

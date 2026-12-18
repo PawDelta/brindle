@@ -1436,16 +1436,19 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
     branch = _branch_for(view)
     root = launch.get("root")
     if not root:
+        def reserve(agent: Any) -> None:
+            # The session's row exists and its CLI has not started: keep its id before anything runs,
+            # so a stop at any later point resumes on this root and never starts a second CLI. The
+            # same keeps it for only the original account when the sign-in switches mid-start.
+            launch.update(root=agent.id, workspace=db.get_workspace(agent.workspace_id).repo_root)
+            db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
+                            "AND state='sent' AND launch IS NOT NULL",
+                            (json.dumps(launch), sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}"))
+
         started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
-                                 preset=preset, before_launch=check_account,
+                                 preset=preset, before_launch=check_account, on_row=reserve,
                                  write_files=bool((view.get("allow") or {}).get("write_files")))
         root = started.agent.id
-        # The CLI may have started just as the account switched. Keep its id so only the
-        # original account can finish delivering the request, without starting a second CLI.
-        launch.update(root=root, workspace=started.workspace.repo_root)
-        db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
-                        "AND state='sent' AND launch IS NOT NULL",
-                        (json.dumps(launch), sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}"))
     with cache_lock:
         check_account()
         # Both recovery paths treat the request mark as proof that all instructions are queued.
