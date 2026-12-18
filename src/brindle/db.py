@@ -21,7 +21,7 @@ import time
 import uuid
 import weakref
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -2781,6 +2781,10 @@ def _file_id(path: str) -> tuple[int, int] | None:
     return st.st_dev, st.st_ino
 
 
+def _with_path_keys(ws: Workspace) -> Workspace:
+    return replace(ws, repo_root=paths.key(ws.repo_root), path=paths.key(ws.path))
+
+
 class WorkspaceLaunchError(ValueError):
     """A task registration or removal could not secure its workspace."""
 
@@ -3939,7 +3943,9 @@ class DB:
                     stack.enter_context(filelock.locked(self._launch_lock_path(ws.id), shared=shared, blocking=False))
                 except OSError as exc:
                     raise WorkspaceLaunchError(f"Cannot lock workspace {ws.id} for launch or removal.") from exc
-            if self.get_workspace(ws.id) != ws:
+            now = self.get_workspace(ws.id)
+            # The row has its folders as paths.native spells them, whatever the caller's spelling.
+            if now is None or _with_path_keys(now) != _with_path_keys(ws):
                 raise WorkspaceLaunchError(f"Workspace {ws.id} changed or disappeared.")
             yield
 

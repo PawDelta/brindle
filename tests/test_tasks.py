@@ -1,12 +1,13 @@
 """Session branches and concrete file overlap in task coordination."""
 
+import os
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from brindle import config, filelock, gates, git, tasks
+from brindle import config, filelock, gates, git, paths, tasks
 from brindle.db import Agent, Task, Workspace
 
 
@@ -109,10 +110,26 @@ def test_removal_excludes_late_registration(db, coordination, monkeypatch):
     monkeypatch.setattr(workspaces, "remove", refuse_removal)
     mcp_server.remove_workspace(c.w.id)
     assert attempted == [c.w.id]
-    with db.workspace_launch_guard(c.w, shared=True):   # another worker registering in the same checkout
+
+    # As on Windows: another spelling of a folder is the same one, and a file in use can't be deleted.
+    unlink = os.unlink
+
+    def windows_unlink(path, **kwargs):
+        if ".launch-" in str(path):
+            with filelock.locked(path, blocking=False):
+                pass
+        unlink(path, **kwargs)
+
+    monkeypatch.setattr(paths, "windows", lambda: True)
+    monkeypatch.setattr(os, "unlink", windows_unlink)
+    spelled = replace(c.w, repo_root="\\repo", path="\\repo\\w")
+    with db.workspace_launch_guard(spelled, shared=True):   # another worker registering in the same checkout
         db.add_agent(worker, task_id=task.id)
+        with pytest.raises(ValueError), db.workspace_launch_guard(spelled):
+            pass
     assert db.get_agent(worker.id) is not None
-    db.delete_workspace(c.w.id)
+    with db.workspace_launch_guard(spelled):
+        db.delete_workspace(c.w.id)
     assert not list(Path(db.path).resolve().parent.glob("*.launch-*.lock"))
 
 
