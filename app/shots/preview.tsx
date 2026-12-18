@@ -95,7 +95,8 @@ const SCENES: Record<string, Route> = {
   "inbox-loading": { screen: "inbox" },
   "inbox-many": { screen: "inbox" },
   "inbox-thread": { screen: "inbox" },
-  "session-failed": { screen: "session", root: "sup-42", repo: REPO, agent: "e9a0b6c3" },
+  // The session itself failed: its supervisor stopped with an error (sup-39, below), so no agent of it is live.
+  "session-failed": { screen: "session", root: "sup-39", repo: REPO },
   // Settings is tabs: the key and the sign-in are on Workers & providers, the health list on About.
   "settings-key": { screen: "settings", tab: "providers" },
   "settings-signin": { screen: "settings", tab: "providers" },
@@ -265,6 +266,8 @@ if (scene === "session" || scene === "new") {
   }
 }
 if (scene === "new-conflict") daemon.data.sessions[0].name = "Desktop polish";
+// The engine lists a failed root with the paused ones; the session view says its supervisor stopped with an error.
+if (scene === "session-failed") daemon.data.sessions.find((s) => s.id === "sup-39")!.status = "failed";
 if (scene.startsWith("sidebar-foot-")) {
   const busy = scene === "sidebar-foot-busy";
   daemon.data.usage = usageScenario(busy ? "several" : "normal");
