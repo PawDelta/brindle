@@ -1,5 +1,6 @@
 """Review the integrated change from a terminal or supervisor checkout."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -26,8 +27,8 @@ def test_numbered_review_excludes_unpublished_local_work(repo, monkeypatch):
     }[number])
 
     monkeypatch.chdir(repo)
-    monkeypatch.setattr(pr_review, "run_reviewer", lambda target: pr_review.Verdict(
-        True, git.out(["diff", "--name-only", f"{target.base_sha}...{target.head_sha}"], target.repo_root)))
+    monkeypatch.setattr(pr_review, "run_reviewer", lambda target: SimpleNamespace(
+        approved=True, summary=git.out(["diff", "--name-only", f"{target.base_sha}...{target.head_sha}"], target.repo_root)))
     result = CliRunner().invoke(cli.app, ["review", "pr", "42"])
     assert result.exit_code == 0 and "on-pr" in result.output and "local-only" not in result.output
     assert git.head(repo) == local
@@ -42,7 +43,7 @@ def test_integrated_review_against_explicit_base(repo, monkeypatch):
 
     def reviewer(target):
         diff = git.out(["diff", "--name-only", target.base_sha, target.head_sha], target.repo_root)
-        return pr_review.Verdict(True, diff)
+        return SimpleNamespace(approved=True, summary=diff)
 
     monkeypatch.setattr(pr_review, "run_reviewer", reviewer)
     result = CliRunner().invoke(cli.app, ["review", "pr", "--base", "release"])
@@ -63,7 +64,7 @@ def test_integrated_supervisor_review_reports_findings_without_blocking_manual_s
     monkeypatch.chdir(supervisor.path)
 
     def reviewer(target):
-        return pr_review.Verdict(False, f"finding-{target.head_sha}")
+        return SimpleNamespace(approved=False, summary=f"finding-{target.head_sha}")
 
     monkeypatch.setattr(pr_review, "run_reviewer", reviewer)
     result = CliRunner().invoke(cli.app, ["review", "pr"])

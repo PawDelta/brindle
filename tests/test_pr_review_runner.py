@@ -1,4 +1,4 @@
-"""The PR review launch (brindle.pr_review_runner) through brindle's real
+"""The PR review launch (brindle.pr_review) through brindle's real
 review dispatch, with a fake reviewer in place of the provider CLI."""
 import json
 import os
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, airgap, git, pr_review, pr_review_runner, tmux
+from brindle import agents, airgap, git, pr_review, tmux
 from brindle.db import Agent
 
 SECRET = "ghp_" + "a1B2" * 9
@@ -109,10 +109,10 @@ def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db
 
     verdict = review("approve" if approved else "findings")
 
-    assert verdict.approved is approved
+    assert bool(verdict.approved) is approved
     seen = review.seen
     assert seen["profile"] == profile
-    assert review.pin.head_sha in seen["prompt"] and "Whole-PR review" in seen["prompt"]
+    assert review.pin.head_sha in seen["prompt"] and review.pin.base_sha in seen["prompt"]
     assert "on-pr" in seen["changed"]      # against the pinned base, though main is past the head
     assert "on-pr" in seen["files"] and "local-only" not in seen["files"]
     assert ".claude" not in seen["files"] and ".codex" not in seen["files"]
@@ -148,14 +148,28 @@ def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, r
         monkeypatch.setattr(agents, "_stop", stop)
         return real(db_, ws, repo_, scratch)
 
-    real = pr_review_runner._cleanup
-    monkeypatch.setattr(pr_review_runner, "_cleanup", cleanup)
+    real = pr_review._cleanup
+    monkeypatch.setattr(pr_review, "_cleanup", cleanup)
     with pytest.raises(RuntimeError, match="^Review incomplete"):
         review("approve")
     record, listed, present = _left_behind(db, repo, review.seen)
     assert record is not None and listed and present
     git.run(["worktree", "remove", "--force", record.path], repo)
     shutil.rmtree(Path(record.path).parent)
+
+
+def test_concurrent_review_leaves_the_first_reviewer_in_control(review, monkeypatch):
+    wait = agents.wait_for_result
+
+    def during_review(*args, **kwargs):
+        monkeypatch.setattr(agents, "wait_for_result", wait)
+        with pytest.raises(RuntimeError) as blocked:
+            pr_review.run_reviewer(review.pin)
+        assert isinstance(blocked.value.__cause__, BlockingIOError)
+        return wait(*args, **kwargs)
+
+    monkeypatch.setattr(agents, "wait_for_result", during_review)
+    assert review("approve").approved
 
 
 def test_review_cleans_up_when_interrupted_while_waiting(db, repo, review, monkeypatch):

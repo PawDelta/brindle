@@ -3242,9 +3242,12 @@ def review_pr(
         typer.echo(f"Reviewing {target.base_sha}...{target.head_sha}")
         verdict = pr_review.run_reviewer(target)
     except (OSError, RuntimeError, ValueError) as exc:
-        typer.echo(f"Review incomplete: {exc}", err=True)
+        from brindle.redact import mask
+        typer.echo(mask(str(exc)), err=True)
         raise typer.Exit(2) from exc
-    typer.echo(verdict.summary)
+    typer.echo("Approved" if verdict.approved else "Changes requested")
+    if verdict.summary:
+        typer.echo(verdict.summary)
     if not verdict.approved:
         raise typer.Exit(1)
 

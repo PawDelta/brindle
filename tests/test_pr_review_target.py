@@ -1,7 +1,7 @@
 import pytest
 
 from brindle import git, workspaces
-from brindle.pr_review_target import resolve_target
+from brindle.pr_review import resolve_target
 
 
 def test_local_review_uses_remote_base_even_when_local_main_is_ahead(repo):
