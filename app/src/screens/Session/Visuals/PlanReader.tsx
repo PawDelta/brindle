@@ -1256,14 +1256,15 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const proposals = revisions.filter((r) => r.author === "supervisor");
   const feedback = threads.filter((t) => !t.question);
   const lastProposal = Math.max(0, ...proposals.map((r) => r.rev));
-  const unsentThreads = feedback.filter((t) => t.author === "person" && t.status === "open" && !t.sent);
+  const followUp = plan.state === "redirected" && !teammate && builds && !historical;
+  const feedbackAuthor = (author: string) => author === "person" || (followUp && author.startsWith("teammate:"));
+  const unsentThreads = feedback.filter((t) => feedbackAuthor(t.author) && t.status === "open" && !t.sent);
   // A reply that asked brindle went to it at once, as a question thread does: Send back never
   // carries it (one brindle couldn't take gets a note in its thread to ask again).
   const unsentReplies = feedback.flatMap((t) => t.status === "resolved" ? [] : t.replies ?? [])
-    .filter((r) => r.author === "person" && !r.sent && !r.question);
+    .filter((r) => feedbackAuthor(r.author) && !r.sent && !r.question && (!followUp || r.failed_question_id == null));
   const edits = revisions.filter((r) => r.author === "person" && r.rev > lastProposal);
   const changedPicks = plan.decisions.filter((d) => (drafted(d) ?? d.confirmed ?? d.mine) !== d.mine);
-  const followUp = plan.state === "redirected" && !teammate && builds && !historical;
   const feedbackCount = unsentThreads.length + unsentReplies.length + (followUp ? 0 : edits.length + changedPicks.length);
   const typedComment = draft?.kind === "comment" && drafting?.text.trim() ? drafting : null;
   const nothingNew = followUp && !feedbackCount && (!typedComment ||
