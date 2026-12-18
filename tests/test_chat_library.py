@@ -304,6 +304,8 @@ class SettlingApi(FakeApi):
         self.decided: list[str] = []
         self.dismissed: set[str] = set()        # suggestions already dismissed: a decide answers 409 "dismissed"
         self.lose_reply: set[str] = set()       # settled, but the answer never arrives (the server then 503s)
+        self.fail_before: set[str] = set()      # a 503 before the server settles anything
+        self.during_decide = lambda: None       # what another request does while a decide is in flight
 
     def request(self, request: str) -> dict:
         return {"request": {"request": request, "kind": "proposal", "state": self.states[request], "conv": CONV}}
@@ -324,6 +326,10 @@ class SettlingApi(FakeApi):
         return reply
 
     def decide(self, suggestion: str, body: dict) -> dict:
+        self.during_decide()
+        if suggestion in self.fail_before:
+            self.fail_before.discard(suggestion)
+            raise chat_link.ChatError(503, "unavailable", "never reached the server")
         if suggestion in self.dismissed:
             raise chat_link.ChatError(409, "suggestion_settled", "already decided", {"decided": "dismissed"})
         if suggestion in self.decided:
@@ -530,3 +536,74 @@ def test_proposal_recovery_an_interrupted_pack_write_keeps_the_old_pack_and_a_re
         learned_rules.write_team_rule(db, str(tmp_path), "sg_new", "Add the new rule.")
     text = pack.read_text()
     assert text.count("Add the new rule.") == 1 and "Keep the old rule." in text
+
+
+def _from_another_thread(probe) -> object:
+    import threading
+
+    got: list = []
+    thread = threading.Thread(target=lambda: got.append(probe()))
+    thread.start()
+    thread.join()
+    return got[0]
+
+
+def test_proposal_recovery_the_pack_check_and_write_are_one_step_against_another_writer(db, tmp_path, monkeypatch):
+    """Another replay may not enter between the marker check and the write: while the write runs, the
+    pack's lock is held (what keeps two overlapping replays from both finding the entry missing)."""
+    from brindle import learned_rules
+
+    real = learned_rules.write_rule
+    held: list[bool] = []
+
+    def write(*args, **kwargs):
+        def acquire():
+            got = learned_rules._pack_lock.acquire(blocking=False)
+            if got:
+                learned_rules._pack_lock.release()
+            return got
+        held.append(not _from_another_thread(acquire))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(learned_rules, "write_rule", write)
+    learned_rules.write_team_rule(db, str(tmp_path), "sg_new", "Add the new rule.")
+    assert held == [True]
+
+
+def test_proposal_recovery_a_second_decision_on_a_card_waits_for_the_first_one_to_settle_its_record(db, recovering):
+    """A decision in flight holds its card: another request for it cannot look at, settle or delete the
+    first one's record until that decision has finished (here its reply is lost, so the record is all
+    that is left of it)."""
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, _root = recovering
+    params, body = _add("suggestion")
+    key = (ORG, api.sub, "sg_1")
+    held: list[bool] = []
+    api.during_decide = lambda: held.append(
+        not _from_another_thread(lambda: routes_chat._decision_lock(key).acquire(blocking=False)))
+    api.lose_reply.add("sg_1")
+    with pytest.raises(ServiceError):
+        routes_chat.chat_decide(db, params, body)
+    assert held == [True] and db.chat_intent(*key) is not None
+    assert routes_chat._decision_lock(key).acquire(blocking=False)         # and it is let go after
+    routes_chat._decision_lock(key).release()
+
+
+def test_proposal_recovery_a_repo_add_that_never_reached_the_server_is_forgotten_once_another_add_settles_it(
+        db, recovering):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, root = recovering
+    params, body = _add("suggestion")
+    api.fail_before.add("sg_1")
+    with pytest.raises(ServiceError):
+        routes_chat.chat_decide(db, params, body)                               # a guess is kept: unknown outcome
+    routes_chat.chat_decide(db, params, {"action": "add", "scope": "org", "text": "Pin the parser.", "conv": CONV})
+    assert db.chat_intent(ORG, api.sub, "sg_1") is None                         # the org add settled it instead
+
+    with pytest.raises(ServiceError):                                           # a repo add now meets "added" ...
+        routes_chat.chat_decide(db, params, body)
+    assert not (root / ".brindle" / "rules" / "learned.md").exists()            # ... of the org add: no repo rule

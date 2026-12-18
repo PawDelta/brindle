@@ -1149,6 +1149,7 @@ def _decide_proposal(db: DB, org: str, sub: str, link: Any, proposal: str, card:
     if want.action == "not_now":
         got = _server(link.api.act, proposal, {"action": "reject", "expect": "submitted",
                                                **({"reason": want.text} if want.text else {})})
+        db.drop_unconfirmed_chat_intent(org, sub, proposal)         # rejected: no accept is owed
         _publish(db, org, "request", request=proposal)
         return ChatDecidedDTO(decided=(got.get("request") or {}).get("state") or "rejected").to_json()
     from brindle.pro.chat_link import ChatError
@@ -1200,11 +1201,10 @@ def _begin_intent(db: DB, org: str, sub: str, request: str, guess: dict) -> str 
     """Write down what this attempt expects to owe, before the server is asked, unless an earlier attempt's
     record is there (it may be in flight or unfinished, and is not overwritten). The attempt's token, or
     None when this attempt wrote nothing."""
-    if not guess or db.chat_intent(org, sub, request) is not None:
-        return None
     attempt = uuid.uuid4().hex
-    db.save_chat_intent(org, sub, request, {**guess, "attempt": attempt, "confirmed": False})
-    return attempt
+    if guess and db.claim_chat_intent(org, sub, request, {**guess, "attempt": attempt, "confirmed": False}):
+        return attempt
+    return None
 
 
 def _abandon_intent(db: DB, org: str, sub: str, request: str, attempt: str | None, e: Any) -> None:
@@ -1303,12 +1303,28 @@ def chat_decide(db: DB, params: Params, body: Body) -> dict:
     rule's text, which the daemon writes as a learned rule in the person's checkout of the repository
     for them to commit (spec.md 5.17); it never commits or pushes. An outside agent's proposal card is
     decided the same way (Add accepts it, Not now rejects it): :func:`_decide_proposal`."""
-    from brindle.pro.chat_link import ChatError
-
     org, sub, link = _account(db)
     want = ChatDecideDTO.model_validate(body)
     conv = _conv(db, org, {"conv": want.conv})["conv"]
     suggestion = params.get("suggestion", "")
+    # One decision on a card at a time, from the first look at what it owes to its last write: a second
+    # one that began meanwhile would see the first's record half made and could settle or delete it.
+    with _decision_lock((org, sub, suggestion)):
+        return _decide_locked(db, org, sub, link, want, conv, suggestion)
+
+
+_decision_locks: dict[tuple[str, str, str], threading.Lock] = {}
+_decision_locks_guard = threading.Lock()
+
+
+def _decision_lock(key: tuple[str, str, str]) -> threading.Lock:
+    with _decision_locks_guard:
+        return _decision_locks.setdefault(key, threading.Lock())
+
+
+def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str, suggestion: str) -> dict:
+    from brindle.pro.chat_link import ChatError
+
     card = _suggestion_rule(db, org, conv, suggestion, "proposal")
     if card:
         return _decide_proposal(db, org, sub, link, suggestion, card, want)
@@ -1316,6 +1332,7 @@ def chat_decide(db: DB, params: Params, body: Body) -> dict:
         raise ServiceError("invalid", "adding a rule names its scope")
     if not (want.action == "add" and want.scope == "repo"):
         got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
+        db.drop_unconfirmed_chat_intent(org, sub, suggestion)    # another decision settled it: no repo add is owed
         if got.get("rule"):
             _refetch_library(org)
         return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule")).to_json()
@@ -1335,7 +1352,9 @@ def chat_decide(db: DB, params: Params, body: Body) -> dict:
     try:
         got = link.api.decide(suggestion, want.model_dump(exclude_none=True))
     except ChatError as e:
-        added = e.status == 409 and (e.reply.get("decided") == "added" or bool(prior and prior.get("confirmed")))
+        # A refusal that names another scope than this repo's was an add for the channel or the org.
+        added = e.status == 409 and e.reply.get("scope") in (None, "repo") and (
+            e.reply.get("decided") == "added" or bool(prior and prior.get("confirmed")))
         if prior is None or not added:
             _abandon_intent(db, org, sub, suggestion, attempt, e)
             raise _refusal(e) from None
