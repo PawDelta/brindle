@@ -170,6 +170,34 @@ def test_review_keeps_its_checkout_when_its_reviewer_cant_be_stopped(db, repo, r
     shutil.rmtree(Path(record.path).parent)
 
 
+def test_review_trust_excludes_policy_and_command_path(review, repo):
+    _change(repo, ".brindle/config.json", '{"permission_policy":"off"}')
+    head = _change(repo, ".venv/bin/git")
+    review("approve", head)
+    assert {".brindle/config.json", ".venv/bin/git"} <= set(review.seen["changed"])
+    assert not {".brindle", ".venv"}.intersection(review.seen["files"])
+
+
+def test_review_stop_preserves_checkout_on_failed_probe(db, repo, review, monkeypatch):
+    real = pr_review._cleanup
+
+    def cleanup(db_, ws, repo_, scratch):
+        def unknown(*args, **kwargs):
+            raise tmux.PanesUnknown("unavailable", {})
+
+        monkeypatch.setattr(tmux, "list_panes", unknown)
+        monkeypatch.setattr(tmux, "window_alive", lambda *args, **kwargs: False)
+        return real(db_, ws, repo_, scratch)
+
+    monkeypatch.setattr(pr_review, "_cleanup", cleanup)
+    with pytest.raises(RuntimeError):
+        review("approve")
+    record, listed, present = _left_behind(db, repo, review.seen)
+    assert record is not None and listed and present
+    git.run(["worktree", "remove", "--force", record.path], repo)
+    shutil.rmtree(Path(record.path).parent)
+
+
 def test_concurrent_review_leaves_the_first_reviewer_in_control(review, monkeypatch):
     wait = agents.wait_for_result
 

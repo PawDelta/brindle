@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from brindle import agents, airgap, filelock, git, private_file, workspaces
+from brindle import agents, airgap, filelock, git, private_file, tmux, workspaces
 from brindle.build_caches import repo_cache_dir
 from brindle.config import load_repo_config
 from brindle.db import DB, Review, Workspace
@@ -17,7 +17,7 @@ from brindle.redact import mask
 
 # Keep project settings from the untrusted head out of the reviewer's startup.
 # The reviewer can still inspect them through the diff.
-PROJECT_CONFIG = (".claude", ".codex", ".gemini", ".opencode", ".agents", ".mcp.json",
+PROJECT_CONFIG = (".brindle", ".venv", ".claude", ".codex", ".gemini", ".opencode", ".agents", ".mcp.json",
                   "opencode.json", "opencode.jsonc")
 INSTRUCTION_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md")
 
@@ -117,10 +117,19 @@ def _review(db: DB, target: Target, merge_base: str) -> Review:
 def _cleanup(db: DB, ws: Workspace | None, repo: str, scratch: Path) -> None:
     """If teardown fails, keep the checkout for the agent that may still own it."""
     if ws is not None:
+        def alive(agent):
+            if not agents.runs_process(agent):
+                return agents.is_alive(agent)
+            if not agent.tmux_window:
+                raise RuntimeError(f"Cannot confirm reviewer launch at {ws.path}")
+            # A single-pane lookup conflates a failed probe with a dead pane.
+            panes = tmux.list_panes(server=agent.tmux_server or None)
+            return agents.is_alive(agent, panes)
+
         for agent in db.list_agents(ws.id):
-            if agents.is_alive(agent):
+            if alive(agent):
                 agents._stop(db, agent)
-        if any(agents.is_alive(a) for a in db.list_agents(ws.id)):
+        if any(alive(a) for a in db.list_agents(ws.id)):
             raise RuntimeError(f"Reviewer still active at {ws.path}")
         workspaces.remove(db, ws, stop=())
         if db.get_workspace(ws.id) is not None:
