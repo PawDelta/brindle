@@ -3664,7 +3664,7 @@ export class FakeDaemon {
       if (!found) return error("not_found", "no session of yours on this machine has that id", 404);
       const sessions = chat.sessions ?? (chat.sessions = {});
       const kept = sessions[id] ?? (sessions[id] = { root_id: id });
-      const answer = () => json(filled({ tag: null, private: !kept.conv, conv: null,
+      const answer = () => json(filled({ tag: null, private: false, offered: !!kept.conv && !kept.private, log_delete: null, conv: null,
         state: found.status === "processing" ? "working" : "idle", request: null, preset: null }, kept));
       if (!own[2] && method === "GET") return answer();
       if (own[2] === "tag" && method === "PATCH") {
@@ -3676,7 +3676,11 @@ export class FakeDaemon {
         if (typeof body.private !== "boolean") return error("invalid", "private is true or false", 422);
         const refusal = chat.privateRefusal;
         chat.privateRefusal = undefined;
-        if (!refusal || refusal.applied) kept.private = body.private;
+        if (!refusal || refusal.applied) {
+          kept.private = body.private;
+          // As the daemon: a private session that owes a log delete owes it queued (chat_offline) or unconfirmed.
+          kept.log_delete = body.private && refusal ? (refusal.code === "chat_offline" ? "waiting" : "unconfirmed") : null;
+        }
         if (refusal) return error(refusal.code, refusal.message, refusal.status);
         return answer();
       }

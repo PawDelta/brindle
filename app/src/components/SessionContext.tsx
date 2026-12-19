@@ -14,6 +14,7 @@ import { DaemonContext } from "../api/context";
 import { DaemonError } from "../api/errors";
 import { chatChanged } from "../api/events";
 import type { OpenUrl } from "../api/open";
+import type { ChatSessionDTO } from "../store/chat";
 import type { Route, SessionRef } from "../routes";
 import type { AppStore } from "../store/store";
 import { useGoal } from "../screens/Session/GoalPanel";
@@ -197,14 +198,21 @@ function ChangesRow({ client, root, store, open, onOpen }: { client: DaemonClien
 
 const TAG = /^[a-z0-9][a-z0-9-]{0,15}$/;
 
+/* What the daemon holds of the person's privacy for a session: the stored switch, apart from whether the
+   session is offered to the team now, and the delete of its uploaded log that a private session owes. */
+function heldShare(got: ChatSessionDTO) {
+  return typeof got.private === "boolean" ? { private: got.private, offered: !!got.offered, logDelete: got.log_delete ?? null } : null;
+}
+
 /* Team chat (s3, UC-30): the session's chat tag, renamed inline. Teammates address the session as
    "@<handle>.<tag>"; messages that used the old tag keep it. A tag another live session of the person's
    holds is refused with one that is free, offered in place. The daemon answers with the tag it keeps. */
 function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
   const [tag, setTag] = useState<string | null>(null);
-  // The person's private switch as the daemon keeps it; null until it has been read.
-  const [priv, setPriv] = useState<boolean | null>(null);
-  const [privState, setPrivState] = useState<{ kind: "idle" | "busy" | "delete-waiting" | "delete-refused" | "error"; text?: string }>({ kind: "idle" });
+  // The person's stored private switch, whether the session is offered to the team now, and the log delete
+  // it owes, as the daemon holds them; null until read.
+  const [share, setShare] = useState<{ private: boolean; offered: boolean; logDelete: "waiting" | "unconfirmed" | null } | null>(null);
+  const [privState, setPrivState] = useState<{ kind: "idle" | "busy" | "error"; text?: string }>({ kind: "idle" });
   // The tag the server keeps for this session, read again when the daemon says the session changed (a
   // session not yet offered to the team has none). A rename makes any read still out stale.
   const reads = useRef(0);
@@ -215,7 +223,8 @@ function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
       client.chatSession(root).then((got) => {
         if (!current || mine !== reads.current) return;
         if (got.tag) setTag(got.tag);
-        if (typeof got.private === "boolean") setPriv(got.private);
+        const held = heldShare(got);
+        if (held) setShare(held);
       }, () => {});
     };
     read();
@@ -261,37 +270,40 @@ function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
     reads.current++;
     client.chatSessionPrivate(root, want).then((got) => {
       reads.current++;
-      setPriv(got.private ?? want);
+      const held = heldShare(got);
+      if (held) setShare(held);
       setPrivState({ kind: "idle" });
     }, async (e: unknown) => {
-      const why = e instanceof Error ? e.message : String(e);
-      const code = e instanceof DaemonError ? e.code : "";
-      const held = await client.chatSession(root).then((got) => got.private ?? null, () => null);
+      // Whatever the refusal, what the daemon holds is what shows: the switch it kept, and the delete it owes.
+      const held = await client.chatSession(root).then(heldShare, () => null);
       reads.current++;
-      if (held !== null) setPriv(held);
-      if (held === null || held !== want) setPrivState({ kind: "error", text: `Couldn't switch ${want ? "private" : "back"}: ${why}` });
-      else if (!want) setPrivState({ kind: "idle" });
-      else if (code === "chat_offline" || code === "chat_connecting") setPrivState({ kind: "delete-waiting" });
-      else setPrivState({ kind: "delete-refused", text: `Private, but the uploaded log isn't deleted: ${why}` });
+      if (held) setShare(held);
+      // Not an error when the daemon did keep the switch asked for: the delete's state says the rest.
+      setPrivState(held && held.private === want ? { kind: "idle" }
+        : { kind: "error", text: `Couldn't switch ${want ? "private" : "back"}: ${e instanceof Error ? e.message : String(e)}` });
     });
   };
-  const privControl = priv !== null && (
-    <div className="mx-s1 flex shrink-0 flex-wrap items-center gap-1 px-s1 text-[11.5px] text-ink-3" data-testid="chat-private" data-state={privState.kind}
+  const logDelete = share?.private ? share.logDelete : null;
+  const privControl = share && (
+    <div className="mx-s1 flex shrink-0 flex-wrap items-center gap-1 px-s1 text-[11.5px] text-ink-3" data-testid="chat-private"
+      data-state={privState.kind === "idle" && logDelete ? `delete-${logDelete}` : privState.kind} data-offered={share.offered}
       title="A private session shares no status or log with teammates, and what it uploaded is deleted.">
-      <button type="button" role="switch" aria-checked={priv} aria-label="Keep this session private" disabled={privState.kind === "busy"}
-        className="rounded border border-line px-1 text-ink-2 hover:text-ink aria-checked:bg-surface-2" onClick={() => switchPrivate(!priv)}>
-        {priv ? "Private ✓" : "Private"}
+      <button type="button" role="switch" aria-checked={share.private} aria-label="Keep this session private" disabled={privState.kind === "busy"}
+        className="rounded border border-line px-1 text-ink-2 hover:text-ink aria-checked:bg-surface-2" onClick={() => switchPrivate(!share.private)}>
+        {share.private ? "Private ✓" : "Private"}
       </button>
-      {privState.kind === "delete-waiting" && (
+      <span data-testid="chat-offer">{share.offered ? "Shared with the team" : "Not shared with the team"}</span>
+      {logDelete === "waiting" && (
         <span role="status">The uploaded log is deleted as soon as the server answers.</span>
       )}
-      {(privState.kind === "delete-refused" || privState.kind === "error") && (
+      {logDelete === "unconfirmed" && (
         <span role="alert" className="text-sap">
-          {privState.text}
-          {privState.kind === "delete-refused" && (
-            <button type="button" className="ml-1 underline" onClick={() => switchPrivate(true)}>Delete again</button>
-          )}
+          The uploaded log may not be deleted yet.
+          <button type="button" className="ml-1 underline" disabled={privState.kind === "busy"} onClick={() => switchPrivate(true)}>Delete again</button>
         </span>
+      )}
+      {privState.kind === "error" && (
+        <span role="alert" className="text-sap">{privState.text}</span>
       )}
     </div>
   );

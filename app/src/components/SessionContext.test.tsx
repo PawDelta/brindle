@@ -65,12 +65,13 @@ describe("SessionContext chat tag", () => {
 describe("SessionContext owner_privacy", () => {
   afterEach(cleanup);
 
-  // A session already offered to the team (it has a channel), so it is not private.
-  function offered(refusal?: { code: string; status: number; message: string; applied: boolean }) {
+  // A session already offered to the team (it has a channel), so it is not private; `held` overrides what
+  // the daemon holds of it.
+  function offered(refusal?: { code: string; status: number; message: string; applied: boolean }, held: Partial<ChatSessionDTO> = {}) {
     const chat = {
       state: { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] },
       messages: {}, threads: {}, pending: [], members: {}, people: [],
-      sessions: { sup1: { root_id: "sup1", tag: "cache", conv: "c_sessions", private: false } as ChatSessionDTO },
+      sessions: { sup1: { root_id: "sup1", tag: "cache", conv: "c_sessions", private: false, ...held } as ChatSessionDTO },
       privateRefusal: refusal,
     };
     const daemon = new FakeDaemon({
@@ -89,16 +90,26 @@ describe("SessionContext owner_privacy", () => {
   }
   const control = () => screen.getByRole("switch", { name: "Keep this session private" });
 
+  const offer = () => screen.getByTestId("chat-private").getAttribute("data-offered");
+
   it("the owner switches a session private and back from the session's context", async () => {
     const { chat } = offered();
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
+    expect(offer()).toBe("true");
     fireEvent.click(control());
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("true"));
     expect(chat.sessions.sup1.private).toBe(true);
+    expect(offer()).toBe("false");
     fireEvent.click(control());
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
     expect(chat.sessions.sup1.private).toBe(false);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("the stored switch shows apart from the current offer: a session not offered yet is not private", async () => {
+    offered(undefined, { conv: undefined });
+    await waitFor(() => expect(offer()).toBe("false"));
+    expect(control().getAttribute("aria-checked")).toBe("false");
   });
 
   it("offline: private holds at once and the uploaded log's delete is shown as waiting, not failed", async () => {
@@ -109,6 +120,26 @@ describe("SessionContext owner_privacy", () => {
     expect(chat.sessions.sup1.private).toBe(true);
     expect(control().getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete again" })).toBeNull();     // nothing to repeat: it is queued
+  });
+
+  it("a delete not known to be queued is unconfirmed, and Delete again repeats it", async () => {
+    const { chat } = offered({ code: "chat_connecting", status: 503, message: "Team chat is still connecting", applied: true });
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(control());
+    await waitFor(() => expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("delete-unconfirmed"));
+    expect(control().getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete again" }));
+    await waitFor(() => expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("idle"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(chat.sessions.sup1.private).toBe(true);
+  });
+
+  it("a delete the daemon already owes shows on load, after a restart or another window", async () => {
+    offered(undefined, { private: true, conv: undefined, log_delete: "unconfirmed" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Delete again" })).toBeTruthy());
+    expect(control().getAttribute("aria-checked")).toBe("true");
   });
 
   it("a switch the daemon didn't keep stays off and says why", async () => {
@@ -118,13 +149,5 @@ describe("SessionContext owner_privacy", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
     expect(control().getAttribute("aria-checked")).toBe("false");
     expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("error");
-  });
-
-  it("a server that refuses the log's delete leaves the session private and tells the owner to switch again", async () => {
-    offered({ code: "forbidden", status: 502, message: "the server refused to delete the uploaded log", applied: true });
-    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
-    fireEvent.click(control());
-    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
-    expect(control().getAttribute("aria-checked")).toBe("true");
   });
 });

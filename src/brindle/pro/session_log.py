@@ -95,6 +95,24 @@ def offered(db: DB, root_id: str) -> bool:
         return False
 
 
+def log_delete_state(db: DB, root_id: str) -> str | None:
+    """Where the delete of a private session's uploaded log stands, for the person's own account: None when
+    nothing is owed (not private, nothing was uploaded, or the server confirmed the delete), ``waiting``
+    when the delete is queued and goes as soon as the server answers, ``unconfirmed`` when it is not known
+    to be queued or the server refused it: switching private again queues it once more."""
+    found = row(db, root_id)
+    if not found or not found["private"] or not found["org"] or not found["status_at"]:
+        return None
+    owner = _owner(db, found["org"])
+    if not owner:
+        return None
+    last = db.conn.execute("SELECT state FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' AND tail=? "
+                           "ORDER BY seq DESC LIMIT 1", (doc(found["org"], root_id), owner, LOG_DELETE)).fetchone()
+    if last is None or last["state"] not in ("waiting", "sent"):
+        return "unconfirmed"
+    return "waiting" if last["state"] == "waiting" else None
+
+
 def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
     """The uploader's check found the session offered in channel ``conv`` of ``org``. Whether it was not
     offered before (a ``start`` is due). A private session stays private."""
