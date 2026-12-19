@@ -660,7 +660,7 @@ describe("the Inbox queue", () => {
     });
     // The request is read for the person signed in to Team chat.
     const { store, onNavigate } = signed;
-    act(() => { store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me" }, conversations: [] } }); });
+    act(() => { store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] } }); });
     const line = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-testid="chat-row"][data-kind="chat_work_request"]');
       expect(found?.dataset.state).toBe("waiting");

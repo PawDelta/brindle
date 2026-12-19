@@ -102,7 +102,8 @@ it("UC-53 the sender of a supervisor's request deletes it from its card (F-inbox
    chat state moves (sign-out, another person, chat off). Each read is held until the test settles it. */
 function revocable() {
   const store = createAppStore();
-  const as = (sub: string, on = true): ChatStateDTO => on ? { on: true, org: "o_acme", me: { sub }, conversations: [] } : { on: false, why_off: "signed_out" };
+  const as = (sub: string, on = true, conversations: { conv: string }[] = [{ conv: "c_general" }]): ChatStateDTO =>
+    on ? { on: true, org: "o_acme", me: { sub }, conversations } : { on: false, why_off: "signed_out" };
   act(() => store.dispatch({ type: "chat_state", state: as("u_a") }));
   const reads: { resolve(r: ChatRequestDTO): void; reject(e: Error): void }[] = [];
   const listeners = new Set<(e: { kind: string; payload: Record<string, unknown> }) => void>();
@@ -119,7 +120,7 @@ function revocable() {
   return { client, reads, as, switchTo, settle, changed };
 }
 
-const hers = { ...waiting, text: "her private text", exchange: [{ at: 1, by: agent!, type: "question", text: "her exchange" }] } as ChatRequestDTO;
+const hers = { ...waiting, conv: "c_general", text: "her private text", exchange: [{ at: 1, by: agent!, type: "question", text: "her exchange" }] } as ChatRequestDTO;
 
 it.each([
   ["sign-out", (t: ReturnType<typeof revocable>) => t.as("u_a", false)],
@@ -151,6 +152,28 @@ it("request_revocation: a denied reload clears the request instead of keeping th
   await act(async () => { t.reads[1].reject(new Error("not_a_member")); });
   await screen.findByRole("alert");
   expect(screen.queryByTestId("work-request")).toBeNull();
+});
+
+it("request_revocation: losing the request's conversation, with no request event, withdraws it and a read in flight cannot restore it", async () => {
+  const t = revocable();
+  await t.settle(0, hers);
+  t.changed();                                                    // a read is in flight
+  t.switchTo(t.as("u_a", true, []));                              // same account, removed from the conversation
+  expect(screen.queryByTestId("work-request")).toBeNull();
+  await t.settle(1, hers);                                        // the late answer
+  expect(screen.queryByTestId("work-request")).toBeNull();
+});
+
+it("request_revocation: through the daemon's connecting answer, the request is read for the person who arrives", async () => {
+  const t = revocable();
+  await t.settle(0, hers);
+  t.switchTo({ on: true, org: "o_acme", conversations: [] });     // connecting: on, no person yet
+  expect(screen.queryByTestId("work-request")).toBeNull();
+  expect(t.client.chatRequest).toHaveBeenCalledTimes(1);          // nothing is asked of a daemon that cannot answer
+  t.switchTo(t.as("u_b"));                                        // the next person, same organization
+  await t.settle(1, { ...hers, text: "his text" });
+  expect(screen.getByText("his text")).not.toBeNull();
+  expect(screen.queryByText("her private text")).toBeNull();
 });
 
 it("UC-44 the supervisor's question and the sender's answer show in the exchange list, the agent's words as data", () => {

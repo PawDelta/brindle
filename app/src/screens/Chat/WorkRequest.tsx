@@ -132,16 +132,24 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
 
 const noSubscribe = () => () => undefined;
 
-/* Who the request is read for: null while chat is off (signed out, turned off), else the store's account
-   generation, which moves on sign-out, another person or organization, and chat off. Outside the app's
-   store (a preview) nothing revokes it. */
+/* Who the request is read for: null while chat is off (signed out, turned off) or has no person yet (the
+   daemon's connecting answer, which refuses reads), else the store's account generation with the person
+   and organization, so a person arriving through connecting is read for afresh. Outside the app's store
+   (a preview) nothing revokes it. */
 function useRequestAccess(): string | null {
   const store = useContext(StoreContext);
   return useSyncExternalStore(store ? store.subscribe : noSubscribe, () => {
     if (!store) return "open";
-    const { on, gen } = store.getState().chat;
-    return on ? String(gen) : null;
+    const { on, gen, org, me } = store.getState().chat;
+    return on && me?.sub ? `${gen}|${org ?? ""}|${me.sub}` : null;
   });
+}
+
+/* Whether the person is still in the conversation the request was made in (false once the daemon's state
+   no longer lists it, with no request event to say so). A request with no conversation has no membership to lose. */
+function useInConversation(conv: string | undefined): boolean {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store ? store.subscribe : noSubscribe, () => !store || !conv || store.getState().chat.convs[conv] !== undefined);
 }
 
 /* The request read and kept fresh, with this machine's checkouts to start in. What is read belongs to the
@@ -163,7 +171,10 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     );
     return () => { live = false; };
   }, [client, request, turn, access, key]);
-  const got = read?.key === key ? read.dto : null;
+  const member = useInConversation(read?.dto.conv);
+  // Out of the conversation: dropped, and an answer still in flight is dropped as it lands (the same check).
+  useEffect(() => { if (read && !member) setRead(null); }, [read, member]);
+  const got = read?.key === key && member ? read.dto : null;
   /* Read again when the daemon says this request changed (the server's `request` person event: its sender
      withdrew it, answered a question, ...), or the bus lost events. A newer read's answer wins: the one
      before it is dropped above. */
