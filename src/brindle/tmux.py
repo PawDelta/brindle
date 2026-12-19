@@ -1756,7 +1756,8 @@ def capture(target: str, lines: int = 200, escapes: bool = False,
 def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
           server: object = _THIS_SERVER, authorize: Callable[[], None] | None = None,
           debounce: Callable[[], None] | None = None,
-          progress: Callable[[str], None] | None = None, resume: str | None = None) -> None:
+          progress: Callable[[str], None] | None = None, resume: str | None = None,
+          before_write: Callable[[], None] | None = None) -> None:
     """Paste ``text`` as one bracketed paste (so newlines don't submit early),
     then press Enter. ``lead``, a single line, is typed before it instead of
     pasted: agent CLIs treat pasted text as untrusted content, and typed
@@ -1764,17 +1765,33 @@ def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
     ``server`` as for capture. ``authorize`` is checked at each external write,
     after preparation: buffer loading or a preceding command may have blocked
     across an identity change. ``progress`` records completed writes durably;
-    ``resume`` skips a lead or body already verified in the same composer."""
+    ``resume`` skips a lead or body already verified in the same composer.
+    ``before_write`` runs once, after authorization, just before the first
+    command that writes into the pane (loading the buffer writes nothing there):
+    a failure before it reached nobody."""
     options = {"authorize": authorize} if authorize is not None else {}
+    if before_write is not None:
+        unwritten = [True]
+
+        def first_write() -> None:
+            if authorize is not None:
+                authorize()
+            if unwritten[0]:
+                before_write()
+                unwritten[0] = False
+
+        writes = {"authorize": first_write}
+    else:
+        writes = options
     buf = f"brindle-{uuid.uuid4().hex[:8]}"
     try:
         if resume != "body":
             _tmux("load-buffer", *DIALECT.buffer_target(target), "-b", buf, "-", input=text, server=server, **options)
             if lead and resume != "lead":
-                _tmux("send-keys", "-t", target, "-l", lead.replace("\n", " ") + " ", server=server, **options)
+                _tmux("send-keys", "-t", target, "-l", lead.replace("\n", " ") + " ", server=server, **writes)
                 if progress is not None:
                     progress("lead")
-            _tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", target, server=server, **options)
+            _tmux("paste-buffer", "-p", "-d", "-b", buf, "-t", target, server=server, **writes)
             if progress is not None:
                 progress("body")
     except BaseException:
@@ -1791,7 +1808,7 @@ def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
         # TUIs debounce paste events; Enter too soon gets folded into the paste.
         time.sleep(0.3)
     if submit:
-        _tmux("send-keys", "-t", target, "Enter", server=server, **options)
+        _tmux("send-keys", "-t", target, "Enter", server=server, **writes)
         if progress is not None:
             progress("submitted")
 

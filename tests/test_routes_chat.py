@@ -446,6 +446,54 @@ def test_uc23_instruction_replay_reaches_each_session_once_after_lost_replies_an
     assert len(inbox("boss")) == 3
 
 
+def pane_session(db: DB, tmp_path: Path, monkeypatch, provider: str, failing: list[str]):
+    """A session ``boss`` in a pane, reached through the real paste path down to tmux, whose commands are
+    faked: each one is authorized as tmux's own runner does, and the first named in ``failing`` then fails
+    once. Returns the Pass On request for a message's seq, the commands run, the link and the server."""
+    import subprocess
+
+    from brindle import tmux
+    from brindle.db import Agent, Workspace
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", provider, None, "interactive", "idle", "w", None, 0))
+    monkeypatch.setattr(tmux, "window_alive", lambda *a, **kw: True)
+    ran: list[str] = []
+
+    def run(*args, input=None, check=True, server=None, authorize=None):
+        if authorize is not None:
+            authorize()
+        if args[0] in failing:
+            failing.remove(args[0])
+            raise tmux.TmuxError(f"tmux {args[0]}: no space left on device")
+        ran.append(args[0])
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(tmux, "_tmux", run)
+    api = PassApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    synced(db, "c_general", [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": s,
+                              "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
+    client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
+    tell = lambda seq: client.post("/v1/chat/sessions/boss/tell",  # noqa: E731
+                                   json={"conv": "c_general", "seq": seq, "as": "instruction"})
+    return tell, ran, link, api
+
+
+def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_once(db, tmp_path, monkeypatch):
+    """Preparing the paste failed before anything was written into the pane: the message reached nobody, so
+    passing it again types it, once, and every later pass of it is answered as delivered."""
+    tell, ran, link, api = pane_session(db, tmp_path, monkeypatch, "shell", failing=["load-buffer"])
+
+    assert tell(1).status_code >= 500
+    assert "paste-buffer" not in ran
+    assert [tell(1).status_code, tell(1).status_code] == [200, 200]
+    assert ran.count("paste-buffer") == 1
+    asyncio.run(link.deliver("c_general"))
+    assert [c[2] for c in api.calls if c[0] == "call"] == ["/conversations/c_general/messages/1/passed"]
+
+
 @pytest.mark.parametrize("provider", ["claude", "shell"])
 def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_delivers_twice(
         db, tmp_path, monkeypatch, provider):
@@ -454,26 +502,15 @@ def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_del
     overlapping attempt is answered unsettled, and one whose dispatch reached nobody is delivered next time."""
     import sqlite3
 
-    from brindle import agents, tmux, visual_offers
+    from brindle import agents, visual_offers
     from brindle.daemon import routes_chat
-    from brindle.db import Agent, Workspace
     from brindle.service.errors import ServiceError
 
-    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", provider, None, "interactive", "idle", "w", None, 0))
-    monkeypatch.setattr(tmux, "window_alive", lambda *a, **kw: True)
-    pasted: list[str] = []
-    monkeypatch.setattr(agents, "_paste_message", lambda db, agent, text, *a, **kw: pasted.append(text))
+    tell, ran, link, api = pane_session(db, tmp_path, monkeypatch, provider, failing=[])
+    pasted = lambda: ran.count("paste-buffer")  # noqa: E731
     monkeypatch.setattr(agents, "_hand_over", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
     monkeypatch.setattr(DB, "enqueue_held", lambda *a, **kw: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
-    api = PassApi(convs={"c_general": []})
-    link = signed_in(monkeypatch, api)
-    synced(db, "c_general", [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": s,
-                              "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
-    client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
     body = lambda seq: {"conv": "c_general", "seq": seq, "as": "instruction"}  # noqa: E731
-    tell = lambda seq: client.post("/v1/chat/sessions/boss/tell", json=body(seq))  # noqa: E731
     queued = lambda: db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0]  # noqa: E731
 
     # Before anything is dispatched, an overlapping attempt finds this one still delivering, and this one fails.
@@ -488,7 +525,7 @@ def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_del
 
     monkeypatch.setattr(visual_offers, "person_spoke", spoke)
     assert tell(2).status_code == 500
-    assert overlapping == ["pass_unsettled"] and (pasted, queued()) == ([], 0)
+    assert overlapping == ["pass_unsettled"] and (pasted(), queued()) == (0, 0)
     monkeypatch.setattr(visual_offers, "person_spoke", lambda *a, **kw: None)
 
     assert tell(1).status_code == 500                    # queued or typed, then a write failed
@@ -496,11 +533,11 @@ def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_del
     if provider == "shell":
         # Typed, and its record lost: brindle can't confirm it, so it says so and never types it again.
         assert (again.status_code, again.json()["error"]["code"]) == (409, "pass_unsettled")
-        assert len(pasted) == 1
+        assert pasted() == 1
     else:
         assert again.status_code == 200 and queued() == 1
     tell(2)                                              # the overlapped pass reached nobody: dispatched now
-    assert (len(pasted) if provider == "shell" else queued()) == 2
+    assert (pasted() if provider == "shell" else queued()) == 2
     asyncio.run(link.deliver("c_general"))
     assert [c[2] for c in api.calls if c[0] == "call"] == ([] if provider == "shell" else
                                                            ["/conversations/c_general/messages/1/passed"])

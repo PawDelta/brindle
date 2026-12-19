@@ -4037,9 +4037,9 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     message is worker ``sender_id``'s report, or carries it, made then; a
     drawn lead credits its answer to that worker (db.enqueue). ``receipt``
     (a person's message only): told ``"sent"`` in the same transaction as the
-    inbox row that queues or records the message, and ``"pasting"`` just before
-    a paste no write can take back; so an exception raised before either told
-    it means the message reached nobody."""
+    inbox row that queues or records the message, and ``"pasting"`` after the
+    pane is authorized, just before its first write; so an exception raised
+    before either told it means the message reached nobody."""
     from brindle import identity_lock
 
     agent = get(db, to_id)
@@ -4217,9 +4217,9 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
                        fold_visuals=fold_visuals or not person)
         return "delivered" if agent.status == "idle" else "queued"
     if not provider.uses_hooks:
-        if receipt is not None:
-            receipt("pasting")      # from here a failure can't say whether the pane has the message
-        _paste_message(db, agent, text, message_lead(db, agent, sender_id))
+        # From the first pane write on, a failure can't say whether the pane has the message.
+        _paste_message(db, agent, text, message_lead(db, agent, sender_id),
+                       **({"before_write": lambda: receipt("pasting")} if receipt is not None else {}))
         if not (condensed or notice):
             # Direct deliveries need the same durable history as queued ones,
             # including supervisor spec updates used by the next reviewer.
@@ -4527,12 +4527,14 @@ def _sync_hooks_off(db: DB, agent: Agent, why: str | None) -> None:
 
 def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                    message_id: int | None = None, resume: str | None = None, *,
-                   recheck: Callable[[], bool] | None = None) -> None:
+                   recheck: Callable[[], bool] | None = None,
+                   before_write: Callable[[], None] | None = None) -> None:
     """Authorize at the transport boundary, after capture/formatting/preparation.
 
     The delivery lock orders messages, but does not serialize sign-in changes.
     Every queued delivery, including notices and later flushes, checks again.
     ``recheck``: one more condition that must hold before each write.
+    ``before_write``: as for tmux.paste, once just before the first pane write.
     """
     from brindle import identity_lock
 
@@ -4615,6 +4617,8 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         # may go in from here, so a hook's turn evidence counts once more.
         record(stopped=False)
     options = {"progress": progress, "resume": resume} if message_id is not None else {}
+    if before_write is not None:
+        options["before_write"] = before_write
     tmux.paste(agent.tmux_window, text, lead=lead, server=server,
                authorize=authorize, **options)
     if message_id is not None and resume is None:
