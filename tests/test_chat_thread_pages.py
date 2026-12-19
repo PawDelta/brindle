@@ -1,4 +1,4 @@
-"""A thread page read before a delete and applied after it (Team chat device cache, rule c784ecbb)."""
+"""Thread pages applied after newer events reach the Team Chat device cache."""
 
 from __future__ import annotations
 
@@ -25,6 +25,27 @@ def _rows(db, thread: int) -> dict[int, dict]:
 
 def _found(db, word: str) -> list:
     return chat_cache.search(db, ORG, word)
+
+
+def test_thread_edits_delayed_page_keeps_newer_root_and_reply_count(db):
+    root = _message(1, "original", replies=1, last_reply_at=201)
+    chat_cache.apply_events(db, ORG, CONV, [root])
+    stale = {"root": root, "replies": [_reply(1, "first")]}
+    chat_cache.replace_message(db, ORG, CONV, {**root, "text": "revised", "edited_at": 301})
+    chat_cache.apply_events(db, ORG, CONV, [{"t": "thread", "seq": 2, "root": 1, "thread_seq": 2, "at": 302}])
+
+    assert chat_cache.apply_thread(db, ORG, CONV, 1, stale) == 1
+    cached = chat_cache.messages(db, ORG, CONV)[0]["message"]
+    assert cached == {**root, "text": "revised", "edited_at": 301, "replies": 2, "last_reply_at": 302}
+
+    # The page can also advance the count while carrying an older edit.
+    chat_cache.apply_thread(db, ORG, CONV, 1, {"root": {**root, "replies": 3, "last_reply_at": 303}})
+    assert chat_cache.messages(db, ORG, CONV)[0]["message"] == {**cached, "replies": 3, "last_reply_at": 303}
+
+    # A newer edit can likewise arrive with an older count.
+    edited = {**root, "text": "final", "edited_at": 304}
+    chat_cache.apply_thread(db, ORG, CONV, 1, {"root": edited})
+    assert chat_cache.messages(db, ORG, CONV)[0]["message"] == {**edited, "replies": 3, "last_reply_at": 303}
 
 
 def test_thread_tombstones_a_page_read_before_a_delete_does_not_restore_it(db):
