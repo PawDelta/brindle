@@ -595,15 +595,22 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
         # A file the message JSON never names (a sent upload whose thread was not fetched) expires by its own stamp.
         paths.extend(r[0] for r in c.execute("DELETE FROM chat_files WHERE org=? AND at>0 AND at<? RETURNING path",
                                              (org, before)))
-        # A row from before the stamp existed (at=0) has none: its bytes' own modification time stands in,
-        # which is never later than the message's, since the upload precedes the send.
-        for file, path in c.execute("SELECT file, path FROM chat_files WHERE org=? AND at=0 AND path!=''",
-                                    (org,)).fetchall():
-            try:
-                old = Path(path).stat().st_mtime < before
-            except OSError:
-                continue
-            if old:
+        # A row from before the stamp existed (at=0) is dated by the thread pointer its upload is bound to
+        # (read before the messages below go), else by its bytes' modification time.
+        for file, conv, thread, seq, path in c.execute(
+                "SELECT file, conv, thread, seq, path FROM chat_files WHERE org=? AND at=0 AND path!=''",
+                (org,)).fetchall():
+            stamp = None
+            if thread:
+                stamp = c.execute("SELECT MAX(at) FROM chat_messages WHERE org=? AND conv=? AND kind='thread' "
+                                  "AND thread=0 AND root=? AND thread_seq=? AND at>0",
+                                  (org, conv, thread, seq)).fetchone()[0]
+            if stamp is None:
+                try:
+                    stamp = Path(path).stat().st_mtime
+                except OSError:
+                    continue
+            if stamp < before:
                 c.execute("DELETE FROM chat_files WHERE org=? AND file=?", (org, file))
                 paths.append(path)
         gone = c.execute("DELETE FROM chat_messages WHERE org=? AND at>0 AND at<?", (org, before)).rowcount
