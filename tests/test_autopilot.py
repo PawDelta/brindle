@@ -672,6 +672,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     assert reports[-2:] == [[1], []]
 
 
+@pytest.mark.variant("A stable Git ref can still have stale red or green PR checks when the API head differs")
 def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch):
     _, ws = root
     autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
