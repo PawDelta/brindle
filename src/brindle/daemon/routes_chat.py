@@ -832,9 +832,10 @@ def _pass_instruction(db: DB, root_id: str, mark: str, text: str) -> None:
     elif db.add_mark(root_id, mark, claim):
         # Perhaps typed into a pane, so outside any transaction. The claim stands for nothing dispatched yet:
         # send_message's receipt settles it with the inbox row that queues or records the message, or marks
-        # it unknown just before a paste, so only a failure that reached nobody releases it here.
+        # it unknown just before a paste (back to this claim when the pane then refused it), so only a
+        # failure that reached nobody releases it here.
         def receipt(state: str) -> None:
-            db.set_mark(root_id, mark, "sent" if state == "sent" else f"{state}:{token}")
+            db.set_mark(root_id, mark, {"sent": "sent", "unwritten": claim}.get(state, f"{state}:{token}"))
 
         try:
             agents.send_message(db, root_id, text, person=True, receipt=receipt)

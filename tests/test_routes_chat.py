@@ -481,10 +481,23 @@ def pane_session(db: DB, tmp_path: Path, monkeypatch, provider: str, failing: li
     return tell, ran, link, api
 
 
-def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_once(db, tmp_path, monkeypatch):
-    """Preparing the paste failed before anything was written into the pane: the message reached nobody, so
-    passing it again types it, once, and every later pass of it is answered as delivered."""
-    tell, ran, link, api = pane_session(db, tmp_path, monkeypatch, "shell", failing=["load-buffer"])
+@pytest.mark.parametrize("cut", ["buffer", "pane moved"])
+def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_once(db, tmp_path, monkeypatch, cut):
+    """The paste stopped before anything was written into the pane: preparing it failed, or the pane changed
+    while the attempt recorded that it was about to write (checked again after that record, so nothing goes
+    to the old pane). The message reached nobody, so passing it again types it, once, and every later pass
+    of it is answered as delivered."""
+    tell, ran, link, api = pane_session(db, tmp_path, monkeypatch, "shell",
+                                        failing=["load-buffer"] if cut == "buffer" else [])
+    if cut == "pane moved":
+        set_mark = DB.set_mark
+
+        def moving(self, agent, kind, value):
+            if value.startswith("pasting:"):
+                db.conn.execute("UPDATE agents SET tmux_window='w2' WHERE id=?", (agent,))
+            set_mark(self, agent, kind, value)
+
+        monkeypatch.setattr(DB, "set_mark", moving)
 
     assert tell(1).status_code >= 500
     assert "paste-buffer" not in ran

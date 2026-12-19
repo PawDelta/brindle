@@ -1757,7 +1757,7 @@ def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
           server: object = _THIS_SERVER, authorize: Callable[[], None] | None = None,
           debounce: Callable[[], None] | None = None,
           progress: Callable[[str], None] | None = None, resume: str | None = None,
-          before_write: Callable[[], None] | None = None) -> None:
+          before_write: Callable[[], Callable[[], None] | None] | None = None) -> None:
     """Paste ``text`` as one bracketed paste (so newlines don't submit early),
     then press Enter. ``lead``, a single line, is typed before it instead of
     pasted: agent CLIs treat pasted text as untrusted content, and typed
@@ -1766,19 +1766,25 @@ def paste(target: str, text: str, submit: bool = True, lead: str | None = None,
     after preparation: buffer loading or a preceding command may have blocked
     across an identity change. ``progress`` records completed writes durably;
     ``resume`` skips a lead or body already verified in the same composer.
-    ``before_write`` runs once, after authorization, just before the first
-    command that writes into the pane (loading the buffer writes nothing there):
-    a failure before it reached nobody."""
+    ``before_write`` runs once, before the first command that writes into the
+    pane (loading the buffer writes nothing there), and that command's
+    ``authorize`` after it, so whatever changed while it ran is seen: a failure
+    before it reached nobody. What it returns, if anything, is run when that
+    authorization then refuses the write, which never started."""
     options = {"authorize": authorize} if authorize is not None else {}
     if before_write is not None:
         unwritten = [True]
 
         def first_write() -> None:
-            if authorize is not None:
-                authorize()
-            if unwritten[0]:
-                before_write()
-                unwritten[0] = False
+            undo = before_write() if unwritten[0] else None
+            try:
+                if authorize is not None:
+                    authorize()
+            except BaseException:
+                if undo is not None:
+                    undo()
+                raise
+            unwritten[0] = False
 
         writes = {"authorize": first_write}
     else:
