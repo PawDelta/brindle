@@ -535,8 +535,11 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       // Signed out, chat turned off, another organization or another person (a direct switch, with no
       // sign-out between): nothing read before is this one's.
       const sub = s.me?.sub ?? null;
+      // A known person who is gone from the state (the daemon's connecting answer between two people, same
+      // organization, no `me`) counts too: a request begun as them must not still read as current when the
+      // next person arrives, as nothing would then show that the account had changed.
       const reset = (state.on && !s.on) || (state.org !== null && org !== state.org)
-        || (state.me?.sub != null && sub !== null && sub !== state.me.sub);
+        || (state.me?.sub != null && sub !== state.me.sub);
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return { ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,

@@ -41,10 +41,12 @@ const noUnsubscribe = () => () => {};
 
 /* Who is reading, and whether the channel still lets them: "" once the reader is signed out, chat is off,
    or the channel is gone from their list (removed, or it went private); else the identity this transcript
-   was read as (sign-out and an organization switch bump `gen`). With no store (a screen on its own) the
-   daemon alone decides. */
+   was read as (sign-out and an organization switch bump `gen`). Supervisor transcripts switched off
+   (settings.transcripts explicitly false) withdraws it too; settings that don't say leave it to the daemon.
+   With no store (a screen on its own) the daemon alone decides. */
 function readerOf(chat: ChatState, via: string): string {
-  return chat.on && chat.convs[via] !== undefined ? `${via}|${chat.gen}|${chat.org ?? ""}|${chat.me?.sub ?? ""}` : "";
+  if (chat.settings?.transcripts === false) return "";
+  return chat.on && chat.convs[via] !== undefined ?`${via}|${chat.gen}|${chat.org ?? ""}|${chat.me?.sub ?? ""}` : "";
 }
 
 /* The transcript is read only while the reader's access holds, and is keyed by that access: when it is lost
