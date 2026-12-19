@@ -5,7 +5,7 @@
    plan, which opens the Library's Building board. Finished sessions fold beneath. The list waits on the
    server (GET …/work, never cached), so it loads when opened and on Refresh. */
 
-import { useCallback, useContext, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { Sheet } from "../../components/Sheet";
@@ -17,6 +17,7 @@ import type { ChatMention, ChatWorkDTO, ChatWorkRow } from "../../store/chat";
 import { SessionsContext } from "../../store/sessions";
 import { useStore } from "../../store/useStore";
 import type { NativeEvent } from "../Session/Native/events";
+import { useLogReader, useSessionLog } from "../Session/Native/NativeSurface";
 import { build } from "../Session/Native/turns";
 import { newClientId, useAccountGuard } from "./Pending";
 import { workLabel, workTone } from "./SupervisorChip";
@@ -130,17 +131,6 @@ function lastWords(events: NativeEvent[]): { text: string; at: number } | null {
 /* Check status: the session's state, milestone and what blocks it from Active work's row, and its last
    turn from the log. Nothing is sent to it, so it is not interrupted. */
 function StatusSheet({ client, conv, row, owner, onOpenLog, onClose }: { client: DaemonClient; conv: string; row: ChatWorkRow; owner: string; onOpenLog(): void; onClose(): void }) {
-  const [last, setLast] = useState<{ state: "loading" } | { state: "loaded"; said: { text: string; at: number } | null } | { state: "none"; why: string }>(
-    row.sub && row.device && row.session ? { state: "loading" } : { state: "none", why: "This session has no log to read." });
-  useEffect(() => {
-    if (!row.sub || !row.device || !row.session) return;
-    let live = true;
-    client.chatSessionLog(row.sub, row.device, row.session, { via: conv }).then(
-      (log) => live && setLast({ state: "loaded", said: lastWords((log.events ?? []) as unknown as NativeEvent[]) }),
-      (e: unknown) => live && setLast({ state: "none", why: e instanceof Error ? e.message : String(e) }),
-    );
-    return () => { live = false; };
-  }, [client, conv, row.sub, row.device, row.session]);
   const name = sessionHandle(owner, row.tag, row.session);
   return (
     <Sheet label={`Status of ${name}`} title={<>Status of <span className="font-mono">@{name}</span></>} subtitle={row.goal ?? undefined} onClose={onClose} fixed testId="status-sheet"
@@ -160,13 +150,35 @@ function StatusSheet({ client, conv, row, owner, onOpenLog, onClose }: { client:
         {row.plan && <><dt className="text-ink-3">Building</dt><dd>{planName(row)}</dd></>}
       </dl>
       <h3 className="mt-4 text-[12.5px] font-medium text-ink-2">Last turn</h3>
-      <div className="mt-1 text-[13px]" data-testid="status-last" data-state={last.state}>
-        {last.state === "loading" && <span className="text-ink-3">Reading its log…</span>}
-        {last.state === "loaded" && (last.said ? <p className="whitespace-pre-wrap text-ink">{last.said.text}</p> : <span className="text-ink-3">It hasn't said anything yet.</span>)}
-        {last.state === "none" && <span className="text-ink-3">{last.why}</span>}
-      </div>
+      <LastTurn client={client} conv={conv} row={row} />
     </Sheet>
   );
+}
+
+const SAID_NOTHING = <span className="text-ink-3">It hasn't said anything yet.</span>;
+
+/* The excerpt box: the log read as the channel's reader, page by page (NativeSurface's reader), so the newest
+   turn is the one shown and the excerpt goes when the reader's access does. */
+function LastTurn({ client, conv, row }: { client: DaemonClient; conv: string; row: ChatWorkRow }) {
+  const reader = useLogReader(conv);
+  if (!row.sub || !row.device || !row.session) return <LastFrame state="none">This session has no log to read.</LastFrame>;
+  if (reader === "") return <LastFrame state="withdrawn">This transcript can't be read here.</LastFrame>;
+  return <LastRead key={reader} client={client} conv={conv} owner={row.sub} device={row.device} session={row.session} />;
+}
+
+function LastRead({ client, conv, owner, device, session }: { client: DaemonClient; conv: string; owner: string; device: string; session: string }) {
+  const { events, state, error } = useSessionLog({ client, owner, device, session, via: conv });
+  const said = useMemo(() => lastWords(events), [events]);
+  if (state === "withdrawn") return <LastFrame state="withdrawn">This transcript can't be read here.</LastFrame>;
+  // A read that stopped part-way is not the latest turn: never show what the pages before it held.
+  if (state === "failed") return <LastFrame state="failed">{error}</LastFrame>;
+  if (state === "loading") return <LastFrame state="loading">Reading its log…</LastFrame>;
+  return <LastFrame state="loaded">{said ? <p className="whitespace-pre-wrap text-ink">{said.text}</p> : SAID_NOTHING}</LastFrame>;
+}
+
+function LastFrame({ state, children }: { state: string; children: ReactNode }) {
+  const plain = typeof children === "string";
+  return <div className="mt-1 text-[13px]" data-testid="status-last" data-state={state}>{plain ? <span className="text-ink-3">{children}</span> : children}</div>;
 }
 
 export interface ActiveWorkProps {
