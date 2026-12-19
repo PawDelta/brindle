@@ -819,6 +819,19 @@ def test_unlinked_request_a_lead_in_a_checkout_no_channel_links_still_reports_on
     db, root, _ws = _accepted(client, repo)
     assert not session_log.offered(db, root)
     assert chat_verbs.allowed(db, root) == root     # what MCP's list_tools and the native Toolbox both ask
+
+    # Discovery on both surfaces offers its request's verbs only, as dispatch scopes them.
+    import anyio
+
+    from brindle import mcp_server
+    from brindle.native.tools import Toolbox, chat_tools
+
+    monkeypatch.setenv("BRINDLE_AGENT_ID", root)
+    native = Toolbox().add(*chat_tools(root))
+    listed = {t.name for t in anyio.run(mcp_server.mcp.list_tools)} & set(chat_verbs.VERBS)
+    assert listed == {s.name for s in native.specs()} == set(chat_verbs.REQUEST_SCOPE_VERBS)
+    assert mcp_server._chat_refusal(db.get_agent(root), "team_send_work_request")
+    assert native.call("team_propose", {"area": "library", "markdown": "x"}).is_error
     chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1", "action": "complete", "summary": "done"})
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     assert api.requests["req_1"]["state"] == "completed" and api.acts[-1][1]["summary"] == "done"

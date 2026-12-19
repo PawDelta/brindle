@@ -187,12 +187,26 @@ def _request_lead(db: Any, root_id: str) -> bool:
         return False
 
 
+def verbs(db: Any, agent_id: str) -> tuple[str, ...]:
+    """The verbs ``agent_id`` is offered, for MCP's list_tools and call_tool and the native Toolbox alike:
+    none unless :func:`allowed`, only REQUEST_SCOPE_VERBS for a session kept to its work request (``run``
+    refuses the rest there), else all seven."""
+    root_id = allowed(db, agent_id)
+    if root_id is None:
+        return ()
+    return REQUEST_SCOPE_VERBS if _kept(db, root_id) else VERBS
+
+
 def _request_only(ctx: _Ctx) -> bool:
-    """Whether ``ctx``'s calls are kept to its work request: it is request-bound, or it is not offered (so
-    only :func:`_request_lead` let it in). Unknown counts as kept."""
+    return _kept(ctx.db, ctx.root_id)
+
+
+def _kept(db: Any, root_id: str) -> bool:
+    """Whether the session's calls are kept to its work request: it is request-bound, or it is not offered
+    (so only :func:`_request_lead` let it in). Unknown counts as kept."""
     from brindle.pro import session_log
 
-    return _request_bound(ctx) or not session_log.offered(ctx.db, ctx.root_id)
+    return _bound(db, root_id) or not session_log.offered(db, root_id)
 
 
 def run(db: Any, agent_id: str, verb: str, args: Args) -> str:

@@ -321,21 +321,23 @@ def lsp_tools(lsp: LSP) -> list[Tool]:
 
 def chat_tools(root_id: str) -> list[Tool]:
     """The seven Team chat verbs (brindle.chat_verbs) for session lead ``root_id``, added to its Toolbox
-    beside core_tools. Each is offered only while the session is offered (chat on, not private, its
-    repository linked to a channel the person is in), asked again before every request; the daemon checks
-    each call too."""
+    beside core_tools. Each is offered only while chat_verbs.verbs offers it (the session offered: chat on,
+    not private, its repository linked to a channel the person is in; or a work request's lead, its
+    request's verbs only), asked again before every request; the daemon checks each call too."""
     from brindle import chat_verbs
 
-    def shown() -> bool:
-        from brindle.db import DB
+    def shown(verb: str) -> Callable[[], bool]:
+        def check() -> bool:
+            from brindle.db import DB
 
-        db = DB()
-        try:
-            return chat_verbs.allowed(db, root_id) is not None
-        except Exception:  # noqa: BLE001 - what can't be told is "not offered"
-            return False
-        finally:
-            db.conn.close()
+            db = DB()
+            try:
+                return verb in chat_verbs.verbs(db, root_id)
+            except Exception:  # noqa: BLE001 - what can't be told is "not offered"
+                return False
+            finally:
+                db.conn.close()
+        return check
 
     def runner(verb: str) -> Callable[[dict], ToolResult]:
         def run(args: dict) -> ToolResult:
@@ -347,7 +349,7 @@ def chat_tools(root_id: str) -> list[Tool]:
                 return ToolResult(str(e), True)
         return run
 
-    return [Tool(verb, chat_verbs.DESCRIPTIONS[verb], chat_verbs.schema(verb), runner(verb), shown)
+    return [Tool(verb, chat_verbs.DESCRIPTIONS[verb], chat_verbs.schema(verb), runner(verb), shown(verb))
             for verb in chat_verbs.VERBS]
 
 
