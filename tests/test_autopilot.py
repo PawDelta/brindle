@@ -611,13 +611,17 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     head = "old"
     green = False
     move = False
+    move_during_lookup = False
     pending = False
     runs = 0
     check_run = {"status": "in_progress", "conclusion": None}
     status = {"total_count": 0, "state": "pending"}
 
     def gh(args, **kwargs):
+        nonlocal head
         commit = f"repos/{{owner}}/{{repo}}/commits/{head}"
+        if move_during_lookup and args[1] == f"{commit}/status":
+            head = "advanced"
         return json.dumps({f"{commit}/check-runs": [{"check_runs": [check_run]}],
                            f"{commit}/status": status}[args[1]])
 
@@ -666,6 +670,9 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     assert stale == [("pending", None), ("pending", None)]
     check_run.update(status="completed", conclusion="success")
     assert verify() == ("passed", "pushed")
+    move_during_lookup = True
+    assert verify() == ("pending", None)
+    move_during_lookup = False
     head, move = "second", True
     assert verify() == ("pending", None)
     move, pending = False, True

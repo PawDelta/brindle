@@ -2093,18 +2093,23 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         ok, out = run_check(m.check_cmd, checkout.path, env, cfg.check_timeout, full_output=True)
     except OSError as e:
         ok, out = False, f"$ {m.check_cmd}\n(crashed: {e})"
-    confirmed = remote_head(checkout.path, target)
-    matches = confirmed == pushed and ci_matches_push()
+
+    def head_still_matches() -> bool:
+        return remote_head(checkout.path, target) == pushed and ci_matches_push()
+
     prefix = f"$ {m.check_cmd}\n"
     report = out.removeprefix(prefix)
     pending = (report.rstrip().endswith("(exit 8)") or "\tpending\t" in report
                or "no checks reported on the " in report)
-    commit_state = ci_client.commit_ci_state(checkout.path, pushed, env) if matches and not pending else None
+    confirmed = False
+    if not pending and head_still_matches():
+        commit_state = ci_client.commit_ci_state(checkout.path, pushed, env)
+        confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
     out = prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
         if db.mark(m.root_id, key) != snapshot:
             return False, False
-        if commit_state != ("success" if ok else "failure"):
+        if not confirmed:
             _push_pending(db, m, f"waiting for CI on {pushed}")
             return False, False
         state, why = check_state(ok, out, bool(m.ever_passed))
