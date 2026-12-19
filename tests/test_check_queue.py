@@ -305,7 +305,8 @@ def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, 
                  id="after a timeout's extra run there is no duration rerun",
                  marks=pytest.mark.variant("guards that reruns never multiply: a timeout's extra run is the last")),
     pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"crash": True}, 1,
-                 id="a process that died after pytest finished is not a duration failure"),
+                 id="a process that died after pytest finished is not a duration failure",
+                 marks=pytest.mark.variant("an exit other than 1 after a duration-only session must not be rerun")),
     pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"cmd": "uv run python scripts/check.py"}, 1,
                  id="a script that runs pytest inside it is not rerun",
                  marks=pytest.mark.variant("a non-pytest check must get no report: its inner runs would trigger one")),
@@ -322,6 +323,18 @@ def test_a_duration_rerun_never_turns_a_real_failure_into_a_pass(db, repo, monke
 
     assert not ok
     assert len(fake.envs) == runs
+
+
+@pytest.mark.parametrize("cmd, pytest_run", [
+    pytest.param("printf '%s\\n' 'brindle: ran x'; uv run python -m pytest -q 'tests/a.py' || exit $(( $? ))", True,
+                 id="a scoped /bin/sh line"),
+    pytest.param("echo brindle: ran this in full because there's no map& uv run python -m pytest -q", True,
+                 id="a cmd.exe line whose note has an unclosed quote"),
+    pytest.param(r"C:\proj\.venv\Scripts\pytest.exe -q", True, id="a Windows path to pytest"),
+    pytest.param("uv run python scripts/check_new_tests.py --scoped", False, id="a script"),
+])
+def test_only_a_pytest_command_gets_a_duration_report(cmd, pytest_run):
+    assert duration_rerun.runs_pytest(cmd) is pytest_run
 
 
 @pytest.mark.parametrize("commit", [

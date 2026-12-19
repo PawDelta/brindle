@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
+import re
 from pathlib import Path
 
 REPORT_ENV = "BRINDLE_DURATION_REPORT"   # pytest appends one JSON line per session here
@@ -81,13 +81,12 @@ def write_session(path: str, *, limit: float, status: int, over: list[tuple[str,
 def runs_pytest(cmd: str) -> bool:
     """Whether ``cmd`` runs pytest itself (``pytest`` or ``python -m pytest``,
     scoped or not), rather than a script that may run it inside."""
-    try:
-        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        toks = list(lex)
-    except ValueError:
-        return False
-    return any(t == "pytest" or t.endswith(("/pytest", "\\pytest", "\\pytest.exe")) for t in toks)
+    # A word, not shell parsing: cmd.exe lines (an echoed note with a quote
+    # in it, backslash paths) must match as well as /bin/sh ones.
+    return _PYTEST_WORD.search(cmd) is not None
+
+
+_PYTEST_WORD = re.compile(r"""(?:^|[\s&|;(])["']?(?:[^\s"'&|;()]*[\\/])?pytest(?:\.exe)?["']?(?=[\s&|;)]|$)""")
 
 
 def _number(v) -> bool:
