@@ -1671,6 +1671,7 @@ def test_session_pr_state_of_a_payload(payload, expected):
     got = session_review.pr_state_of("https://github.com/o/r/pull/391", payload)
     if got is not None:
         assert got.pop("conflicting", False) == (payload.get("mergeable") == "CONFLICTING")
+        got.pop("failure_key", None)
     assert got == (expected and {"number": 391, "state": expected[0], "done": expected[1], "total": expected[2]})
 
 
@@ -1725,7 +1726,21 @@ def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch, 
     assert second > first                       # a new push that fails again is news
     sweep({**_rollup(None), "headRefOid": "b" * 40})
     sweep({**_rollup("FAILURE"), "headRefOid": "b" * 40})
-    assert told() > second                      # a re-run that fails again on the same head is news too
+    third = told()
+    assert third > second                       # a re-run that fails again on the same head is news too
+
+    def run(conclusion, finished):
+        return {"status": "COMPLETED", "conclusion": conclusion, "completedAt": finished} if finished \
+            else {"status": "IN_PROGRESS"}
+
+    def checks(*runs):
+        return {"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "b" * 40, "statusCheckRollup": list(runs)}
+
+    sweep(checks(run("FAILURE", "t1")))
+    fourth = told()
+    assert fourth > third                       # re-run, failed again, never seen running between two reads
+    sweep(checks(run("FAILURE", "t1"), run("FAILURE", "t2"), run(None, None)))
+    assert told() == fourth                     # more shards failing while CI still runs: not one message each
 
 
 def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):

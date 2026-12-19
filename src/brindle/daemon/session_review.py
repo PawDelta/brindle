@@ -466,6 +466,7 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
     ):
         out["conflicting"] = True
     marks = []      # per check: "pass", "fail" or "wait" (a check run not completed, a status still pending)
+    runs = []       # each failed check's identity
     for check in payload.get("statusCheckRollup") or []:
         if "status" in check and check["status"] != "COMPLETED":
             marks.append("wait")
@@ -474,6 +475,12 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
         marks.append("fail" if verdict in _PR_FAILED else "pass" if verdict in _PR_PASSED else "wait")
         if marks[-1] == "fail" and (name := check.get("name") or check.get("context")):
             out.setdefault("failed_checks", []).append(name)
+        if marks[-1] == "fail":
+            # Which runs failed: a re-run on the same head is a new run (new URL, later finish).
+            runs.append("|".join(str(check.get(k) or "") for k in (
+                "name", "context", "detailsUrl", "targetUrl", "completedAt", "startedAt")))
+    if runs:
+        out["failure_key"] = hashlib.sha256("\n".join(sorted(runs)).encode()).hexdigest()[:16]
     out["total"] = len(marks)
     out["done"] = marks.count("pass") + marks.count("fail")
     if "fail" in marks:
@@ -817,10 +824,13 @@ def pr_problem(db: DB, root_id: str, url: str) -> tuple[str, str | None] | None:
 
 
 def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent) -> None:
-    """Tell the session's supervisor, once per PR head, that the PR's CI failed,
-    so it fixes it instead of the failure only showing in the sidebar. A
-    supervisor that can't take messages now (paused, not running) is told on a
-    later sweep: nothing is claimed until the message is queued."""
+    """Tell the session's supervisor that the PR's CI failed, so it fixes it
+    instead of the failure only showing in the sidebar: at the first failure on
+    a head, and again on that head only once every check has finished with
+    other failed runs than it was told about (a re-run that failed again, even
+    one that started and failed between two reads). A supervisor that can't
+    take messages now (paused, not running) is told on a later sweep: nothing
+    is claimed until the message is queued."""
     with _pr_lock:
         cached = _pr_cache.get(url)
     state = cached[1] if cached else None
@@ -831,8 +841,10 @@ def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent) -> None:
         return
     if not state or state["state"] != "failed" or not head:
         return
-    if db.conn.execute("SELECT 1 FROM session_pr_ci_notices WHERE url = ? AND head_sha = ?",
-                       (url, head)).fetchone() or not agents.is_alive(root):
+    key = state.get("failure_key") or ""
+    told = {r["failure_key"] for r in db.conn.execute(
+        "SELECT failure_key FROM session_pr_ci_notices WHERE url = ? AND head_sha = ?", (url, head))}
+    if key in told or (told and state["done"] < state["total"]) or not agents.is_alive(root):
         return
     failed = ", ".join(state.get("failed_checks") or []) or "one or more checks"
     body = (f"CI failed on your PR {url} (commit {head[:12]}): {failed}. Find the cause"
@@ -842,8 +854,8 @@ def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent) -> None:
             " failed job and tell the person.")
 
     def claim() -> bool:
-        return db.conn.execute("INSERT OR IGNORE INTO session_pr_ci_notices (url, head_sha) VALUES (?, ?)",
-                               (url, head)).rowcount == 1
+        return db.conn.execute("INSERT OR IGNORE INTO session_pr_ci_notices (url, head_sha, failure_key)"
+                               " VALUES (?, ?, ?)", (url, head, key)).rowcount == 1
 
     try:
         agents.send_system_message_once(db, root_id, body, claim)
