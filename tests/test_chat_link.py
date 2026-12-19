@@ -511,6 +511,41 @@ def test_uc23_an_edit_event_on_a_reply_reads_that_reply_again():
     assert cached["message"]["passed"][0]["as"] == "information"
 
 
+@pytest.mark.variant("a generic 404 on either edit endpoint used to revoke the entire conversation")
+@pytest.mark.parametrize("root", [0, 1])
+def test_missing_thread_or_message_keeps_membership_and_queued_send_until_revoked(root):
+    from brindle import plan_outbox
+
+    conv = "c_general"
+    edit = {"t": "edit", "seq": 2, "target": 1, "root": root}
+    api = FakeApi(convs={conv: [message(conv, 1, "original"), edit]})
+    db = DB()
+    chat_cache.apply_events(db, ORG, conv, api.log[conv][:1], head=2)
+    if root:
+        chat_cache.apply_thread(db, ORG, conv, root, {"replies": [{**message(conv, 1, "reply"), "root": root}]})
+    plan_outbox.queue_chat(db, api.sub, f"{ORG}/{conv}", ("draft", "/messages", {"text": "queued"}))
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    link.members.add(conv)
+    refusal = ChatError(404, "http_404")
+
+    def refused(*args):
+        raise refusal
+
+    api.around = api.thread = refused
+    asyncio.run(link.catch_up(conv))
+    assert conv in link.members
+    assert cached(db, conv) == [1, 2]
+    assert plan_outbox.chat_row(db, api.sub, f"{ORG}/", "draft")["state"] == "waiting"
+    assert chat_cache.pending_rereads(db, ORG, conv) == [(root, 1)]
+
+    refusal = ChatError(403, "not_a_member")
+    asyncio.run(link.catch_up(conv))
+    assert conv not in link.members
+    assert cached(db, conv) == []
+    assert chat_cache.pending_rereads(db, ORG, conv) == []
+    assert plan_outbox.chat_row(db, api.sub, f"{ORG}/", "draft")["state"] == "refused"
+
+
 def test_b2_a_conv_event_reads_the_conversation_again_and_the_cache_takes_its_slack_link():
     # Linking a channel to Slack appends a conv event that names what changed, never the new value.
     linked = {"t": "conv", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_admin"}, "changed": ["slack"]}
