@@ -139,7 +139,9 @@ def test_worker_stalling_after_its_hold_releases_the_task(db, sessions):
 # root: the incident, b's automatic merge task queued on the file, then b's
 # supervisor record removed while its workspace remained. nested: only b's
 # nested supervisor bn is removed; b is live, so its task still holds.
-@pytest.mark.parametrize("removed", ["root", "nested"])
+@pytest.mark.parametrize("removed", [
+    pytest.param("root", marks=pytest.mark.variant("real incident: a removed supervisor's queued task held others for good")),
+    "nested"])
 def test_queued_task_of_a_removed_supervisor(db, sessions, removed):
     sessions.refs["refs/heads/session"] = "b-clean"
     caller = "b"
