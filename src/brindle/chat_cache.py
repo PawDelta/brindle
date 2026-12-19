@@ -253,11 +253,27 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
                 paths += _delete(c, org, conv, event["target"], int(event.get("root") or 0))
             elif event.get("t") == "thread" and isinstance(event.get("root"), int):
                 _replied(c, org, conv, event["root"], int(event.get("thread_seq") or 0), int(event.get("at") or 0))
+            elif event.get("t") == "edit" and isinstance(event.get("target"), int):
+                c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
+                          (org, conv, event["root"] if isinstance(event.get("root"), int) else 0, event["target"]))
             have, applied = seq, applied + 1
         c.execute("UPDATE chat_convs SET have=?, head=MAX(head, ?, ?) WHERE org=? AND conv=?",
                   (have, have, int(head or 0), org, conv))
     _unlink(paths)
     return applied
+
+
+def pending_rereads(db: DB, org: str, conv: str) -> list[tuple[int, int]]:
+    """The ``(root, target)`` of each applied edit whose message has not been read again yet; root 0 is a
+    message of the conversation's own log."""
+    return [(int(r[0]), int(r[1])) for r in db.conn.execute(
+        "SELECT root, target FROM chat_rereads WHERE org=? AND conv=? ORDER BY root, target", (org, conv))]
+
+
+def settle_reread(db: DB, org: str, conv: str, root: int, target: int) -> None:
+    with db.tx() as c:
+        c.execute("DELETE FROM chat_rereads WHERE org=? AND conv=? AND root=? AND target=?",
+                  (org, conv, int(root), int(target)))
 
 
 def _opened(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
@@ -575,7 +591,7 @@ def _forget(c: sqlite3.Connection, org: str, conv: str) -> None:
     """A conversation's rows, inside the caller's transaction; its waiting outbox rows become refused."""
     from brindle import plan_outbox
 
-    for table in ("chat_convs", "chat_messages", "chat_files"):
+    for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads"):
         c.execute(f"DELETE FROM {table} WHERE org=? AND conv=?", (org, conv))
     plan_outbox.refuse_chat(c, f"{org}/{conv}")
     _mark_removed(c, org, conv)
@@ -618,7 +634,7 @@ def forget_org(db: DB, org: str) -> None:
     from brindle import plan_outbox
 
     with db.tx() as c:
-        for table in ("chat_convs", "chat_messages", "chat_files", "chat_person"):
+        for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_person"):
             c.execute(f"DELETE FROM {table} WHERE org=?", (org,))
         plan_outbox.refuse_chat(c, f"{org}/", prefix=True)
         # The owner rows above are how the next sign-in discovers unfinished
