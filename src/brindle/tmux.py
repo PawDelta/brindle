@@ -501,6 +501,8 @@ def set_window_title(pane: str, title: str, server: object = _THIS_SERVER) -> bo
     """Name the window ``pane`` is in, and keep tmux from renaming it after the
     running command. Each option is its own call, so an older tmux refusing one
     still gets the others. Returns whether the rename took."""
+    if title.endswith(";") and not title.endswith("\\;"):
+        title = title[:-1] + "\\;"   # tmux would read a trailing ";" as a command separator
     renamed = _tmux("rename-window", "-t", pane, title, check=False, server=server).returncode == 0
     for option in ("automatic-rename", "allow-rename"):
         _tmux("set-option", "-w", "-t", pane, option, "off", check=False, server=server)

@@ -73,19 +73,29 @@ def window_title(db: DB, root_id: str) -> str | None:
 
 
 def refresh_window_title(db: DB, root_id: str) -> None:
-    """Retitle the session's chat window from its current name or summary; a
-    missing pane or tmux leaves the window as it is."""
-    root = db.get_agent(root_id)
-    title = window_title(db, root_id) if root is not None and root.parent_id is None else None
-    if not title or not root.tmux_window:
-        return
+    """Retitle the session's chat window from its current name or summary.
+
+    Only a live pane tagged as this session's, on the session's own tmux
+    server, is touched: tmux reuses pane ids after a restart, so a paused
+    session's stored id can name another session's window. A rename or goal
+    change landing while this writes is caught by reading the title again
+    afterwards, so the last writer leaves the newest title. A missing pane or
+    tmux leaves the window as it is."""
     from brindle import tmux
 
-    try:
-        tmux.set_window_title(root.tmux_window, title,
-                              **({"server": root.tmux_server} if root.tmux_server else {}))
-    except (OSError, tmux.TmuxError):
-        pass
+    for _ in range(3):
+        root = db.get_agent(root_id)
+        title = window_title(db, root_id) if root is not None and root.parent_id is None else None
+        if not title or not root.tmux_window:
+            return
+        try:
+            if agents.own_panes(root).tags.get(root.tmux_window, {}).get(tmux.AGENT_TAG) != root.id:
+                return
+            tmux.set_window_title(root.tmux_window, title, server=agents.server_of(root))
+        except (OSError, tmux.TmuxError):
+            return
+        if window_title(db, root_id) == title:
+            return
 
 
 def display_name(db: DB, root_id: str) -> str | None:

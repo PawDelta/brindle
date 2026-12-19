@@ -309,18 +309,34 @@ def test_sidebar_hook_stays_silent_when_its_respawn_fails(tmp_path, monkeypatch)
 
 
 @pytest.mark.variant("launch tests run these lines but none reads the window name back; only this asserts the title")
-def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo):
+def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo, monkeypatch):
     """The chat window reads `<id> · <name>` like its sidebar row; renaming or clearing retitles it."""
     from brindle import autopilot, sessions, workspaces
     from brindle.db import Agent
 
     tmux.ensure_session("brindle_title", str(tmp_path), {})
-    pane = tmux.new_window("brindle_title", "supervisor-sess", str(tmp_path), ["cat"], {})
+    pane = tmux.new_window("brindle_title", "supervisor-sess", str(tmp_path), ["cat"], {},
+                           tag=(tmux.AGENT_TAG, "sess1234"))
     ws = workspaces.adopt_root(db, str(repo))
     db.add_agent(Agent("sess1234", ws.id, "supervisor", "claude", None, "interactive", "idle", pane, None, 1))
+    # A paused session whose stored pane id tmux has since handed to this one.
+    db.add_agent(Agent("old98765", ws.id, "supervisor", "claude", None, "interactive", "paused", pane, None, 0))
+    server = tmux.current_server()
+    assert server   # the suite's private server
+    for ident in ("sess1234", "old98765"):
+        db.update_agent(ident, tmux_server=server)
 
     def title():
         return tmux._tmux("display-message", "-p", "-t", pane, "#{window_name}").stdout.strip()
+
+    sessions.rename(db, "sess1234", "Mine")
+    sessions.rename(db, "old98765", "Not mine")
+    assert title() == "sess · Mine"
+    # Called from a process on another tmux server: the session's own server is still the one retitled.
+    monkeypatch.setenv("BRINDLE_TMUX_SOCKET", f"{server}-elsewhere")
+    sessions.rename(db, "sess1234", "Fix;")
+    monkeypatch.setenv("BRINDLE_TMUX_SOCKET", server)
+    assert title() == "sess · Fix;"
 
     sessions.rename(db, "sess1234", "Early name")
     sessions.rename(db, "sess1234", "")   # cleared before any goal: the sidebar's fallback, not the stale name
@@ -333,3 +349,15 @@ def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo
     assert title() == "sess · Account tools"
     sessions.rename(db, "sess1234", "")
     assert title() == "sess · Sign-in"
+
+    # A rename commits while a goal change is writing its older title: the newer name still wins.
+    real = tmux.set_window_title
+
+    def rename_lands_meanwhile(*args, **kwargs):
+        monkeypatch.setattr(tmux, "set_window_title", real)
+        db.update_agent("sess1234", name="Renamed meanwhile")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tmux, "set_window_title", rename_lands_meanwhile)
+    autopilot.set_goal(db, "sess1234", "Build sign-up", [("Do it", None, None)], summary="Sign-up", replace=True)
+    assert title() == "sess · Renamed meanwhile"
