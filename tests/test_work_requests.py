@@ -531,6 +531,16 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
     pytest.param("git commit -F {repo}/README.md", marks=pytest.mark.variant(
         "The git commit prefix allow reads the owner's file as the message")),
     pytest.param("git commit -F{repo}/README.md", marks=pytest.mark.variant("The same option with its value attached")),
+    pytest.param("git commit --fil={repo}/README.md", marks=pytest.mark.variant(
+        "Git takes an unambiguous abbreviation of a long option")),
+    pytest.param("ls {repo}/READ[[:alpha:]]*", marks=pytest.mark.variant(
+        "A POSIX class the pattern expansion can't read: the folder before it is outside")),
+    pytest.param("sed -n -e1p {repo}/README.md", marks=pytest.mark.variant(
+        "An attached sed script is not the first operand: the operand after it is the file")),
+    pytest.param("grep -R x .", marks=pytest.mark.variant(
+        "A recursive grep walks the worktree's own link that points out of it")),
+    pytest.param("find -L . -name x", marks=pytest.mark.variant(
+        "find -L lists through the link's target, which names alone never covered")),
 ])
 def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_worktree(accepting, command):
     """The Read tool is denied a file of the main checkout; the shell must be too (a plain `cat` used to

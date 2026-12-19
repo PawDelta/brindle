@@ -642,9 +642,14 @@ _FS_NAMES = frozenset({"ls", "tree", "find", "du", "df", "stat", "realpath", "re
 # Programs whose first operand is a script or filter, not a file, unless -e/-f gives it another way.
 _SCRIPT_FIRST = frozenset({"sed", "awk", "jq", "yq"})
 _FILE_VALUE_OPTIONS = ("-f", "--file", "--from-file")
-# git add/commit options that take a file to read (a commit message, a template, a list of paths).
-_GIT_FILE_OPTION = re.compile(r"-[asnveiopq]*(?P<short>[Ft])(?P<attached>.*)|"
-                              r"--(?P<long>file|template|pathspec-from-file)(?:=(?P<value>.*))?", re.DOTALL)
+# A sed, awk or jq option that gives the script itself (or a file of it): the operands are then all files.
+_SCRIPT_OPTION = re.compile(r"-[^-]*[ef].*|--(expression|file|from-file)(=.*)?", re.DOTALL)
+# git add/commit options that take a file to read (a commit message, a template, a list of paths): short
+# (-F, -t, maybe attached or in a cluster of flags) and long ones, which git also takes abbreviated.
+_GIT_SHORT_FILE_OPTION = re.compile(r"-[asnveiopq]*[Ft](?P<attached>.*)", re.DOTALL)
+_GIT_LONG_FILE_OPTIONS = ("file", "template", "pathspec-from-file")
+# Options that make find, du and tree list through symlinked directories.
+_FOLLOWS = {"find": ("-L", "-follow"), "du": ("-L",), "tree": ("-l",)}
 
 
 def _shell_reads_outside(req: Request) -> bool:
@@ -658,13 +663,33 @@ def _shell_reads_outside(req: Request) -> bool:
     parsed = _simple_commands(req.command or "")
     cwd = req.cwd or req.worktree
 
+    def outside_path(path: str) -> bool:
+        return os.path.lexists(path) and not _own_worktree(replace(req, kind="read", command=None, path=path))
+
     def outside(word: str) -> bool:
         if not word or word == "-":
             return False
         names = _expanded(req, word)
-        for name in names or []:
-            path = os.path.join(cwd, name)
-            if os.path.lexists(path) and not _own_worktree(replace(req, kind="read", command=None, path=path)):
+        if any(outside_path(os.path.join(cwd, name)) for name in names or []):
+            return True
+        if any(c in word for c in "*?[") and (names is None or any(m in word for m in ("[:", "[=", "[."))):
+            # A pattern read here can't be expanded exactly (a POSIX class, too many entries): what
+            # it may match is anything under the folder before its first pattern piece.
+            pieces = word.split("/")
+            literal = next((n for n, p in enumerate(pieces) if any(c in p for c in "*?[")), len(pieces))
+            folder = "/".join(pieces[:literal]) or ("/" if word.startswith("/") else ".")
+            return outside_path(os.path.join(cwd, os.path.expanduser(folder)))
+        return False
+
+    def walks_outside(dirs: list[str], follow: bool) -> bool:
+        """Whether a file or folder under any of ``dirs`` is outside (one a walk can't finish is, for a
+        following walk: nothing then proves it isn't)."""
+        budget = [WALK_LIMIT]
+        for d in dirs:
+            found = _tree(os.path.join(cwd, d), budget, spelling=d, follow=follow)
+            if found is None:
+                return follow
+            if any(outside_path(path) for path in found):
                 return True
         return False
 
@@ -675,13 +700,18 @@ def _shell_reads_outside(req: Request) -> bool:
                 if sub not in ("add", "commit"):
                     continue
                 for i, arg in enumerate(gargs):
-                    found = _GIT_FILE_OPTION.fullmatch(arg)
-                    if found:
-                        given = found["attached"] or found["value"]
-                        if given is None and i + 1 < len(gargs):
-                            given = gargs[i + 1]
-                        if outside(given or ""):
-                            return True
+                    if arg == "--":
+                        break
+                    given = None
+                    if arg.startswith("--"):
+                        name, equals, value = arg[2:].partition("=")
+                        if name and any(option.startswith(name) for option in _GIT_LONG_FILE_OPTIONS):
+                            given = value if equals else (gargs[i + 1] if i + 1 < len(gargs) else None)
+                    elif _GIT_SHORT_FILE_OPTION.fullmatch(arg):
+                        given = _GIT_SHORT_FILE_OPTION.fullmatch(arg)["attached"] or (
+                            gargs[i + 1] if i + 1 < len(gargs) else None)
+                    if outside(given or ""):
+                        return True
             continue
         if program in ("grep", "egrep", "fgrep", "rg"):
             named = _search_paths(words)
@@ -692,20 +722,35 @@ def _shell_reads_outside(req: Request) -> bool:
                     named.append(arg.partition("=")[2])
                 elif re.fullmatch(r"-[^-]*f.+", arg) and program != "rg":
                     named.append(arg.partition("f")[2])
+            if _recurses(words):    # everything under each folder it names (the working one, if none)
+                folders = [name for word in named for name in _expanded(req, word) or []
+                           if os.path.isdir(os.path.join(cwd, name))]
+                if walks_outside(folders or ["."], _follows_links(words)):
+                    return True
         elif program in _FS_NAMES or program in READONLY_PROGRAMS and program not in NAME_ONLY or program in _SCRIPT_FIRST:
-            operands, options = [], True
+            operands, options, scripted = [], True, False
             for arg in args:
                 if options and arg == "--":
                     options = False
                 elif options and arg.startswith("-"):
+                    scripted = scripted or bool(_SCRIPT_OPTION.fullmatch(arg))
                     if arg.startswith("--") and "=" in arg:
                         operands.append(arg.partition("=")[2])
+                    elif program in _SCRIPT_FIRST and arg.startswith("-f") and len(arg) > 2:
+                        operands.append(arg[2:])
                 else:
                     operands.append(arg)
-            if program in _SCRIPT_FIRST and operands and not any(a in ("-e", "-f", "--expression", "--file")
-                                                                 for a in args):
+            if program in _SCRIPT_FIRST and operands and not scripted:
                 operands = operands[1:]
             named = operands
+            if program in _FOLLOWS and any(a in _FOLLOWS[program] for a in args):
+                if program == "find":    # the folders between its options and its first test
+                    lead = list(itertools.dropwhile(lambda a: a in ("-H", "-L", "-P"), args))
+                    folders = list(itertools.takewhile(lambda a: a[:1] not in ("-", "(", "!"), lead))
+                else:
+                    folders = [a for a in args if not a.startswith("-")]
+                if walks_outside(folders or ["."], True):
+                    return True
         else:
             continue
         if any(outside(word) for word in named):
@@ -2811,7 +2856,11 @@ def _reads_clear(req: Request, words: list[str], path_denies: list[Rule]) -> boo
     a recursive grep or rg everything under each directory it names (the
     working directory when it names none). A pattern the expansion here
     can't read exactly (``[[:alpha:]]``), or a tree past WALK_LIMIT, is never clear."""
-    if words[0] in NAME_ONLY or not path_denies:
+    if words[0] in NAME_ONLY:
+        # Names, not contents: only the restricted preset's worktree boundary covers what they list.
+        path_denies = [r for r in path_denies if r.match_type == "outside-own-worktree"
+                       ] if words[0] in _FS_NAMES else []
+    if not path_denies:
         return True
     search = _git_search(req, words)
     if search is not None:
