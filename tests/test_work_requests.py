@@ -322,6 +322,15 @@ def test_accept_crash_boundary_reservation_without_a_pending_intent_launches_not
     assert not db.conn.execute("SELECT 1 FROM plan_outbox WHERE state='waiting'").fetchone()
 
 
+@pytest.fixture
+def existing_checkout(repo, monkeypatch):
+    """Exercise session lifecycle on the fixture checkout without creating or syncing a Git worktree."""
+    workspace = sessions.workspaces.adopt_root(DB(), str(repo))
+    monkeypatch.setattr(sessions.workspaces, "checkout_for", lambda db, repo_root, **kw: workspace)
+    monkeypatch.setattr(sessions, "pull_main", lambda db, ws: [])
+
+
+@pytest.mark.usefixtures("existing_checkout")
 @pytest.mark.parametrize("pane", [
     pytest.param("none", marks=pytest.mark.variant(
         "A session row with no pane at all never ran: it must be retired, not resumed")),
@@ -588,6 +597,7 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
         assert decide("Bash", {"command": supported}) == "allow", supported
 
 
+@pytest.mark.usefixtures("existing_checkout")
 @pytest.mark.parametrize("link", [
     pytest.param("live", marks=pytest.mark.variant("With the link signed in the failure is queued and sent at once")),
     pytest.param("gone", marks=pytest.mark.variant("With no chat link the failure waits in the outbox for the owner")),
