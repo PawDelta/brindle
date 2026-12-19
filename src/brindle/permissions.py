@@ -5251,7 +5251,8 @@ def _ansi_c(body: str) -> str:
     return text.split("\0", 1)[0]
 
 
-def _script_word(command: str, i: int, *, credential_scan: bool = False) -> tuple[str, list, list, int] | None:
+def _script_word(command: str, i: int, *, credential_scan: bool = False,
+                 direct_refs_only: bool = False) -> tuple[str, list, list, int] | None:
     """The word starting at ``i``: (raw text, references, substitutions,
     end), or None for quoting or an expansion it doesn't read (``$'...'``,
     ``${x:-y}``) or an unclosed quote or substitution. A credential scan
@@ -5293,8 +5294,11 @@ def _script_word(command: str, i: int, *, credential_scan: bool = False) -> tupl
                 if parameter is None:
                     return None
                 i, inner_refs, inner_subs = parameter
-                refs.extend((s - start + shift, e - start + shift, name, q) for s, e, name, q in inner_refs)
-                subs.extend(inner_subs)
+                # A parameter operator can return a literal or skip its operand entirely.
+                # Credential inspection needs those potential reads, a direct expansion does not.
+                if not direct_refs_only:
+                    refs.extend((s - start + shift, e - start + shift, name, q) for s, e, name, q in inner_refs)
+                    subs.extend(inner_subs)
             elif credential_scan and not quoted and command.startswith("$'", i):
                 close = re.match(r"\$'((?:[^'\\]|\\.)*)'", command[i:], re.S)
                 if close is None:
@@ -5306,6 +5310,8 @@ def _script_word(command: str, i: int, *, credential_scan: bool = False) -> tupl
                 copied = i
             elif command.startswith("${", i) or not quoted and command.startswith("$'", i):
                 return None
+            elif direct_refs_only and command.startswith("$$", i):
+                i += 2    # the shell PID consumes both dollars
             else:
                 i += 1    # $1, $@, $?: left as written, unknown
         else:
@@ -5315,7 +5321,7 @@ def _script_word(command: str, i: int, *, credential_scan: bool = False) -> tupl
     return "".join(pieces) + command[copied:i], refs, subs, i
 
 
-def _script_tokens(command: str, *, credential_scan: bool = False,
+def _script_tokens(command: str, *, credential_scan: bool = False, direct_refs_only: bool = False,
                    partial: list[tuple] | None = None, code_input: bool = False) -> list[tuple] | None:
     """``("word", _Word)``, ``("op", text, spaced)`` and ``("heredoc", body,
     expands, spaced)`` for each word, operator and heredoc of ``command``,
@@ -5382,7 +5388,7 @@ def _script_tokens(command: str, *, credential_scan: bool = False,
                 out.append(("op", op, spaced))
             spaced = False
             continue
-        word = _script_word(command, i, credential_scan=credential_scan)
+        word = _script_word(command, i, credential_scan=credential_scan, direct_refs_only=direct_refs_only)
         if word is None and partial is not None and credential_scan:
             end = i + 1
             while end < n and command[end] not in " \t\n;&|<>()":
@@ -5399,8 +5405,8 @@ def _script_tokens(command: str, *, credential_scan: bool = False,
 
 
 def shell_references_variable(command: str, variable: str) -> bool:
-    """Whether a shell command word contains an expandable reference to the named variable."""
-    for token in _script_tokens(command, credential_scan=True) or ():
+    """Whether a shell command word directly expands $NAME or ${NAME} outside parameter operators."""
+    for token in _script_tokens(command, credential_scan=True, direct_refs_only=True) or ():
         if token[0] == "word":
             word = token[1]
             if any(name == variable for _, _, name, _ in word.refs):

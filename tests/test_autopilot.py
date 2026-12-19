@@ -700,10 +700,13 @@ def test_after_push_branch_requires_commit_scoped_check(db, root, monkeypatch):
         autopilot.set_goal(db, "boss", "Publish", [("CI", cmd, None, None, None, None, "origin/main")])
 
     for cmd in ("gh pr checks 678", "gh pr checks 678 # $BRINDLE_PUSHED_SHA",
-                "gh api 'commits/$BRINDLE_PUSHED_SHA/status'", r"gh api commits/\$BRINDLE_PUSHED_SHA/status"):
+                "gh api 'commits/$BRINDLE_PUSHED_SHA/status'", r"gh api commits/\$BRINDLE_PUSHED_SHA/status",
+                'gh pr checks "${BRINDLE_PUSHED_SHA:+678}"', 'gh pr checks "${PR_NUMBER:-$BRINDLE_PUSHED_SHA}"',
+                'gh api "commits/$$BRINDLE_PUSHED_SHA/status"'):
         with pytest.raises(autopilot.AutopilotError):
             set_check(cmd)
     set_check('gh api "commits/$BRINDLE_PUSHED_SHA/status"')
+    set_check('gh api "commits/${BRINDLE_PUSHED_SHA}/status"')
     assert len(db.milestones("boss")) == 1
 
 
