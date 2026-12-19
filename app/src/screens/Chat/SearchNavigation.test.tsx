@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DaemonClient } from "../../api/client";
@@ -42,13 +42,20 @@ function conversation(conv: string, n: number, replies: number) {
   };
 }
 
-function fakeClient(hit: ChatHitDTO, data: Record<string, ReturnType<typeof conversation>>) {
+/** `hold`: the first older page of the channel answers only once this promise settles. */
+function fakeClient(hit: ChatHitDTO, data: Record<string, ReturnType<typeof conversation>>, hold?: Promise<void>) {
   const older: string[] = [];                 // each older page asked for, by log
+  let held = hold;
   const client = {
     chatState: async () => ({ on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
       conversations: Object.keys(data).map((conv) => ({ conv, type: "channel", name: conv.slice(2), head: 130 })) }),
     chatMessages: async (conv: string, query: Query = {}) => {
       if (query.before) older.push(`${conv}:${query.before}`);
+      if (query.before && held) {
+        const wait = held;
+        held = undefined;
+        await wait;
+      }
       return pageOf(data[conv].channel, query);
     },
     chatThread: async (conv: string, root: number, query: Query = {}) => {
@@ -85,15 +92,23 @@ async function search() {
 
 describe("search_navigation", () => {
   it("search_navigation an older hit loads older rows until shown and scrolls to it, again each time it is picked", async () => {
+    let release!: () => void;
+    const page = new Promise<void>((done) => { release = done; });
     const { client, older } = fakeClient({ conv: "c_a", seq: 5, root: null, snippet: "message 5", at: 1765238405 },
-      { c_a: conversation("c_a", 130, 0) });
+      { c_a: conversation("c_a", 130, 0) }, page);
     render(<Routed client={client} start="c_a" />);
     await screen.findByText("c_a message 130");
     expect(rowIn(channelLog(), 5)).toBeNull();                              // outside the latest page
 
     const results = await search();
     fireEvent.click(results.getAllByRole("button")[0]);
+    await waitFor(() => expect(older).toHaveLength(1));                       // the first older page is out, held
+    fireEvent.click(results.getAllByRole("button")[0]);                       // the same pick while it is pending
+    await act(async () => { await Promise.resolve(); });
+    expect(older).toHaveLength(1);                                            // no second read for the same page
+    release();
     await waitFor(() => expect(scrolled).toContain(rowIn(channelLog(), 5)));  // paged back through the hit
+    expect(new Set(older).size).toBe(older.length);                           // and no page was asked for twice
 
     // Scrolled away, the same result picked again brings it back, without asking for the pages again.
     const reads = older.length;
