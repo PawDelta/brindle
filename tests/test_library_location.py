@@ -414,3 +414,55 @@ def test_kept_listing_without_an_entitlement_still_translates_a_refusal_for_now(
     with pytest.raises(ServiceError) as refused:
         routes_read._kept_listing(SimpleNamespace(query_params={}), ("", ()), server_down)
     assert refused.value.code == "unavailable"
+
+
+def test_listing_identity_switch_during_scope_fetch_cannot_fill_the_old_cache(remote):
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_actions, routes_read
+    from brindle.service.errors import ServiceError
+
+    def switch_account(form, headers):
+        sign_in(remote, sub="user_2")
+        return 200, {"scopes": SHARED}
+
+    path = "GET /analysis-docs/scopes"
+    remote.routes[path] = switch_account
+    with credentials.reading(), pytest.raises(ServiceError):
+        routes_actions.docs_scopes()
+    sign_in(remote)
+    remote.routes[path] = [(200, {"scopes": []})]
+    assert routes_actions.docs_scopes() == []
+
+    # A scoped listing already has a usable fallback for A. Neither a fresh
+    # response nor that fallback may answer the request after the switch.
+    docs = "/v1/analysis-docs"
+    query = "scope=team:team_1"
+    path = "GET /analysis-docs?scope_kind=group&scope_id=team_1"
+    saved = {"doc_id": "saved"}
+    remote.routes[path] = [(200, {"docs": [saved]})]
+    assert _get(docs, AUTH, query)[1]["docs"] == [saved]
+    for result in [(200, {"docs": [{"doc_id": "in-flight"}]}), (503, {})]:
+        def switch_during_listing(form, headers):
+            sign_in(remote, sub="user_2")
+            return result
+
+        remote.routes[path] = switch_during_listing
+        assert _get(docs, AUTH, query)[0] >= 400
+        sign_in(remote)
+    remote.routes[path] = [(503, {})]
+    assert _get(docs, AUTH, query)[1]["docs"] == [saved]
+
+    # Switching back before the outer check must not let a nested request use B's token.
+    def read_as_other():
+        sign_in(remote, sub="user_2")
+        try:
+            return routes_actions.docs_api("GET", "/analysis-docs", scope="team:team_1")
+        finally:
+            sign_in(remote)
+
+    remote.routes[path] = [(200, {"docs": [{"doc_id": "other"}]})]
+    calls = remote.paths().count(path)
+    with pytest.raises(ServiceError):
+        routes_read._kept_listing(SimpleNamespace(query_params={}), ("other",), read_as_other)
+    assert remote.paths().count(path) == calls
