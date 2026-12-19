@@ -3678,6 +3678,7 @@ export class FakeDaemon {
         chat.privateRefusal = undefined;
         if (!refusal || refusal.applied) {
           kept.private = body.private;
+          delete kept.conv;      // either way the switch leaves it out of its channel until the uploader offers it again
           // As the daemon: a private session that owes a log delete owes it queued (chat_offline) or unconfirmed.
           kept.log_delete = body.private && refusal ? (refusal.code === "chat_offline" ? "waiting" : "unconfirmed") : null;
         }

@@ -1474,10 +1474,15 @@ class ChatLink:
         def send() -> dict:
             db = self._db_factory()
             try:
-                return plan_outbox.deliver_chat(
+                owed = session_log.log_delete_state(db, root_id)
+                done = plan_outbox.deliver_chat(
                     db, owner, doc, lambda tail, body: session_log.send_row(
                         db, self.api, root_id, tail, body, account=(self.org, owner)),
                     kind="session")
+                if session_log.log_delete_state(db, root_id) != owed:
+                    # The app shows what the delete owes (waiting, unconfirmed): it reads the session again.
+                    session_log.tell_session_changed(db, self.org, root_id)
+                return done
             finally:
                 if self._db_factory is DB:
                     db.conn.close()

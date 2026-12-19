@@ -88,12 +88,14 @@ describe("SessionContext owner_privacy", () => {
       { client, store }, { daemon: true, sessions: true }));
     return { chat, daemon };
   }
-  const control = () => screen.getByRole("switch", { name: "Keep this session private" });
-
+  const control = () => screen.getByRole("switch");
   const offer = () => screen.getByTestId("chat-private").getAttribute("data-offered");
+  const repeat = () => within(screen.getByRole("alert")).getByRole("button");
+  // The daemon says the session changed, as it does when the uploader offers it again or a delete is delivered.
+  const told = (daemon: FakeDaemon) => act(() => void daemon.publish("chat.changed", { payload: { org: "o_acme", what: "session", session: "sup1" } }));
 
-  it("the owner switches a session private and back from the session's context", async () => {
-    const { chat } = offered();
+  it("the owner switches a session private and back, and the offer follows the uploader's own pass", async () => {
+    const { chat, daemon } = offered();
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
     expect(offer()).toBe("true");
     fireEvent.click(control());
@@ -103,7 +105,12 @@ describe("SessionContext owner_privacy", () => {
     fireEvent.click(control());
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
     expect(chat.sessions.sup1.private).toBe(false);
+    expect(offer()).toBe("false");                       // not private, but not offered until the uploader's next check
     expect(screen.queryByRole("alert")).toBeNull();
+    chat.sessions.sup1.conv = "c_sessions";               // offered again, the tag unchanged: only the event says so
+    told(daemon);
+    await waitFor(() => expect(offer()).toBe("true"));
+    expect(chat.sessions.sup1.tag).toBe("cache");
   });
 
   it("the stored switch shows apart from the current offer: a session not offered yet is not private", async () => {
@@ -113,14 +120,20 @@ describe("SessionContext owner_privacy", () => {
   });
 
   it("offline: private holds at once and the uploaded log's delete is shown as waiting, not failed", async () => {
-    const { chat } = offered({ code: "chat_offline", status: 503, message: "the uploaded log is not deleted yet", applied: true });
+    const { chat, daemon } = offered({ code: "chat_offline", status: 503, message: "the uploaded log is not deleted yet", applied: true });
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
     fireEvent.click(control());
     await waitFor(() => expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("delete-waiting"));
     expect(chat.sessions.sup1.private).toBe(true);
     expect(control().getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Delete again" })).toBeNull();     // nothing to repeat: it is queued
+    expect(within(screen.getByTestId("chat-private")).queryAllByRole("button")).toHaveLength(0);     // nothing to repeat: it is queued
+    // Later the link's delivery is refused for good: the control reads the session again and offers the repeat.
+    chat.sessions.sup1.log_delete = "unconfirmed";
+    told(daemon);
+    await waitFor(() => expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("delete-unconfirmed"));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(repeat()).toBeTruthy();
   });
 
   it("a delete not known to be queued is unconfirmed, and Delete again repeats it", async () => {
@@ -130,7 +143,7 @@ describe("SessionContext owner_privacy", () => {
     await waitFor(() => expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("delete-unconfirmed"));
     expect(control().getAttribute("aria-checked")).toBe("true");
     expect(screen.queryByRole("status")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Delete again" }));
+    fireEvent.click(repeat());
     await waitFor(() => expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("idle"));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(chat.sessions.sup1.private).toBe(true);
@@ -138,7 +151,7 @@ describe("SessionContext owner_privacy", () => {
 
   it("a delete the daemon already owes shows on load, after a restart or another window", async () => {
     offered(undefined, { private: true, conv: undefined, log_delete: "unconfirmed" });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Delete again" })).toBeTruthy());
+    await waitFor(() => expect(repeat()).toBeTruthy());
     expect(control().getAttribute("aria-checked")).toBe("true");
   });
 
