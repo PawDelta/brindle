@@ -56,7 +56,7 @@ def rename(db: DB, root_id: str, name: str | None) -> str | None:
     root = db.get_agent(root_id)
     if root is None or root.parent_id is not None or root.mode != "interactive":
         raise agents.AgentError(f"no session {root_id!r}")
-    identity_lock.ensure(root)
+    identity_lock.ensure(root, fresh=True)   # not a cached answer: an account switch moments ago still stops it
     name = normalize_name(name)
     db.update_agent(root.id, name=name)
     refresh_window_title(db, root.id)

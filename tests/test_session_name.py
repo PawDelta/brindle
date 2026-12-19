@@ -1,5 +1,33 @@
-from brindle import autopilot, cli, sessions, view, watch, workspaces
+import json
+
+import pytest
+
+from brindle import (agents, autopilot, cli, company_identity, company_login, identity_lock, sessions, signin_pause,
+                     view, watch, workspaces)
 from brindle.db import Agent
+
+_REAL_CHECK = signin_pause.check    # before conftest's autouse stub replaces it
+
+
+def test_rename_is_refused_after_an_account_switch_within_the_cache_window(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("session1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, 1))
+    db.update_agent("session1", name="Owner's name")
+    signed_in = {"org": "org-a"}
+    monkeypatch.setattr(company_identity, "_cache", {})
+    monkeypatch.setattr(company_identity, "_setup", lambda: None)
+    monkeypatch.setenv("BRINDLE_CLAUDE_BIN", "/fake/claude")
+    monkeypatch.setattr(company_login, "which", lambda name: "/fake/claude")
+    monkeypatch.setattr(company_login, "run_cmd", lambda argv, *args, **kwargs: (0, json.dumps(
+        {"loggedIn": True, "orgId": signed_in["org"], "orgName": "Org"})))
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda agent_id: "claude org Org (org-a)")
+    monkeypatch.setattr(signin_pause, "check", _REAL_CHECK)
+    assert identity_lock.locked_by("session1") is None     # the sidebar primed the cache with the owner
+
+    signed_in["org"] = "org-b"   # another account signs in before the rename is submitted
+    with pytest.raises(agents.AgentError):
+        sessions.rename(db, "session1", "")
+    assert db.get_agent("session1").name == "Owner's name"
 
 
 def test_session_name_survives_a_new_goal_until_cleared(db, repo):
