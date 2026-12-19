@@ -9,6 +9,67 @@ from brindle import bus
 from brindle.db import Agent, Workspace
 
 
+def test_daemon_idle_cpu_queue_poll_skips_finished_tasks(db):
+    from brindle import tasks
+
+    def add(state, count):
+        db.conn.executemany(
+            "INSERT INTO tasks(id, repo_root, caller_ws_id, profile, task_text, mode, isolate, state, created_at)"
+            " VALUES (?, '/repo', 'w', 'dev', '', 'assign', 1, ?, 0)",
+            ((f"{state}-{i}", state) for i in range(count)))
+
+    def poll():
+        steps = 0
+
+        def count():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        db.conn.set_progress_handler(count, 1)
+        try:
+            assert [task.id for task in tasks.queued(db)] == ["pending-0"]
+        finally:
+            db.conn.set_progress_handler(None, 0)
+        return steps
+
+    add("pending", 1)
+    before = poll()
+    add("merged", 256)
+    assert poll() < 2 * before
+
+
+def test_daemon_idle_cpu_db_open_avoids_redundant_permission_writes(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    import pytest
+
+    from brindle.db import DB
+
+    if os.name != "posix":
+        pytest.skip("POSIX file modes")
+    path = tmp_path / "daemon.db"
+    first = DB(str(path))
+    writes = 0
+    chmod = os.chmod
+
+    def record(target, mode):
+        nonlocal writes
+        writes += 1
+        chmod(target, mode)
+
+    try:
+        path.chmod(0o644)
+        monkeypatch.setattr(os, "chmod", record)
+        for _ in range(3):
+            DB(str(path)).conn.close()
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert writes == 1
+    finally:
+        first.conn.close()
+
+
 def test_daemon_idle_cpu_packed_refs_read_once_per_revision(tmp_path, monkeypatch):
     from brindle import status_cache
     from brindle.daemon import session_review
