@@ -127,7 +127,8 @@ def test_deleted_reply_before_first_thread_fetch_evicts_sent_upload(db, monkeypa
 
 
 @pytest.mark.variant("a sent upload's thread pointer names no file, so only the file row's own stamp expires it")
-def test_sent_expiry_removes_a_sent_upload_offline_though_its_thread_was_never_opened(db, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_sent_expiry_removes_a_sent_upload_offline_though_its_thread_was_never_opened(db, monkeypatch, legacy):
     api = LibraryApi(convs={CONV: [{"t": "message", "seq": 1}]})
     signed_in(monkeypatch, api)
     synced(db, CONV, api.log[CONV])
@@ -144,6 +145,8 @@ def test_sent_expiry_removes_a_sent_upload_offline_though_its_thread_was_never_o
     now = time.time()
     assert chat_cache.apply_retention(db, ORG, 30, now + 29 * chat_cache.DAY) == 0
     assert path.is_file()                                           # inside the window it stays
+    if legacy:      # a row cached before the stamp existed: its bytes' modification time stands in
+        db.conn.execute("UPDATE chat_files SET at=0 WHERE file=?", (file,))
     assert chat_cache.apply_retention(db, ORG, 30, now + 31 * chat_cache.DAY) == 0
     assert not path.exists()
     assert chat_cache.cached_file(db, ORG, file) is None
