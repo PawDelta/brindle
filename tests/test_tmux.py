@@ -308,6 +308,12 @@ def test_sidebar_hook_stays_silent_when_its_respawn_fails(tmp_path, monkeypatch)
     assert "no pane" in log.read_text() and "restarting it failed" in log.read_text()
 
 
+TMUX_WINDOW_TITLES = pytest.mark.skipif(
+    sys.platform == "win32", reason="psmux windows aren't retitled by design (it can't check pane ownership in "
+    "the same command); test_window_title_is_left_alone_on_psmux covers that path")
+
+
+@TMUX_WINDOW_TITLES
 @pytest.mark.variant("launch tests run these lines but none reads the window name back; only this asserts the title")
 def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo, monkeypatch):
     """The chat window reads `<id> · <name>` like its sidebar row; renaming or clearing retitles it."""
@@ -388,6 +394,7 @@ def test_window_title_is_left_alone_on_psmux(monkeypatch):
     assert not tmux.set_window_title("%1", "sess1234", "sess · Name") and sent == []
 
 
+@TMUX_WINDOW_TITLES
 @pytest.mark.variant("the daemon start tests run this route but none reads the window title; failed before the fix")
 def test_window_title_takes_the_name_the_app_saves_after_launch(tmp_path, db, repo, monkeypatch):
     """The app saves a new session's name after its launch thread may already have titled the window."""
