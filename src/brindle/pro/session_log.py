@@ -772,9 +772,9 @@ class Uploader:
         found = row(db, root_id) or {}
         since = int(found.get("log_seq") or 0)
         follower = self._followers.get(root_id)
-        # A follower left behind the saved position (the transcript boundary moved on while the session was
-        # private) would read, and so upload, what was written meanwhile.
-        if follower is None or str(follower.path) != path or follower.seq < since:
+        # A failed outbox transaction leaves the follower ahead of the saved position. Reopening
+        # after privacy can leave it behind. In either case resume from the committed boundary.
+        if follower is None or str(follower.path) != path or follower.seq != since:
             follower = self._followers[root_id] = native_events.Follower(path, since)
         events = [e for e in follower.events(LOG_BATCH) if e.get("type") != "delta"]
         if not events and follower.seq == int(found.get("log_seq") or 0):
