@@ -1386,6 +1386,8 @@
    "body": {
     "tag": "contract",
     "private": true,
+    "offered": false,
+    "log_delete": null,
     "conv": null,
     "state": "idle",
     "request": null,
@@ -1400,7 +1402,9 @@
    "content_type": "application/json",
    "body": {
     "tag": "contract",
-    "private": true,
+    "private": false,
+    "offered": false,
+    "log_delete": null,
     "conv": null,
     "state": "idle",
     "request": null,

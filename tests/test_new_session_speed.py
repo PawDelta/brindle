@@ -29,10 +29,14 @@ def nothing_starting(monkeypatch):
     monkeypatch.setattr(svc, "_readying", {}, raising=False)
 
 
-def _start(db, repo, monkeypatch) -> str:
+def _start(db, repo, monkeypatch, *, private_at_launch=None) -> str:
     """POST /v1/sessions as the app sends it, its CLI's launch faked: the window it opens is recorded."""
 
     def launch(own, agent, ws, **kw):
+        if private_at_launch is not None:
+            from brindle.pro import session_log
+
+            private_at_launch.append(bool((session_log.row(own, agent.id) or {}).get("private")))
         with agents._launch_step("window_s"):
             own.update_agent(agent.id, tmux_window="%7", tmux_server="brindle-x")
 
@@ -42,11 +46,20 @@ def _start(db, repo, monkeypatch) -> str:
     monkeypatch.setattr(svc, "preflight", lambda *a: [])
     monkeypatch.setattr(agents, "_launch", launch)
     monkeypatch.setattr(svc, "cull_detached", lambda root=None: None)
-    got = routes_actions.start_session(db, {}, {"repo": str(repo)})
+    body = {"repo": str(repo)}
+    if private_at_launch is not None:
+        body["chat_private"] = True
+    got = routes_actions.start_session(db, {}, body)
     for t in threading.enumerate():
         if t.name.startswith("brindle-launch-"):
             t.join(5)
     return got["id"]
+
+
+def test_private_launch_is_private_before_the_pane_exists(db, repo, monkeypatch):
+    observed = []
+    _start(db, repo, monkeypatch, private_at_launch=observed)
+    assert observed == [True]
 
 
 def test_a_new_session_logs_its_ready_detail_once_the_app_has_attached(db, repo, monkeypatch, caplog):

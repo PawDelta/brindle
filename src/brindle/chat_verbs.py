@@ -581,7 +581,7 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
     saved Allow posts now; otherwise the owner is asked on the existing permission card, and nothing is
     uploaded or queued until they allow every file. A second call for the same files while that ask is
     open joins it."""
-    from brindle import permissions
+    from brindle import agents, permissions
     from brindle.config import load_repo_config
 
     ws, found = _session_files(ctx, files)        # each file's bytes are read now: the allow covers these
@@ -590,15 +590,21 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
     cfg = load_repo_config(ws.repo_root)
     reqs = [permissions.attach_file(conv, p.name, str(p), ws.path, ws.repo_root, ctx.root_id) for p in paths]
     rules = permissions.all_rules(ws.repo_root)
-    decisions = [permissions.decide(r, checks=cfg.checks, rules=rules) for r in reqs]
+    # The session's own policy rules the request: a restricted session (a work request's) asks about every
+    # attachment, once, whatever the person's saved Allows say.
+    required = agents.preset_required(ctx.db, ctx.root_id)
+    decisions = [permissions.decide(r, checks=cfg.checks, rules=rules, session=ctx.root_id, preset_required=required)
+                 for r in reqs]
     for p, d in zip(paths, decisions, strict=True):
         if d.decision == "deny":
             raise VerbError(f"{p.name} is not attached: {d.reason}")
+    restricted = required or permissions.session_preset(ctx.root_id) is not None
     names = ", ".join(p.name for p in paths)
     def saved(d) -> bool:       # a saved action, or the exact rule an earlier "Allow always" wrote
         return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.match_type == "exact"
                                  and d.rule.match.startswith(permissions.ATTACH_FILE + ":"))
-    if all(d.decision == "allow" and saved(d) for d in decisions):    # only a saved Allow settles it unasked
+    # Only a saved Allow settles it unasked, and never under a session preset (its approval is once, by the person).
+    if not restricted and all(d.decision == "allow" and saved(d) for d in decisions):
         return _attach(ctx, row, key, payload, found)
     asked = (ctx.root_id, conv, frozenset(str(p) for p in paths))
     with _asking_lock:
@@ -621,13 +627,13 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
                                               hold=cfg.permission_hold_seconds, from_daemon=True) if agent else None
                 if answer not in ALLOWED:
                     return
-                if answer == "allow_always":
+                if answer == "allow_always" and not restricted:     # a restricted ask is approved once only
                     always.append(req)
             for req in always:          # as the Inbox's allow-always does: brindle's exact rule, once allowed
                 permissions.add_rule(*permissions.learnable_pattern(req), "allow")
             # The owner's answer can come long after the call: the session, the account and the policy
             # must still allow it before anything is queued.
-            fresh = _still_allowed(db, ctx, reqs)
+            fresh = _still_allowed(db, ctx, reqs, required)
             if fresh is not None:
                 _attach(fresh, row, key, payload, found)
         finally:
@@ -640,9 +646,10 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
             f"posted to #{row['name']} once they do. Nothing is uploaded before that.")
 
 
-def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any]) -> _Ctx | None:
+def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) -> _Ctx | None:
     """``ctx`` on ``db`` when, after the owner's wait, the session is still an offered lead, the signed-in
-    account is the same and no policy denies a file; else None (unknown counts as no)."""
+    account is the same and no policy denies a file (a mandatory preset gone from the store denies); else
+    None (unknown counts as no)."""
     from brindle import permissions
     from brindle.config import load_repo_config
     from brindle.daemon.routes_chat import _account
@@ -657,7 +664,8 @@ def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any]) -> _Ctx | None:
         repo_root = reqs[0].repo_root if reqs else None
         cfg = load_repo_config(repo_root)
         rules = permissions.all_rules(repo_root)
-        if any(permissions.decide(r, checks=cfg.checks, rules=rules).decision == "deny" for r in reqs):
+        if any(permissions.decide(r, checks=cfg.checks, rules=rules, session=ctx.root_id,
+                                  preset_required=required).decision == "deny" for r in reqs):
             return None
     except (ServiceError, OSError, ValueError):
         return None

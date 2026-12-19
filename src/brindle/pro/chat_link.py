@@ -1019,11 +1019,8 @@ class ChatLink:
         async with self._turn():
             try:
                 return await self.catch_up(conv)
-            except ChatError as e:
-                if e.code == "not_a_member" or e.status == 404:
-                    await self.drop(conv)
-                else:
-                    log.debug("brindle: catching up %s was refused: %s", conv, e)
+            except ChatError as e:      # a membership refusal was handled, against its epoch, by catch_up
+                log.debug("brindle: catching up %s was refused: %s", conv, e)
             except Exception:  # noqa: BLE001 - unknown: nothing is deleted, the next connect catches up
                 log.debug("brindle: catching up %s failed", conv, exc_info=True)
         return 0
@@ -1044,6 +1041,7 @@ class ChatLink:
                 return
             self.stats["fetches"] += 1
             try:
+                await self.reread_pending(conv, epoch)      # owed from before a restart or a failed read
                 got = await self._take_page(conv, epoch, page, have)
             except ChatError as e:
                 if e.code != "not_a_member" and e.status != 404:
@@ -1059,26 +1057,37 @@ class ChatLink:
     async def catch_up(self, conv: str) -> int:
         """``events(after=have)`` while ``have < head``; each page applied in one transaction that moves
         ``have``. Returns how many events were applied."""
-        applied = 0
+        applied, owed = 0, True
         while conv in self.members:
-            async with self._serial(conv):
-                epoch = self._epoch_of(conv)
-                row = await self._db(chat_cache.conv_row, self.org, conv) or {}
-                have, head = int(row.get("have") or 0), int(row.get("head") or 0)
-                if have >= head:
-                    if conv in self._again:
-                        self._again.discard(conv)
-                        continue
-                    return applied
-                page = await self._server(self.api.events, conv, have, PAGE)
-                self.stats["fetches"] += 1
-                got = await self._take_page(conv, epoch, page, have)
-                if got is _REMOVED:
+            epoch = self._epoch_of(conv)
+            try:
+                async with self._serial(conv):
+                    epoch = self._epoch_of(conv)        # the membership as it stands once the lock is held
+                    if owed:        # a read of an edit that failed before, or before a restart
+                        owed = False
+                        await self.reread_pending(conv, epoch)
+                    row = await self._db(chat_cache.conv_row, self.org, conv) or {}
+                    have, head = int(row.get("have") or 0), int(row.get("head") or 0)
+                    if have >= head:
+                        if conv in self._again:
+                            self._again.discard(conv)
+                            continue
+                        return applied
+                    page = await self._server(self.api.events, conv, have, PAGE)
+                    self.stats["fetches"] += 1
+                    got = await self._take_page(conv, epoch, page, have)
+            except ChatError as e:
+                if e.code != "not_a_member" and e.status != 404:
+                    raise
+                got = _REMOVED
+            if got is _REMOVED:
+                # Removed, and maybe added back while a read was pending: only the membership it read is dropped.
+                if self._epoch_of(conv) == epoch and conv in self.members:
                     await self.drop(conv)
-                    return applied
-                if not got:     # discarded (the conversation moved on), or a gap in the page
-                    return applied
-                applied += got
+                return applied
+            if not got:     # discarded (the conversation moved on), or a gap in the page
+                return applied
+            applied += got
         return applied
 
     async def _take_page(self, conv: str, epoch: tuple[int, int], page: dict, have: int) -> Any:
@@ -1089,22 +1098,24 @@ class ChatLink:
         if got is _REMOVED or not got:
             return got
         self.stats["applied"] += got
-        # An edit event names its message and carries no text: the message is read again (c1).
-        for target in sorted({e["target"] for e in page.get("events") or []
-                              if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
-                              and e["seq"] > have and isinstance(e.get("target"), int) and not e.get("root")}):
-            await self.reread(conv, target, epoch)
-        for root, target in sorted({(e["root"], e["target"]) for e in page.get("events") or []
-                                    if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
-                                    and e["seq"] > have and isinstance(e.get("target"), int)
-                                    and isinstance(e.get("root"), int)}):
-            await self.reread_reply(conv, root, target, epoch)
+        await self.reread_pending(conv, epoch)
         # A conv event says what changed (a name, a Slack link: b2) and never the new value: the
         # conversation is read again.
         if any(isinstance(e, dict) and e.get("t") == "conv" and isinstance(e.get("seq"), int) and e["seq"] > have
                for e in page.get("events") or []):
             await self.reread_conv(conv, epoch)
         return got
+
+    async def reread_pending(self, conv: str, epoch: tuple[int, int]) -> None:
+        """Every applied edit whose message is not read again yet (c1). An edit event names its message and
+        carries no text; ``have`` moves past it when the page is applied, so the read still owed is kept
+        in the cache with it and dropped once it succeeded: one that failed (or a restart before it) is
+        read at the next catch-up or connect instead of leaving the old text for good."""
+        for root, target in await self._db(chat_cache.pending_rereads, self.org, conv):
+            if root:
+                await self.reread_reply(conv, root, target, epoch)
+            else:
+                await self.reread(conv, target, epoch)
 
     async def reread_conv(self, conv: str, epoch: tuple[int, int] | None = None) -> bool:
         """The conversation read again from the server (after a ``conv`` event) and kept on the cached
@@ -1136,7 +1147,8 @@ class ChatLink:
         """Message ``seq`` of the conversation's own log read again from the server (after an ``edit``
         event), and the cached copy replaced, unless the conversation was removed meanwhile. A refusal
         that says the person is no longer a member goes to the caller; any other failure leaves the
-        cached text as it was. Whether the cache changed."""
+        cached text as it was. Whether the read is settled: the server answered (the pending read is
+        dropped), not that the cache changed."""
         epoch = self._epoch_of(conv) if epoch is None else epoch
         try:
             page = await self._server(self.api.around, conv, seq, 0)
@@ -1151,11 +1163,14 @@ class ChatLink:
         found = [m for m in page.get("messages") or [] if isinstance(m, dict) and m.get("seq") == seq]
 
         def put(db: DB) -> bool:
-            if not found or self._epoch_of(conv) != epoch or conv not in self.members:
+            if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
-            if not chat_cache.replace_message(db, self.org, conv, found[0]):
-                return False
-            self._publish(db, "message", conv=conv, seq=seq)
+            if found:
+                if chat_cache.replace_message(db, self.org, conv, found[0]):
+                    self._publish(db, "message", conv=conv, seq=seq)
+            elif any(r["seq"] == seq for r in chat_cache.messages(db, self.org, conv, seq - 1, 1)):
+                return False        # an answer without the message the cache still holds: read again later
+            chat_cache.settle_reread(db, self.org, conv, 0, seq)
             return True
 
         return await self._db(put)
@@ -1169,7 +1184,13 @@ class ChatLink:
             return any(r["seq"] == seq for r in chat_cache.messages(db, self.org, conv, seq - 1, 1, thread=root))
 
         if not await self._db(held):
-            return False
+            def settle(db: DB) -> bool:
+                if self._epoch_of(conv) != epoch or conv not in self.members:
+                    return False
+                chat_cache.settle_reread(db, self.org, conv, root, seq)
+                return True
+
+            return await self._db(settle)
         try:
             page = await self._server(self.api.thread, conv, root, seq - 1, 1)
         except ChatError as e:
@@ -1183,10 +1204,14 @@ class ChatLink:
         found = [r for r in page.get("replies") or [] if isinstance(r, dict) and r.get("seq") == seq]
 
         def put(db: DB) -> bool:
-            if not found or self._epoch_of(conv) != epoch or conv not in self.members:
+            if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
-            chat_cache.apply_thread(db, self.org, conv, root, {**page, "replies": found})
-            self._publish(db, "message", conv=conv, seq=seq, root=root)
+            if found:
+                chat_cache.apply_thread(db, self.org, conv, root, {**page, "replies": found})
+                self._publish(db, "message", conv=conv, seq=seq, root=root)
+            else:
+                return False        # an answer without the reply the cache holds: read again later
+            chat_cache.settle_reread(db, self.org, conv, root, seq)
             return True
 
         return await self._db(put)
@@ -1341,7 +1366,9 @@ class ChatLink:
             # A conversation held here tells its open cards from its own `request` event (_apply).
             await self._db(self._publish, "request", request=event.get("request"), conv=conv)
         elif kind == "profile":
-            await self._db(self._publish, "state")
+            # Another device changed the handle or the notification settings: GET /chat serves the cached
+            # `me`, so it is read again (the bootstrap saves it and publishes `state`) before the app hears.
+            await self.settings_changed()
 
     async def settings_changed(self) -> None:
         """An admin changed the organization's chat settings (a ``settings`` person event, or the person
@@ -1474,10 +1501,15 @@ class ChatLink:
         def send() -> dict:
             db = self._db_factory()
             try:
-                return plan_outbox.deliver_chat(
+                owed = session_log.log_delete_state(db, root_id)
+                done = plan_outbox.deliver_chat(
                     db, owner, doc, lambda tail, body: session_log.send_row(
                         db, self.api, root_id, tail, body, account=(self.org, owner)),
                     kind="session")
+                if session_log.log_delete_state(db, root_id) != owed:
+                    # The app shows what the delete owes (waiting, unconfirmed): it reads the session again.
+                    session_log.tell_session_changed(db, self.org, root_id)
+                return done
             finally:
                 if self._db_factory is DB:
                     db.conn.close()
