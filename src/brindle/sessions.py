@@ -39,6 +39,14 @@ def clean_label(text: str | None) -> str:
     return _TERMINAL_CONTROLS.sub("", text or "").strip()
 
 
+def fallback_label(profile: str, provider: str, headless: object = None) -> str:
+    """What a session with neither a name nor a goal summary is called."""
+    name = profile.replace("-", " ").capitalize()
+    if provider != "claude":
+        return f"{name} ({provider})"
+    return f"{name} (headless)" if headless else name
+
+
 def normalize_name(raw: str | None) -> str | None:
     """Keep a name on one line. An empty name clears it."""
     return " ".join((raw or "").split())[:80] or None
@@ -57,8 +65,11 @@ def rename(db: DB, root_id: str, name: str | None) -> str | None:
 
 def window_title(db: DB, root_id: str) -> str | None:
     """``<short id> · <name>`` for the session's tmux window, matching its sidebar row."""
-    label = display_name(db, root_id)
-    return f"{root_id[:4]} · {label}" if label else None
+    root = db.get_agent(root_id)
+    if root is None or identity_lock.locked_by(root_id):
+        return None
+    label = display_name(db, root_id) or fallback_label(root.profile, root.provider, root.headless)
+    return f"{root_id[:4]} · {label}"
 
 
 def refresh_window_title(db: DB, root_id: str) -> None:

@@ -322,6 +322,9 @@ def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo
     def title():
         return tmux._tmux("display-message", "-p", "-t", pane, "#{window_name}").stdout.strip()
 
+    sessions.rename(db, "sess1234", "Early name")
+    sessions.rename(db, "sess1234", "")   # cleared before any goal: the sidebar's fallback, not the stale name
+    assert title() == "sess · Supervisor"
     autopilot.set_goal(db, "sess1234", "Build the settings page", [("Do it", None, None)], summary="Settings page")
     assert title() == "sess · Settings page"
     sessions.rename(db, "sess1234", "Account tools")

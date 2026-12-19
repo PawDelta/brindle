@@ -317,11 +317,7 @@ def render_agent(a: dict, ws: dict, now: float, width: int, spend: float | str |
     goal_summary = sessions.clean_label(a.get("session_summary"))
     name = session_name or goal_summary
     if not name:
-        name = a["profile"].replace("-", " ").capitalize()
-        if a["provider"] != "claude":
-            name += f" ({a['provider']})"
-        elif a.get("headless"):
-            name += " (headless)"
+        name = sessions.fallback_label(a["profile"], a["provider"], a.get("headless"))
     lines = [Line(fit(f"  {icon} {name}", width), style, agent=a, workspace=ws,
                   needs=1 if reason else 0)]
     if session_name and goal_summary and goal_summary != session_name and width > 5:
