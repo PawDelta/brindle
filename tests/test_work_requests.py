@@ -549,6 +549,8 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
         "A leading find option before the starting path must not hide the path")),
     pytest.param("find . -newer {repo}/README.md", marks=pytest.mark.variant(
         "A find test compares with a file: the file is read for its time")),
+    pytest.param("rg x README.md", marks=pytest.mark.variant(
+        "A reader the restricted preset has no supported form for is refused, even on a local file")),
     pytest.param("find -L sub* -name x", marks=pytest.mark.variant(
         "A pattern that names a folder is expanded before the walk: the matched folder holds an outward link")),
 ])
@@ -573,9 +575,10 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     assert decide("Bash", {"command": "cat README.md"}) == "allow"
     assert decide("Bash", {"command": "ls ."}) == "allow"
     assert decide("Bash", {"command": "grep /api README.md"}) != "deny"
-    # A search of one local file walks nothing else, whatever links the worktree holds.
-    assert decide("Bash", {"command": "grep -R x README.md"}) == "allow"
-    assert decide("Bash", {"command": "rg x README.md"}) != "deny"
+    # The supported forms with explicit local operands, whatever links the worktree holds.
+    for supported in ("grep -n x README.md", "head -n 3 README.md", "find . -name x -type f", "sed -n 1p README.md",
+                      "git add README.md"):
+        assert decide("Bash", {"command": supported}) == "allow", supported
 
 
 @pytest.mark.parametrize("link", [

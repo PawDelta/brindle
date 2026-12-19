@@ -636,152 +636,140 @@ def _own_worktree(req: Request) -> bool:
     return bool(rel) and ".git" not in Path(rel).parts
 
 
-# Programs whose operands are filesystem names (listed, not read): the restricted boundary covers them
-# as it does the readers'; the rest of NAME_ONLY (echo, test, basename...) only handle text.
-_FS_NAMES = frozenset({"ls", "tree", "find", "du", "df", "stat", "realpath", "readlink", "fd", "fdfind"})
-# Programs whose first operand is a script or filter, not a file, unless -e/-f gives it another way.
-_SCRIPT_FIRST = frozenset({"sed", "awk", "jq", "yq"})
-_FILE_VALUE_OPTIONS = ("-f", "--file", "--from-file")
-# A sed, awk or jq option that gives the script itself (or a file of it): the operands are then all files.
-_SCRIPT_OPTION = re.compile(r"-[^-]*[ef].*|--(expression|file|from-file)(=.*)?", re.DOTALL)
-# git add/commit options that take a file to read (a commit message, a template, a list of paths): short
-# (-F, -t, maybe attached or in a cluster of flags) and long ones, which git also takes abbreviated.
-_GIT_SHORT_FILE_OPTION = re.compile(r"-[asnveiopq]*[Ft](?P<attached>.*)", re.DOTALL)
-_GIT_LONG_FILE_OPTIONS = ("file", "template", "pathspec-from-file")
-# Options that make find, du and tree list through symlinked directories.
-_FOLLOWS = {"find": ("-L", "-follow"), "du": ("-L",), "tree": ("-l",)}
-
-
-# find's leading options (BSD -E -d -s -x -X, the link options, GNU -O<n>); -f PATH (BSD) and -D <debug>
-# take a value. The tests whose value is a file to compare with.
-_FIND_START_OPTION = re.compile(r"-[HLPEdsxX]|-O\d*")
-_FIND_FILE_TESTS = re.compile(r"-(newer|anewer|cnewer|samefile|newer[acBm][acBmt])")
-
-
-def _find_operands(args: list[str]) -> list[str]:
-    """The files and folders a find command names: those after its leading options (and BSD's -f),
-    up to its first test, and the file a test compares with (``-newer FILE``)."""
-    operands, i = [], 0
-    while i < len(args) and (_FIND_START_OPTION.fullmatch(args[i]) or args[i] in ("-f", "-D")):
-        if args[i] == "-f" and i + 1 < len(args):
-            operands.append(args[i + 1])
-        i += 2 if args[i] in ("-f", "-D") else 1
-    while i < len(args) and args[i][:1] not in ("-", "(", "!"):
-        operands.append(args[i])
-        i += 1
-    operands += [args[j + 1] for j in range(i, len(args) - 1) if _FIND_FILE_TESTS.fullmatch(args[j])]
-    return operands
+# The shell commands a restricted session may use to read or list files, as a positive list. Each is
+# (flags that take nothing, options that take a value, whether its first operand is a pattern);
+# only these single letters are understood (no long options, no recursion, no following links) and
+# every file operand must be a literal name or a pattern whose every match is inside the worktree.
+# Anything else a file reader or lister is asked to do is refused (_shell_reads_outside).
+_SHELL_READERS: dict[str, tuple[str, str, bool]] = {
+    "cat": ("nbsAET", "", False), "tac": ("", "", False), "rev": ("", "", False), "nl": ("", "", False),
+    "head": ("qv", "nc", False), "tail": ("qv", "nc", False), "wc": ("lwcmL", "", False),
+    "ls": ("1aAlhdtrSFGp", "", False), "sort": ("nrufbdhV", "", False), "uniq": ("cdui", "", False),
+    "cut": ("s", "dfc", False), "grep": ("nilcwvoxFEHhsqLI", "emABC", True),
+    "egrep": ("nilcwvoxFHhsqLI", "emABC", True), "fgrep": ("nilcwvoxHhsqLI", "emABC", True),
+}
+# Programs that list names, not contents, besides those of NAME_ONLY that only handle text.
+_LISTERS = frozenset({"ls", "tree", "find", "du", "df", "stat", "realpath", "readlink", "fd", "fdfind"})
+# git add/commit: the long flags and the short letters a restricted session may give them (a message
+# with -m, paths); any other option, such as -F or --template, reads a file and is refused.
+_GIT_LOCAL_FLAGS = frozenset({"--all", "--amend", "--no-edit", "--no-verify", "--allow-empty", "--quiet",
+                              "--verbose", "--signoff", "--dry-run", "--update", "--"})
+_GIT_LOCAL_LETTERS = "aAsnqvu"
+_FIND_TESTS = ("-name", "-iname", "-type", "-maxdepth", "-mindepth")
 
 
 def _shell_reads_outside(req: Request) -> bool:
-    """Whether a shell command names a file outside the session's own worktree for a program to
-    read or list: a reader's or lister's operand (``cat``, ``ls``, ``grep PATTERN FILE``...), the
-    names a pattern expands to, a file an option reads (``git commit -F``, ``grep -f``), as the
-    path tools' reads are confined (_own_worktree). A name counts only if it exists, so search text
-    (``grep /api README.md``) is no read; a file operand pattern that can't be expanded exactly fails
-    closed."""
+    """Whether a shell command is not one a restricted session may run for reading or listing
+    files, by what the session may touch: the commands of _SHELL_READERS (and find with -name,
+    -iname, -type, -maxdepth, -mindepth; sed -n with a print script; git add and commit with a
+    message and paths) used only with the options they list and with file operands that are
+    literal names or patterns every match of which is inside its own worktree (_own_worktree,
+    through symlinks). Any other file reader or lister, option or operand that can't be read exactly
+    (a variable, a pattern with a POSIX class, one matching too much) is refused, as the Read
+    path tool refuses a file outside the worktree. A command none of this concerns passes."""
     from brindle.native.permissions import _simple_commands
 
     parsed = _simple_commands(req.command or "")
     cwd = req.cwd or req.worktree
 
-    def outside_path(path: str) -> bool:
-        return os.path.lexists(path) and not _own_worktree(replace(req, kind="read", command=None, path=path))
-
-    def outside(word: str) -> bool:
-        if not word or word == "-":
+    def inside(word: str) -> bool:
+        """``word`` is a literal name, or a pattern, whose every match is in the worktree."""
+        if word == "-":
+            return True
+        if any(c in word for c in "$`") or any(m in word for m in ("[:", "[=", "[.")):
             return False
         names = _expanded(req, word)
-        if any(outside_path(os.path.join(cwd, name)) for name in names or []):
-            return True
-        # A pattern that can't be expanded exactly (a POSIX class, too many entries) may name anything:
-        # an unresolved file operand fails closed.
-        return any(c in word for c in "*?[") and (names is None or any(m in word for m in ("[:", "[=", "[.")))
+        return names is not None and all(
+            _own_worktree(replace(req, kind="read", command=None, path=os.path.join(cwd, name))) for name in names)
 
-    def folders_of(words: list[str]) -> list[str] | None:
-        """The folders ``words`` name, each pattern expanded; None when one can't be expanded."""
-        out = []
-        for word in words:
-            names = _expanded(req, word)
-            if names is None or any(c in word for c in "*?[") and any(m in word for m in ("[:", "[=", "[.")):
+    def operands(args: list[str], flags: str, values: str, pattern_first: bool) -> list[str] | None:
+        """The file operands of ``args`` read with the options given, or None for an unsupported form."""
+        found, i, patterned, ended = [], 0, False, False
+        while i < len(args):
+            arg = args[i]
+            i += 1
+            if ended or arg == "-" or not arg.startswith("-"):
+                found.append(arg)
+            elif arg == "--":
+                ended = True
+            elif arg.startswith("--"):
                 return None
-            out += [name for name in names if os.path.isdir(os.path.join(cwd, name))]
-        return out
+            elif re.fullmatch(r"-\d+", arg) and values:    # head -5
+                continue
+            else:
+                for n, letter in enumerate(arg[1:], 1):
+                    if letter in flags:
+                        continue
+                    if letter not in values:
+                        return None
+                    patterned = patterned or letter == "e"
+                    if n == len(arg) - 1:    # its value is the next word
+                        if i >= len(args):
+                            return None
+                        i += 1
+                    break
+        if pattern_first and not patterned:
+            if not found:
+                return None
+            found = found[1:]
+        return found
 
-    def walks_outside(words: list[str], follow: bool, default: bool = True) -> bool:
-        """Whether a file or folder under a folder ``words`` name (the working one, if none and
-        ``default``) is outside. A walk that can't be finished, or a pattern that can't be expanded, is
-        outside for a following walk: nothing then proves it isn't."""
-        dirs = folders_of(words)
-        if dirs is None:
-            return follow
-        budget = [WALK_LIMIT]
-        for d in dirs or (["."] if default else []):
-            found = _tree(os.path.join(cwd, d), budget, spelling=d, follow=follow)
-            if found is None:
-                return follow
-            if any(outside_path(path) for path in found):
-                return True
-        return False
+    def git_paths(gargs: list[str]) -> list[str] | None:
+        """The paths of a git add or commit that uses only the supported options, else None."""
+        paths, i = [], 0
+        while i < len(gargs):
+            arg = gargs[i]
+            i += 1
+            if arg in _GIT_LOCAL_FLAGS:
+                continue
+            if arg.startswith("--message="):
+                continue
+            if arg == "--message" or re.fullmatch(r"-[%s]*m" % _GIT_LOCAL_LETTERS, arg):
+                if i >= len(gargs):
+                    return None
+                i += 1    # the message is the next word
+            elif re.fullmatch(r"-[%s]*(m.*)?" % _GIT_LOCAL_LETTERS, arg) and arg != "-":
+                continue    # flags, or flags then -m with its message attached
+            elif arg.startswith("-"):
+                return None
+            else:
+                paths.append(arg)
+        return paths
 
     for words, _after in parsed or []:
         program, args = os.path.basename(words[0]), words[1:]
         if program == "git":
             for sub, gargs in _git_calls(shlex.join(words)):
-                if sub not in ("add", "commit"):
-                    continue
-                for i, arg in enumerate(gargs):
-                    if arg == "--":
-                        break
-                    given = None
-                    if arg.startswith("--"):
-                        name, equals, value = arg[2:].partition("=")
-                        if name and any(option.startswith(name) for option in _GIT_LONG_FILE_OPTIONS):
-                            given = value if equals else (gargs[i + 1] if i + 1 < len(gargs) else None)
-                    elif _GIT_SHORT_FILE_OPTION.fullmatch(arg):
-                        given = _GIT_SHORT_FILE_OPTION.fullmatch(arg)["attached"] or (
-                            gargs[i + 1] if i + 1 < len(gargs) else None)
-                    if outside(given or ""):
+                if sub in ("add", "commit"):
+                    paths = git_paths(gargs)
+                    if paths is None or not all(inside(p) for p in paths):
                         return True
             continue
-        if program in ("grep", "egrep", "fgrep", "rg"):
-            searched = _search_paths(words)
-            named = list(searched)
-            for i, arg in enumerate(args):     # -f FILE, -fFILE, --file=FILE: patterns read from a file
-                if arg in _FILE_VALUE_OPTIONS and i + 1 < len(args):
-                    named.append(args[i + 1])
-                elif arg.startswith("--file="):
-                    named.append(arg.partition("=")[2])
-                elif re.fullmatch(r"-[^-]*f.+", arg) and program != "rg":
-                    named.append(arg.partition("f")[2])
-            # Everything under each folder it names (the working one, only when it names nothing).
-            if _recurses(words) and walks_outside(searched, _follows_links(words), default=not searched):
-                return True
-        elif (program in _FS_NAMES or program in READONLY_PROGRAMS and program not in NAME_ONLY
-              or program in _SCRIPT_FIRST) and program != "tr":    # tr's operands are character sets
-            operands, options, scripted = [], True, False
-            for arg in args:
-                if options and arg == "--":
-                    options = False
-                elif options and arg.startswith("-"):
-                    scripted = scripted or bool(_SCRIPT_OPTION.fullmatch(arg))
-                    if arg.startswith("--") and "=" in arg:
-                        operands.append(arg.partition("=")[2])
-                    elif program in _SCRIPT_FIRST and arg.startswith("-f") and len(arg) > 2:
-                        operands.append(arg[2:])
+        if program == "find":
+            paths = list(itertools.takewhile(lambda a: not a.startswith("-"), args))
+            tests, j = args[len(paths):], 0
+            while j < len(tests):
+                if tests[j] == "-print":
+                    j += 1
+                elif tests[j] in _FIND_TESTS and j + 1 < len(tests):
+                    j += 2
                 else:
-                    operands.append(arg)
-            if program in _SCRIPT_FIRST and operands and not scripted:
-                operands = operands[1:]
-            if program == "find":
-                operands = _find_operands(args)
-            named = operands
-            if program in _FOLLOWS and any(a in _FOLLOWS[program] for a in args):
-                if walks_outside(operands, True, default=not operands):
-                    return True
-        else:
+                    return True    # any other test or action (-L, -newer, -exec, -follow ...) is unsupported
+            if not all(inside(p) for p in paths):
+                return True
             continue
-        if any(outside(word) for word in named):
+        if program == "sed":
+            if args[:1] != ["-n"] or len(args) < 2 or not _sed_readonly(args[:2]) or "-e" in args[:2]:
+                return True
+            if not all(inside(f) for f in args[2:]):
+                return True
+            continue
+        from_files = frozenset(READONLY_PROGRAMS) | _LISTERS | {"awk", "jq", "yq", "rg", "diff", "tree"}
+        if program not in from_files - (NAME_ONLY - _LISTERS) - {"tr"} and program not in _SHELL_READERS:
+            continue
+        supported = _SHELL_READERS.get(program)
+        files = operands(args, *supported) if supported else None
+        if files is None or not all(inside(f) for f in files):
             return True
     return False
 
@@ -2631,13 +2619,6 @@ def _search_paths(words: list[str]) -> list[str]:
             patterned = patterned or arg in ("-e", "-f", "--regexp", "--file")
             i += 2
             continue
-        cluster = _GREP_SHORT.fullmatch(arg) if words[0] != "rg" else None
-        if cluster and cluster["value"]:
-            # A cluster ending in an option that takes a value (-Rm 1, -nA 2): its value is the next
-            # word when nothing is attached to it.
-            patterned = patterned or cluster["value"][0] in "ef"
-            i += 1 if cluster["value"][1:] else 2
-            continue
         if arg.startswith("-") and arg != "-":
             patterned = patterned or arg.startswith(("--regexp=", "--file=")) or bool(
                 re.fullmatch(r"-[^-]*[ef].+", arg))
@@ -2891,11 +2872,7 @@ def _reads_clear(req: Request, words: list[str], path_denies: list[Rule]) -> boo
     a recursive grep or rg everything under each directory it names (the
     working directory when it names none). A pattern the expansion here
     can't read exactly (``[[:alpha:]]``), or a tree past WALK_LIMIT, is never clear."""
-    if words[0] in NAME_ONLY:
-        # Names, not contents: only the restricted preset's worktree boundary covers what they list.
-        path_denies = [r for r in path_denies if r.match_type == "outside-own-worktree"
-                       ] if words[0] in _FS_NAMES else []
-    if not path_denies:
+    if words[0] in NAME_ONLY or not path_denies:
         return True
     search = _git_search(req, words)
     if search is not None:
