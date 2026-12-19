@@ -307,7 +307,8 @@ def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, 
     pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"crash": True}, 1,
                  id="a process that died after pytest finished is not a duration failure"),
     pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"cmd": "uv run python scripts/check.py"}, 1,
-                 id="a script that runs pytest inside it is not rerun"),
+                 id="a script that runs pytest inside it is not rerun",
+                 marks=pytest.mark.variant("a non-pytest check must get no report: its inner runs would trigger one")),
 ])
 def test_a_duration_rerun_never_turns_a_real_failure_into_a_pass(db, repo, monkeypatch, first, again,
                                                                   extra, runs):
@@ -323,7 +324,12 @@ def test_a_duration_rerun_never_turns_a_real_failure_into_a_pass(db, repo, monke
     assert len(fake.envs) == runs
 
 
-@pytest.mark.parametrize("commit", [True, False], ids=["a commit", "an uncommitted edit"])
+@pytest.mark.parametrize("commit", [
+    pytest.param(True, id="a commit",
+                 marks=pytest.mark.variant("a new HEAD during the rerun, which the dirty-tree row does not move")),
+    pytest.param(False, id="an uncommitted edit",
+                 marks=pytest.mark.variant("a dirty tree during the rerun, which the HEAD comparison alone misses")),
+])
 def test_a_duration_rerun_needs_the_same_commit(db, repo, monkeypatch, commit):
     ws = branch(db, repo, "one")
 
