@@ -8,6 +8,7 @@ Request and reply bodies are the ``Chat*DTO`` classes each card adds to ``servic
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -421,13 +422,17 @@ def _current(db: DB, sub: str, link: Any, conv: str) -> dict:
     return got
 
 
-def _change(db: DB, sub: str, link: Any, conv: str, given: int | None, call) -> dict:
+def _change(db: DB, sub: str, link: Any, conv: str, given: int | None, call, *, current: dict | None = None) -> dict:
     """A versioned change to a conversation (spec.md 5.6). ``given``: the version the app was showing;
-    the daemon reads the current one only when the app has none. A change that lost to another
+    when absent, use the snapshot the edit was built from or fetch one. A change that lost to another
     member's is answered 409 ``conflict`` with the conversation as it is now, never retried."""
     from brindle.pro.chat_link import ChatError
 
-    version = given or _current(db, sub, link, conv).get("version")
+    version = given
+    if version is None:
+        if current is None:
+            current = _current(db, sub, link, conv)
+        version = current.get("version")
     if not isinstance(version, int):
         raise ServiceError("conflict", "the conversation's version is unknown; read it again", 409)
     try:
@@ -507,14 +512,22 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _account(db)
     cached = _conv(db, org, params)
     want = ChatLinksDTO.model_validate(body)
-    roots: dict[str, str] = {}
+    addresses: dict[str, None] = {}
     for root in want.repos:
         address = chat_cache.repo_address(root)
         if address is None:
             raise ServiceError("invalid", f"{root} has no remote Team chat can link", 422)
-        roots[address] = root
+        addresses[address] = None
+    # PUT replaces every link, but the picker can only remove local checkouts.
+    # Use the same snapshot for the other addresses and the fallback version.
+    current = _current(db, sub, link, cached["conv"])
+    existing = [a for a in current.get("links") or [] if isinstance(a, str)]
+    local = _repo_roots(db, existing)
+    for address in existing:
+        if address not in local:
+            addresses[address] = None
     conv = _change(db, sub, link, cached["conv"], want.if_version,
-                   lambda version: link.api.set_links(cached["conv"], list(roots), version))
+                   lambda version: link.api.set_links(cached["conv"], list(addresses), version), current=current)
     with _cache_read(db, sub, link):
         return _conv_dto(chat_cache.conv_row(db, org, cached["conv"]), conv,
                          roots=_repo_roots(db, [a for a in conv.get("links") or [] if isinstance(a, str)]))
@@ -606,8 +619,10 @@ def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
 # before it is shown.
 
 
-def _queue_quiet(db: DB, org: str, sub: str, link: Any, conv: str, tail: str, payload: dict) -> None:
-    plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (uuid.uuid4().hex, tail, payload))
+def _queue_quiet(db: DB, org: str, sub: str, link: Any, conv: str, tail: str, payload: dict,
+                 client_id: str | None = None) -> None:
+    """``client_id``: the write's own idempotency key, so queuing it again is the one row; else a fresh one."""
+    plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (client_id or uuid.uuid4().hex, tail, payload))
     link.wake(conv)
 
 
@@ -806,11 +821,53 @@ def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
         return _session_dto(db, root_id)
 
 
+PASS_ON_MARK = "pass-on:"     # agent_marks kind prefix: an instruction passed on, by account, message and session
+
+
+def _pass_instruction(db: DB, root_id: str, mark: str, text: str) -> None:
+    """The person's instruction to ``root_id``, delivered at most once per ``mark`` (its account, message and
+    session): the app sends a pass again when a reply is lost or a later write failed. Returns once it is
+    delivered, now or by an earlier attempt. 409 ``pass_unsettled`` while another attempt is delivering it,
+    or when one was cut off part way through a paste: it may have reached the session, so it is never
+    delivered a second time."""
+    from brindle import agents
+    from brindle.native import supervisor
+
+    token = uuid.uuid4().hex
+    claim = f"sending:{token}"
+    if supervisor.is_native_supervisor(db.get_agent(root_id)):
+        # Only queued: the message and its mark are one write, both or neither (db.enqueue joins it).
+        with db.tx():
+            if db.mark(root_id, mark) is None:
+                supervisor.queue_person_message(db, root_id, text)
+                db.set_mark(root_id, mark, "sent")
+    elif db.add_mark(root_id, mark, claim):
+        # Perhaps typed into a pane, so outside any transaction. The claim stands for nothing dispatched yet:
+        # send_message's receipt settles it with the inbox row that queues or records the message, or marks
+        # it unknown just before a paste, so only a failure that reached nobody releases it here: one before
+        # that, or the pane refusing that paste's first write (noted here, as a write could fail too).
+        held = [claim]
+
+        def receipt(state: str) -> None:
+            if state == "unwritten":
+                held[0] = f"pasting:{token}"
+            else:
+                db.set_mark(root_id, mark, "sent" if state == "sent" else f"{state}:{token}")
+
+        try:
+            agents.send_message(db, root_id, text, person=True, receipt=receipt)
+        except BaseException:
+            db.clear_mark_if(root_id, mark, held[0])
+            raise
+    if db.mark(root_id, mark) != "sent":
+        raise ServiceError("pass_unsettled", "that instruction is being passed on already, or brindle can't tell "
+                                             "whether it reached the session; check the session first", 409)
+
+
 def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     """The person passes a message to their own supervisor: as a teammate's information (the default), or
     as an instruction, their own word."""
-    from brindle import agents, gates
-    from brindle.native import supervisor
+    from brindle import gates
     from brindle.pro import session_log
 
     root_id = _session_root(db, params)
@@ -823,12 +880,12 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     text = str(message.get("text") or "")
     if not text:
         raise ServiceError("not_found", "that message isn't on this machine", 404)
+    key = None
     if tell.as_ == "instruction":
-        agent = db.get_agent(root_id)
-        if supervisor.is_native_supervisor(agent):
-            supervisor.queue_person_message(db, root_id, text)
-        else:
-            agents.send_message(db, root_id, text, person=True)
+        mark = f"{PASS_ON_MARK}{org}:{sub}:{cached['conv']}:{tell.root or 0}:{tell.seq}"
+        _pass_instruction(db, root_id, mark, text)
+        # One record however often it is passed: the next attempt after a failed write queues the same row.
+        key = hashlib.sha256(f"{root_id}\0{mark}".encode()).hexdigest()[:32]
     else:
         by = message.get("by") if isinstance(message.get("by"), dict) else {}
         kind, handle, tag = session_log._who(by)
@@ -838,7 +895,7 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     # The channel sees where it went and how (UC-23): recorded on the server, in order with the messages.
     _queue_quiet(db, org, sub, link, cached["conv"], f"/messages/{tell.seq}/passed",
                  {"session": root_id, "tag": (session_log.row(db, root_id) or {}).get("tag"), "as": tell.as_,
-                  **({"root": tell.root} if tell.root else {})})
+                  **({"root": tell.root} if tell.root else {})}, client_id=key)
     return {"queued": True}
 
 

@@ -567,9 +567,9 @@ def _post(ctx: _Ctx, args: Args) -> str:
         to = [to]
     if to:
         payload["mentions"] = [_person(ctx, str(h), row["conv"]) for h in to][:50]
-    key = _key(args)
     if args.get("files"):
-        return post_files(ctx, row, key, payload, args["files"])
+        return post_files(ctx, row, _key(args) if args.get("idempotency_key") else None, payload, args["files"])
+    key = _key(args)
     _queue(ctx, row["conv"], key, "/messages", payload, "chat")
     return f"Queued for #{row['name']} as this session (key {key}); it is sent in order with this machine's other writes."
 
@@ -646,7 +646,8 @@ _DAEMON = {"team_search": _search, "team_read": _read, "team_list": _list, "team
 # -- l2 ---------------------------------------------------------------------------------------------
 
 ALLOWED = ("allow_once", "allow_always")
-_asking: dict[tuple[str, str, frozenset], bool] = {}     # the attachment asks still open, by session, conv, names
+_PostIdentity = tuple[str, str, str | None, dict, list[tuple[Path, bytes]]]
+_asking: dict[tuple[str, str, frozenset[str]], _PostIdentity] = {}
 _asking_lock = threading.Lock()
 # The owner's allows of one exact read beyond a work request (_ask_owner_to_read), each used once, by session,
 # org, owner and the read's chat/read tool. Kept in the daemon only: after a restart the owner is asked again.
@@ -711,12 +712,11 @@ def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[tuple[Any, bytes]]]
     return ws, found
 
 
-def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str:
+def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any) -> str:
     """The ``files`` of ``team_post_message`` (section 5.16): each file asked for through the one
     permission decision (kind ``other``, ``chat/attach-file:<conv>:<name>``). A deny refuses at once; a
     saved Allow posts now; otherwise the owner is asked on the existing permission card, and nothing is
-    uploaded or queued until they allow every file. A second call for the same files while that ask is
-    open joins it."""
+    uploaded or queued until they allow every file. Only an identical post joins an open ask."""
     from brindle import agents, permissions
     from brindle.config import load_repo_config
 
@@ -740,13 +740,21 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
         return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.match_type == "exact"
                                  and d.rule.match.startswith(permissions.ATTACH_FILE + ":"))
     # Only a saved Allow settles it unasked, and never under a session preset (its approval is once, by the person).
-    if not restricted and all(d.decision == "allow" and saved(d) for d in decisions):
-        return _attach(ctx, row, key, payload, found)
+    approved = not restricted and all(d.decision == "allow" and saved(d) for d in decisions)
     asked = (ctx.root_id, conv, frozenset(str(p) for p in paths))
+    # Compare the ordered snapshots too. A file can change under the same name during the hold.
+    identity = (ctx.org, ctx.sub, key, payload, found)
+    post_key = key or uuid.uuid4().hex
     with _asking_lock:
         if asked in _asking:
+            if _asking[asked] != identity:
+                raise VerbError("Another post with these files awaits approval. This post was not queued. "
+                                "Submit it separately after the pending decision.")
             return f"Still waiting for your owner to allow {names}; this call joined that ask."
-        _asking[asked] = True
+        if not approved:
+            _asking[asked] = identity
+    if approved:
+        return _attach(ctx, row, post_key, payload, found)
     reasons = [d.reason if d.rule is not None else "a supervisor's file leaves this machine in a Team chat message"
                for d in decisions]
 
@@ -754,14 +762,17 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
         from brindle import agents
         from brindle.db import DB
 
-        db = DB()
+        db = None
+        failure = "attachment approval or queueing failed"
         try:
+            db = DB()
             agent = db.get_agent(ctx.root_id)
             always = []
             for req, reason in zip(reqs, reasons, strict=True):
                 answer = agents._hold_for_app(db, agent, req, reason, None, keep=False,
                                               hold=cfg.permission_hold_seconds, from_daemon=True) if agent else None
                 if answer not in ALLOWED:
+                    failure = "attachment permission was denied" if answer == "deny" else "approval was not received"
                     return
                 if answer == "allow_always" and not restricted:     # a restricted ask is approved once only
                     always.append(req)
@@ -770,16 +781,37 @@ def post_files(ctx: _Ctx, row: dict, key: str, payload: dict, files: Any) -> str
             # The owner's answer can come long after the call: the session, the account and the policy
             # must still allow it before anything is queued.
             fresh = _still_allowed(db, ctx, reqs, required)
-            if fresh is not None:
-                _attach(fresh, row, key, payload, found)
+            if fresh is None:
+                failure = "the session, account or file permissions could no longer be verified"
+                return
+            _attach(fresh, row, post_key, payload, found)
+            failure = ""
         finally:
             with _asking_lock:
                 _asking.pop(asked, None)
-            db.conn.close()
+            if db is not None:
+                try:
+                    if failure:
+                        _notify_post_failure(db, ctx.root_id, post_key, failure)
+                finally:
+                    db.conn.close()
 
     _background(ask)
-    return (f"Waiting for your owner to allow {names} (or for your organization's policy); the message is "
-            f"posted to #{row['name']} once they do. Nothing is uploaded before that.")
+    return (f"Post {post_key} to #{row['name']} is waiting for approval of {names} from your owner "
+            "or your organization's policy. Nothing is uploaded before approval.")
+
+
+def _notify_post_failure(db: Any, root_id: str, key: str, failure: str) -> None:
+    from brindle import agents, identity_lock
+
+    lead = db.get_agent(root_id)
+    if lead is None or identity_lock.locked_by(root_id):
+        return
+    notice = f"Team chat post {key} failed because {failure}."
+    if agents.is_alive(lead):
+        agents.send_message(db, root_id, notice)
+    else:  # The lead stopped during the hold. Keep the notice for its next turn.
+        db.enqueue(root_id, notice, None)
 
 
 def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) -> _Ctx | None:

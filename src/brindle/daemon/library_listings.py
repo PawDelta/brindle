@@ -7,6 +7,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
+from weakref import WeakValueDictionary
 
 from brindle.service.errors import ServiceError
 
@@ -162,9 +163,21 @@ _listings: dict[tuple, Any] = {}
 _listings_lock = threading.Lock()
 
 
+@dataclass
+class _ListingReads:
+    """Shared by overlapping reads of one listing until a denial starts a new generation."""
+
+    denied: ServiceError | None = None
+
+
+# Only active readers need to remember a generation, even for uncached queries.
+_pending: WeakValueDictionary[tuple, _ListingReads] = WeakValueDictionary()
+
+
 def forget_listings() -> None:
     with _listings_lock:
         _listings.clear()
+        _pending.clear()
 
 
 def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
@@ -177,6 +190,8 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
     try:
         identity = _ListingIdentity.capture(_repo(request))
         key = (*identity.key, *key)
+        with _listings_lock:
+            reads = _pending.setdefault(key, _ListingReads())
         token = _identity.set(identity)
     except ServiceError as e:
         # Not entitled or not signed in, or the lookup failed for now: no account to keep a last list
@@ -188,10 +203,17 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
         got = read()
     except (ServiceError, _RefusedForNow) as e:
         error = e.error if isinstance(e, _RefusedForNow) else e
-        if identity:
-            identity.check()
-        if not identity or not refused_for_now(error):
+        if not identity:
             raise error  # noqa: B904 - the refusal itself, as the server gave it
+        if not refused_for_now(error):
+            # The denial belongs to the captured account even if its sign-in has since changed.
+            with _listings_lock:
+                _listings.pop(key, None)
+                if pending := _pending.pop(key, None):
+                    pending.denied = error
+            identity.check()
+            raise error  # noqa: B904
+        identity.check()
         with _listings_lock:
             kept = _listings.get(key)
         if kept is None:
@@ -203,6 +225,11 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
     if identity:
         identity.check()
         with _listings_lock:
+            if reads.denied:
+                error = reads.denied
+                raise ServiceError(error.code, error.message, error.http_status, **error.extra)
+            if _pending.get(key) is not reads:
+                return got  # Explicitly forgotten while in flight. Leave the cache empty.
             _listings.pop(key, None)
             _listings[key] = copy.deepcopy(got)
             while len(_listings) > LISTINGS_KEPT:

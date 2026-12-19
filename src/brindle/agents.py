@@ -4029,12 +4029,18 @@ def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool)
 
 def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                  person: bool = False, fold_visuals: bool = True,
-                 reported_at: float | None = None) -> str:
+                 reported_at: float | None = None,
+                 receipt: Callable[[str], None] | None = None) -> str:
     """Deliver now if the agent is idle; otherwise queue until it is.
     Returns ``"delivered"`` or ``"queued"``. ``person`` marks a message from
     the person running brindle, which is always pushed. ``reported_at``: the
     message is worker ``sender_id``'s report, or carries it, made then; a
-    drawn lead credits its answer to that worker (db.enqueue)."""
+    drawn lead credits its answer to that worker (db.enqueue). ``receipt``
+    (a person's message only): told ``"sent"`` in the same transaction as the
+    inbox row that queues or records the message, ``"pasting"`` just before a
+    paste's first pane write is authorized, and ``"unwritten"`` when that
+    authorization then refuses it; so an exception raised before ``"sent"`` or
+    an unrevoked ``"pasting"`` means the message reached nobody."""
     from brindle import identity_lock
 
     agent = get(db, to_id)
@@ -4069,7 +4075,7 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     return _send_message(db, agent, body, sender_id,
                          condensed=agent.mode == "interactive" and not person
                          and agent.provider != "shell", person=person, fold_visuals=fold_visuals,
-                         reported_at=reported_at)
+                         reported_at=reported_at, receipt=receipt if person else None)
 
 
 def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:
@@ -4179,9 +4185,21 @@ def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], 
     return True
 
 
+@contextmanager
+def _receipted(db: DB, receipt: Callable[[str], None] | None):
+    """The inbox writes inside and ``receipt("sent")`` as one transaction (send_message's ``receipt``)."""
+    if receipt is None:
+        yield
+        return
+    with db.tx():
+        yield
+        receipt("sent")
+
+
 def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
                   condensed: bool = False, notice: bool = False, person: bool = False,
-                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
+                  fold_visuals: bool = True, reported_at: float | None = None,
+                  receipt: Callable[[str], None] | None = None) -> str:
     _ensure_message_recipient(agent)
     provider = get_provider(agent.provider)
     text = _message_text(db, agent, body, sender_id, condensed=condensed, notice=notice)
@@ -4195,18 +4213,30 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             from brindle.native.supervisor import PERSON_SENDER
 
             sender_id = PERSON_SENDER
-        db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
-                   fold_visuals=fold_visuals or not person)
+        with _receipted(db, receipt):
+            db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
+                       fold_visuals=fold_visuals or not person)
         return "delivered" if agent.status == "idle" else "queued"
     if not provider.uses_hooks:
-        _paste_message(db, agent, text, message_lead(db, agent, sender_id))
+        def pasting() -> Callable[[], None]:
+            # From the first pane write on, a failure can't say whether the pane has the message;
+            # one the pane refuses after this, checked again once it is recorded, wrote nothing.
+            receipt("pasting")
+            return lambda: receipt("unwritten")
+
+        _paste_message(db, agent, text, message_lead(db, agent, sender_id),
+                       **({"before_write": pasting} if receipt is not None else {}))
         if not (condensed or notice):
             # Direct deliveries need the same durable history as queued ones,
             # including supervisor spec updates used by the next reviewer.
-            kept = db.enqueue_held(agent.id, body, sender_id, publish=False)
-            db.mark_delivered(kept)
+            with _receipted(db, receipt):
+                kept = db.enqueue_held(agent.id, body, sender_id, publish=False)
+                db.mark_delivered(kept)
+        elif receipt is not None:
+            receipt("sent")
         return "delivered"
-    message_id = db.enqueue(agent.id, text, sender_id, notice=notice)
+    with _receipted(db, receipt):
+        message_id = db.enqueue(agent.id, text, sender_id, notice=notice)
     try:
         return _hand_over(db, agent, message_id, text, sender_id)
     except (AgentError, tmux.TmuxError):
@@ -4503,12 +4533,14 @@ def _sync_hooks_off(db: DB, agent: Agent, why: str | None) -> None:
 
 def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                    message_id: int | None = None, resume: str | None = None, *,
-                   recheck: Callable[[], bool] | None = None) -> None:
+                   recheck: Callable[[], bool] | None = None,
+                   before_write: Callable[[], Callable[[], None] | None] | None = None) -> None:
     """Authorize at the transport boundary, after capture/formatting/preparation.
 
     The delivery lock orders messages, but does not serialize sign-in changes.
     Every queued delivery, including notices and later flushes, checks again.
     ``recheck``: one more condition that must hold before each write.
+    ``before_write``: as for tmux.paste, once before the first pane write is authorized.
     """
     from brindle import identity_lock
 
@@ -4591,6 +4623,8 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         # may go in from here, so a hook's turn evidence counts once more.
         record(stopped=False)
     options = {"progress": progress, "resume": resume} if message_id is not None else {}
+    if before_write is not None:
+        options["before_write"] = before_write
     tmux.paste(agent.tmux_window, text, lead=lead, server=server,
                authorize=authorize, **options)
     if message_id is not None and resume is None:
