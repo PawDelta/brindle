@@ -775,6 +775,22 @@ def sessions_cmd() -> None:
 
 
 @app.command()
+def rename(
+    session: str = typer.Argument(..., help="Session ID or unambiguous agent ID prefix."),
+    name: str = typer.Argument(..., help="New session name. Pass an empty string to clear it."),
+) -> None:
+    """Set the session's name in the sidebar."""
+    from brindle import sessions
+
+    if not session:
+        _fail("pass a session ID")
+    db = DB()
+    root = _run(agents.get, db, session)
+    saved = _run(sessions.rename, db, root.id, name)
+    typer.echo(f"Session {root.id} renamed." if saved else f"Session {root.id} name cleared.")
+
+
+@app.command()
 def prune() -> None:
     """Clean up now: old paused sessions, merged worktrees and leftover tmux sessions.
 

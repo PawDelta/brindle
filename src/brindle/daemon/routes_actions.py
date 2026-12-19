@@ -278,7 +278,7 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     nothing starts. Only opening a session that is running now launches
     nothing, so only that isn't checked."""
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
-    name = _session_name(_get(body, "name"))     # checked with the rest, before anything launches
+    name = sessions_mod.normalize_name(_get(body, "name"))
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
     fetched = None
     with svc.create_timing():
@@ -317,6 +317,8 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
         got.agent.name = name
         if name:
             db.update_agent(got.agent.id, name=name)
+            # The launch thread may have titled the window already, from the fallback.
+            sessions_mod.refresh_window_title(db, got.agent.id)
         return {**got.to_json(), "notes": _notes(got.notes)}
     return got
 
@@ -418,16 +420,10 @@ def close_session(db: DB, params: dict, body: Body) -> Any:
     return {"closed": [a.id for a, _ in closed], "stopped": [a.id for a, was in closed if was]}
 
 
-def _session_name(raw: str | None) -> str | None:
-    """A session's name as kept: whitespace collapsed, at most 80 characters, None when empty."""
-    return " ".join((raw or "").split())[:80] or None
-
-
 def rename_session(db: DB, params: dict, body: Body) -> Any:
     """``name``: the session's new name; empty clears it (listed by its goal again)."""
     root, _ = _root(db, params["root"])
-    name = _session_name(_get(body, "name"))
-    db.update_agent(root.id, name=name)
+    name = sessions_mod.rename(db, root.id, _get(body, "name"))
     return {"id": root.id, "name": name}
 
 
