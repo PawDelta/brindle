@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from pathlib import Path
 
 REPORT_ENV = "BRINDLE_DURATION_REPORT"   # pytest appends one JSON line per session here
@@ -60,17 +61,33 @@ def write_session(path: str, *, limit: float, status: int, over: list[tuple[str,
                   tests: dict[str, list] | None) -> None:
     """Append this session's line: the duration limit, the exit status before
     the duration guard, the tests over the limit, and (in a rerun) every
-    selected test's outcome."""
+    selected test's outcome. A write that fails leaves no line, never an
+    error in pytest: without a report brindle does no rerun."""
     line = json.dumps({"limit": limit, "status": int(status), "rerun": tests is not None,
                        "over": [[nodeid, secs] for nodeid, secs in over], "tests": tests or {}})
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)   # mode-ok: test names and timings, no secret
     try:
-        os.write(fd, (line + "\n").encode())
-    finally:
-        os.close(fd)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)   # mode-ok: test names and timings, no secret
+        try:
+            os.write(fd, (line + "\n").encode())
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
 
 
 # -- brindle's side (gates._run_queued) ---------------------------------------------
+
+
+def runs_pytest(cmd: str) -> bool:
+    """Whether ``cmd`` runs pytest itself (``pytest`` or ``python -m pytest``,
+    scoped or not), rather than a script that may run it inside."""
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:
+        return False
+    return any(t == "pytest" or t.endswith(("/pytest", "\\pytest", "\\pytest.exe")) for t in toks)
 
 
 def _number(v) -> bool:
@@ -107,22 +124,16 @@ def read(path: str) -> list[dict] | None:
 
 
 def over_limit_only(sessions: list[dict] | None) -> tuple[float, dict[str, float]] | None:
-    """(limit, node ID -> seconds) when the over-limit tests were the only
-    thing that failed every session of a run; None when anything else did, or
-    nothing ran over."""
-    if not sessions or len({s["limit"] for s in sessions}) != 1:
+    """(limit, node ID -> seconds) when the run was one pytest session whose
+    over-limit tests were the only thing that failed it; None when anything
+    else did, nothing ran over, or the run held other sessions (a rerun could
+    not tell which one it repeats)."""
+    if not sessions or len(sessions) != 1:
         return None
-    over: dict[str, float] = {}
-    for s in sessions:
-        # 5 is pytest's "no tests collected": not a failure of any test.
-        if s["rerun"] or s["status"] not in (0, 5):
-            return None
-        for nodeid, secs in s["over"]:
-            if nodeid in over:
-                return None   # two sessions ran this ID: a rerun can't tell which one it repeats
-            over[nodeid] = float(secs)
-    limit = float(sessions[0]["limit"])
-    if not over or limit <= 0:
+    [s] = sessions
+    limit = float(s["limit"])
+    over = {nodeid: float(secs) for nodeid, secs in s["over"]}
+    if s["rerun"] or s["status"] != 0 or not over or len(over) != len(s["over"]) or limit <= 0:
         return None
     return limit, over
 
@@ -133,16 +144,14 @@ def verdict(sessions: list[dict] | None, wanted: dict[str, float], limit: float)
     ``timings`` maps each wanted test the rerun timed to its seconds."""
     if not sessions:
         return "it wrote no readable results", {}
-    ran: dict[str, list] = {}
-    for s in sessions:
-        if not s["rerun"] or float(s["limit"]) != limit:
-            return "it did not run with the original limit", {}
-        if s["status"] not in (0, 5):
-            return f"pytest exited {s['status']}", {}
-        for nodeid, entry in s["tests"].items():
-            if nodeid in ran:
-                return f"{nodeid} ran more than once", {}
-            ran[nodeid] = entry
+    if len(sessions) != 1:
+        return "it ran more than one pytest session", {}
+    [s] = sessions
+    if not s["rerun"] or float(s["limit"]) != limit:
+        return "it did not run with the original limit", {}
+    if s["status"] != 0:
+        return f"pytest exited {s['status']}", {}
+    ran: dict[str, list] = dict(s["tests"])
     timings = {n: float(ran[n][1]) for n in wanted if n in ran and ran[n][1] is not None}
     for nodeid in wanted:
         if nodeid not in ran:

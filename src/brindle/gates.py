@@ -413,11 +413,18 @@ def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
 
     slots = _concurrency(ws)
     env = {"PYTEST_XDIST_AUTO_NUM_WORKERS": str(check_xdist_workers(slots)), **env}
-    reports = private_file.make_temp_dir(prefix="brindle-durations-")
+    # Only a pytest command reports its durations: a script that runs pytest
+    # inside it (check_new_tests) is not rerun over its inner tests.
+    reports = revision = None
+    if duration_rerun.runs_pytest(cmd) and (revision := _revision(ws)) is not None:
+        try:
+            reports = private_file.make_temp_dir(prefix="brindle-durations-")
+        except OSError:
+            reports = None   # no report: no duration rerun, the check runs as before
     try:
-        revision = _revision(ws)
-        report = os.path.join(reports, "check.jsonl")
-        ok, out = _run_once(db, ws, cmd, {**env, duration_rerun.REPORT_ENV: report}, timeout, cancel, slots)
+        report = None if reports is None else os.path.join(reports, "check.jsonl")
+        first_env = env if report is None else {**env, duration_rerun.REPORT_ENV: report}
+        ok, out = _run_once(db, ws, cmd, first_env, timeout, cancel, slots)
         if not ok and autopilot.TIMED_OUT in out:
             # A timeout under load says nothing about the code: run once more when
             # there is room, and if it times out again report it as a timeout.
@@ -425,11 +432,12 @@ def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
             ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots)
             if not ok and autopilot.TIMED_OUT in out:
                 out = f"{TIMEOUT_VERDICT} (the machine was too loaded to finish in time)\n{out}"
-        elif not ok:
+        elif not ok and report is not None:
             ok, out = _rerun_over_limit(ws, cmd, env, timeout, cancel, slots, report, revision, out)
         return ok, out
     finally:
-        shutil.rmtree(reports, ignore_errors=True)
+        if reports is not None:
+            shutil.rmtree(reports, ignore_errors=True)
 
 
 DURATION_RERUN_WAIT_MAX = 180.0   # seconds a duration rerun waits for a quiet machine before it runs anyway
@@ -469,14 +477,21 @@ def _rerun_over_limit(ws: Workspace, cmd: str, env: dict[str, str], timeout: int
     timeout and ``cancel``. Its pass stands for the run's only on the same
     clean commit and when every one of those tests ran, passed and finished
     in time; otherwise the run's own failure stands, with why."""
+    # The duration guard exits 1; any other exit (a crash after pytest's last
+    # hook, a later step of the line) is not a duration failure.
+    if out.rsplit("\n", 1)[-1] != "(exit 1)":
+        return False, out
     found = duration_rerun.over_limit_only(duration_rerun.read(report))
     if found is None or revision is None or _revision(ws) != revision:
         return False, out
     limit, wanted = found
     folder = os.path.dirname(report)
     ids = os.path.join(folder, "rerun-ids.json")
-    with open(ids, "w") as f:
-        json.dump(sorted(wanted), f)
+    try:
+        with open(ids, "w") as f:
+            json.dump(sorted(wanted), f)
+    except OSError:
+        return False, out
     again = os.path.join(folder, "rerun.jsonl")
     rerun_env = {**env, duration_rerun.REPORT_ENV: again, duration_rerun.RERUN_ENV: ids}
     quiet = _quiet(cancel)   # before taking a slot, so the wait holds up no other check
