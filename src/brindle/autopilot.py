@@ -94,7 +94,8 @@ to be asked each step.
   milestone promises, not just that the suite passes: name the tests that
   cover its acceptance criteria. For CI follow-ups, use an after-push milestone
   with `after_push` set to the PR number or remote/branch and a separate
-  local regression milestone. Tell the user the plan in a few lines, then
+  local regression milestone. For a remote/branch, scope the CI query to
+  `$BRINDLE_PUSHED_SHA`. Tell the user the plan in a few lines, then
   start. If the session started with a goal, call `get_progress`.
 - A later request in this session becomes new milestones on this session's
   goal. Call `set_goal` with the new or updated milestones. Omitted milestones
@@ -264,6 +265,7 @@ class Plan:
 PROFILE_RE = re.compile(r"^\s*profile:\s*`?([\w.-]+)`?\s*$", re.I)
 PHASE_RE = re.compile(r"^\s*phase:\s*(\S.*?)\s*$", re.I)
 AFTER_PUSH_RE = re.compile(r"^\s*after_push:\s*(\S+)\s*$", re.I)
+PUSHED_SHA_REF = re.compile(r"(?<!\\)\$(?:BRINDLE_PUSHED_SHA\b|\{BRINDLE_PUSHED_SHA\})")
 REPO_RE = re.compile(r"^\s*repo:\s*`?([\w.-]+)`?\s*$", re.I)
 CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*`?(.+?)`?\s*$", re.I)
 FENCED_CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*$", re.I)   # the command is the fenced block below
@@ -853,8 +855,12 @@ def set_goal(db: DB, root_id: str, goal: str,
     if not goal.strip():
         raise AutopilotError("the goal needs a title")
     for item in milestones:
-        if len(item) > 6 and item[6] and not re.fullmatch(r"[1-9]\d*|[\w.][\w.-]*/[^\s:*?\[\\]+", item[6]):
+        if len(item) <= 6 or not item[6]:
+            continue
+        if not re.fullmatch(r"[1-9]\d*|[\w.][\w.-]*/[^\s:*?\[\\]+", item[6]):
             raise AutopilotError("after_push needs a PR number or remote/branch")
+        if not item[6].isdecimal() and not PUSHED_SHA_REF.search(item[1] or ""):
+            raise AutopilotError("A remote/branch after_push check must reference $BRINDLE_PUSHED_SHA")
     for m in [] if carried else milestones:
         refusal = spawn.check_refusal(m[1]) if m[1] else None
         if refusal:
@@ -2013,7 +2019,7 @@ def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | N
                     and push_target(db, current) == target):
                 c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                           (m.root_id, f"push_snapshot:{current.id}", json.dumps([sha, baseline])))
-                _push_pending(db, current, "waiting for push")
+                _push_pending(db, current, f"waiting for push of {sha}")
                 return current
     return None
 
@@ -2022,10 +2028,30 @@ def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
     return any(push_target(db, m) for m in db.milestones(root_id) if position is None or position == m.position)
 
 
+def _push_contains_merge(path: str, target: str, pushed: str, merged: str) -> bool:
+    from brindle import git
+
+    remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
+    try:
+        if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
+            return False
+        if git.is_ancestor(path, merged, pushed):
+            return True
+        # Exclude the merge's first-parent history. Git cherry skips merge
+        # commits and omits commits already reachable by identity from pushed.
+        parent = f"{merged}^1"
+        patches = git.out_once(["cherry", pushed, merged, parent], path)
+        if patches:
+            return all(line.startswith("- ") for line in patches.splitlines())
+        return bool(git.out_once(["rev-list", "--no-merges", "--max-count=1", f"{parent}..{merged}"], path))
+    except git.GitError:
+        return False
+
+
 def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
                  target: str) -> tuple[bool, bool]:
     """Return (new pass, new regression). An inconclusive observation leaves the row pending."""
-    from brindle import workspaces
+    from brindle import ci_client, workspaces
 
     key = f"push_snapshot:{m.id}"
     snapshot = db.mark(m.root_id, key)
@@ -2038,21 +2064,32 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         if not db.swap_mark(m.root_id, key, snapshot, observed):
             return False, False
         snapshot = observed
-    waiting = not pushed or baseline is None or pushed == baseline
+    waiting = (not merged or not pushed or baseline is None or pushed == baseline
+               or not _push_contains_merge(checkout.path, target, pushed, merged))
+    env = {**workspaces.workspace_env(checkout, cfg), "BRINDLE_PUSHED_SHA": pushed}
+
+    def ci_matches_push() -> bool:
+        if target.isdecimal():
+            return ci_client.pr_head_sha(checkout.path, target, env) == pushed
+        return bool(PUSHED_SHA_REF.search(m.check_cmd or ""))
+
+    ready = not waiting and ci_matches_push()
     with db.tx():
         if db.mark(m.root_id, key) != snapshot:
             return False, False
-        if waiting or m.checked_sha != pushed:
-            _push_pending(db, m, "waiting for push" if waiting else "waiting for CI")
-    if waiting:
+        if waiting:
+            _push_pending(db, m, f"waiting for push of {merged}" if merged else "waiting for push")
+        elif not ready or m.checked_sha != pushed:
+            _push_pending(db, m, "waiting for CI")
+    if not ready:
         return False, False
 
-    env = {**workspaces.workspace_env(checkout, cfg), "BRINDLE_PUSHED_SHA": pushed}
     try:
         ok, out = run_check(m.check_cmd, checkout.path, env, cfg.check_timeout, full_output=True)
     except OSError as e:
         ok, out = False, f"$ {m.check_cmd}\n(crashed: {e})"
     confirmed = remote_head(checkout.path, target)
+    matches = confirmed == pushed and ci_matches_push()
     prefix = f"$ {m.check_cmd}\n"
     report = out.removeprefix(prefix)
     pending = (report.rstrip().endswith("(exit 8)") or "\tpending\t" in report
@@ -2061,7 +2098,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     with db.tx() as c:
         if db.mark(m.root_id, key) != snapshot:
             return False, False
-        if confirmed != pushed or pending:
+        if not matches or pending:
             _push_pending(db, m, "waiting for CI")
             return False, False
         state, why = check_state(ok, out, bool(m.ever_passed))

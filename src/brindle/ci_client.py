@@ -1494,6 +1494,17 @@ def _gh(args: list[str], *, run=subprocess.run, input: str | None = None, intera
     return out
 
 
+def pr_head_sha(cwd: str, number: str, env: Mapping[str, str]) -> str | None:
+    """Read the head used by gh pr checks in this checkout."""
+    from functools import partial
+
+    run = partial(subprocess.run, cwd=cwd, env={**os.environ, **env, "GH_PROMPT_DISABLED": "1"})
+    try:
+        return _gh(["pr", "view", number, "--json", "headRefOid", "--jq", ".headRefOid"], run=run).strip()
+    except CIError:
+        return None
+
+
 def _gh_api(path: str, *, run=subprocess.run, method: str | None = None, body: dict | None = None,
             jq: str | None = None) -> str | None:
     """``gh api path``: its output, or None when GitHub answers 404."""

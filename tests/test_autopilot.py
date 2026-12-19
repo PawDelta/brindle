@@ -8,7 +8,7 @@ import pytest
 
 from conftest import sh
 from portable import append, exists
-from brindle import agents, autopilot, bus, gates, git, workspaces
+from brindle import agents, autopilot, bus, ci_client, gates, git, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent
 
@@ -606,7 +606,7 @@ def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_sessio
 
 def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     _, ws = root
-    items = autopilot.milestone_items(db, "boss", [{"title": "CI", "check": "gh pr checks", "after_push": "origin/main"}])
+    items = autopilot.milestone_items(db, "boss", [{"title": "CI", "check": "gh pr checks 678", "after_push": "678"}])
     autopilot.set_goal(db, "boss", "Publish", items)
     head = "old"
     green = False
@@ -623,6 +623,15 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
         return passed, "(exit 8)" if pending else ""
 
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head, raising=False)
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(git, "is_ancestor", lambda path, old, new: new not in {"unrelated", "pushed"})
+
+    def cherry(args, path):
+        return {("cherry", "unrelated", "merge", "merge^1"): "- fix1\n+ fix2",
+                ("cherry", "pushed", "merge", "merge^1"): "- fix1\n- fix2"}[tuple(args)]
+
+    monkeypatch.setattr(git, "out_once", cherry)
     real_run_check = autopilot.run_check
     monkeypatch.setattr(autopilot, "run_check", ci)
     cfg = RepoConfig(goal_audit=False)
@@ -637,6 +646,11 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     assert verify() == ("pending", None)
     assert runs == 0
     autopilot.set_goal(db, "boss", "Publish the fix", items)
+    milestone, = db.milestones("boss")
+    autopilot.wait_for_push(db, milestone, "678", "merge", head)
+    head = "unrelated"
+    assert verify() == ("pending", None)
+    assert runs == 0
     head = "pushed"
     assert verify() == ("passed", "pushed")
     head, move = "second", True
@@ -656,6 +670,31 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     assert verify() == ("failed", "third")
     reports = [e["payload"]["regressed"] for e in bus.tail(db, kinds=("autopilot.checked",))]
     assert reports[-2:] == [[1], []]
+
+
+def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch):
+    _, ws = root
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    milestone, = db.milestones("boss")
+    autopilot.wait_for_push(db, milestone, "678", "merge", "old")
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "new")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(git, "is_ancestor", lambda *args: True)
+    results = []
+    for green, readings in [(False, ["old", "new"]), (True, ["new", "old"])]:
+        heads = iter(readings)
+        monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: next(heads), raising=False)
+        monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (green, ""))
+        autopilot._verify_push(db, milestone, ws, RepoConfig(), "678")
+        milestone, = db.milestones("boss")
+        results.append((milestone.status, milestone.checked_sha))
+    assert results == [("pending", None), ("pending", None)]
+
+
+def test_after_push_branch_requires_commit_scoped_check(db, root):
+    item = ("CI", "gh pr checks 678", None, None, None, None, "origin/main")
+    with pytest.raises(autopilot.AutopilotError):
+        autopilot.set_goal(db, "boss", "Publish", [item])
 
 
 @pytest.mark.variant("Incremental checks must retain earlier passes and finish the goal only after the last milestone passes")
