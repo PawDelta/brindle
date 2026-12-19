@@ -678,7 +678,9 @@ def _shell_reads_outside(req: Request) -> bool:
         if any(c in word for c in "$`") or any(m in word for m in ("[:", "[=", "[.")):
             return False
         names = _expanded(req, word)
-        return names is not None and all(
+        if names is None or any(name.startswith("-") and name != "-" and not word.startswith("-") for name in names):
+            return False    # or a match the program would read as an option (-fscript), not a file
+        return all(
             _own_worktree(replace(req, kind="read", command=None, path=os.path.join(cwd, name))) for name in names)
 
     def operands(args: list[str], flags: str, values: str, pattern_first: bool) -> list[str] | None:
