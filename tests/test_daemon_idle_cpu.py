@@ -5,10 +5,13 @@ root runs one sidebar, never two."""
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from brindle import bus
 from brindle.db import Agent, Workspace
 
 
+@pytest.mark.variant("Adding finished tasks exposes a full scan even when the queue returns the same task.")
 def test_daemon_idle_cpu_queue_poll_skips_finished_tasks(db):
     from brindle import tasks
 
@@ -39,11 +42,10 @@ def test_daemon_idle_cpu_queue_poll_skips_finished_tasks(db):
     assert poll() < 2 * before
 
 
+@pytest.mark.variant("Repeated opens expose redundant chmods even when the final permissions are correct.")
 def test_daemon_idle_cpu_db_open_avoids_redundant_permission_writes(tmp_path, monkeypatch):
     import os
     import stat
-
-    import pytest
 
     from brindle.db import DB
 
@@ -141,8 +143,6 @@ def test_a_second_sidebar_for_a_session_does_not_start_while_one_runs(db, tmp_pa
     root's sidebar row points at the one still running. A tmux that can't say
     whose sidebar a pane is never lets one run unguarded."""
     import os
-
-    import pytest
 
     from brindle import agents, tmux, watch
 
