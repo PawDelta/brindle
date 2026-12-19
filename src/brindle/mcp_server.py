@@ -2404,6 +2404,11 @@ def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = N
     alias as "repo", or write the check as "@<alias>: <command>". The optional
     "phase" names the phase a milestone belongs to; the app folds consecutive
     milestones of one phase together.
+    A check that reads remote CI (e.g. "gh pr checks 678") can only pass after
+    a push: give "after_push" (a PR number or remote/branch) and add a separate
+    local regression milestone for the merge gate. Its check never gates a
+    local merge; it passes only on CI for a commit pushed after the last merge
+    (exported as BRINDLE_PUSHED_SHA), so set it before you push.
     Milestones you don't send are kept (after the ones you send); to remove
     one, name its exact title in drop. Milestones that keep their title and
     check keep their last result. For a big goal brindle may ask the person whether to
