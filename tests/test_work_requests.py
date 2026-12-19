@@ -785,6 +785,88 @@ def test_request_authority_an_accepted_lead_reports_through_to_completion(accept
     assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0] == queued
 
 
+SECRET = "the merger closes on Friday"      # what the person can read and the requester was never granted
+
+
+def _channel_message(conv: str, seq: int, text: str) -> dict:
+    return {"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": seq, "by": {"sub": "usr_maya", "handle": "maya"},
+            "text": text}
+
+
+def test_request_read_scope_a_chat_only_requesters_lead_reads_beyond_its_request_only_once_the_owner_allows(
+        accepting, monkeypatch):
+    """#6: planner-bot's grant covers chat only. Its accepted request's lead reads that request (its card and
+    thread, and its status) at once; every other read (another channel, the rest of the request's channel, a
+    search, the Library, another request's status) is checked at the daemon's dispatch, whatever tool named
+    it, and runs only after the owner allows that exact read, once."""
+    from brindle import chat_cache, chat_verbs
+    from brindle.pro import analysis_docs
+
+    api, root = _accepted_lead(accepting)
+    db = DB()
+    chat_cache.apply_events(db, api.org, CONV, [_channel_message(CONV, s, "Rewrite the index" if s == 3 else
+                                                                 f"{SECRET} ({s})") for s in range(1, 6)])
+    chat_cache.apply_events(db, api.org, OTHER, [_channel_message(OTHER, 1, SECRET)])
+    library: list[str] = []
+    monkeypatch.setattr(analysis_docs, "read_doc", lambda _db, _root, doc: library.append(doc) or {"files": [{"md": SECRET}]})
+    api.search = lambda args: api.calls.append(("search", args)) or {"hits": [{"id": "library:d1", "snippet": SECRET}]}
+    asked: list[str] = []
+    answer = {"now": None}          # the owner hasn't answered yet
+    monkeypatch.setattr(agents, "_hold_for_app", lambda _db, _agent, req, *a, **kw: asked.append(req.tool) or answer["now"])
+    monkeypatch.setattr(chat_verbs, "_background", lambda work: work())
+
+    def call(verb: str, args: dict) -> str:
+        try:
+            return chat_verbs.run(db, root, verb, args)
+        except chat_verbs.VerbError as e:
+            return f"refused: {e}"
+
+    # In the request's scope: its card, and its own status.
+    assert "Rewrite the index" in call("team_read", {"id": f"chat:{CONV}:3"})
+    assert "Rewrite the index" in call("team_request_status", {"id": "request:req_1"})
+
+    broader = [("team_list", {"area": "chat"}), ("team_list", {"area": "chat", "channel": OTHER}),
+               ("team_list", {"area": "chat", "channel": CONV}), ("team_read", {"id": f"chat:{OTHER}:1"}),
+               ("team_read", {"id": f"chat:{CONV}:5"}), ("team_read", {"id": f"chat:{CONV}:3", "around": 2}),
+               ("team_read", {"id": "library:d1"}), ("team_search", {"area": "chat", "query": "merger"}),
+               ("team_search", {"area": "library", "query": "merger"})]
+    for verb, args in broader:
+        got = call(verb, args)
+        assert SECRET not in got and f"chat:{OTHER}" not in got, (verb, args, got)
+    assert library == [] and not [c for c in api.calls if c[0] == "search"]
+    assert len(asked) == len(broader)               # each one asked the owner, and nothing ran meanwhile
+    assert "Bump the parser" not in call("team_request_status", {"id": "request:req_2"})   # not this session's
+
+    # The owner allows one exact read once: that read runs, once; any other still waits.
+    answer["now"] = "allow_once"
+    assert SECRET not in call("team_read", {"id": f"chat:{OTHER}:1"})          # asks, and the owner allows
+    assert SECRET in call("team_read", {"id": f"chat:{OTHER}:1"})
+    answer["now"] = None
+    assert SECRET not in call("team_read", {"id": f"chat:{OTHER}:1"})          # the approval was spent
+    assert SECRET not in call("team_read", {"id": "library:d1"}) and library == []
+
+
+@pytest.mark.parametrize("verb,args", [
+    pytest.param("team_send_work_request", {"to": "maya", "channel": CONV, "title": "t", "text": "x"},
+                 marks=pytest.mark.variant("A work request from a restricted lead reaches a teammate unasked")),
+    pytest.param("team_propose", {"area": "library", "body": {"what": "document", "title": "t", "text": "x"}},
+                 marks=pytest.mark.variant("A Library proposal writes into the repository's docs")),
+])
+def test_request_authority_restricted_verb_beyond_the_request_is_refused_at_dispatch(accepting, verb, args):
+    """A process the restricted lead starts (a test it runs) reaches the daemon's verb route directly, past the
+    preset's MCP tool check: the dispatch itself refuses what is not reporting on the accepted request."""
+    from brindle import chat_verbs
+
+    api, root = _accepted_lead(accepting)
+    api.people = lambda name, conv: {"people": [{"handle": name, "sub": "usr_maya"}]}
+    db = DB()
+    queued = db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0]
+    with pytest.raises(chat_verbs.VerbError, match="work request"):
+        chat_verbs.run(db, root, verb, args)
+    assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0] == queued
+    assert not list(Path(db.get_workspace(db.get_agent(root).workspace_id).path).rglob("t.md"))
+
+
 class ProposalsApi(FakeApi):
     """The server's proposals (chat_requests.decide_proposal): accepting hands back what the person's own
     brindle makes, a learning for a repository or a Library item; nothing is written on the server."""

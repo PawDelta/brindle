@@ -111,6 +111,7 @@ KINDS = ("read", "write", "edit", "bash", "fetch", "mcp", "other")
 # A supervisor's attachment in Team chat (spec.md 5.16): a request of kind "other" whose tool is
 # "chat/attach-file:<conv>:<name>", and the org grouping that covers every one of them.
 ATTACH_FILE = "chat/attach-file"
+CHAT_READ = "chat/read"       # a Team chat read beyond its work request, by a session started for one
 PATH_KINDS = ("read", "write", "edit")
 DECISIONS = ("allow", "deny", "ask")
 MATCH_TYPES = ("exact", "prefix", "glob")
@@ -853,17 +854,19 @@ def restricted_decision(req: Request, *, checks: list[str] | None, write_files: 
         return denied
     if req.kind == "mcp":
         return Decision("allow", "one of brindle's own read-only tools, which the restricted preset allows")
-    # A Team chat attachment (attach_file) is the one "other" request the restricted lead may ask the owner
-    # for, once: no capability group's deny applies to it, so the preset's unmatched ask does. Its rules
-    # (denies) and every other request keep the preset's groups.
-    groups = {} if _team_chat_attachment(req) else permission_groups.preset_groups(RESTRICTED)
+    # A Team chat attachment (attach_file) and a Team chat read beyond the request (chat_read) are the
+    # "other" requests the restricted lead may ask the owner for, once: no capability group's deny applies
+    # to them, so the preset's unmatched ask does. Its rules (denies) and every other request keep the
+    # preset's groups.
+    groups = {} if _team_chat_ask(req) else permission_groups.preset_groups(RESTRICTED)
     return _decide(req, checks=checks, rules=restricted_rules(write_files), unmatched="ask", session=None,
                    saved=[], spend=False, groups=groups)
 
 
-def _team_chat_attachment(req: Request) -> bool:
-    """Whether ``req`` is the request :func:`attach_file` builds (a supervisor's Team chat attachment)."""
-    return req.provider == "team-chat" and req.kind == "other" and req.tool.startswith(ATTACH_FILE + ":")
+def _team_chat_ask(req: Request) -> bool:
+    """Whether ``req`` is a request :func:`attach_file` or :func:`chat_read` builds."""
+    return req.provider == "team-chat" and req.kind == "other" and req.tool.startswith((ATTACH_FILE + ":",
+                                                                                       CHAT_READ + ":"))
 
 
 def _once_only(answer: Decision) -> Decision:
@@ -914,6 +917,14 @@ def attach_file(conv: str, name: str, path: str, worktree: str, repo_root: str, 
     ``chat/attach-file:<conv>:<name>``, decided by :func:`decide` like every other request."""
     return Request("team-chat", "other", f"{ATTACH_FILE}:{conv}:{name}", cwd=worktree, worktree=worktree,
                    repo_root=repo_root, path=path, agent=agent)
+
+
+def chat_read(verb: str, args: dict, worktree: str, repo_root: str, agent: str) -> Request:
+    """The request a session started for a work request makes to read Team chat beyond that request
+    (spec.md 5.12): kind ``other``, its tool ``chat/read:<verb>:<its arguments as sorted JSON>``, so the
+    owner's one-time allow covers exactly that read."""
+    return Request("team-chat", "other", f"{CHAT_READ}:{verb}:{json.dumps(args, sort_keys=True)}", cwd=worktree,
+                   worktree=worktree, repo_root=repo_root, agent=agent)
 
 
 def from_claude(payload: dict, worktree: str = "", repo_root: str = "", agent: str = "") -> Request | None:
