@@ -1,0 +1,155 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { DaemonClient } from "../../api/client";
+import type { Route } from "../../routes";
+import type { ChatHitDTO, ChatPageDTO, ChatPostDTO } from "../../store/chat";
+import { ChannelView } from "./ChannelView";
+
+/* Search navigation (UC-15): a hit opens its message where it lives, however far back, and a reply opens in
+   its thread. Thread replies are numbered by thread_seq, so a reply's seq can equal a channel message's. */
+
+const scrolled: Element[] = [];
+const original = Element.prototype.scrollIntoView;
+beforeEach(() => {
+  scrolled.length = 0;
+  Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+});
+afterEach(() => {
+  cleanup();
+  Element.prototype.scrollIntoView = original;
+});
+
+const said = (conv: string, seq: number, text: string, extra: Partial<ChatPostDTO> = {}): ChatPostDTO =>
+  ({ id: `${conv}:${seq}`, seq, at: 1765238400 + seq, by: { kind: "person", sub: "u_maya", device: "d_maya" }, text: `${conv} ${text}`, kind: "message", ...extra });
+
+type Query = { before?: number; after?: number; limit?: number };
+
+/** The newest `limit` rows before `before` (or the newest of all), as the daemon's cache pages them. */
+function pageOf(rows: ChatPostDTO[], query: Query): ChatPageDTO {
+  const limit = query.limit ?? 50;
+  const kept = rows.filter((m) => m.seq < (query.before ?? Infinity) && m.seq > (query.after ?? 0));
+  const shown = query.after !== undefined ? kept.slice(0, limit) : kept.slice(-limit);
+  const head = rows[rows.length - 1]?.seq ?? 0;
+  return { messages: shown, pending: [], more: !!shown.length && shown[0].seq > (rows[0]?.seq ?? 0), have: head, head, floor: 0 };
+}
+
+/** Two channels with their own rows: channel `n` messages, and a thread of `replies` under message 55. */
+function conversation(conv: string, n: number, replies: number) {
+  return {
+    channel: Array.from({ length: n }, (_, i) => said(conv, i + 1, `message ${i + 1}`, i + 1 === 55 ? { replies } : {})),
+    thread: Array.from({ length: replies }, (_, i) => said(conv, i + 1, `reply ${i + 1}`, { root: 55 })),
+  };
+}
+
+/** `hold`: the first older page of the channel answers only once this promise settles. */
+function fakeClient(hit: ChatHitDTO, data: Record<string, ReturnType<typeof conversation>>, hold?: Promise<void>) {
+  const older: string[] = [];                 // each older page asked for, by log
+  let held = hold;
+  const client = {
+    chatState: async () => ({ on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
+      conversations: Object.keys(data).map((conv) => ({ conv, type: "channel", name: conv.slice(2), head: 130 })) }),
+    chatMessages: async (conv: string, query: Query = {}) => {
+      if (query.before) older.push(`${conv}:${query.before}`);
+      if (query.before && held) {
+        const wait = held;
+        held = undefined;
+        await wait;
+      }
+      return pageOf(data[conv].channel, query);
+    },
+    chatThread: async (conv: string, root: number, query: Query = {}) => {
+      if (query.before) older.push(`${conv}:${root}:${query.before}`);
+      return pageOf(data[conv].thread, query);
+    },
+    chatSearch: async () => ({ hits: [hit], source: "device" as const }),
+    chatPeople: async () => ({ people: [] }),
+    chatMembers: async () => ({ members: [] }),
+    chatRead: async (conv: string, seq: number) => ({ conv, read_seq: seq, mentions: 0 }),
+    onBus: () => () => undefined,
+  };
+  return { client: client as unknown as DaemonClient, older };
+}
+
+/** The app's routing, in miniature: the route is state, `navigate` sets it, and the channel gets its parts. */
+function Routed({ client, start }: { client: DaemonClient; start: string }) {
+  const [route, setRoute] = useState<{ conv: string; thread?: number; at?: number }>({ conv: start });
+  const navigate = (r: Route) => { if (r.screen === "chat") setRoute({ conv: r.conv, thread: r.thread, at: r.at }); };
+  return <ChannelView client={client} conv={route.conv} thread={route.thread} at={route.at} navigate={navigate} />;
+}
+
+const channelLog = () => screen.getByLabelText("Messages");
+const threadLog = () => within(screen.getByTestId("thread-panel")).getByLabelText("Replies");
+const rowIn = (log: HTMLElement, seq: number) => log.querySelector(`[data-seq="${seq}"]`);
+
+/** Open the search bar and search; the results list stays for picking again. */
+async function search() {
+  fireEvent.click(await screen.findByRole("button", { name: "Search" }));
+  const bar = await screen.findByTestId("search-bar");
+  fireEvent.change(within(bar).getByLabelText("Search messages"), { target: { value: "x" } });
+  return within(await within(bar).findByRole("list", { name: "Results" }));
+}
+
+describe("search_navigation", () => {
+  it("search_navigation an older hit loads older rows until shown and scrolls to it, again each time it is picked", async () => {
+    let release!: () => void;
+    const page = new Promise<void>((done) => { release = done; });
+    const { client, older } = fakeClient({ conv: "c_a", seq: 5, root: null, snippet: "message 5", at: 1765238405 },
+      { c_a: conversation("c_a", 130, 0) }, page);
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 130");
+    expect(rowIn(channelLog(), 5)).toBeNull();                              // outside the latest page
+
+    const results = await search();
+    fireEvent.click(results.getAllByRole("button")[0]);
+    await waitFor(() => expect(older).toHaveLength(1));                       // the first older page is out, held
+    fireEvent.click(results.getAllByRole("button")[0]);                       // the same pick while it is pending
+    await act(async () => { await Promise.resolve(); });
+    expect(older).toHaveLength(1);                                            // no second read for the same page
+    release();
+    await waitFor(() => expect(scrolled).toContain(rowIn(channelLog(), 5)));  // paged back through the hit
+    expect(new Set(older).size).toBe(older.length);                           // and no page was asked for twice
+
+    // Scrolled away, the same result picked again brings it back, without asking for the pages again.
+    const reads = older.length;
+    scrolled.length = 0;
+    fireEvent.click(results.getAllByRole("button")[0]);
+    await waitFor(() => expect(scrolled).toContain(rowIn(channelLog(), 5)));
+    expect(older).toHaveLength(reads);
+  });
+
+  it("search_navigation a reply hit opens its thread loaded through the reply, never the channel row sharing its seq", async () => {
+    const { client, older } = fakeClient({ conv: "c_a", seq: 20, root: 55, snippet: "reply 20", at: 1765238420 },
+      { c_a: conversation("c_a", 60, 120) });
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 60");
+
+    const results = await search();
+    fireEvent.click(results.getAllByRole("button")[0]);
+    await screen.findByTestId("thread-panel");
+    await waitFor(() => expect(scrolled).toContain(rowIn(threadLog(), 20)));   // the thread paged back to reply 20
+    expect(scrolled).not.toContain(rowIn(channelLog(), 20));                    // channel message 20 is another row
+
+    const reads = older.length;
+    scrolled.length = 0;
+    fireEvent.click(results.getAllByRole("button")[0]);
+    await waitFor(() => expect(scrolled).toContain(rowIn(threadLog(), 20)));
+    expect(scrolled).not.toContain(rowIn(channelLog(), 20));
+    expect(older).toHaveLength(reads);
+  });
+
+  it("search_navigation a reply hit in another channel opens its thread there and scrolls the thread, not that channel's list", async () => {
+    const { client } = fakeClient({ conv: "c_b", seq: 20, root: 55, snippet: "reply 20", at: 1765238420 },
+      { c_a: conversation("c_a", 60, 3), c_b: conversation("c_b", 60, 120) });
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 60");
+
+    const results = await search();
+    fireEvent.click(results.getAllByRole("button")[0]);
+    await screen.findByText("c_b message 60");                                  // the destination channel is open
+    await screen.findByTestId("thread-panel");
+    await waitFor(() => expect(scrolled).toContain(rowIn(threadLog(), 20)));
+    expect(threadLog().textContent).toContain("c_b reply 20");
+    expect(scrolled).not.toContain(rowIn(channelLog(), 20));                    // the colliding channel row
+  });
+});

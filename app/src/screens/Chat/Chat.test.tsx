@@ -170,6 +170,32 @@ describe("Chat draft_isolation", () => {
     expect(screen.getAllByTestId("attachment-chip")).toHaveLength(2);
   });
 
+  it("draft_isolation connecting_switch an upload answered after A, connecting without me, then B posts nothing as B", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    const upload = deferred<{ file: string }>();
+    const chatUpload = vi.fn(() => upload.promise);
+    const chatPost = vi.fn(async () => waiting);
+    const { client: base } = fakeChat([]);
+    render(<StoreContext.Provider value={store}><ChannelView client={{ ...base, chatUpload, chatPost } as unknown as DaemonClient} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    const input = await box("Message #general");
+    fireEvent.change(input, { target: { value: "a's text" } });
+    fireEvent.change(screen.getByTestId("chat-file-picker"), { target: { files: [new File(["a"], "a.txt")] } });
+    await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(1));
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(chatUpload).toHaveBeenCalled());
+
+    // What the daemon answers between two people: same organization, chat on, no `me` yet.
+    const gen = store.getState().chat.gen;
+    act(() => store.dispatch({ type: "chat_state", state: { on: true, link: "connecting", org: "org_a" } }));
+    expect(store.getState().chat.gen).toBe(gen + 1);
+    act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
+    await box("Message #general");
+    await act(async () => { upload.done({ file: "f1" }); await upload.promise; });
+    expect(chatPost).not.toHaveBeenCalled();                                // a's text never goes out as b
+    expect(pendingOf(store)).toEqual([]);
+  });
+
   it("draft_isolation Send again and Discard answered after a direct switch leave the next person's window alone", async () => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });

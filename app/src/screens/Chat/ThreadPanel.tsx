@@ -3,7 +3,7 @@
    opens; when the server could not be asked, it says the replies may be out of date. There is no Threads
    page. */
 
-import type { ReactElement } from "react";
+import { useEffect, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { CloseIcon } from "../../components/icons";
 import type { Route } from "../../routes";
@@ -11,7 +11,7 @@ import { useAppState } from "../../store/useStore";
 import { chatDraftKey, chatWindow } from "../../store/chat";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
 import { RailShell } from "../Session/Visuals/ReviewRail";
-import { MessageList } from "./MessageList";
+import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useChatSend } from "./Pending";
 import { useChatWindow } from "./useChat";
@@ -20,13 +20,22 @@ export interface ThreadPanelProps {
   client: DaemonClient;
   conv: string;
   root: number;
+  /* A reply (its thread_seq) to bring into view, a search hit's. */
+  at?: Chosen;
   onClose(): void;
   folded?: boolean;
   navigate(route: Route): void;
 }
 
-export function ThreadPanel({ client, conv, root, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
+export function ThreadPanel({ client, conv, root, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
   const hold = useChatWindow(client, conv, root);
+  // A reply older than the replies read so far is read in before it is scrolled to.
+  const loaded = !!hold.window?.loaded;
+  const through = hold.through;
+  useEffect(() => {
+    if (at && loaded) void through(at.seq);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [at, loaded, conv, root]);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
   const me = useAppState((s) => s.chat.me?.sub ?? "");
   const draftKey = useAppState((s) => chatDraftKey(s.chat, conv, root));
@@ -56,6 +65,7 @@ export function ThreadPanel({ client, conv, root, onClose, folded = false, navig
         onOlder={hold.older}
         readSeq={Number.MAX_SAFE_INTEGER}
         onEnd={() => {}}
+        at={at}
         renderRow={(m) => (
           <MessageRow message={m} me={me} client={client} navigate={navigate} compact
             onEdit={(t) => client.chatEdit(conv, m.seq, t, root)} onDelete={() => client.chatDelete(conv, m.seq, root)} />

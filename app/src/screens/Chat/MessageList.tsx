@@ -17,14 +17,18 @@ export interface MessageListProps {
   onEnd(seq: number): void;
   /* A pending row; plain text with its state when absent. */
   renderPending?(pending: ChatPendingDTO): ReactNode;
-  /* A message to bring into view (ChannelView's `at`). */
-  at?: number;
+  /* A message to bring into view (ChannelView's `at`). Each explicit pick is a new object, so picking the
+     same message again scrolls to it again. */
+  at?: Chosen;
   /* Shown when there are no messages yet. */
   empty?: ReactNode;
   label: string;
 }
 
-const dayOf = (at?: number) => (at ? new Date(at * 1000).toDateString() : "");
+/* A message chosen to be shown (a search hit): its seq in this log. */
+export interface Chosen { seq: number }
+
+const dayOf =(at?: number) => (at ? new Date(at * 1000).toDateString() : "");
 
 function dayLabel(at: number): string {
   const day = new Date(at * 1000);
@@ -42,7 +46,9 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
   const host = useRef<HTMLDivElement>(null);
   const atFoot = useRef(true);
   const newest = messages[messages.length - 1]?.seq ?? 0;
-  const shownAt = useRef<number | undefined>(undefined);
+  // Older rows prepended by a page change the oldest seq, and may bring `at` into the list.
+  const oldest = messages[0]?.seq ?? 0;
+  const shownAt = useRef<Chosen | undefined>(undefined);
 
   const check = () => {
     const el = host.current;
@@ -55,7 +61,7 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
     const el = host.current;
     if (!el) return;
     if (at && shownAt.current !== at) {
-      const row = el.querySelector(`[data-seq="${at}"]`);
+      const row = el.querySelector(`[data-seq="${at.seq}"]`);
       if (row) {
         shownAt.current = at;
         row.scrollIntoView?.({ block: "center" });
@@ -67,7 +73,7 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
     if (atFoot.current) el.scrollTop = el.scrollHeight;
     check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newest, pending.length, at]);
+  }, [newest, oldest, pending.length, at]);
 
   let lastDay = "";
   return (

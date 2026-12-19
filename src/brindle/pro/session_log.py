@@ -244,13 +244,24 @@ LOG_DELETE = "/log/delete"      # the outbox row that deletes a session's upload
 _DROPPABLE = f"kind='session' AND state='waiting' AND tail!='{LOG_DELETE}'"
 
 
-def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
+def _transcript_end(db: DB, root_id: str) -> int:
+    """The seq of the last event in a native session's transcript (0: none, or not a native session)."""
+    from brindle.native import events as native_events
+
+    root = db.get_agent(root_id)
+    if root is None or root.provider != "native" or not root.transcript_path:
+        return 0
+    return native_events.last_seq(root.transcript_path)
+
+
+def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> dict[str, Any]:
     """The person's switch. Private: nothing more is uploaded at once (every row still waiting is dropped,
     except a log delete), and a session that had sent a status sends ``finish``; when ``delete_log`` says
     so, the delete of the uploaded log is queued in the same transaction as the switch, so a cut-off or a
     restart cannot leave a private session whose log is still there (``send_row`` delivers it). Returns
     ``{"private", "delete_log", "org", "delete_id"}`` (``delete_id``: the key of this person's delete row,
-    or None)."""
+    or None). Not private, made in ``org``: that is the person's consent to share a session older than chat,
+    for that organization and its current activation only."""
     with _lock(root_id):
         before = row(db, root_id)
         if private:
@@ -282,14 +293,22 @@ def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
                 _queued(root_id)
             return {"private": True, "delete_log": delete_log, "org": before["org"] if before else None,
                     "delete_id": delete_id}
+        # What was written while private is never uploaded: the transcript read from here on starts at its
+        # end now. Kept in the row, so the uploader's cached follower and a restart both start there.
+        boundary = max(int((before or {}).get("log_seq") or 0), _transcript_end(db, root_id))
         with db.tx() as c:
             # Offered again at the uploader's next check, as a new start; the server keeps no old log.
-            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={}, status_at=None, session_conv=None)
+            # ``shared``: the person's own choice, the one thing that offers a session older than chat. It
+            # holds for the organization and the chat activation (``on_since``) it was made in, no other.
+            consent = {"org": org, "on_since": chat_cache.person(db, org, "on_since")} if org else None
+            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={"shared": consent} if consent else {},
+                  status_at=None, session_conv=None, log_seq=boundary)
         return {"private": False, "delete_log": False, "org": before["org"] if before else None}
 
 
 def set_tag(db: DB, root_id: str, tag: str) -> None:
-    """The tag the person typed, or the server's choice: later messages and statuses carry it."""
+    """The tag the person typed, or the server's choice: later messages and statuses carry it. It is
+    metadata only: a row made by a tag is no consent to share (``_context`` decides at offer time)."""
     if not TAG.match(tag):
         raise ValueError("a tag is 1 to 16 lower-case letters, digits and dashes, starting with a letter or digit")
     with db.tx() as c:
@@ -574,7 +593,11 @@ def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -
     if ws is None or scratch.is_scratch(ws.repo_root):
         return None
     on_since = chat_cache.person(db, org, "on_since")
-    if found is None and isinstance(on_since, (int, float)) and root.created_at < on_since:
+    # A row that was never offered and the person never shared is metadata only (a tag): no consent.
+    consent = (found or {}).get("sent", {}).get("shared")
+    consented = isinstance(consent, dict) and consent == {"org": org, "on_since": on_since}
+    metadata_only = found is None or (not found["org"] and not consented)
+    if metadata_only and isinstance(on_since, (int, float)) and root.created_at < on_since:
         with db.tx() as c:     # started while chat was off: private without a switch
             _save(c, root_id, private=1)
         return None
@@ -684,13 +707,23 @@ class Uploader:
         if not path:
             return 0
         found = row(db, root_id) or {}
+        since = int(found.get("log_seq") or 0)
         follower = self._followers.get(root_id)
-        if follower is None or str(follower.path) != path:
-            follower = self._followers[root_id] = native_events.Follower(path, int(found.get("log_seq") or 0))
+        # A follower left behind the saved position (the transcript boundary moved on while the session was
+        # private) would read, and so upload, what was written meanwhile.
+        if follower is None or str(follower.path) != path or follower.seq < since:
+            follower = self._followers[root_id] = native_events.Follower(path, since)
         events = [e for e in follower.events(LOG_BATCH) if e.get("type") != "delta"]
         if not events and follower.seq == int(found.get("log_seq") or 0):
             return 0
         with _lock(root_id), db.tx() as c:
+            # The batch was read before this lock: the person may have gone private (and reopened, moving the
+            # saved position past what was written meanwhile) since. Such a batch is discarded, never saved
+            # over the newer position; the follower is read again from the saved one.
+            now = row(db, root_id) or {}
+            if not offered(db, root_id) or int(now.get("log_seq") or 0) != since:
+                self._followers.pop(root_id, None)
+                return 0
             queued = _queue_events(db, root_id, events)
             _save(c, root_id, log_seq=follower.seq)
         if queued:
