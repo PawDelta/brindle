@@ -18,12 +18,12 @@ def pro(monkeypatch):
     monkeypatch.setattr(license, "has", lambda feature: feature == "learned_rules")
 
 
-def review(db, root, branch, summary, *, approved=False, profile="developer"):
+def review(db, root, branch, summary, *, approved=False, profile="developer", reviewer=None):
     """A worker's report on ``branch`` and a review of it, as brindle records them."""
     db.add_history(root, "worker_result", agent_id=f"w-{branch}", branch=branch,
                    profile=profile, task="do it", result="done")
     verdict = "APPROVED" if approved else "CHANGES REQUESTED"
-    db.add_history(root, "review", agent_id=f"r-{branch}", branch=branch, profile="reviewer",
+    db.add_history(root, "review", agent_id=reviewer or f"r-{branch}", branch=branch, profile="reviewer",
                    result=f"Review of {branch} (workspace ws-{branch}) at abcdef12: {verdict}\n\n{summary}")
 
 
@@ -439,16 +439,27 @@ def test_r2_findings_upload_with_a_stable_key(db, tmp_path, pro, team):
 
     pooled_key = "ab" * 16
     team.pooled = [{"key": pooled_key, "summary": "missing timeout on HTTP calls"}]
+    # A public session's reviewers: findings whose owner is known, and not private.
+    public = str(tmp_path / "public")
+    db.add_workspace(Workspace("ws-public", public, "public", "worktree", "feat/public", "main", public,
+                               None, "", 0))
+    db.add_agent(Agent("lead-public", "ws-public", "supervisor", "claude", None, "interactive", "idle",
+                       "", None, 0))
     keys = []
     for name in ("one", "two"):                 # two checkouts of one repository: the same problem, the same key
         root = str(tmp_path / name)
-        db.add_workspace(Workspace(f"ws-{name}", root, name, "worktree", f"feat/private-{name}", "main", root,
-                                   None, "", 0))
-        db.add_agent(Agent(f"lead-{name}", f"ws-{name}", "supervisor", "claude", None, "interactive", "idle",
-                           "", None, 0))
+        db.add_workspace(Workspace(f"ws-feat/private-{name}", root, name, "worktree", f"feat/private-{name}",
+                                   "main", root, None, "", 0))
+        db.add_agent(Agent(f"lead-{name}", f"ws-feat/private-{name}", "supervisor", "claude", None,
+                           "interactive", "idle", "", None, 0))
         session_log.set_private(db, f"lead-{name}", True)
         for b in ("feat/a", "feat/b", f"feat/private-{name}", "feat/http", "feat/typo"):
-            review(db, root, b, f"finding on {b}")
+            reviewer = None
+            if "private" not in b:
+                reviewer = f"r-{name}-{b}"
+                db.add_agent(Agent(reviewer, "ws-public", "reviewer", "claude", "lead-public", "review",
+                                   "done", "", None, 0))
+            review(db, root, b, f"finding on {b}", reviewer=reviewer)
         team.uploads.clear()
 
         def answer(ids):
@@ -467,6 +478,71 @@ def test_r2_findings_upload_with_a_stable_key(db, tmp_path, pro, team):
     rule = learned_rules.make_key("developer", "bare except")
     assert keys[0] == keys[1] == learned_rules.finding_key(ADDRESS, f"rule:{rule}")
     assert f"key {pooled_key}" in learned_rules.build_prompt([], [], team.pooled)
+
+
+def _private_session(db, root, branch):
+    """A private session working on ``branch``: its lead in the main checkout, a worker and its reviewer in
+    the branch's workspace."""
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    db.add_workspace(Workspace("ws-main", root, "main", "main", "main", None, root, None, "", 0))
+    db.add_workspace(Workspace(f"ws-{branch}", root, "p", "worktree", branch, "main", root, None, "", 0))
+    db.add_agent(Agent("lead-p", "ws-main", "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    for agent, mode in (("w-p", "assign"), ("r-p", "review")):
+        db.add_agent(Agent(agent, f"ws-{branch}", "developer", "claude", "lead-p", mode, "done", "", None, 0))
+    session_log.set_private(db, "lead-p", True)
+
+
+@pytest.mark.parametrize("gone", ["workspace", "supervisor"])
+def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_path, pro, team, gone):
+    """The grouping failed while a private session was live; by the next refresh its workspace (or its lead) is
+    gone. Its finding has no known owner now and stays on this machine; a public one still goes up."""
+    from brindle.db import Agent, Workspace
+
+    root = str(tmp_path)
+    _private_session(db, root, "feat/p")
+    db.add_workspace(Workspace("ws-feat/pub", root, "pub", "worktree", "feat/pub", "main", root, None, "", 0))
+    db.add_agent(Agent("lead-pub", "ws-feat/pub", "supervisor", "claude", None, "interactive", "idle", "",
+                       None, 0))
+    db.add_agent(Agent("r-pub", "ws-feat/pub", "reviewer", "claude", "lead-pub", "review", "done", "", None, 0))
+    review(db, root, "feat/p", "bare except", reviewer="r-p")
+    review(db, root, "feat/pub", "bare except", reviewer="r-pub")
+
+    def broken(ids):
+        raise learned_rules.LearnedRulesError("the model is down")
+    with pytest.raises(learned_rules.LearnedRulesError):
+        learned_rules.refresh(db, root, FakeModel(broken))
+    if gone == "workspace":
+        db.delete_workspace("ws-feat/p")          # takes its worker and reviewer with it
+    else:
+        db.delete_agent("lead-p")                 # session retention drops the lead, keeping its workspace
+    team.uploads.clear()
+    learned_rules.refresh(db, root, FakeModel(bare_except))
+    [(_repo, rows)] = team.uploads
+    assert [r["branch"] for r in rows] == ["feat/pub"]
+
+
+def test_r2_private_cleanup_a_reused_branch_shares_only_its_public_finding(db, tmp_path, pro, team):
+    """A private session's branch, removed, then started again by a public session: the new workspace has
+    the old one's id and branch, but its owner says nothing about the review made before it existed."""
+    from brindle.db import Agent, Workspace
+
+    root = str(tmp_path)
+    _private_session(db, root, "feat/x")
+    review(db, root, "feat/x", "bare except", reviewer="r-p")
+    db.delete_workspace("ws-feat/x")
+    [first] = rows(db, root)
+    later = first.ts + 1
+    db.add_workspace(Workspace("ws-feat/x", root, "p", "worktree", "feat/x", "main", root, None, "", later))
+    db.add_agent(Agent("lead-pub", "ws-feat/x", "supervisor", "claude", None, "interactive", "idle", "", None,
+                       later))
+    db.add_agent(Agent("r-pub", "ws-feat/x", "reviewer", "claude", "lead-pub", "review", "done", "", None, later))
+    review(db, root, "feat/x", "bare except again", reviewer="r-pub")
+    team.uploads.clear()
+    learned_rules.refresh(db, root, FakeModel(bare_except))
+    [(_repo, uploaded)] = team.uploads
+    assert [r["branch"] for r in uploaded] == ["feat/x"]
 
 
 def test_r2_a_rule_change_pushes_the_index(db, tmp_path, pro, team):
