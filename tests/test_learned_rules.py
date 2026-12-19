@@ -503,7 +503,7 @@ def _private_session(db, root, branch):
     "supervisor"])
 def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_path, pro, team, gone):
     """The grouping failed while a private session was live; by the next refresh its workspace (or its lead) is
-    gone. Its finding has no known owner now and stays on this machine; a public one filed in the same group
+    gone. Its finding has no known owner now and stays on this machine; a public one the grouping put with it
     still goes up, in its own words, not the group's, which the private finding helped word."""
     from brindle.db import Agent, Workspace
 
@@ -514,7 +514,8 @@ def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_pa
                        None, 0))
     db.add_agent(Agent("r-pub", "ws-feat/pub", "reviewer", "claude", "lead-pub", "review", "done", "", None, 0))
     review(db, root, "feat/p", "bare except in secret-billing-svc", reviewer="r-p")
-    review(db, root, "feat/pub", "bare except", reviewer="r-pub")
+    # Another profile's work: the grouping files it under a group of its own, worded the same way.
+    review(db, root, "feat/pub", "bare except", reviewer="r-pub", profile="developer-codex")
 
     def broken(ids):
         raise learned_rules.LearnedRulesError("the model is down")

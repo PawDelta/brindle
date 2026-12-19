@@ -819,9 +819,15 @@ class Team:
     def upload(self, filed: list[tuple[Finding, LearnedRule, str | None]]) -> int:
         """Upload the findings the grouping filed under a group, 50 a call: ``{key, branch, summary,
         seen_at}``, only those known to come from a session that isn't private. Returns how many were
-        sent. The group's own title and rule were worded from all its findings: when any of them isn't
-        known to be shareable, a finding goes up with its own words instead."""
-        grouped = {f.id: {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id}
+        sent. A group's title and rule were worded from findings beyond its own: the grouping copies one
+        wording to a group per profile, and a later match carries an existing group's wording to another
+        profile's. So the wording's sources are the findings of every group in the repository with the
+        same title; when any of them isn't known to be shareable, a finding goes up in its own words."""
+        worded: dict[str, set[int]] = {}
+        for r in self.db.learned_rules(self.repo_root):
+            worded.setdefault(_norm(r.title), set()).update(i for i in _ids(r.findings) if isinstance(i, int))
+        grouped = {f.id: worded.get(_norm(rule.title), set())
+                   | {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id}
                    for f, rule, _matched in filed}
         shareable = _shareable(self.db, set().union(*grouped.values()) if grouped else set())
         rows = []
