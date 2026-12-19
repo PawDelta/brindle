@@ -124,25 +124,72 @@ def test_status_privacy_a_row_purged_by_the_switch_is_not_sent_but_the_finish_is
     assert session_log.queue_status(db, "root_1", "start")
     assert session_log.queue_status(db, "root_1", "state")
 
-    class SwitchAfterFirst(Server):
+    class Quiet(Server):
         def log_delete(self, session):
             return {}
 
-        def session_status(self, session, body):
-            reply = super().session_status(session, body)
-            if len(self.got) == 1:      # deliver_chat has already selected the second row
-                other = DB()
-                try:
-                    session_log.set_private(other, session, True)
-                finally:
-                    other.conn.close()
-            return reply
+    send = session_log.send_row
 
-    server = SwitchAfterFirst()
+    def switch_after_first(db, api, root_id, tail, body, **kw):
+        reply = send(db, api, root_id, tail, body, **kw)
+        if len(api.got) == 1 and not session_log.row(db, root_id)["private"]:
+            # Between the dispatches: deliver_chat has already selected the second row.
+            other = DB()
+            try:
+                session_log.set_private(other, root_id, True)
+            finally:
+                other.conn.close()
+        return reply
+
+    monkeypatch.setattr(session_log, "send_row", switch_after_first)
+    server = Quiet()
     deliver(db, server)
     assert [b["event"] for _, b in server.got] == ["start"]     # the purged "state" body never leaves
     deliver(db, server)
     assert [b["event"] for _, b in server.got] == ["start", "finish"]   # the intentional finish is still sent
+
+
+def test_status_privacy_each_dispatch_is_held_under_the_switch_lock_the_suggested_tag_one_too(tmp_path, monkeypatch):
+    from brindle.pro.chat_link import ChatError
+
+    db = _offered_session(tmp_path, monkeypatch)
+    assert session_log.queue_status(db, "root_1", "start")
+    held: list[bool] = []
+
+    class TagTaken(Server):
+        def session_status(self, session, body):
+            held.append(session_log._lock(session).locked())    # the switch cannot land inside a dispatch
+            if len(held) == 1:
+                raise ChatError(409, "tag_taken", "", {"suggest": "search-2"})
+            return super().session_status(session, body)
+
+    server = TagTaken()
+    deliver(db, server)
+    assert held == [True, True]
+    assert [b["tag"] for _, b in server.got] == ["search-2"]
+
+
+def test_status_privacy_a_body_built_for_one_offer_is_not_queued_for_another(tmp_path, monkeypatch):
+    other_conv = "d" * 32
+    db = _offered_session(tmp_path, monkeypatch)
+    chat_cache.save_bootstrap(db, "org_2", {"me": {"sub": "usr_other"}, "conversations": [
+        {"conv": other_conv, "type": "channel", "links": ["github.com/acme/search"]}]})
+    assert session_log.queue_status(db, "root_1", "start")
+    build = session_log.status_body
+
+    def build_then_reoffer(db, root_id, event):
+        body = build(db, root_id, event)
+        if event == "renew":    # private, shared again, and offered in another organization before the enqueue
+            session_log.set_private(db, root_id, True)
+            session_log.set_private(db, root_id, False)
+            session_log.note_offered(db, root_id, "org_2", other_conv)
+        return body
+
+    monkeypatch.setattr(session_log, "status_body", build_then_reoffer)
+    assert not session_log.queue_status(db, "root_1", "renew")
+    queued = db.conn.execute("SELECT owner, doc FROM plan_outbox WHERE kind='session' AND state='waiting' "
+                             "AND tail='/status'").fetchall()
+    assert [tuple(r) for r in queued] == [("usr_me", session_log.doc("org_1", "root_1"))]   # only the old finish
 
 
 @pytest.mark.parametrize("reopen", [
@@ -151,7 +198,7 @@ def test_status_privacy_a_row_purged_by_the_switch_is_not_sent_but_the_finish_is
     pytest.param(True, marks=pytest.mark.variant(
         "Reopening before delivery must not revive a transcript batch withdrawn while private")),
 ])
-def test_selected_log_is_discarded_when_session_goes_private(reopen):
+def test_selected_log_is_discarded_when_session_goes_private(reopen, monkeypatch):
     from test_chat_link import FakeTransport
 
     from brindle.pro.chat_link import ChatLink
@@ -159,18 +206,22 @@ def test_selected_log_is_discarded_when_session_goes_private(reopen):
     class SwitchDuringStatus(Server):
         org = "org_1"
 
-        def session_status(self, session, body):
-            # deliver_chat has already selected both rows for this pass.
-            db = DB()
-            try:
-                session_log.set_private(db, session, True)
-                if reopen:  # Public again, but the old batch was withdrawn.
-                    session_log.set_private(db, session, False)
-                    session_log.note_offered(db, session, self.org, CONV)
-            finally:
-                db.conn.close()
-            return super().session_status(session, body)
+    send = session_log.send_row
 
+    def switch_after_status(db, api, root_id, tail, body, **kw):
+        reply = send(db, api, root_id, tail, body, **kw)
+        if tail == "/status":       # between the dispatches: deliver_chat has already selected both rows
+            other = DB()
+            try:
+                session_log.set_private(other, root_id, True)
+                if reopen:  # Public again, but the old batch was withdrawn.
+                    session_log.set_private(other, root_id, False)
+                    session_log.note_offered(other, root_id, api.org, CONV)
+            finally:
+                other.conn.close()
+        return reply
+
+    monkeypatch.setattr(session_log, "send_row", switch_after_status)
     db = DB()
     server = SwitchDuringStatus()
     session_log.note_offered(db, "root_1", server.org, CONV)

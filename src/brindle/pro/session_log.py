@@ -212,17 +212,20 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
         owner = _owner(db, found["org"])
         return (found, owner) if owner is not None else None
 
-    if offer() is None:
+    first = offer()
+    if first is None:
         return False
     body = status_body(db, root_id, event)
     sent = {"state": body["state"], "milestone": body.get("milestone"), "plan": body.get("plan"),
             "finished": event == "finish"}
     with _lock(root_id):
         # The body was built before this lock: the person may have gone private (purging what waited, and
-        # queuing the finish) or the session may have finished since. The offer is read again here, and a
-        # body built for an offer that is gone is dropped, never queued after the finish.
+        # queuing the finish), shared again and been offered elsewhere, or the session may have finished
+        # since. The offer is read again here and must be the one the body was built for (same organization,
+        # conversation and account); a body built for an offer that is gone is dropped.
         current = offer()
-        if current is None:
+        if current is None or (current[0]["org"], current[0]["conv"], current[1]) != (
+                first[0]["org"], first[0]["conv"], first[1]):
             return False
         found, owner = current
         with db.tx() as c:
@@ -529,34 +532,38 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
         # deliver_chat snapshots waiting rows: the person's switch to private may have dropped this one since
         # (its body would republish the goal and a blocked question). A finish it queued is a row of its own
         # and is still there, so it is sent.
+        # The check and each call (the suggested-tag one too) are held under the switch's lock, as a log batch's
+        # are, so the switch cannot land between them.
+        changed = None
         with _lock(root_id):
             found = row(db, root_id)
             if key is not None and (not found or not found["org"] or db.conn.execute(
                     "SELECT 1 FROM plan_outbox WHERE doc=? AND client_id=? AND kind='session' "
                     "AND tail='/status' AND state='waiting'", (doc(found["org"], root_id), key)).fetchone() is None):
                 return {}
-        try:
-            reply = api.session_status(root_id, body)
-        except ChatError as e:
-            suggest = e.reply.get("suggest")
-            if e.code != "tag_taken" or not isinstance(suggest, str) or not TAG.match(suggest):
-                raise
-            reply = api.session_status(root_id, {**body, "tag": suggest})
-        fields: dict[str, Any] = {}
-        if isinstance(reply.get("tag"), str) and TAG.match(reply["tag"]):
-            fields["tag"] = reply["tag"]
-        if isinstance(reply.get("session_conv"), str):
-            fields["session_conv"] = reply["session_conv"]
-        if fields:
-            found = row(db, root_id) or {}
-            with db.tx() as c:
-                if account and _owner(db, account[0]) != account[1]:
-                    return reply
-                _save(c, root_id, **fields)
-            if fields.get("tag") not in (None, found.get("tag")):
-                # The session's context read it before the server had one: it reads again.
-                bus.publish(db, "chat.changed", org=found.get("org") or "", what="session", root_id=root_id,
-                            session=root_id)
+            try:
+                reply = api.session_status(root_id, body)
+            except ChatError as e:
+                suggest = e.reply.get("suggest")
+                if e.code != "tag_taken" or not isinstance(suggest, str) or not TAG.match(suggest):
+                    raise
+                reply = api.session_status(root_id, {**body, "tag": suggest})
+            fields: dict[str, Any] = {}
+            if isinstance(reply.get("tag"), str) and TAG.match(reply["tag"]):
+                fields["tag"] = reply["tag"]
+            if isinstance(reply.get("session_conv"), str):
+                fields["session_conv"] = reply["session_conv"]
+            if fields:
+                found = row(db, root_id) or {}
+                with db.tx() as c:
+                    if account and _owner(db, account[0]) != account[1]:
+                        return reply
+                    _save(c, root_id, **fields)
+                if fields.get("tag") not in (None, found.get("tag")):
+                    changed = found.get("org") or ""
+        if changed is not None:
+            # The session's context read it before the server had one: it reads again.
+            bus.publish(db, "chat.changed", org=changed, what="session", root_id=root_id, session=root_id)
         return reply
     if tail == LOG_DELETE:
         # Sent whatever the switch says now: the person made the session private to have it gone. Only the
