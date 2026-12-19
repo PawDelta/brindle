@@ -1671,7 +1671,7 @@ def test_session_pr_state_of_a_payload(payload, expected):
     got = session_review.pr_state_of("https://github.com/o/r/pull/391", payload)
     if got is not None:
         assert got.pop("conflicting", False) == (payload.get("mergeable") == "CONFLICTING")
-        got.pop("failure_key", None)
+        got.pop("failed_runs", None)
     assert got == (expected and {"number": 391, "state": expected[0], "done": expected[1], "total": expected[2]})
 
 
@@ -1729,18 +1729,22 @@ def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch, 
     third = told()
     assert third > second                       # a re-run that fails again on the same head is news too
 
-    def run(conclusion, finished):
-        return {"status": "COMPLETED", "conclusion": conclusion, "completedAt": finished} if finished \
-            else {"status": "IN_PROGRESS"}
+    def run(name, conclusion, finished):
+        return {"name": name, "status": "COMPLETED", "conclusion": conclusion, "completedAt": finished} \
+            if finished else {"name": name, "status": "IN_PROGRESS"}
 
     def checks(*runs):
         return {"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "b" * 40, "statusCheckRollup": list(runs)}
 
-    sweep(checks(run("FAILURE", "t1")))
+    sweep(checks(run(None, "FAILURE", "t1")))
     fourth = told()
     assert fourth > third                       # re-run, failed again, never seen running between two reads
-    sweep(checks(run("FAILURE", "t1"), run("FAILURE", "t2"), run(None, None)))
-    assert told() == fourth                     # more shards failing while CI still runs: not one message each
+    sweep(checks(run(None, "FAILURE", "t1"), run("shard 2", "FAILURE", "t2"), run("shard 3", None, None)))
+    sweep(checks(run(None, "FAILURE", "t1"), run("shard 2", "FAILURE", "t2"), run("shard 3", "FAILURE", "t3")))
+    sweep(checks(run(None, "SUCCESS", "t4"), run("shard 2", "FAILURE", "t2"), run("shard 3", "FAILURE", "t3")))
+    assert told() == fourth                     # more shards of the same run failing, one fixed by a re-run: no news
+    sweep(checks(run(None, "SUCCESS", "t4"), run("shard 2", "FAILURE", "t5"), run("shard 3", "FAILURE", "t3")))
+    assert told() > fourth                      # a told shard re-run and failed again
 
 
 def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):
