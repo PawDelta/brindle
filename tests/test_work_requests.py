@@ -574,7 +574,7 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     pytest.param("live", marks=pytest.mark.variant("With the link signed in the failure is queued and sent at once")),
     pytest.param("gone", marks=pytest.mark.variant("With no chat link the failure waits in the outbox for the owner")),
 ])
-def test_a3_a_missing_preset_entry_stops_the_session_on_daemon_sweep(accepting, monkeypatch, link):
+def test_a3_a_missing_preset_entry_stops_the_session(accepting, monkeypatch, link):
     from brindle import cull
 
     _api, _launched, client, repo = accepting
