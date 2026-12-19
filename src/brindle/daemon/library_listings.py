@@ -205,13 +205,16 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
         error = e.error if isinstance(e, _RefusedForNow) else e
         if not identity:
             raise error  # noqa: B904 - the refusal itself, as the server gave it
-        identity.check()
-        with _listings_lock:
-            if not refused_for_now(error):
+        if not refused_for_now(error):
+            # The denial belongs to the captured account even if its sign-in has since changed.
+            with _listings_lock:
                 _listings.pop(key, None)
                 if pending := _pending.pop(key, None):
                     pending.denied = error
-                raise error  # noqa: B904
+            identity.check()
+            raise error  # noqa: B904
+        identity.check()
+        with _listings_lock:
             kept = _listings.get(key)
         if kept is None:
             raise error  # noqa: B904

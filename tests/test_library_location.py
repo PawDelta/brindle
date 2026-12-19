@@ -494,6 +494,8 @@ def test_listing_revocation_invalidates_pending_and_cached_team_results(remote):
         return routes_read._kept_listing(SimpleNamespace(query_params={}), ("team:team_1", ()), fetch)
 
     def denied():
+        if switch:
+            sign_in(remote, sub="user_2")
         raise ServiceError("forbidden", "revoked", 403)
 
     def unavailable():
@@ -503,18 +505,23 @@ def test_listing_revocation_invalidates_pending_and_cached_team_results(remote):
         # A second request finishes while this older success is still in flight.
         with pytest.raises(ServiceError) as refused:
             read(denied)
-        assert refused.value.http_status == 403
+        if switch:
+            assert refused.value.code == "account_changed"
+            sign_in(remote)
+        else:
+            assert refused.value.http_status == 403
         with pytest.raises(ServiceError) as offline:
             read(unavailable)
         assert offline.value.http_status == 503
         return ["old"]
 
-    assert read(lambda: ["saved"]) == ["saved"]
-    with pytest.raises(ServiceError) as stale:
-        read(pending)
-    assert stale.value.http_status == 403
-    with pytest.raises(ServiceError) as offline:
-        read(unavailable)
-    assert offline.value.http_status == 503
-    assert read(lambda: ["fresh"]) == ["fresh"]
-    assert read(unavailable) == ["fresh"]
+    for switch in (False, True):
+        assert read(lambda: ["saved"]) == ["saved"]
+        with pytest.raises(ServiceError) as stale:
+            read(pending)
+        assert stale.value.http_status == 403
+        with pytest.raises(ServiceError) as offline:
+            read(unavailable)
+        assert offline.value.http_status == 503
+        assert read(lambda: ["fresh"]) == ["fresh"]
+        assert read(unavailable) == ["fresh"]
