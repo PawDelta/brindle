@@ -543,6 +543,12 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
         "find -L lists through the link's target, which names alone never covered")),
     pytest.param("git commit -F out[[:alpha:]]*", marks=pytest.mark.variant(
         "A pattern with a local prefix that the scan can't expand must fail closed, not pass as local")),
+    pytest.param("grep -Rm 1 x", marks=pytest.mark.variant(
+        "A flag cluster ending in a value option: 1 is the match limit, x the pattern, and . the folder walked")),
+    pytest.param("find -E {repo} -name x", marks=pytest.mark.variant(
+        "A leading find option before the starting path must not hide the path")),
+    pytest.param("find . -newer {repo}/README.md", marks=pytest.mark.variant(
+        "A find test compares with a file: the file is read for its time")),
     pytest.param("find -L sub* -name x", marks=pytest.mark.variant(
         "A pattern that names a folder is expanded before the walk: the matched folder holds an outward link")),
 ])

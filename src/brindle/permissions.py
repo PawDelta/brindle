@@ -652,6 +652,27 @@ _GIT_LONG_FILE_OPTIONS = ("file", "template", "pathspec-from-file")
 _FOLLOWS = {"find": ("-L", "-follow"), "du": ("-L",), "tree": ("-l",)}
 
 
+# find's leading options (BSD -E -d -s -x -X, the link options, GNU -O<n>); -f PATH (BSD) and -D <debug>
+# take a value. The tests whose value is a file to compare with.
+_FIND_START_OPTION = re.compile(r"-[HLPEdsxX]|-O\d*")
+_FIND_FILE_TESTS = re.compile(r"-(newer|anewer|cnewer|samefile|newer[acBm][acBmt])")
+
+
+def _find_operands(args: list[str]) -> list[str]:
+    """The files and folders a find command names: those after its leading options (and BSD's -f),
+    up to its first test, and the file a test compares with (``-newer FILE``)."""
+    operands, i = [], 0
+    while i < len(args) and (_FIND_START_OPTION.fullmatch(args[i]) or args[i] in ("-f", "-D")):
+        if args[i] == "-f" and i + 1 < len(args):
+            operands.append(args[i + 1])
+        i += 2 if args[i] in ("-f", "-D") else 1
+    while i < len(args) and args[i][:1] not in ("-", "(", "!"):
+        operands.append(args[i])
+        i += 1
+    operands += [args[j + 1] for j in range(i, len(args) - 1) if _FIND_FILE_TESTS.fullmatch(args[j])]
+    return operands
+
+
 def _shell_reads_outside(req: Request) -> bool:
     """Whether a shell command names a file outside the session's own worktree for a program to
     read or list: a reader's or lister's operand (``cat``, ``ls``, ``grep PATTERN FILE``...), the
@@ -752,9 +773,8 @@ def _shell_reads_outside(req: Request) -> bool:
                     operands.append(arg)
             if program in _SCRIPT_FIRST and operands and not scripted:
                 operands = operands[1:]
-            if program == "find":    # its operands are the folders between its options and its first test
-                lead = list(itertools.dropwhile(lambda a: a in ("-H", "-L", "-P"), args))
-                operands = list(itertools.takewhile(lambda a: a[:1] not in ("-", "(", "!"), lead))
+            if program == "find":
+                operands = _find_operands(args)
             named = operands
             if program in _FOLLOWS and any(a in _FOLLOWS[program] for a in args):
                 if walks_outside(operands, True, default=not operands):
@@ -2610,6 +2630,13 @@ def _search_paths(words: list[str]) -> list[str]:
         if arg in values:
             patterned = patterned or arg in ("-e", "-f", "--regexp", "--file")
             i += 2
+            continue
+        cluster = _GREP_SHORT.fullmatch(arg) if words[0] != "rg" else None
+        if cluster and cluster["value"]:
+            # A cluster ending in an option that takes a value (-Rm 1, -nA 2): its value is the next
+            # word when nothing is attached to it.
+            patterned = patterned or cluster["value"][0] in "ef"
+            i += 1 if cluster["value"][1:] else 2
             continue
         if arg.startswith("-") and arg != "-":
             patterned = patterned or arg.startswith(("--regexp=", "--file=")) or bool(
