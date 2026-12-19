@@ -169,6 +169,7 @@ def test_status_privacy_each_dispatch_is_held_under_the_switch_lock_the_suggeste
     assert [b["tag"] for _, b in server.got] == ["search-2"]
 
 
+@pytest.mark.variant("A re-offer in another organization is a live offer the private check alone lets through")
 def test_status_privacy_a_body_built_for_one_offer_is_not_queued_for_another(tmp_path, monkeypatch):
     other_conv = "d" * 32
     db = _offered_session(tmp_path, monkeypatch)
