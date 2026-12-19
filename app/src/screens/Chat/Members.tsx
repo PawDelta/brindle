@@ -4,7 +4,7 @@
    author) is listed by name, generically. A change of links that lost to another member's shows what
    changed and is not sent again. */
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient, Repo } from "../../api/client";
 import { LoadingButton } from "../../components/LoadingButton";
 import { PersonAvatar } from "../../components/PersonAvatar";
@@ -108,6 +108,8 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
 /* The repositories linked to a channel: this machine's projects to tick, saved from the version shown. */
 function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   const store = useStore();
+  const lifetime = useRef(0);
+  useLayoutEffect(() => () => { lifetime.current++; }, [client, store, conv.conv]);
   const [repos, setRepos] = useState<Repo[]>([]);
   const linked = (conv.links ?? []).map((l) => l.repo_root).filter((r): r is string => !!r);
   const [chosen, setChosen] = useState<string[]>(linked);
@@ -119,18 +121,39 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   const others = (conv.links ?? []).filter((l) => !l.repo_root);
   const dirty = chosen.slice().sort().join("\n") !== linked.slice().sort().join("\n");
   const save = async () => {
+    const { gen, convs } = store.getState().chat;
+    const base = convs[conv.conv];
+    if (!base) return;
+    const started = lifetime.current;
+    const currentRow = () => {
+      const chat = store.getState().chat;
+      return started === lifetime.current && chat.gen === gen ? chat.convs[conv.conv] : undefined;
+    };
     setConflict(null);
     setError(null);
+    let next: ChatConvDTO;
+    let conflict = false;
     try {
-      const next = await client.chatLinks(conv.conv, chosen, conv.version ?? undefined);
-      store.dispatch({ type: "chat_conv", conv: conv.conv, row: { ...conv, ...next } });
+      next = await client.chatLinks(conv.conv, chosen, conv.version ?? undefined);
     } catch (e) {
       const now = conflictOf(e);
-      if (now) {
-        setConflict({ was: conv, now });
-        store.dispatch({ type: "chat_conv", conv: conv.conv, row: { ...conv, ...now } });
-      } else setError(said(e));
+      if (!now) {
+        if (currentRow()) setError(said(e));
+        return;
+      }
+      next = now;
+      conflict = true;
     }
+    const current = currentRow();
+    if (!current || next.conv !== conv.conv) return;
+    if (current.version != null && next.version != null && current.version > next.version) return;
+    const row = { ...current, ...next };
+    // A conflict can include cached message and read state from before a bus update.
+    for (const key of ["head", "floor", "read_seq", "mentions", "muted", "unread", "behind"] as const) {
+      if (current[key] !== base[key]) Object.assign(row, { [key]: current[key] });
+    }
+    if (conflict) setConflict({ was: conv, now: row });
+    store.dispatch({ type: "chat_conv", conv: conv.conv, row });
   };
   return (
     <section className="grid gap-2" aria-label="Linked repositories">
