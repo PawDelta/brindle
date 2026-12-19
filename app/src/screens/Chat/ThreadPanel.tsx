@@ -11,6 +11,7 @@ import { useAppState } from "../../store/useStore";
 import { chatDraftKey, chatWindow } from "../../store/chat";
 import { Composer, useDraftText } from "../Session/Chat/Composer";
 import { RailShell } from "../Session/Visuals/ReviewRail";
+import { useReadMarker } from "./ChannelView";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useChatSend } from "./Pending";
@@ -42,6 +43,8 @@ export function ThreadPanel({ client, conv, root, at, onClose, folded = false, n
   const [text, setText] = useDraftText(draftKey);
   const send = useChatSend(client, conv, root);
   const w = hold.window;
+  // The thread's own marker (the root goes with it), kept apart from the channel's.
+  const markRead = useReadMarker(client, { conv }, root);
   return (
     <RailShell label="Thread" testId="thread-panel" folded={folded}>
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2.5">
@@ -63,8 +66,9 @@ export function ThreadPanel({ client, conv, root, at, onClose, folded = false, n
         pending={w?.pending ?? []}
         more={w?.more ?? false}
         onOlder={hold.older}
-        readSeq={Number.MAX_SAFE_INTEGER}
-        onEnd={() => {}}
+        readSeq={0}
+        onEnd={markRead}
+        watermark={w?.watermark}
         at={at}
         renderRow={(m) => (
           <MessageRow message={m} me={me} client={client} navigate={navigate} compact

@@ -364,7 +364,8 @@ export interface ChatWindow {
   stale: boolean;                            // a chat.changed named this window since its last read
   asked: number;                             // the newest seq a read in flight will cover
   named: number;                             // the newest seq a chat.changed named for it
-  opened: number;                            // which opening this is (ChatState.opened when chat_open made it)
+  watermark: number;                         // the newest event (a message, an edit, a delete) a read of the foot covered
+  opened: number;                           // which opening this is (ChatState.opened when chat_open made it)
   unconfirmed: boolean;                      // a thread the server could not be asked about (ChatPageDTO.stale)
 }
 
@@ -391,7 +392,10 @@ export type ChatAction =
   | { type: "chat_state"; state: ChatStateDTO }
   | { type: "chat_conv"; conv: string; row: ChatConvDTO | null }
   | { type: "chat_open"; conv: string; root?: number }
-  | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number; changed?: boolean }
+  | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number; changed?: boolean;
+      /* The newest event the daemon had cached when it answered a read that reached the foot of the log (not
+         an older page): events are not all rows, so this can be past the window's newest message. */
+      through?: number }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; gone?: boolean }
   | { type: "chat_read"; conv: string; read_seq: number; mentions: number }
@@ -453,7 +457,7 @@ function sidebarOrder(rows: ChatConvDTO[]): string[] {
 // -- the reducer -----------------------------------------------------------------------------------
 
 const EMPTY: Omit<ChatWindow, "opened"> = {
-  messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, unconfirmed: false,
+  messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, watermark: 0, unconfirmed: false,
 };
 
 /* Every window marked stale, or only those of `conv`. `seq` (a conversation's sequence) is noted on
@@ -493,7 +497,7 @@ function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
    the daemon's pending rows less any whose key a message now carries, and `more` from the read that
    reached the window's oldest row. */
-function merge(w: ChatWindow, { page, asked, root, changed }: Extract<ChatAction, { type: "chat_page" }>): ChatWindow {
+function merge(w: ChatWindow, { page, asked, root, changed, through }: Extract<ChatAction, { type: "chat_page" }>): ChatWindow {
   const bySeq = new Map(w.messages.map((m) => [m.seq, m]));
   for (const m of page.messages ?? []) bySeq.set(m.seq, m);
   // A thread's floor applies to its root, not the reply sequence.
@@ -506,7 +510,9 @@ function merge(w: ChatWindow, { page, asked, root, changed }: Extract<ChatAction
   const reachedOldest = w.messages.length === 0 || (page.messages ?? []).some((m) => m.seq === oldest);
   const askedNow = Math.max(w.asked, asked);
   const more = oldest > (root ? 0 : floor) && (reachedOldest ? !!page.more : w.more);
-  return { ...w, messages, pending, oldest, newest, more, loaded: true,
+  // Only a read that reached the foot says how far the window is read; an older page says nothing of it.
+  const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
+  return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark,
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
 
