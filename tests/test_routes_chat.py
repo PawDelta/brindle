@@ -87,10 +87,14 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
 
 
 @pytest.mark.parametrize(("filters", "found"), [
-    ({"after": 200}, [(None, 3), (1, 1), (None, 2)]),  # the date: from that second on
-    ({"before": 200}, [(None, 1)]),                    # and up to it, not at it
-    ({"thread": "only"}, [(1, 1)]),                    # replies in threads alone
-    ({"thread": "none"}, [(None, 3), (None, 2), (None, 1)]),
+    pytest.param({"after": 200}, [(None, 3), (1, 1), (None, 2)], marks=pytest.mark.variant(
+        "the lower bound includes the message at exactly 200 seconds")),
+    pytest.param({"before": 200}, [(None, 1)], marks=pytest.mark.variant(
+        "the upper bound excludes the message at exactly 200 seconds")),
+    pytest.param({"thread": "only"}, [(1, 1)], marks=pytest.mark.variant(
+        "replies-only search excludes even the matching thread root")),
+    pytest.param({"thread": "none"}, [(None, 3), (None, 2), (None, 1)], marks=pytest.mark.variant(
+        "excluding replies keeps the matching thread root")),
 ])
 def test_c1_search_takes_the_search_bars_date_and_thread_filters(monkeypatch, filters, found):
     signed_in(monkeypatch, ThreadApi(convs={"c_general": []}))
@@ -569,11 +573,14 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
 
 
 @pytest.mark.parametrize("verb, args, hook", [
-    ("team_read", {"id": "chat:{conv}:1:1"}, "thread"),            # A's pending thread read is applied after the switch
-    ("team_read", {"id": "chat:{conv}:1"}, "window"),
+    pytest.param("team_read", {"id": "chat:{conv}:1:1"}, "thread", marks=pytest.mark.variant(
+        "a pending server reply must never be applied to the new account's cache")),
+    pytest.param("team_read", {"id": "chat:{conv}:1"}, "window", marks=pytest.mark.variant(
+        "a direct message lookup must discard the cached root if the account changes during the read")),
     ("team_list", {"area": "chat", "channel": "shared"}, "window"),
     ("team_list", {"area": "chat"}, "convs"),
-    ("team_search", {"area": "chat", "query": "secret"}, "search"),
+    pytest.param("team_search", {"area": "chat", "query": "secret"}, "search", marks=pytest.mark.variant(
+        "search must discard matches from the previous account even when both accounts share the channel")),
     ("team_post_message", {"channel": "shared", "kind": "update", "text": "hi"}, "convs"),
     ("team_list", {"area": "chat"}, "allowed"),                    # B took the cache just after A's offer was checked
 ])
