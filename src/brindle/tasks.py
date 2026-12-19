@@ -548,6 +548,16 @@ def orphan_assignment(db: DB, task: Task, repo_root: str) -> bool:
             and db.get_workspace(task.caller_ws_id) is None)
 
 
+def _caller_root(db: DB, t: Task) -> str:
+    """The session ``t`` was queued for. A removed nested supervisor still
+    belongs to the session its workspace was cut for."""
+    from brindle import autopilot
+
+    if db.get_agent(t.caller_id) is None and (ws := db.get_workspace(t.caller_ws_id)) and ws.session_root:
+        return autopilot.root_of(db, ws.session_root)
+    return autopilot.root_of(db, t.caller_id)
+
+
 def stalled_holder(db: DB, holder: str, repo_root: str, *, probe: bool = True) -> str | None:
     """Why another session's ``holder`` in ``repo_root`` can't make progress,
     or None. The holder is a worker id or ``task:<id>`` (stalled when its own
@@ -565,7 +575,7 @@ def stalled_holder(db: DB, holder: str, repo_root: str, *, probe: bool = True) -
         if t and orphan_assignment(db, t, repo_root):
             return ORPHAN_REASON
         worker = db.get_agent(t.agent_id) if t and t.agent_id else None
-        root_ids = [autopilot.root_of(db, t.caller_id)] if t and t.caller_id else []
+        root_ids = [_caller_root(db, t)] if t and t.caller_id else []
     elif not holder.startswith("workspace:") and (agent := db.get_agent(holder)) is not None:
         worker, root_ids = agent, [autopilot.root_of(db, agent.id)]
     else:   # a session's own workspace or attached branch: only its supervisors count
