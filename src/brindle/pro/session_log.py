@@ -47,6 +47,11 @@ def _lock(root_id: str) -> threading.Lock:
     return _locks[hash(root_id) % len(_locks)]
 
 
+# How many times each session's privacy was switched, either way (bumped under the session's lock). A status
+# body built before a switch is stale after it, even if the session is offered to the same place again.
+_switches: dict[str, int] = {}
+
+
 # -- the session's row ------------------------------------------------------------------------------
 
 
@@ -212,6 +217,7 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
         owner = _owner(db, found["org"])
         return (found, owner) if owner is not None else None
 
+    switches = _switches.get(root_id, 0)
     first = offer()
     if first is None:
         return False
@@ -221,11 +227,11 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
     with _lock(root_id):
         # The body was built before this lock: the person may have gone private (purging what waited, and
         # queuing the finish), shared again and been offered elsewhere, or the session may have finished
-        # since. The offer is read again here and must be the one the body was built for (same organization,
-        # conversation and account); a body built for an offer that is gone is dropped.
+        # since. The offer is read again here and must be the one the body was built for (no switch since, and
+        # the same organization, conversation and account); a body built for an offer that is gone is dropped.
         current = offer()
-        if current is None or (current[0]["org"], current[0]["conv"], current[1]) != (
-                first[0]["org"], first[0]["conv"], first[1]):
+        if current is None or _switches.get(root_id, 0) != switches or (
+                current[0]["org"], current[0]["conv"], current[1]) != (first[0]["org"], first[0]["conv"], first[1]):
             return False
         found, owner = current
         with db.tx() as c:
@@ -277,6 +283,7 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
     or None). Not private, made in ``org``: that is the person's consent to share a session older than chat,
     for that organization and its current activation only."""
     with _lock(root_id):
+        _switches[root_id] = _switches.get(root_id, 0) + 1
         before = row(db, root_id)
         if private:
             delete_log = bool(before and before["org"] and before["status_at"])

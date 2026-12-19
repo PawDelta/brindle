@@ -169,8 +169,13 @@ def test_status_privacy_each_dispatch_is_held_under_the_switch_lock_the_suggeste
     assert [b["tag"] for _, b in server.got] == ["search-2"]
 
 
-@pytest.mark.variant("A re-offer in another organization is a live offer the private check alone lets through")
-def test_status_privacy_a_body_built_for_one_offer_is_not_queued_for_another(tmp_path, monkeypatch):
+@pytest.mark.parametrize("org, conv", [
+    pytest.param("org_2", "d" * 32, marks=pytest.mark.variant(
+        "A re-offer in another organization is a live offer the private check alone lets through")),
+    pytest.param("org_1", CONV, marks=pytest.mark.variant(
+        "A re-offer to the same place still must not revive a body built before the switch")),
+])
+def test_status_privacy_a_body_built_for_one_offer_is_not_queued_for_another(tmp_path, monkeypatch, org, conv):
     other_conv = "d" * 32
     db = _offered_session(tmp_path, monkeypatch)
     chat_cache.save_bootstrap(db, "org_2", {"me": {"sub": "usr_other"}, "conversations": [
@@ -180,10 +185,10 @@ def test_status_privacy_a_body_built_for_one_offer_is_not_queued_for_another(tmp
 
     def build_then_reoffer(db, root_id, event):
         body = build(db, root_id, event)
-        if event == "renew":    # private, shared again, and offered in another organization before the enqueue
+        if event == "renew":    # private, shared again, and offered again (maybe elsewhere) before the enqueue
             session_log.set_private(db, root_id, True)
             session_log.set_private(db, root_id, False)
-            session_log.note_offered(db, root_id, "org_2", other_conv)
+            session_log.note_offered(db, root_id, org, conv)
         return body
 
     monkeypatch.setattr(session_log, "status_body", build_then_reoffer)
