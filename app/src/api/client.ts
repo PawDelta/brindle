@@ -1666,6 +1666,7 @@ export interface Usage {
 /* POST /sessions (routes_actions.start_session → service.sessions.start). */
 export interface StartSession {
   repo: string;
+  chat_private?: boolean;
   /* The supervisor's CLI (claude, codex ...); the repo's default when omitted. */
   provider?: string;
   prompt?: string;

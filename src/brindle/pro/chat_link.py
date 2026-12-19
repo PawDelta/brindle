@@ -1366,7 +1366,9 @@ class ChatLink:
             # A conversation held here tells its open cards from its own `request` event (_apply).
             await self._db(self._publish, "request", request=event.get("request"), conv=conv)
         elif kind == "profile":
-            await self._db(self._publish, "state")
+            # Another device changed the handle or the notification settings: GET /chat serves the cached
+            # `me`, so it is read again (the bootstrap saves it and publishes `state`) before the app hears.
+            await self.settings_changed()
 
     async def settings_changed(self) -> None:
         """An admin changed the organization's chat settings (a ``settings`` person event, or the person
