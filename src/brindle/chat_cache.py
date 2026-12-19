@@ -253,11 +253,27 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
                 paths += _delete(c, org, conv, event["target"], int(event.get("root") or 0))
             elif event.get("t") == "thread" and isinstance(event.get("root"), int):
                 _replied(c, org, conv, event["root"], int(event.get("thread_seq") or 0), int(event.get("at") or 0))
+            elif event.get("t") == "edit" and isinstance(event.get("target"), int):
+                c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
+                          (org, conv, event["root"] if isinstance(event.get("root"), int) else 0, event["target"]))
             have, applied = seq, applied + 1
         c.execute("UPDATE chat_convs SET have=?, head=MAX(head, ?, ?) WHERE org=? AND conv=?",
                   (have, have, int(head or 0), org, conv))
     _unlink(paths)
     return applied
+
+
+def pending_rereads(db: DB, org: str, conv: str) -> list[tuple[int, int]]:
+    """The ``(root, target)`` of each applied edit whose message has not been read again yet; root 0 is a
+    message of the conversation's own log."""
+    return [(int(r[0]), int(r[1])) for r in db.conn.execute(
+        "SELECT root, target FROM chat_rereads WHERE org=? AND conv=? ORDER BY root, target", (org, conv))]
+
+
+def settle_reread(db: DB, org: str, conv: str, root: int, target: int) -> None:
+    with db.tx() as c:
+        c.execute("DELETE FROM chat_rereads WHERE org=? AND conv=? AND root=? AND target=?",
+                  (org, conv, int(root), int(target)))
 
 
 def _opened(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
@@ -329,32 +345,53 @@ def replace_message(db: DB, org: str, conv: str, message: dict) -> bool:
     with db.tx() as c:
         message = _kept(c, org, conv, 0, message)
         paths = _drop_message_files(c, org, conv, 0, message["seq"]) if message.get("deleted") else []
+        # A deleted row stays deleted: a copy read before the delete cannot give its text back.
         changed = c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
-                            "WHERE org=? AND conv=? AND thread=0 AND seq=? AND kind='message'",
-                            (*_row_values(message), org, conv, message["seq"])).rowcount > 0
+                            "WHERE org=? AND conv=? AND thread=0 AND seq=? AND kind='message' AND (deleted=0 OR ?=1)",
+                            (*_row_values(message), org, conv, message["seq"],
+                             1 if message.get("deleted") else 0)).rowcount > 0
     _unlink(paths)
     return changed
+
+
+def _tombstoned(c: sqlite3.Connection, org: str, conv: str, root: int, seq: int) -> bool:
+    """Whether the conversation's log, as applied, holds a ``delete`` event of reply ``seq`` of ``root``
+    (the event stays as a row of its own, so it outlives a reply the cache never held)."""
+    return c.execute("SELECT 1 FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND kind='delete' "
+                     "AND json_extract(message, '$.target')=? AND COALESCE(json_extract(message, '$.root'), 0)=? "
+                     "LIMIT 1", (org, conv, int(seq), int(root))).fetchone() is not None
 
 
 def apply_thread(db: DB, org: str, conv: str, root: int, page: dict) -> int:
     """A thread read from the server (``{"root", "replies", ...}``): each reply kept under its root by
     its thread sequence, read again ones replaced, and the cached root takes the server's copy (its
-    reply count). Returns how many replies were new to the cache."""
+    reply count). The page was read before this runs, so it is older than what the cache may have
+    applied since: a deleted message stays deleted (a reply whose ``delete`` event is applied is kept
+    emptied even if never cached) and a root below the floor is not brought back. Returns how many
+    replies were new to the cache."""
     replies = [m for m in page.get("replies") or [] if isinstance(m, dict) and isinstance(m.get("seq"), int)]
     new = 0
     paths = []
     with db.tx() as c:
-        if c.execute("SELECT 1 FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone() is None:
+        have = c.execute("SELECT floor FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone()
+        if have is None:
             return 0        # the conversation was removed while the thread was being read
+        if int(root) < int(have[0]):
+            return 0        # the log was cut above this root while the thread was being read
         for reply in replies:
+            if _tombstoned(c, org, conv, root, reply["seq"]):
+                reply = {**reply, "deleted": True}
             if reply.get("deleted"):
                 paths += _drop_message_files(c, org, conv, root, reply["seq"])
             reply = _kept(c, org, conv, root, {**reply, "root": int(root)})
             values = _row_values(reply)
             if c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
-                         "WHERE org=? AND conv=? AND thread=? AND seq=?",
-                         (*values, org, conv, int(root), reply["seq"])).rowcount:
+                         "WHERE org=? AND conv=? AND thread=? AND seq=? AND (deleted=0 OR ?=1)",
+                         (*values, org, conv, int(root), reply["seq"], values[-1])).rowcount:
                 continue
+            if c.execute("SELECT 1 FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq=?",
+                         (org, conv, int(root), reply["seq"])).fetchone():
+                continue        # emptied here already: the page predates its deletion
             c.execute("INSERT INTO chat_messages (org, conv, thread, seq, root, thread_seq, id, by_kind, by_sub, at, "
                       "kind, message, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'message', ?, ?)",
                       (org, conv, int(root), reply["seq"], int(root), reply["seq"], *values))
@@ -554,7 +591,7 @@ def _forget(c: sqlite3.Connection, org: str, conv: str) -> None:
     """A conversation's rows, inside the caller's transaction; its waiting outbox rows become refused."""
     from brindle import plan_outbox
 
-    for table in ("chat_convs", "chat_messages", "chat_files"):
+    for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads"):
         c.execute(f"DELETE FROM {table} WHERE org=? AND conv=?", (org, conv))
     plan_outbox.refuse_chat(c, f"{org}/{conv}")
     _mark_removed(c, org, conv)
@@ -597,7 +634,7 @@ def forget_org(db: DB, org: str) -> None:
     from brindle import plan_outbox
 
     with db.tx() as c:
-        for table in ("chat_convs", "chat_messages", "chat_files", "chat_person"):
+        for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_person"):
             c.execute(f"DELETE FROM {table} WHERE org=?", (org,))
         plan_outbox.refuse_chat(c, f"{org}/", prefix=True)
         # The owner rows above are how the next sign-in discovers unfinished

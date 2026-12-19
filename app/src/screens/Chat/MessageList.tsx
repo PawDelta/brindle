@@ -15,6 +15,9 @@ export interface MessageListProps {
   renderRow(message: ChatPostDTO): ReactNode;
   readSeq: number;
   onEnd(seq: number): void;
+  /* The newest event (an edit or a delete as well as a message) read from the server's cache: the foot is read
+     through it, though the rows end at an earlier message. */
+  watermark?: number;
   /* A pending row; plain text with its state when absent. */
   renderPending?(pending: ChatPendingDTO): ReactNode;
   /* A message to bring into view (ChannelView's `at`). Each explicit pick is a new object, so picking the
@@ -42,10 +45,12 @@ function dayLabel(at: number): string {
 /* Within this many pixels of the foot counts as at the end. */
 const NEAR = 48;
 
-export function MessageList({ messages, pending, more, onOlder, renderRow, readSeq, onEnd, renderPending, at, empty, label }: MessageListProps): ReactElement {
+export function MessageList({ messages, pending, more, onOlder, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label }: MessageListProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   const atFoot = useRef(true);
   const newest = messages[messages.length - 1]?.seq ?? 0;
+  // What the foot has read through: the last message, or a later event the rows do not show.
+  const foot = Math.max(newest, watermark);
   // Older rows prepended by a page change the oldest seq, and may bring `at` into the list.
   const oldest = messages[0]?.seq ?? 0;
   const shownAt = useRef<Chosen | undefined>(undefined);
@@ -54,7 +59,7 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
     const el = host.current;
     if (!el) return;
     atFoot.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR;
-    if (atFoot.current && newest > readSeq) onEnd(newest);
+    if (atFoot.current && foot > readSeq) onEnd(foot);
   };
 
   useLayoutEffect(() => {
@@ -73,7 +78,7 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
     if (atFoot.current) el.scrollTop = el.scrollHeight;
     check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newest, oldest, pending.length, at]);
+  }, [newest, foot, oldest, pending.length, at]);
 
   let lastDay = "";
   return (

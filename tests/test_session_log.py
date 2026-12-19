@@ -396,20 +396,75 @@ def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_
     with db.tx() as c:
         session_log._save(c, "root_1", org=api.org, status_at=1)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    def seen() -> dict:
+        return client.get("/v1/chat/sessions/root_1").json()
+
+    # Never offered is not the person's switch: the stored switch is off, and no delete is owed.
+    assert (seen()["private"], seen()["offered"], seen()["log_delete"]) == (False, False, None)
     reply = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
     assert reply.status_code == 503, reply.text
     assert session_log.row(db, "root_1")["private"] and waiting_deletes(db) == 1
+    assert (seen()["private"], seen()["log_delete"]) == (True, "waiting")      # queued: it goes by itself
     server.up = True
     asyncio.run(chat_link.active().deliver_session("root_1"))     # the link's next pass, through the real outbox
     assert server.deleted == ["root_1"] and waiting_deletes(db) == 0
+    assert seen()["log_delete"] is None
 
     server.refuse = True                                          # the server refuses a second delete for good
     refused = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
     assert refused.status_code == 502 and waiting_deletes(db) == 0
+    assert (seen()["private"], seen()["log_delete"]) == (True, "unconfirmed")  # not known to be gone: repeatable
     server.refuse = False                                         # then the person switches again and it goes
     again = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
     assert again.status_code == 200, again.text                  # the old refusal is not this request's answer
     assert server.deleted == ["root_1", "root_1"]
+    assert seen()["log_delete"] is None
+
+
+def test_a_delete_owed_to_an_account_this_machine_cannot_name_is_unconfirmed_not_clear():
+    db = DB()
+    with db.tx() as c:                      # uploaded for org_x, whose signed-in owner is not cached here
+        session_log._save(c, "root_1", org="org_x", conv=CONV, status_at=1)
+    session_log.set_private(db, "root_1", True)
+    assert waiting_deletes(db) == 0                                     # none could be queued
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+    # Another account's waiting delete for the same session confirms nothing for this one.
+    plan_outbox.queue_chat(db, "usr_other", session_log.doc("org_x", "root_1"),
+                           ("d1", session_log.LOG_DELETE, {}), kind="session")
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+
+
+@pytest.mark.variant("A background delivery that ends in a refusal must tell the mounted control, once, not stay silent")
+def test_the_app_is_told_when_the_delete_a_private_session_owes_changes_hands():
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    assert session_log.log_delete_state(db, "root_1") == "waiting"
+    told = lambda: [(e["payload"]["what"], e["payload"]["session"]) for e in bus.tail(db, kinds=("chat.changed",))]  # noqa: E731
+    assert told() == []
+    server = Deleting()
+    server.refuse = True                                    # a later pass: the server refuses it for good
+    deliver_as(server)
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+    assert told() == [("session", "root_1")]                # the mounted control reads it again
+    deliver_as(server)                                      # nothing changed: nothing said
+    assert told() == [("session", "root_1")]
+
+
+def test_the_app_is_told_when_a_session_is_offered_again_with_the_same_tag(monkeypatch):
+    db = DB()
+    uploaded(db)
+    session_log.set_tag(db, "root_1", "cache")
+    session_log.set_private(db, "root_1", True)
+    session_log.set_private(db, "root_1", False)            # back: not offered until the uploader's next check
+    assert not session_log.offered(db, "root_1")
+    monkeypatch.setattr(session_log, "_context", lambda *a: CONV)
+    monkeypatch.setattr(session_log, "queue_status", lambda *a, **k: True)
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    uploader._step(db, "org_1", "root_1", 0, {}, object())
+    assert session_log.offered(db, "root_1") and session_log.row(db, "root_1")["tag"] == "cache"
+    assert [(e["payload"]["what"], e["payload"]["session"]) for e in bus.tail(db, kinds=("chat.changed",))] == [("session", "root_1")]
 
 
 def native_session(db: DB, tmp_path, monkeypatch, created_at: float = 0) -> Path:

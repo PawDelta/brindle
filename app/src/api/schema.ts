@@ -1213,15 +1213,21 @@ export interface ChatSendDTO {
   text: string;
 }
 /**
- * A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's switch, or a session
- * that was never offered), ``conv`` (the channel it shows in; empty when not offered), ``state`` (the
- * server's: working, waiting_owner or idle). ``request`` and ``preset`` are card a3's.
+ * A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's stored switch, which
+ * holds whether or not the session is offered), ``offered`` (whether it is offered to the team now: not
+ * private, in a channel the person is in), ``log_delete`` (the delete of the uploaded log a private
+ * session owes: ``waiting`` is queued and goes when the server answers, ``unconfirmed`` is not known to be
+ * queued or was refused, and switching private again repeats it; null when nothing is owed), ``conv`` (the
+ * channel it shows in; empty when not offered), ``state`` (the server's: working, waiting_owner or
+ * idle). ``request`` and ``preset`` are card a3's.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatSessionDTO".
  */
 export interface ChatSessionDTO {
   conv?: string | null;
+  log_delete?: ("waiting" | "unconfirmed") | null;
+  offered?: boolean;
   preset?: string | null;
   private?: boolean;
   request?: string | null;

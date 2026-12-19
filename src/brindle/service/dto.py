@@ -2162,12 +2162,18 @@ class ChatPatchAgentDTO(_DTO):
 
 
 class ChatSessionDTO(_DTO):
-    """A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's switch, or a session
-    that was never offered), ``conv`` (the channel it shows in; empty when not offered), ``state`` (the
-    server's: working, waiting_owner or idle). ``request`` and ``preset`` are card a3's."""
+    """A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's stored switch, which
+    holds whether or not the session is offered), ``offered`` (whether it is offered to the team now: not
+    private, in a channel the person is in), ``log_delete`` (the delete of the uploaded log a private
+    session owes: ``waiting`` is queued and goes when the server answers, ``unconfirmed`` is not known to be
+    queued or was refused, and switching private again repeats it; null when nothing is owed), ``conv`` (the
+    channel it shows in; empty when not offered), ``state`` (the server's: working, waiting_owner or
+    idle). ``request`` and ``preset`` are card a3's."""
     root_id: str
     tag: str | None = None
     private: bool = False
+    offered: bool = False
+    log_delete: Literal["waiting", "unconfirmed"] | None = None
     conv: str | None = None
     state: str | None = None
     request: str | None = None

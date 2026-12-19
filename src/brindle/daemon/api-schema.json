@@ -7038,7 +7038,7 @@
       "type": "object"
     },
     "ChatSessionDTO": {
-      "description": "A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's switch, or a session\nthat was never offered), ``conv`` (the channel it shows in; empty when not offered), ``state`` (the\nserver's: working, waiting_owner or idle). ``request`` and ``preset`` are card a3's.",
+      "description": "A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's stored switch, which\nholds whether or not the session is offered), ``offered`` (whether it is offered to the team now: not\nprivate, in a channel the person is in), ``log_delete`` (the delete of the uploaded log a private\nsession owes: ``waiting`` is queued and goes when the server answers, ``unconfirmed`` is not known to be\nqueued or was refused, and switching private again repeats it; null when nothing is owed), ``conv`` (the\nchannel it shows in; empty when not offered), ``state`` (the server's: working, waiting_owner or\nidle). ``request`` and ``preset`` are card a3's.",
       "properties": {
         "conv": {
           "anyOf": [
@@ -7051,6 +7051,27 @@
           ],
           "default": null,
           "title": "Conv"
+        },
+        "log_delete": {
+          "anyOf": [
+            {
+              "enum": [
+                "waiting",
+                "unconfirmed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Log Delete"
+        },
+        "offered": {
+          "default": false,
+          "title": "Offered",
+          "type": "boolean"
         },
         "preset": {
           "anyOf": [
