@@ -651,7 +651,9 @@ def test_session_get_returns_the_tag_the_server_kept(db, tmp_path, monkeypatch):
 @pytest.mark.parametrize("during_hold", [
     pytest.param("file_symlinked", marks=pytest.mark.variant("the file itself is replaced by a symlink")),
     pytest.param("parent_symlinked", marks=pytest.mark.variant("a parent folder is replaced by a symlink")),
-    "session_private", "org_denies"])
+    "session_private",
+    pytest.param("org_denies", marks=pytest.mark.variant(
+        "the session stays offered but a new organization deny overrides the owner's approval"))])
 def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before_dispatch(
         db, tmp_path, monkeypatch, during_hold):
     """Spec 5.16: the owner allows the file that was validated, not whatever the path names after the
@@ -668,8 +670,8 @@ def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before
     worktree, outside = tmp_path / "wt", tmp_path / "outside"
     for folder in (worktree / "docs", outside):
         folder.mkdir(parents=True)
-    (worktree / "docs" / "plan.md").write_text("the plan\n")
-    (outside / "plan.md").write_text("not the plan\n")
+    (worktree / "docs" / "plan.md").write_bytes(b"the plan\n")
+    (outside / "plan.md").write_bytes(b"not the plan\n")
     ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
