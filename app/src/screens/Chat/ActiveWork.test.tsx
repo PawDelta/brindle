@@ -83,13 +83,22 @@ describe("Active work", () => {
     };
 
     it("reads on past the first page, so the newest turn is the one shown", async () => {
-      const read = vi.fn(async (_o: string, _d: string, _s: string, q: { via: string; after?: number }) => q.after
+      const read = vi.fn(async (_o: string, _d: string, _s: string, q: { via: string; after?: number }) => q.after === 100
         ? { events: turn(101, "newest words"), head: 103, more: false }
         : { events: turn(1, "oldest words"), head: 100, more: true });
       const { last } = await status(read);
       await waitFor(() => expect(last().dataset.state).toBe("loaded"));
       expect(last().textContent).toContain("newest words");
-      expect(read.mock.calls.map((c) => c[3].after)).toEqual([undefined, 100]);
+    });
+
+    it("reports a later page that failed without an access denial, not the earlier pages as current", async () => {
+      const read = vi.fn(async (_o: string, _d: string, _s: string, q: { via: string; after?: number }) => {
+        if (q.after) throw new DaemonError("server", "page two broke", 500);
+        return { events: turn(1, "stale words"), head: 2, more: true };
+      });
+      const { last } = await status(read);
+      await waitFor(() => expect(last().dataset.state).toBe("failed"));
+      expect(last().textContent).not.toContain("stale words");
     });
 
     it("withdraws the excerpt when transcripts are switched off while the sheet stays open", async () => {

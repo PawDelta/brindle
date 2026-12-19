@@ -170,7 +170,8 @@ function LastRead({ client, conv, owner, device, session }: { client: DaemonClie
   const { events, state, error } = useSessionLog({ client, owner, device, session, via: conv });
   const said = useMemo(() => lastWords(events), [events]);
   if (state === "withdrawn") return <LastFrame state="withdrawn">This transcript can't be read here.</LastFrame>;
-  if (state === "failed" && !said) return <LastFrame state="none">{error}</LastFrame>;
+  // A read that stopped part-way is not the latest turn: never show what the pages before it held.
+  if (state === "failed") return <LastFrame state="failed">{error}</LastFrame>;
   if (state === "loading") return <LastFrame state="loading">Reading its log…</LastFrame>;
   return <LastFrame state="loaded">{said ? <p className="whitespace-pre-wrap text-ink">{said.text}</p> : SAID_NOTHING}</LastFrame>;
 }
