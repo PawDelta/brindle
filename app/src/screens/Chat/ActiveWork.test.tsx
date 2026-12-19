@@ -1,7 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
+import { DaemonError } from "../../api/errors";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import type { ChatPostDTO, ChatWorkDTO } from "../../store/chat";
 import { SessionsContext, type SessionsFeed } from "../../store/sessions";
 import { Composer, type ComposerSend } from "../Session/Chat/Composer";
@@ -57,6 +60,77 @@ describe("Active work", () => {
     render(<SessionsContext.Provider value={feed}><ActiveWorkPanel client={work} conv="c_general" navigate={navigate} onClose={vi.fn()} /></SessionsContext.Provider>);
     fireEvent.click(await screen.findByTestId("work-open"));
     expect(navigate).toHaveBeenCalledWith({ screen: "session", root: "s_mine", repo: "/repos/search" });
+  });
+
+  describe("latest_turn: Check status reads the session's latest turn through the access-aware reader", () => {
+    const CONV = "c_general";
+    const LIVE: ChatWorkDTO = { people: [{ sub: "usr_maya", handle: "maya", sessions: [
+      { session: "s_cache", sub: "usr_maya", device: "d1", tag: "maya.cache", state: "working" },
+    ] }], finished: [] };
+    const say = (seq: number, content: string) => ({ v: 1, seq, ts: 1_764_756_000 + seq, type: "assistant", content, stop_reason: "end_turn", tool_calls: [] });
+    const turn = (seq: number, content: string) => [{ v: 1, seq, ts: 1_764_756_000 + seq, type: "turn_start", content: "go" }, say(seq + 1, content)];
+    const chatState = (over: Record<string, unknown> = {}) => ({
+      type: "chat_state" as const,
+      state: { on: true, org: "o1", me: { sub: "u_me" }, conversations: [{ conv: CONV, type: "channel", name: "general" }], ...over },
+    });
+    const status = async (read: ReturnType<typeof vi.fn>) => {
+      const store = createAppStore();
+      store.dispatch(chatState({ settings: { transcripts: true } }));
+      const c = { chatWork: vi.fn(async () => LIVE), chatSessionLog: read } as unknown as DaemonClient;
+      render(<StoreContext.Provider value={store}><ActiveWorkPanel client={c} conv={CONV} navigate={vi.fn()} onClose={vi.fn()} /></StoreContext.Provider>);
+      fireEvent.click(await screen.findByTestId("work-status"));
+      return { store, last: () => screen.getByTestId("status-last") };
+    };
+
+    it("reads on past the first page, so the newest turn is the one shown", async () => {
+      const read = vi.fn(async (_o: string, _d: string, _s: string, q: { via: string; after?: number }) => q.after === 100
+        ? { events: turn(101, "newest words"), head: 103, more: false }
+        : { events: turn(1, "oldest words"), head: 100, more: true });
+      const { last } = await status(read);
+      await waitFor(() => expect(last().dataset.state).toBe("loaded"));
+      expect(last().textContent).toContain("newest words");
+    });
+
+    it("reports a later page that failed without an access denial, not the earlier pages as current", async () => {
+      const read = vi.fn(async (_o: string, _d: string, _s: string, q: { via: string; after?: number }) => {
+        if (q.after) throw new DaemonError("server", "page two broke", 500);
+        return { events: turn(1, "stale words"), head: 2, more: true };
+      });
+      const { last } = await status(read);
+      await waitFor(() => expect(last().dataset.state).toBe("failed"));
+      expect(last().textContent).not.toContain("stale words");
+    });
+
+    it("withdraws the excerpt when transcripts are switched off while the sheet stays open", async () => {
+      const { store, last } = await status(vi.fn(async () => ({ events: turn(1, "secret words"), head: 2, more: false })));
+      await waitFor(() => expect(last().textContent).toContain("secret words"));
+      act(() => store.dispatch(chatState({ settings: { transcripts: false } })));
+      expect(last().dataset.state).toBe("withdrawn");
+      expect(last().textContent).not.toContain("secret words");
+    });
+
+    it("drops a page still on its way, and what the first page read, when access is revoked mid-read", async () => {
+      let second: (page: unknown) => void = () => {};
+      const read = vi.fn((_o: string, _d: string, _s: string, q: { via: string; after?: number }) => q.after
+        ? new Promise((resolve) => { second = resolve; })
+        : Promise.resolve({ events: turn(1, "first page words"), head: 2, more: true }));
+      const { store, last } = await status(read);
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      act(() => store.dispatch({ type: "chat_conv", conv: CONV, row: null }));
+      await act(async () => second({ events: turn(3, "late words"), head: 4, more: false }));
+      expect(last().dataset.state).toBe("withdrawn");
+      expect(last().textContent).not.toContain("words");
+    });
+
+    it("withdraws the excerpt when a later page is refused", async () => {
+      const read = vi.fn(async (_o: string, _d: string, _s: string, q: { via: string; after?: number }) => {
+        if (q.after) throw new DaemonError("forbidden", "no", 403);
+        return { events: turn(1, "first page words"), head: 2, more: true };
+      });
+      const { last } = await status(read);
+      await waitFor(() => expect(last().dataset.state).toBe("withdrawn"));
+      expect(last().textContent).not.toContain("first page words");
+    });
   });
 
   it("s3 the chip shows the tag and the goal", () => {

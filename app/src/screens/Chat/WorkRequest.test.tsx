@@ -4,7 +4,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
-import type { ChatRequestDTO } from "../../store/chat";
+import type { ChatRequestDTO, ChatStateDTO } from "../../store/chat";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { WorkRequest, WorkRequestCard, WorkRequestPage } from "./WorkRequest";
 
 afterEach(cleanup);
@@ -94,6 +96,84 @@ it("UC-53 the sender of a supervisor's request deletes it from its card (F-inbox
   fireEvent.click(within(card).getByRole("button", { name: /delete/i }));
   await waitFor(() => expect(client.chatAct).toHaveBeenCalledWith("wr_sent", { action: "delete" }));
   await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("canceled"));
+});
+
+/* The request page under the app's store: the account is the store's chat slice, which the daemon's
+   chat state moves (sign-out, another person, chat off). Each read is held until the test settles it. */
+function revocable() {
+  const store = createAppStore();
+  const as = (sub: string, on = true, conversations: { conv: string }[] = [{ conv: "c_general" }]): ChatStateDTO =>
+    on ? { on: true, org: "o_acme", me: { sub }, conversations } : { on: false, why_off: "signed_out" };
+  act(() => store.dispatch({ type: "chat_state", state: as("u_a") }));
+  const reads: { resolve(r: ChatRequestDTO): void; reject(e: Error): void }[] = [];
+  const listeners = new Set<(e: { kind: string; payload: Record<string, unknown> }) => void>();
+  const client = {
+    chatRequest: vi.fn(() => new Promise<ChatRequestDTO>((resolve, reject) => reads.push({ resolve, reject }))),
+    repos: async () => [],
+    chatAct: vi.fn(),
+    onBus: (l: (e: { kind: string; payload: Record<string, unknown> }) => void) => { listeners.add(l); return () => void listeners.delete(l); },
+  } as unknown as DaemonClient;
+  const changed = () => act(() => { for (const l of [...listeners]) l({ kind: "chat.changed", payload: { what: "request", request: "wr_live" } }); });
+  render(<StoreContext.Provider value={store}><WorkRequestPage client={client} request="wr_live" navigate={() => undefined} /></StoreContext.Provider>);
+  const switchTo = (state: ChatStateDTO) => act(() => store.dispatch({ type: "chat_state", state }));
+  const settle = (i: number, r: ChatRequestDTO) => act(async () => reads[i].resolve(r));
+  return { client, reads, as, switchTo, settle, changed };
+}
+
+const hers = { ...waiting, conv: "c_general", text: "her private text", exchange: [{ at: 1, by: agent!, type: "question", text: "her exchange" }] } as ChatRequestDTO;
+
+it.each([
+  ["sign-out", (t: ReturnType<typeof revocable>) => t.as("u_a", false)],
+  ["another account", (t: ReturnType<typeof revocable>) => t.as("u_b")],
+])("request_revocation: %s unmounts the open request's text and exchange", async (_why, next) => {
+  const t = revocable();
+  await t.settle(0, hers);
+  expect(screen.getByTestId("request-exchange")).not.toBeNull();
+  t.switchTo(next(t));
+  expect(screen.queryByTestId("work-request")).toBeNull();
+  expect(screen.queryByText("her private text")).toBeNull();
+});
+
+it("request_revocation: a read begun for the previous account that lands after the switch is dropped", async () => {
+  const t = revocable();
+  t.switchTo(t.as("u_b"));
+  await t.settle(0, hers);                    // the first account's answer, late
+  expect(screen.queryByTestId("work-request")).toBeNull();
+  await t.settle(1, { ...waiting, text: "his text" });   // the new account's own read
+  expect(screen.getByTestId("work-request")).not.toBeNull();
+  expect(screen.queryByText("her private text")).toBeNull();
+});
+
+it("request_revocation: a denied reload clears the request instead of keeping the last answer", async () => {
+  const t = revocable();
+  await t.settle(0, hers);
+  expect(screen.getByTestId("work-request")).not.toBeNull();
+  t.changed();                                // the daemon says it changed: read again, and the member was removed
+  await act(async () => { t.reads[1].reject(new Error("not_a_member")); });
+  await screen.findByRole("alert");
+  expect(screen.queryByTestId("work-request")).toBeNull();
+});
+
+it("request_revocation: losing the request's conversation, with no request event, withdraws it and a read in flight cannot restore it", async () => {
+  const t = revocable();
+  await t.settle(0, hers);
+  t.changed();                                                    // a read is in flight
+  t.switchTo(t.as("u_a", true, []));                              // same account, removed from the conversation
+  expect(screen.queryByTestId("work-request")).toBeNull();
+  await t.settle(1, hers);                                        // the late answer
+  expect(screen.queryByTestId("work-request")).toBeNull();
+});
+
+it("request_revocation: through the daemon's connecting answer, the request is read for the person who arrives", async () => {
+  const t = revocable();
+  await t.settle(0, hers);
+  t.switchTo({ on: true, org: "o_acme", conversations: [] });     // connecting: on, no person yet
+  expect(screen.queryByTestId("work-request")).toBeNull();
+  expect(t.client.chatRequest).toHaveBeenCalledTimes(1);          // nothing is asked of a daemon that cannot answer
+  t.switchTo(t.as("u_b"));                                        // the next person, same organization
+  await t.settle(1, { ...hers, text: "his text" });
+  expect(screen.getByText("his text")).not.toBeNull();
+  expect(screen.queryByText("her private text")).toBeNull();
 });
 
 it("UC-44 the supervisor's question and the sender's answer show in the exchange list, the agent's words as data", () => {
