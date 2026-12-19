@@ -220,7 +220,7 @@ def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_a
     assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["file", "chat"]
 
 
-def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_attachment_waits_for_its_owner_or_the_policy(
+def test_l2_library_access_and_attachment_distinct_post_during_owner_approval(
         db, tmp_path, monkeypatch):
     plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "text": "the plan",
             "library": {"doc": "doc_plan", "title": "Billing plan", "kind": "plan"}}
@@ -242,17 +242,30 @@ def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_a
     (worktree / "plan.md").write_text(f"token {SECRET}\n")
     ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
     db.add_workspace(ws)
-    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0, headless=1))
     session_log.note_offered(db, "boss", ORG, CONV)
     started, asked = [], []
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
     monkeypatch.setattr(chat_verbs, "_background", started.append)
-    monkeypatch.setattr(agents, "_hold_for_app", lambda db, agent, req, *a, **kw: asked.append(req) or "allow_once")
+    answers = iter(["deny", "allow_once"])
+    monkeypatch.setattr(agents, "_hold_for_app", lambda db, agent, req, *a, **kw: asked.append(req) or next(answers))
     post = {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]}
     chat_verbs.run(db, "boss", "team_post_message", post)
     chat_verbs.run(db, "boss", "team_post_message", post)        # a second call joins the open ask
+    for change in ({"text": "changed"}, {"thread": f"chat:{CONV}:1"}, {"idempotency_key": "another-key"}):
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, "boss", "team_post_message", {**post, **change})
+    assert len(started) == 1
+    started.pop()()                                              # denied once for both callers
+    assert db.pending_count("boss") == 1
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
+    asked.clear()
+    chat_verbs.run(db, "boss", "team_post_message", post)
+    chat_verbs.run(db, "boss", "team_post_message", post)
     assert len(started) == 1
     assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []      # not uploaded, not queued
     started[0]()                                                 # the owner allows it once
+    assert db.pending_count("boss") == 1
     assert [(r.kind, r.tool) for r in asked] == [("other", f"chat/attach-file:{CONV}:plan.md")]
     rows = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
     assert [r["kind"] for r in rows] == ["file", "chat"]          # the file before the message that names it

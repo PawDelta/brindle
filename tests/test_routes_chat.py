@@ -122,6 +122,9 @@ class VersionedApi(FakeApi):
         self.calls.append(("conversation", conv))
         return {"conversation": dict(self.conv), "members": 2}
 
+    def set_links(self, conv, addresses, version):
+        return self.patch_conv(conv, {"links": addresses, "if_version": version})
+
     def patch_conv(self, conv: str, body: dict) -> dict:
         self.calls.append(("patch", conv, body["if_version"]))
         if body["if_version"] != self.conv["version"]:
@@ -178,12 +181,28 @@ def test_bootstrap_concurrent_create(monkeypatch):
     assert not chat_cache.conv_row(DB(), api.org, "c_new")
 
 
-def test_bootstrap_channel_edit_keeps_rename_and_repo_link_while_refreshing_counts(monkeypatch):
-    class ChannelApi(VersionedApi):
-        def set_links(self, conv, addresses, version):
-            return self.patch_conv(conv, {"links": addresses, "if_version": version})
+def test_remote_links_survive_local_replacement_and_unlink(monkeypatch):
+    api = VersionedApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/links"
+    remote = "github.com/acme/remote"
+    local = {"/old": "github.com/acme/old", "/new": "github.com/acme/new"}
+    monkeypatch.setattr(DB, "repo_activity", lambda self: list(local))
+    monkeypatch.setattr(chat_cache, "repo_address", local.get)
+    api.conv["links"] = [remote, local["/old"]]
 
-    api = ChannelApi(convs={"c_general": []})
+    changed = client.put(path, json={"repos": ["/new"], "if_version": 3})
+    assert changed.status_code == 200
+    assert sorted(api.conv["links"]) == sorted([remote, local["/new"]])
+    assert client.put(path, json={"repos": [], "if_version": 3}).status_code == 409
+    assert local["/new"] in api.conv["links"]
+    assert client.put(path, json={"repos": []}).status_code == 200
+    assert api.conv["links"] == [remote]
+
+
+def test_bootstrap_channel_edit_keeps_rename_and_repo_link_while_refreshing_counts(monkeypatch):
+    api = VersionedApi(convs={"c_general": []})
     link = signed_in(monkeypatch, api)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     address = "github.com/acme/search"
@@ -883,6 +902,7 @@ def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before
     staged = [Path(r["body"]["path"]).read_bytes() for r in rows if r["kind"] == "file"]
     if during_hold in ("session_private", "org_denies"):
         assert rows == []
+        assert db.pending_count("boss") == 1  # keep the failure for the lead even without a live pane
     else:
         assert staged == [b"the plan\n"]            # what was validated, never the file the symlink names
 
@@ -943,6 +963,7 @@ def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monk
     assert len(started) == 1 and staged() == 0       # asked, nothing uploaded yet
     started.pop()()
     assert held == [1] and staged() == (0 if case == "preset_removed_during_ask" else 1)
+    assert db.pending_count("boss") == int(case == "preset_removed_during_ask")
     assert len(permissions.load_store().rules) == rules        # the once-only approval learned nothing
     if case == "restricted":
         chat_verbs.run(db, "boss", "team_post_message", args)  # the saved Allow still doesn't settle the next use

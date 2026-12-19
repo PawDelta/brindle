@@ -422,13 +422,17 @@ def _current(db: DB, sub: str, link: Any, conv: str) -> dict:
     return got
 
 
-def _change(db: DB, sub: str, link: Any, conv: str, given: int | None, call) -> dict:
+def _change(db: DB, sub: str, link: Any, conv: str, given: int | None, call, *, current: dict | None = None) -> dict:
     """A versioned change to a conversation (spec.md 5.6). ``given``: the version the app was showing;
-    the daemon reads the current one only when the app has none. A change that lost to another
+    when absent, use the snapshot the edit was built from or fetch one. A change that lost to another
     member's is answered 409 ``conflict`` with the conversation as it is now, never retried."""
     from brindle.pro.chat_link import ChatError
 
-    version = given or _current(db, sub, link, conv).get("version")
+    version = given
+    if version is None:
+        if current is None:
+            current = _current(db, sub, link, conv)
+        version = current.get("version")
     if not isinstance(version, int):
         raise ServiceError("conflict", "the conversation's version is unknown; read it again", 409)
     try:
@@ -508,14 +512,22 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _account(db)
     cached = _conv(db, org, params)
     want = ChatLinksDTO.model_validate(body)
-    roots: dict[str, str] = {}
+    addresses: dict[str, None] = {}
     for root in want.repos:
         address = chat_cache.repo_address(root)
         if address is None:
             raise ServiceError("invalid", f"{root} has no remote Team chat can link", 422)
-        roots[address] = root
+        addresses[address] = None
+    # PUT replaces every link, but the picker can only remove local checkouts.
+    # Use the same snapshot for the other addresses and the fallback version.
+    current = _current(db, sub, link, cached["conv"])
+    existing = [a for a in current.get("links") or [] if isinstance(a, str)]
+    local = _repo_roots(db, existing)
+    for address in existing:
+        if address not in local:
+            addresses[address] = None
     conv = _change(db, sub, link, cached["conv"], want.if_version,
-                   lambda version: link.api.set_links(cached["conv"], list(roots), version))
+                   lambda version: link.api.set_links(cached["conv"], list(addresses), version), current=current)
     with _cache_read(db, sub, link):
         return _conv_dto(chat_cache.conv_row(db, org, cached["conv"]), conv,
                          roots=_repo_roots(db, [a for a in conv.get("links") or [] if isinstance(a, str)]))
