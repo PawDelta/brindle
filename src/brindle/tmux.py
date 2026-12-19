@@ -497,6 +497,16 @@ def in_dir(cwd: str, command: list[str]) -> list[str]:
     return ["/bin/sh", "-c", 'cd -- "$0" && exec "$@"', cwd, *command]
 
 
+def set_window_title(pane: str, title: str, server: object = _THIS_SERVER) -> bool:
+    """Name the window ``pane`` is in, and keep tmux from renaming it after the
+    running command. Each option is its own call, so an older tmux refusing one
+    still gets the others. Returns whether the rename took."""
+    renamed = _tmux("rename-window", "-t", pane, title, check=False, server=server).returncode == 0
+    for option in ("automatic-rename", "allow-rename"):
+        _tmux("set-option", "-w", "-t", pane, option, "off", check=False, server=server)
+    return renamed
+
+
 def new_window(session: str, name: str, cwd: str, command: list[str], env: dict[str, str],
                tag: tuple[str, str] | None = None, keep: Iterable[str] = (),
                allow: Iterable[str] | None = None, deny: Iterable[str] = (),

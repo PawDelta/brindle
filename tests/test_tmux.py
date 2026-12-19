@@ -306,3 +306,26 @@ def test_sidebar_hook_stays_silent_when_its_respawn_fails(tmp_path, monkeypatch)
     script = tmux.sidebar_respawn_script("%8", str(tmp_path), {}, log)
     assert sh(f"/bin/sh -c {shlex.quote(script)} brindle-sidebar 143", tmp_path) == ""
     assert "no pane" in log.read_text() and "restarting it failed" in log.read_text()
+
+
+def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo):
+    """The chat window reads `<id> · <name>` like its sidebar row; renaming or clearing retitles it."""
+    from brindle import autopilot, sessions, workspaces
+    from brindle.db import Agent
+
+    tmux.ensure_session("brindle_title", str(tmp_path), {})
+    pane = tmux.new_window("brindle_title", "supervisor-sess", str(tmp_path), ["cat"], {})
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("sess1234", ws.id, "supervisor", "claude", None, "interactive", "idle", pane, None, 1))
+
+    def title():
+        return tmux._tmux("display-message", "-p", "-t", pane, "#{window_name}").stdout.strip()
+
+    autopilot.set_goal(db, "sess1234", "Build the settings page", [("Do it", None, None)], summary="Settings page")
+    assert title() == "sess · Settings page"
+    sessions.rename(db, "sess1234", "Account tools")
+    assert title() == "sess · Account tools"
+    autopilot.set_goal(db, "sess1234", "Build sign-in", [("Do it", None, None)], summary="Sign-in", replace=True)
+    assert title() == "sess · Account tools"
+    sessions.rename(db, "sess1234", "")
+    assert title() == "sess · Sign-in"

@@ -51,7 +51,30 @@ def rename(db: DB, root_id: str, name: str | None) -> str | None:
     identity_lock.ensure(root)
     name = normalize_name(name)
     db.update_agent(root.id, name=name)
+    refresh_window_title(db, root.id)
     return name
+
+
+def window_title(db: DB, root_id: str) -> str | None:
+    """``<short id> · <name>`` for the session's tmux window, matching its sidebar row."""
+    label = display_name(db, root_id)
+    return f"{root_id[:4]} · {label}" if label else None
+
+
+def refresh_window_title(db: DB, root_id: str) -> None:
+    """Retitle the session's chat window from its current name or summary; a
+    missing pane or tmux leaves the window as it is."""
+    root = db.get_agent(root_id)
+    title = window_title(db, root_id) if root is not None and root.parent_id is None else None
+    if not title or not root.tmux_window:
+        return
+    from brindle import tmux
+
+    try:
+        tmux.set_window_title(root.tmux_window, title,
+                              **({"server": root.tmux_server} if root.tmux_server else {}))
+    except (OSError, tmux.TmuxError):
+        pass
 
 
 def display_name(db: DB, root_id: str) -> str | None:
