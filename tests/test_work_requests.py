@@ -598,7 +598,7 @@ def test_preset_unreadable_blocks_calls_without_failing_the_request(accepting, m
         assert session_log.request_of(db, root) == mark
         assert not db.conn.execute("SELECT 1 FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()
 
-    for invalid in ("{", "[]", '{"session_presets":[]}', '{"version":9999}'):
+    for invalid in ("{", "[]", '{"session_presets":[]}', '{"version":9999}', '{"rules":1}'):
         path.write_text(invalid, encoding="utf-8")
         blocked()
     path.write_text(original, encoding="utf-8")

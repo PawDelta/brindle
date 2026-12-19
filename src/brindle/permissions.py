@@ -7612,11 +7612,6 @@ def _migrate(store: Store, data: dict) -> None:
     seed_preset(store, name)
 
 
-def _supported_store_version(data: dict) -> bool:
-    version = data.get("version", 1)
-    return type(version) is int and 1 <= version <= STORE_VERSION
-
-
 def _valid_session_presets(data: dict) -> bool:
     presets = data.get("session_presets", {})
     return isinstance(presets, dict) and all(isinstance(name, str) for name in presets.values())
@@ -7624,7 +7619,7 @@ def _valid_session_presets(data: dict) -> bool:
 
 def session_preset_absent(session: str) -> bool:
     """Only confirmed absence warrants stopping a session. Read the file without
-    seeding, migrating or substituting load_store's fallback for a failed read.
+    writing it or substituting load_store's fallback for a failed read.
     Authorization still requires a positive session_preset lookup."""
     try:
         data = json.loads(store_path().read_text(encoding="utf-8"))
@@ -7632,9 +7627,13 @@ def session_preset_absent(session: str) -> bool:
         return True
     except (OSError, ValueError):
         return False
-    if not isinstance(data, dict) or not _supported_store_version(data):
+    if not isinstance(data, dict) or not _valid_session_presets(data):
         return False
-    return _valid_session_presets(data) and session not in data.get("session_presets", {})
+    try:
+        store = _decode_store(data)
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        return False
+    return not store.unsupported_version and session not in store.session_presets
 
 
 def load_store() -> Store:
@@ -7656,7 +7655,20 @@ def load_store() -> Store:
         return Store()
     if not isinstance(data, dict):
         return Store()
-    if not _supported_store_version(data):
+    store = _decode_store(data)
+    # Don't turn an unreadable preset record into a confirmed deletion on disk.
+    if "preset" not in data and not store.unsupported_version and _valid_session_presets(data):
+        try:
+            _write_store(path, store)
+        except OSError:
+            pass
+    return store
+
+
+def _decode_store(data: dict) -> Store:
+    """Decode and migrate in memory. Only load_store persists a migration."""
+    version = data.get("version", 1)
+    if type(version) is not int or not 1 <= version <= STORE_VERSION:
         return Store(unsupported_version=True, unmatched="deny")
     legacy = "preset" not in data
     rules, unsupported = [], []
@@ -7700,13 +7712,6 @@ def load_store() -> Store:
                   session_writes=strings(data.get("session_writes")))
     if legacy:
         _migrate(store, data)
-        # Don't turn an unreadable preset record into a confirmed deletion on disk.
-        if not _valid_session_presets(data):
-            return store
-        try:
-            _write_store(path, store)
-        except OSError:
-            pass
     return store
 
 
