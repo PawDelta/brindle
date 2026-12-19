@@ -291,6 +291,38 @@ describe("Chat event_reads", () => {
     expect(Math.max(...reads.map((r) => r.seq))).toBe(2);
   });
 
+  it("event_reads a refresh across full pages while the cache grows marks only what it loaded", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
+      conversations: [{ conv: "c_general", type: "channel", name: "general", head: 1, read_seq: 0 }] } });
+    const reads: number[] = [];
+    let cached = 1;                                   // events the daemon holds; the log is all messages
+    const client = {
+      chatMessages: async (_conv: string, q: { after?: number; limit?: number } = {}): Promise<ChatPageDTO> => {
+        const from = (q.after ?? 0) + 1;
+        const to = Math.min(cached, from + (q.limit ?? 50) - 1);
+        const rows = Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => message(from + i, `m${from + i}`));
+        const page = { messages: rows, pending: [], more: false, have: cached, head: cached, floor: 0 };
+        if (from === 2) cached = 402;                  // more arrives between the first full page and the second
+        return page;
+      },
+      chatRead: async (conv: string, seq: number) => { reads.push(seq); return { conv, read_seq: seq, mentions: 0 }; },
+      onBus: () => () => {},
+    } as unknown as DaemonClient;
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    await screen.findByText("m1");
+
+    cached = 202;
+    await act(async () => {
+      store.dispatch({ type: "stream", message: { type: "event", id: 0, ts: 0, kind: "chat.changed", repo_root: null, root_id: null,
+        agent_id: null, workspace_id: null, task_id: null, payload: { org: "org_a", what: "message", conv: "c_general", seq: 202 } } });
+    });
+    await waitFor(() => expect(store.getState().chat.open.c_general.newest).toBe(401));
+    expect(store.getState().chat.open.c_general.watermark).toBe(401);   // not 402: that message was never loaded
+    expect(Math.max(...reads)).toBeLessThanOrEqual(401);
+  });
+
   it("event_reads a thread read through its own newest event sends the root with it", async () => {
     const { reads } = open({ head: 2, have: 2, thread: 1 });
     await screen.findByText("its reply");
