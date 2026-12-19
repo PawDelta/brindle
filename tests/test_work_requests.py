@@ -799,7 +799,8 @@ def _channel_message(conv: str, seq: int, text: str) -> dict:
 
 
 @pytest.mark.parametrize("org_ask", [
-    pytest.param(False, id="preset"),
+    pytest.param(False, id="preset", marks=pytest.mark.variant(
+        "With no org control the preset's own ask must hold every broader read until the owner allows it")),
     pytest.param(True, id="org_ask", marks=pytest.mark.variant(
         "Under an org Ask no saved approval settles a preset session's ask, so the owner's allow is lost")),
 ])
