@@ -509,16 +509,20 @@ def test_file_resend_does_not_requeue_files_of_a_message_discarded_meanwhile(db,
     plan_outbox.queue_chat(db, "usr_me", doc, ("f1", "/files", {"name": "note.txt", "path": str(copy)}), kind="file")
     plan_outbox.queue_chat(db, "usr_me", doc, ("m1", "/messages", {"text": "see", "files": ["f1"]}))
     db.conn.execute("UPDATE plan_outbox SET state='refused', code='forbidden' WHERE kind!='plan'")
-    real, discarded = os.path.isfile, []
+    real, reads, discarded = plan_outbox._refused_files, [], []
 
-    def isfile_then_discard(path):
-        # The person's Discard lands after the files were checked, before the resend writes.
-        discarded.append(plan_outbox.discard_chat(db, "usr_me", doc, "m1"))
-        return real(path)
+    def refused_files_then_discard(*args):
+        # The person's Discard lands after resend captured the files to move (the last read), before it writes.
+        found = real(*args)
+        reads.append(found)
+        if len(reads) == 2:
+            discarded.append(plan_outbox.discard_chat(db, "usr_me", doc, "m1"))
+        return found
 
-    monkeypatch.setattr(plan_outbox.os.path, "isfile", isfile_then_discard)
-    assert plan_outbox.resend_chat(db, "usr_me", doc, "m1") == "none"
+    monkeypatch.setattr(plan_outbox, "_refused_files", refused_files_then_discard)
+    outcome = plan_outbox.resend_chat(db, "usr_me", doc, "m1")
     monkeypatch.undo()
 
-    assert discarded == [True]
+    assert discarded == [True] and reads[-1] == [("f1", str(copy))]
     assert [(r["client_id"], r["state"]) for r in plan_outbox.chat_rows(db, "usr_me", doc)] == [("f1", "refused")]
+    assert outcome == "none"
