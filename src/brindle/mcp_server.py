@@ -112,10 +112,11 @@ class _Server(MCPServer):
 
         agent = _calling_agent()
         hidden = () if visuals.enabled() else VISUAL_TOOLS
-        chat = _chat_refusal(agent, "team_search") is None     # the seven verbs: an offered session's lead only
+        offered = _chat_verbs(agent)        # the seven verbs: an offered session's lead, a request's lead its own
         tools = [t for t in await super().list_tools()
                  if coordinator.refusal(agent, t.name) is None and t.name not in hidden
-                 and doc_questions.tool_allowed(agent, t.name) and (chat or t.name not in _VERB_HELP)]
+                 and doc_questions.tool_allowed(agent, t.name)
+                 and _chat_refusal(agent, t.name, offered) is None]
         if pidctl.WINDOWS:   # the shell checks run in there, where the model writes one
             tools = [t.model_copy(update={"description": f"{t.description or ''}\n\n{spawn.CMD_CHECK_NOTE}"})
                      if t.name in CHECK_TOOLS else t for t in tools]
@@ -2956,14 +2957,24 @@ def _wants_reload(reloaded: bool) -> bool:
 # offered session's lead sees or may call them (_chat_refusal, in list_tools and call_tool).
 
 
-def _chat_refusal(agent: Agent | None, name: str) -> str | None:
+def _chat_verbs(agent: Agent | None) -> tuple[str, ...]:
+    from brindle import chat_verbs
+
+    return () if agent is None else chat_verbs.verbs(DB(), agent.id)
+
+
+def _chat_refusal(agent: Agent | None, name: str, offered: tuple[str, ...] | None = None) -> str | None:
     from brindle import chat_verbs
 
     if name not in chat_verbs.VERBS:
         return None
-    if agent is None or chat_verbs.allowed(DB(), agent.id) is None:
+    offered = _chat_verbs(agent) if offered is None else offered
+    if not offered:
         return ("Team chat verbs are for an offered session's lead: this session is private, its repository "
                 "isn't linked to a channel you are in, or Team chat is off.")
+    if name not in offered:
+        return ("This session was started for a work request: in Team chat it reports on that request "
+                "(team_request_status, and team_post_message in its thread) and reads it, nothing else.")
     return None
 
 
