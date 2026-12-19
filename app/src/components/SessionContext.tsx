@@ -60,7 +60,9 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
   const rootAgent = useAppState((s) => s.workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === root) ?? null);
   const paused = row ? pausedNow(row, rootAgent) : false;
   const closeSession = useCloseSession(navigate);
-  const chatOn = useAppState((s) => s.chat.on);   // s3: the session's chat tag shows while Team chat is on
+  // The session route needs the bootstrapped account, even for a session that is never offered.
+  const chatAccount = useAppState(({ chat }) =>
+    chat.on && chat.org && chat.me?.sub ? JSON.stringify([chat.org, chat.me.sub]) : null);
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const saving = useRef(false);
@@ -140,7 +142,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
           {renameError}
         </p>
       )}
-      {chatOn && <ChatTag key={root} client={client} root={root} />}
+      {chatAccount && <ChatTag key={chatAccount} client={client} root={root} />}
       {sidebarChanges.shown && (
         <ChangesRow
           client={client}

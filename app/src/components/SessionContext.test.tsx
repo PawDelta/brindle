@@ -67,7 +67,7 @@ describe("SessionContext owner_privacy", () => {
 
   // A session already offered to the team (it has a channel), so it is not private; `held` overrides what
   // the daemon holds of it.
-  function offered(refusal?: { code: string; status: number; message: string; applied: boolean }, held: Partial<ChatSessionDTO> = {}) {
+  function offered(refusal?: { code: string; status: number; message: string; applied: boolean }, held: Partial<ChatSessionDTO> = {}, connecting = false) {
     const chat = {
       state: { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] },
       messages: {}, threads: {}, pending: [], members: {}, people: [],
@@ -82,11 +82,15 @@ describe("SessionContext owner_privacy", () => {
     });
     const client = daemon.client();
     const { store } = connectDaemon(daemon, client);
-    store.dispatch({ type: "chat_state", state: chat.state });
+    if (connecting) {
+      store.dispatch({ type: "chat_state", state: { on: true, link: "connecting", org: chat.state.org, conversations: [] } });
+      const read = client.chatSession.bind(client);
+      client.chatSession = (id) => store.getState().chat.me ? read(id) : Promise.reject(new Error("chat_connecting"));
+    } else store.dispatch({ type: "chat_state", state: chat.state });
     render(inTestContext(
       <SessionContext session={{ root: "sup1", repo: REPO }} route={{ screen: "session", root: "sup1", repo: REPO }} navigate={() => {}} refresh={async () => {}} />,
       { client, store }, { daemon: true, sessions: true }));
-    return { chat, daemon };
+    return { chat, daemon, store };
   }
   const control = () => screen.getByRole("switch");
   const offer = () => screen.getByTestId("chat-private").getAttribute("data-offered");
@@ -113,10 +117,20 @@ describe("SessionContext owner_privacy", () => {
     expect(chat.sessions.sup1.tag).toBe("cache");
   });
 
-  it("the stored switch shows apart from the current offer: a session not offered yet is not private", async () => {
-    offered(undefined, { conv: undefined });
+  it("privacy_bootstrap reads the stored switch once the account is ready even without an offer", async () => {
+    const { chat, store, daemon } = offered(undefined, { conv: undefined, tag: undefined }, true);
+    await act(async () => {});
+    expect(screen.queryByRole("switch")).toBeNull();
+    act(() => store.dispatch({ type: "chat_state", state: chat.state }));
     await waitFor(() => expect(offer()).toBe("false"));
     expect(control().getAttribute("aria-checked")).toBe("false");
+    chat.sessions.sup1.private = true;
+    told(daemon);
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("true"));
+    // A different member in the same organization gets a fresh read without a session event.
+    chat.sessions.sup1.private = false;
+    act(() => store.dispatch({ type: "chat_state", state: { ...chat.state, me: { sub: "u_other", handle: "other" } } }));
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
   });
 
   it("offline: private holds at once and the uploaded log's delete is shown as waiting, not failed", async () => {

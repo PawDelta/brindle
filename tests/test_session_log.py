@@ -551,6 +551,10 @@ def test_private_boundary_a_tag_is_not_consent_to_share_an_older_session(tmp_pat
     session_log.set_tag(db, "root_1", "mine")                     # a tag-only row, before chat came on (or was
     chat_cache.set_person(db, "org_1", "on_since", 100)           # switched off and on again, later)
     assert (session_log._context(db, "org_1", "root_1", {}) == CONV) is offered
+    if not offered:
+        assert session_log._context(db, "org_1", "root_1", {}) is None
+        changed = bus.tail(db, kinds=("chat.changed",))
+        assert [(e["payload"]["what"], e["payload"]["session"]) for e in changed] == [("session", "root_1")]
     assert session_log.row(db, "root_1")["tag"] == "mine"
     session_log.set_private(db, "root_1", False, org="org_1")     # the person's own choice shares it
     assert session_log._context(db, "org_1", "root_1", {}) == CONV
