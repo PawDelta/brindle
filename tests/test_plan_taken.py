@@ -21,9 +21,10 @@ from brindle.daemon import lifecycle, routes_actions, routes_read
 from brindle.daemon.app import build_app
 from brindle.db import Agent, DB, Task
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, license, local_library, shared_docs, shared_reader
+from brindle.pro import auth, credentials, license, local_library, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from conftest import sh
+from pro_fixtures import BASE, signing_key, token  # noqa: F401 - fixtures
 from test_identity_isolation import ACME, OTHER, who  # noqa: F401 - who is a fixture
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
 from test_services import fake_docker  # noqa: F401 - a fixture
@@ -402,6 +403,7 @@ def test_release_owner_switch_cannot_stop_retained_worker(db, session, library, 
 
 
 @pytest.mark.variant("retained builds still check local work and send progress and handover details")
+@pytest.mark.slow("three real worktrees, two merges and real pushes per row: ~1.7s alone, over 10s on the loaded check run")
 @pytest.mark.parametrize("action", ["release", "assign", "draft_claim", "retain_ref"])
 def test_board_can_give_up_a_retained_build(db, session, library, checkout, action):
     boss, _ = session
@@ -481,7 +483,7 @@ def test_take_back_persists_on_retained_plan_without_an_inbox(db, session, libra
     assert any(event["kind"] == po.RETURNED for event in plan_docs.timeline(db, pid)["events"])
 
 
-def test_author_deletes_kept_plan(db, session, monkeypatch):
+def test_author_deletes_kept_plan(db, session, monkeypatch, token):
     boss, _ = session
     account = [None]
     identity = "claude org Acme (org-1)"
@@ -490,8 +492,7 @@ def test_author_deletes_kept_plan(db, session, monkeypatch):
     monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (
         signin_pause.Check("ok", ident=signed_in_as[0]), False))
     signin_pause._save({"identity": {boss.id: identity}})
-    monkeypatch.setattr(local_library, "entitlement", lambda store=None: SimpleNamespace(sub="author", org_id=None))
-    monkeypatch.setattr(routes_actions, "_docs_entitlement", lambda repo: local_library.entitlement())
+    credentials.default_store().save({"base_url": BASE, "entitlement": token(sub="author", features=["analysis_docs"])})
 
     visual_offers.person_spoke(db, boss, "Show me the sketch.", typed=True)
     sketch = visuals.publish(db, boss, "Sketch", "<p>Sketch</p>", asked="Show me the sketch")["id"]

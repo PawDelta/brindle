@@ -2951,6 +2951,7 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
     limited, down) fails the whole list, which would otherwise look like
     that scope's docs had stopped being shared."""
     from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
 
     def ask(spec: str) -> tuple[Any, ServiceError | None]:
         try:
@@ -2961,7 +2962,8 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
     specs = list(dict.fromkeys(scope_spec(s) for s in docs_scopes(repo)))
     # One server round trip per scope: all at once, not one after another (answers kept in scope order).
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(specs)))) as pool:
-        answers = list(pool.map(spawn.carry(ask), specs))
+        pending = [pool.submit(copy_context().run, ask, spec) for spec in specs]
+        answers = [future.result() for future in pending]
     got = [a for a, e in answers if e is None]
     if for_now := next((e for _, e in answers if e is not None and refused_for_now(e)), None):
         raise for_now
