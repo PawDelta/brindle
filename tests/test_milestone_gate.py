@@ -397,6 +397,7 @@ def test_slow_milestone_check_runs_before_the_lock_and_again_only_if_the_base_mo
     assert milestone(db, "Greeting file exists").passed_sha == git.out(["rev-parse", "HEAD"], repo)
 
 
+@pytest.mark.variant("queue order, not coverage: fails on base when the milestone check queues afresh under the base lock")
 def test_milestone_check_keeps_the_merges_place_in_the_check_queue(db, repo, session, monkeypatch):
     # The merge holds the base lock from its repo checks through its milestone
     # check: a check run of that merge sent to the back of the queue (behind
