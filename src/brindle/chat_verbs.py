@@ -656,13 +656,26 @@ def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any)
             if db is not None:
                 try:
                     if failure:
-                        agents.send_message(db, ctx.root_id, f"Team chat post {post_key} failed because {failure}.")
+                        _notify_post_failure(db, ctx.root_id, post_key, failure)
                 finally:
                     db.conn.close()
 
     _background(ask)
     return (f"Post {post_key} to #{row['name']} is waiting for approval of {names} from your owner "
             "or your organization's policy. Nothing is uploaded before approval.")
+
+
+def _notify_post_failure(db: Any, root_id: str, key: str, failure: str) -> None:
+    from brindle import agents, identity_lock
+
+    lead = db.get_agent(root_id)
+    if lead is None or identity_lock.locked_by(root_id):
+        return
+    notice = f"Team chat post {key} failed because {failure}."
+    if agents.is_alive(lead):
+        agents.send_message(db, root_id, notice)
+    else:  # The lead stopped during the hold. Keep the notice for its next turn.
+        db.enqueue(root_id, notice, None)
 
 
 def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) -> _Ctx | None:
