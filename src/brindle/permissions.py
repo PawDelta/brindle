@@ -656,8 +656,9 @@ def _shell_reads_outside(req: Request) -> bool:
     """Whether a shell command names a file outside the session's own worktree for a program to
     read or list: a reader's or lister's operand (``cat``, ``ls``, ``grep PATTERN FILE``...), the
     names a pattern expands to, a file an option reads (``git commit -F``, ``grep -f``), as the
-    path tools' reads are confined (_own_worktree). Only a name that exists counts: search text
-    (``grep /api README.md``) or an inconclusive scan is left to the rest of the policy."""
+    path tools' reads are confined (_own_worktree). A name counts only if it exists, so search text
+    (``grep /api README.md``) is no read; a file operand pattern that can't be expanded exactly fails
+    closed."""
     from brindle.native.permissions import _simple_commands
 
     parsed = _simple_commands(req.command or "")
@@ -672,20 +673,29 @@ def _shell_reads_outside(req: Request) -> bool:
         names = _expanded(req, word)
         if any(outside_path(os.path.join(cwd, name)) for name in names or []):
             return True
-        if any(c in word for c in "*?[") and (names is None or any(m in word for m in ("[:", "[=", "[."))):
-            # A pattern read here can't be expanded exactly (a POSIX class, too many entries): what
-            # it may match is anything under the folder before its first pattern piece.
-            pieces = word.split("/")
-            literal = next((n for n, p in enumerate(pieces) if any(c in p for c in "*?[")), len(pieces))
-            folder = "/".join(pieces[:literal]) or ("/" if word.startswith("/") else ".")
-            return outside_path(os.path.join(cwd, os.path.expanduser(folder)))
-        return False
+        # A pattern that can't be expanded exactly (a POSIX class, too many entries) may name anything:
+        # an unresolved file operand fails closed.
+        return any(c in word for c in "*?[") and (names is None or any(m in word for m in ("[:", "[=", "[.")))
 
-    def walks_outside(dirs: list[str], follow: bool) -> bool:
-        """Whether a file or folder under any of ``dirs`` is outside (one a walk can't finish is, for a
-        following walk: nothing then proves it isn't)."""
+    def folders_of(words: list[str]) -> list[str] | None:
+        """The folders ``words`` name, each pattern expanded; None when one can't be expanded."""
+        out = []
+        for word in words:
+            names = _expanded(req, word)
+            if names is None or any(c in word for c in "*?[") and any(m in word for m in ("[:", "[=", "[.")):
+                return None
+            out += [name for name in names if os.path.isdir(os.path.join(cwd, name))]
+        return out
+
+    def walks_outside(words: list[str], follow: bool, default: bool = True) -> bool:
+        """Whether a file or folder under a folder ``words`` name (the working one, if none and
+        ``default``) is outside. A walk that can't be finished, or a pattern that can't be expanded, is
+        outside for a following walk: nothing then proves it isn't."""
+        dirs = folders_of(words)
+        if dirs is None:
+            return follow
         budget = [WALK_LIMIT]
-        for d in dirs:
+        for d in dirs or (["."] if default else []):
             found = _tree(os.path.join(cwd, d), budget, spelling=d, follow=follow)
             if found is None:
                 return follow
@@ -714,7 +724,8 @@ def _shell_reads_outside(req: Request) -> bool:
                         return True
             continue
         if program in ("grep", "egrep", "fgrep", "rg"):
-            named = _search_paths(words)
+            searched = _search_paths(words)
+            named = list(searched)
             for i, arg in enumerate(args):     # -f FILE, -fFILE, --file=FILE: patterns read from a file
                 if arg in _FILE_VALUE_OPTIONS and i + 1 < len(args):
                     named.append(args[i + 1])
@@ -722,12 +733,11 @@ def _shell_reads_outside(req: Request) -> bool:
                     named.append(arg.partition("=")[2])
                 elif re.fullmatch(r"-[^-]*f.+", arg) and program != "rg":
                     named.append(arg.partition("f")[2])
-            if _recurses(words):    # everything under each folder it names (the working one, if none)
-                folders = [name for word in named for name in _expanded(req, word) or []
-                           if os.path.isdir(os.path.join(cwd, name))]
-                if walks_outside(folders or ["."], _follows_links(words)):
-                    return True
-        elif program in _FS_NAMES or program in READONLY_PROGRAMS and program not in NAME_ONLY or program in _SCRIPT_FIRST:
+            # Everything under each folder it names (the working one, only when it names nothing).
+            if _recurses(words) and walks_outside(searched, _follows_links(words), default=not searched):
+                return True
+        elif (program in _FS_NAMES or program in READONLY_PROGRAMS and program not in NAME_ONLY
+              or program in _SCRIPT_FIRST) and program != "tr":    # tr's operands are character sets
             operands, options, scripted = [], True, False
             for arg in args:
                 if options and arg == "--":
@@ -742,14 +752,12 @@ def _shell_reads_outside(req: Request) -> bool:
                     operands.append(arg)
             if program in _SCRIPT_FIRST and operands and not scripted:
                 operands = operands[1:]
+            if program == "find":    # its operands are the folders between its options and its first test
+                lead = list(itertools.dropwhile(lambda a: a in ("-H", "-L", "-P"), args))
+                operands = list(itertools.takewhile(lambda a: a[:1] not in ("-", "(", "!"), lead))
             named = operands
             if program in _FOLLOWS and any(a in _FOLLOWS[program] for a in args):
-                if program == "find":    # the folders between its options and its first test
-                    lead = list(itertools.dropwhile(lambda a: a in ("-H", "-L", "-P"), args))
-                    folders = list(itertools.takewhile(lambda a: a[:1] not in ("-", "(", "!"), lead))
-                else:
-                    folders = [a for a in args if not a.startswith("-")]
-                if walks_outside(folders or ["."], True):
+                if walks_outside(operands, True, default=not operands):
                     return True
         else:
             continue

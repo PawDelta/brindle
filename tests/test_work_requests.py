@@ -541,6 +541,10 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
         "A recursive grep walks the worktree's own link that points out of it")),
     pytest.param("find -L . -name x", marks=pytest.mark.variant(
         "find -L lists through the link's target, which names alone never covered")),
+    pytest.param("git commit -F out[[:alpha:]]*", marks=pytest.mark.variant(
+        "A pattern with a local prefix that the scan can't expand must fail closed, not pass as local")),
+    pytest.param("find -L sub* -name x", marks=pytest.mark.variant(
+        "A pattern that names a folder is expanded before the walk: the matched folder holds an outward link")),
 ])
 def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_worktree(accepting, command):
     """The Read tool is denied a file of the main checkout; the shell must be too (a plain `cat` used to
@@ -549,6 +553,8 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     db, root, ws = _accepted(client, repo)
     (Path(repo) / "README.md").write_text("owner's readme\n")
     (Path(ws.path) / "outward").symlink_to(Path(repo) / "README.md")
+    (Path(ws.path) / "subdir").mkdir()
+    (Path(ws.path) / "subdir" / "outdir").symlink_to(Path(repo), target_is_directory=True)
     rel = os.path.relpath(repo, ws.path)
 
     def decide(tool, tool_input):
@@ -561,6 +567,9 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     assert decide("Bash", {"command": "cat README.md"}) == "allow"
     assert decide("Bash", {"command": "ls ."}) == "allow"
     assert decide("Bash", {"command": "grep /api README.md"}) != "deny"
+    # A search of one local file walks nothing else, whatever links the worktree holds.
+    assert decide("Bash", {"command": "grep -R x README.md"}) == "allow"
+    assert decide("Bash", {"command": "rg x README.md"}) != "deny"
 
 
 @pytest.mark.parametrize("link", [
