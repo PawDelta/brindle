@@ -185,6 +185,128 @@ def test_f3_initial_subscription_fetches_a_message_posted_before_it_is_confirmed
     assert cached(db, "c_general") == [1, 2]
 
 
+class EditGapConnection(GapConnection):
+    """As ``GapConnection``, but what is posted in the gap is an edit of the conversation's first message."""
+
+    async def send(self, text: str) -> None:
+        await FakeConnection.send(self, text)
+        frame = json.loads(text)
+        for conv in self.convs:
+            if frame.get("type") == "subscribe" and frame["channel"] == channel(ORG, conv):
+                log = self.api.log[conv]
+                log.append({"t": "edit", "id": f"e{len(log) + 1}", "seq": len(log) + 1, "target": 1, "root": None,
+                            "at": 1765238500, "by": {"kind": "person", "sub": "usr_maya", "device": "d1"}})
+                self.api.current[(conv, 1)] = message(conv, 1, "edited in the gap")
+                self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
+
+
+@pytest.mark.variant("the read after a subscription is confirmed once applied events without the rereads catch-up does")
+def test_f3_joined_edits_in_the_subscription_gap_reread_the_cached_message():
+    """An edit posted before the subscription is confirmed reaches the cache through the joined read, which
+    must read the message again as a catch-up does: nothing later starts past the edit."""
+    before = [message("c_general", 1, "before")]
+    api = JoiningApi(convs={"c_general": list(before)})
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", before, head=1)
+    link = ChatLink(api, FakeTransport(EditGapConnection(api, "c_general")), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert chat_cache.conv_row(db, ORG, "c_general")["have"] == 2
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert [m["message"]["text"] for m in shown] == ["edited in the gap"]
+
+
+class HeldRereadApi(FakeApi):
+    """The first re-read of a message answers as the server stood when asked, but only once the test lets
+    it, and then refuses with ``refuse`` if one is set."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.asked, self.answer, self.refuse, self._held = threading.Event(), threading.Event(), None, False
+
+    def around(self, conv: str, seq: int, n: int = 10) -> dict:
+        page = super().around(conv, seq, n)
+        if not self._held:
+            self._held = True
+            self.asked.set()
+            self.answer.wait()
+            if self.refuse:
+                raise ChatError(403, self.refuse)
+        return page
+
+
+class WatchedLock(asyncio.Lock):
+    """Says when something has to wait for it."""
+
+    def __init__(self, waiting: asyncio.Event) -> None:
+        super().__init__()
+        self.waiting = waiting
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.waiting.set()
+        return await super().acquire()
+
+
+@pytest.mark.variant("a slow reread of an older edit, read after the subscription was confirmed, overwrote the newer text a catch-up saved")
+def test_f3_joined_edits_a_slow_reread_does_not_replace_the_text_a_newer_edit_saved():
+    log = [message("c_general", 1, "v1"), {"t": "edit", "seq": 2, "target": 1, "at": 1765238500,
+                                            "by": {"kind": "person", "sub": "usr_maya"}}]
+    api = HeldRereadApi(convs={"c_general": log})
+    api.current[("c_general", 1)] = message("c_general", 1, "v2")
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", log[:1], head=1)
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    link.members.add("c_general")
+
+    async def scenario() -> None:
+        waiting = asyncio.Event()
+        lock = WatchedLock(waiting)
+        link._serial = lambda conv: lock     # one lock for the one conversation, watched
+        joined = asyncio.create_task(link._since_joined("c_general"))
+        await asyncio.to_thread(api.asked.wait)          # the joined read holds the answer for edit 2
+        log.append({"t": "edit", "seq": 3, "target": 1, "at": 1765238600, "by": {"kind": "person", "sub": "usr_maya"}})
+        api.current[("c_general", 1)] = message("c_general", 1, "v3")
+        await link.on_thin_event({"v": 1, "org": ORG, "conv": "c_general", "seq": 3, "t": "edit"})
+        catching = link._catching["c_general"]
+        # Without the lock the catch-up finishes first; with it, it waits for the joined read.
+        waits = asyncio.create_task(waiting.wait())
+        await asyncio.wait({catching, waits}, return_when=asyncio.FIRST_COMPLETED)
+        api.answer.set()
+        await asyncio.gather(joined, catching)
+        waits.cancel()
+        await link.stop()
+
+    asyncio.run(scenario())
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert [m["message"]["text"] for m in shown] == ["v3"]
+
+
+def test_f3_joined_edits_a_refusal_after_a_remove_and_rejoin_keeps_the_new_membership():
+    log = [message("c_general", 1, "v1"), {"t": "edit", "seq": 2, "target": 1, "at": 1765238500,
+                                            "by": {"kind": "person", "sub": "usr_maya"}}]
+    api = HeldRereadApi(convs={"c_general": log})
+    api.refuse = "not_a_member"
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", log[:1], head=1)
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    link.members.add("c_general")
+
+    async def scenario() -> None:
+        joined = asyncio.create_task(link._since_joined("c_general"))
+        await asyncio.to_thread(api.asked.wait)
+        await link.on_person_event({"seq": 1, "t": "member", "conv": "c_general", "change": "removed"})
+        link.members.add("c_general")                    # added back, with a cache of its own
+        chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "again")], head=1)
+        api.answer.set()
+        await joined
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert "c_general" in link.members
+    assert cached(db, "c_general") == [1]
+
+
 class BlockingApi(FakeApi):
     """A fetch for ``hold`` waits inside the server call until the test lets it answer."""
 
