@@ -536,8 +536,8 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
             named = body.get("files") if isinstance(body.get("files"), list) else []
             if any(files.get(f, ("", None))[0] == "refused" for f in named):
                 # A file is sent before the message that names it; a refused file refuses the message.
-                conn.execute("UPDATE plan_outbox SET state='refused', code='file_refused' WHERE seq=?",
-                             (row["seq"],))
+                conn.execute("UPDATE plan_outbox SET state='refused', code='file_refused' WHERE seq=? "
+                             "AND client_id=? AND state='waiting'", (row["seq"], row["client_id"]))
                 continue
             if named:
                 body["files"] = [files[f][1] if f in files and files[f][1] else f for f in named]
@@ -553,7 +553,8 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 if code == "chat_busy":
                     busy = BUSY_WAIT
                     break
-                conn.execute("UPDATE plan_outbox SET state='refused', code=? WHERE seq=?", (code, row["seq"]))
+                conn.execute("UPDATE plan_outbox SET state='refused', code=? WHERE seq=? AND client_id=? "
+                             "AND state='waiting'", (code, row["seq"], row["client_id"]))
                 if row["kind"] == "file":
                     files[row["client_id"]] = ("refused", None)
                 continue
@@ -582,8 +583,8 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                         or view.get("conv") != doc.partition("/")[2] or (view.get("to") or {}).get("sub") != owner):
                     launch = None
             conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=? "
-                         "WHERE seq=? AND state='waiting'",
-                         (time.time(), json.dumps(kept), launch, row["seq"]))
+                         "WHERE seq=? AND client_id=? AND state='waiting'",
+                         (time.time(), json.dumps(kept), launch, row["seq"], row["client_id"]))
             if row["kind"] == "file":
                 files[row["client_id"]] = ("sent", kept.get("id"))
     return {"rows": chat_rows(db, owner, doc), "busy": busy}
