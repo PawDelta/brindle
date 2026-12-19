@@ -60,6 +60,9 @@ export interface WindowHold {
   failed: boolean;
   /* Ask for the page before the window's oldest row. */
   older(): void;
+  /* Ask for older pages until the row `seq` is in the window, or the cache holds no more. Settles when it is
+     shown or no longer reachable; a window since closed or opened again ends it. */
+  through(seq: number): Promise<void>;
 }
 
 /* The most rows one read may ask for (routes_chat.PAGE_MAX). */
@@ -82,6 +85,8 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
   }, [store, known, conv, root]);
 
   const inflight = useRef<number | null>(null);
+  // The read in flight, so a caller that needs older rows can wait for it instead of dropping its ask.
+  const flight = useRef<Promise<void> | null>(null);
   // The window as it was when a read failed: the slice makes a new one whenever the bus names it again.
   const [failedAt, setFailedAt] = useState<ChatWindow | null>(null);
   const [settled, setSettled] = useState(0);
@@ -134,10 +139,16 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
     }
   };
 
+  const begin = (window: ChatWindow, query?: Query) => {
+    const read = run(window, query).finally(() => { if (flight.current === read) flight.current = null; });
+    flight.current = read;
+    return read;
+  };
+
   useEffect(() => {
     const window = chatWindow(store.getState().chat, conv, root);
     if (!window || !window.stale || inflight.current === window.opened || failedAt === window) return;
-    void run(window, window.loaded ? undefined : { limit: PAGE });
+    void begin(window, window.loaded ? undefined : { limit: PAGE });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [w, settled, failedAt, conv, root]);
 
@@ -147,7 +158,23 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
     older: () => {
       const window = chatWindow(store.getState().chat, conv, root);
       if (!window || !window.more || inflight.current === window.opened) return;
-      void run(window, { before: window.oldest, limit: PAGE });
+      void begin(window, { before: window.oldest, limit: PAGE });
+    },
+    through: async (seq) => {
+      const first = chatWindow(store.getState().chat, conv, root);
+      if (!first) return;
+      for (;;) {
+        const window = chatWindow(store.getState().chat, conv, root);
+        // Gone, replaced by another opening, not read yet, or already reaching back to `seq`.
+        if (!window || window.opened !== first.opened || !window.loaded || !window.more || window.oldest <= seq) return;
+        if (flight.current) {
+          await flight.current;
+          continue;
+        }
+        await begin(window, { before: window.oldest, limit: PAGE });
+        // A page that added nothing (the read failed) ends the walk instead of asking again.
+        if (chatWindow(store.getState().chat, conv, root)?.oldest === window.oldest) return;
+      }
     },
   };
 }
