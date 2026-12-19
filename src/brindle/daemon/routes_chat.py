@@ -676,8 +676,8 @@ def _session_dto(db: DB, root_id: str) -> dict:
     from brindle.pro import session_log
 
     row = session_log.row(db, root_id) or {}
-    offered = session_log.offered(db, root_id)
-    return ChatSessionDTO(root_id=root_id, tag=row.get("tag") or None, private=not offered,
+    return ChatSessionDTO(root_id=root_id, tag=row.get("tag") or None, private=bool(row.get("private")),
+                          offered=session_log.offered(db, root_id), log_delete=session_log.log_delete_state(db, root_id),
                           conv=row.get("conv") or None, state=session_log.state_of(db, root_id),
                           request=row.get("request")).to_json()
 

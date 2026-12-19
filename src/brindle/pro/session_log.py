@@ -95,6 +95,31 @@ def offered(db: DB, root_id: str) -> bool:
         return False
 
 
+def log_delete_state(db: DB, root_id: str) -> str | None:
+    """Where the delete of a private session's uploaded log stands, for the person's own account: None when
+    nothing is owed (not private, nothing was uploaded, or the server confirmed the delete), ``waiting``
+    when the delete is queued and goes as soon as the server answers, ``unconfirmed`` when it is not known
+    to be queued or the server refused it: switching private again queues it once more."""
+    found = row(db, root_id)
+    if not found or not found["private"] or not found["org"] or not found["status_at"]:
+        return None
+    owner = _owner(db, found["org"])
+    if not owner:
+        # The delete was owed to an account this machine can't name now, so set_private queued none: no
+        # one's rows can confirm it, and another account's must not.
+        return "unconfirmed"
+    last = db.conn.execute("SELECT state FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' AND tail=? "
+                           "ORDER BY seq DESC LIMIT 1", (doc(found["org"], root_id), owner, LOG_DELETE)).fetchone()
+    if last is None or last["state"] not in ("waiting", "sent"):
+        return "unconfirmed"
+    return "waiting" if last["state"] == "waiting" else None
+
+
+def tell_session_changed(db: DB, org: str, root_id: str) -> None:
+    """The app's session context reads the session again (what it shows of the offer and the owed delete)."""
+    bus.publish(db, "chat.changed", org=org, what="session", root_id=root_id, session=root_id)
+
+
 def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
     """The uploader's check found the session offered in channel ``conv`` of ``org``. Whether it was not
     offered before (a ``start`` is due). A private session stays private."""
@@ -665,6 +690,7 @@ class Uploader:
                     with db.tx() as c:
                         _save(c, root_id, conv="")
                 self._followers.pop(root_id, None)
+                tell_session_changed(db, org, root_id)
 
     def _step(self, db: DB, org: str, root_id: str, now: float, addresses: dict, holds: Any) -> None:
         conv = _context(db, org, root_id, addresses)
@@ -672,9 +698,11 @@ class Uploader:
         if conv is None:
             if found and found["conv"]:
                 queue_status(db, root_id, "finish", now)
+                tell_session_changed(db, org, root_id)       # no longer offered
             return
         if note_offered(db, root_id, org, conv):
             queue_status(db, root_id, "start", now)
+            tell_session_changed(db, org, root_id)           # offered (again), with a tag that may not change
         else:
             sent = (row(db, root_id) or {}).get("sent") or {}
             state, milestone = state_of(db, root_id), _milestone(db, root_id)

@@ -252,7 +252,12 @@ export interface ChatHitDTO {
 export interface ChatSessionDTO {
   root_id?: string;
   tag?: string;
+  /* The person's stored switch; it holds whether or not the session is offered now (`offered`). */
   private?: boolean;
+  offered?: boolean;
+  /* The delete of a private session's uploaded log: waiting (queued, goes when the server answers) or
+     unconfirmed (not known to be queued, or refused: switching private again repeats it). */
+  log_delete?: "waiting" | "unconfirmed" | null;
   conv?: string;
   state?: string;
   request?: string | null;

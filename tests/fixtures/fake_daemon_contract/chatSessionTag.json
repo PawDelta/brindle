@@ -10,6 +10,18 @@
      "null"
     ]
    },
+   "log_delete": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "offered": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
    "preset": {
     "optional": false,
     "types": [
