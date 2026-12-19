@@ -731,7 +731,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   /* The plan whose discarded draft the Library (an older one) still holds open, until a new draft is started. */
   const [draftKeptThere, setDraftKeptThere] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [writeError, setError] = useState<string | { unsentCommentId: string } | null>(null);
+  const error = typeof writeError === "string" ? writeError
+    : writeError && plan.outbox?.some(item => item.client_id === writeError.unsentCommentId && item.state !== "sent")
+      ? "Your comment hasn't been sent. Your change request wasn't made." : null;
   // Why a queued write wasn't sent: kept on screen through the writes queued after it.
   const keptError = useRef<string | null>(null);
   /* A write the network stopped: a calm note. Whether it landed can't be known (the request may
@@ -1245,22 +1248,19 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     }));
   };
   // Only continue to a verdict if the draft wasn't edited or cancelled during the save.
-  const sendDraft = async (onUnsent?: () => void) => {
+  const sendDraft = async (onUnsent?: (id: string) => void) => {
     let submissionId: string | undefined;
     const saved = await saveDraft(id => { submissionId = id; });
     if (!saved) return null;
     const cleared = clearDraft();
     // A queued draft belongs to the outbox now. Its delivery status stays visible, but
-    // the older threads in a receipt-only response cannot support a new verdict.
+    // it must arrive before requesting changes. A successful save can replay a thread already on screen.
     if (teammate && !(draft?.kind === "comment" && draft.rail)) {
       const receipt = saved.outbox?.find(item => item.client_id === submissionId);
       if (receipt && receipt.state !== "sent") {
-        onUnsent?.();
+        onUnsent?.(receipt.client_id);
         return null;
       }
-      const posted = saved.threads?.some(t => t.author === "person" && t.status === "open" &&
-        (receipt?.body.thread_item !== undefined ? t.id === receipt.body.thread_item : !threads.some(old => old.id === t.id)));
-      if (!posted) return null;
     }
     return cleared ? saved : null;
   };
@@ -1752,9 +1752,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     // The save can return before the reader renders the new thread. Check both its response
     // and the review still on screen before making the second write.
     const hasDraft = drafting?.text.trim() || draftChange?.before || draftChange?.after;
-    const saved = hasDraft ? await sendDraft(() => {
+    const saved = hasDraft ? await sendDraft((unsentCommentId) => {
       if (alive.current && requestNow.current === requestOn) {
-        setError("Your comment hasn't been sent. Your change request wasn't made.");
+        setError({ unsentCommentId });
       }
     }) : plan;
     if (!saved || !alive.current || requestNow.current !== requestOn || !stillApplies(plan, saved) ||
@@ -1762,14 +1762,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     // A new review keeps old threads visible. Only a fresh reply on an older
     // thread can make it feedback for this round.
     const started = saved.revisions?.find(r => r.rev === requestRevision)?.at;
-    const feedback = saved.threads?.filter(t => t.status === "open" && !t.question && (
+    const hasFeedback = saved.threads?.some(t => t.status === "open" && !t.question && (
       (t.author === "person" && (!t.rev || t.rev === requestRevision)) ||
       t.replies?.some(r => r.author === "person" && !r.question && !r.from_supervisor &&
         (!t.rev || t.rev === requestRevision || (started && r.at >= started)))
     ));
-    if (!feedback?.length) return startRequest();
-    const text = `Please address my feedback in Library ${feedback.length === 1 ? "thread" : "threads"} ${feedback.map(t => `#${t.id}`).join(", ")}.`;
-    await reviewSend(() => request(requestRevision, { kind: "section", section: LEDE }, text));
+    if (!hasFeedback) return startRequest();
+    await reviewSend(() => request(requestRevision, { kind: "section", section: LEDE }, "Please address my feedback on this revision."));
   };
   const requestChanges = teammate && canComment && source.requestChanges && open && (designDoc ? (
     <button type="button" className={button} disabled={busy || !!historical || !!ownRequestActive} aria-expanded={!!railDraft} data-testid="plan-request-changes"

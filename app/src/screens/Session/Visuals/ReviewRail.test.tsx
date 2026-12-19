@@ -138,10 +138,48 @@ it("requests changes against open feedback including the saved draft only while 
   expect(requests).toEqual([4]);
   expect(plan.gate?.change_request_threads).toEqual([4]);
   expect(plan.threads).toHaveLength(4);
-  expect(plan.threads![3].text.match(/#\d+/g)).toEqual(["#3"]);
+  expect(plan.threads![3].text).not.toMatch(/#\d+/);
   expect(plan.threads![3].text).not.toContain("Cover rollback.");
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
   expect(request).toHaveProperty("disabled", true);
+});
+
+it.each(["without a receipt", "with a sent receipt missing its thread"])("requests changes after a lost comment response is replayed %s", async (delivery) => {
+  let plan: SharedDesign = { ...visual, id: "replayed", state: "open", markdown: "", lede: "Summary", decisions: [decision],
+    sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
+    gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: false };
+  let savedKey: unknown;
+  const client = { libraryPeople: async () => ({ people: [] }), sharedDesign: async () => plan,
+    writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
+      const id = (plan.threads?.length ?? 0) + 1;
+      if (!body.request_changes && body.client_id === savedKey && savedKey !== undefined) {
+        if (delivery === "with a sent receipt missing its thread") {
+          plan = { ...plan, outbox: [{ client_id: String(savedKey), tail: `/${tail}`, state: "sent", body }] };
+        }
+        return plan;
+      }
+      plan = { ...plan, threads: [...(plan.threads ?? []), { id, at: 2, rev: plan.rev, author: "person", kind: "comment", status: "open",
+        text: String(body.text), anchor: body.anchor as { kind: "decision"; decision: string } }] };
+      if (!body.request_changes) {
+        savedKey = body.client_id;
+        throw new Error("Lost response");
+      }
+      plan = { ...plan, gate: { ...gate!, change_request_threads: [id] } };
+      return plan;
+    } };
+  render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
+  fireEvent.click(within(await screen.findByTestId("plan-decision")).getByRole("button", { name: "Comment" }));
+  fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Check failover." } });
+  const request = screen.getByTestId("plan-request-changes");
+  await act(async () => fireEvent.click(request));
+  expect(within(screen.getByTestId("thread-draft")).getByRole("textbox")).toHaveProperty("value", "Check failover.");
+  await act(async () => window.dispatchEvent(new Event("online")));
+  expect(within(screen.getByTestId("thread-1")).getByText("Check failover.")).toBeTruthy();
+
+  await act(async () => fireEvent.click(request));
+  expect(plan.gate?.change_request_threads).toEqual([2]);
+  expect(plan.threads).toHaveLength(2);
+  expect(screen.queryByTestId("thread-draft")).toBeNull();
 });
 
 it.each(["refused", "waiting"] as const)("explains why a %s draft stops the request, and distinguishes a queued request from a sent one", async (state) => {
@@ -163,9 +201,16 @@ it.each(["refused", "waiting"] as const)("explains why a %s draft stops the requ
   expect(outbox.map(item => item.state)).toEqual([state]);
   expect(screen.getByTestId("shared-design-reader").querySelector(`[data-state="${state}"]`)).toBeTruthy();
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
-  expect(within(screen.getByTestId("plan-verdict")).getByRole("alert")).toBeTruthy();
+  const verdict = within(screen.getByTestId("plan-verdict"));
+  expect(verdict.getByRole("alert")).toBeTruthy();
+  if (state === "waiting") {
+    outbox[0] = { ...outbox[0], state: "sent" };
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(verdict.queryByRole("alert")).toBeNull();
+    expect(outbox).toHaveLength(1);
+  }
   await act(async () => fireEvent.click(request));
-  expect(outbox.map(item => item.state)).toEqual([state, "waiting"]);
+  expect(outbox.map(item => item.state)).toEqual([state === "waiting" ? "sent" : state, "waiting"]);
   expect(screen.getByTestId("plan-next").dataset.state).toBe("pending");
   expect(request).toHaveProperty("disabled", true);
 });
@@ -199,7 +244,7 @@ it("keeps a replacement-only suggestion ahead of the verdict even with older fee
   await act(async () => fireEvent.click(within(screen.getByTestId("plan-verdict")).getByRole("button", { name: "Send 1 suggestion" })));
   expect(plan.threads![1]).toMatchObject({ kind: "suggestion", after: "Overview" });
   await act(async () => fireEvent.click(screen.getByTestId("plan-request-changes")));
-  expect(plan.threads![2].text.match(/#\d+/g)).toEqual(["#1", "#2"]);
+  expect(plan.threads![2].text).not.toMatch(/#\d+/);
 });
 
 it("limits the author footer to two buttons", async () => {
@@ -278,7 +323,7 @@ it("records a required change note against the whole plan on a frozen revision",
   await act(async () => window.dispatchEvent(new Event("online")));
   await act(async () => fireEvent.click(footer.getByTestId("plan-request-changes")));
   expect(plan.gate?.change_request_threads).toEqual([6]);
-  expect(plan.threads![5].text.match(/#\d+/g)).toEqual(["#4", "#5"]);
+  expect(plan.threads![5].text).not.toMatch(/#\d+/);
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
 });
 
