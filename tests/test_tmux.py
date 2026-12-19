@@ -375,6 +375,7 @@ def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo
     assert title() == "sess · Renamed meanwhile"
 
 
+@pytest.mark.variant("the daemon start tests run this route but none reads the window title; failed before the fix")
 def test_window_title_takes_the_name_the_app_saves_after_launch(tmp_path, db, repo, monkeypatch):
     """The app saves a new session's name after its launch thread may already have titled the window."""
     from brindle import sessions, workspaces
