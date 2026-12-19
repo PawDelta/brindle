@@ -599,9 +599,11 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
     action = args.get("action")
     if not action:
         lines = [f"request:{ident} {req.get('kind') or ''} {req.get('state') or ''}: {req.get('title') or ''}"]
-        question = req.get("open_question")
-        if isinstance(question, dict):
-            lines.append(f"open question: {question.get('text')}")
+        if req.get("open_question"):
+            for entry in reversed(req.get("exchange") or []):
+                if entry.get("type") == "question":
+                    lines.append(f"open question: {entry['text']}")
+                    break
         return _data(lines)
     if action not in ACTIONS:
         raise VerbError("action is question, answer, complete, fail or reject; a supervisor never accepts")

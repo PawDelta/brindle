@@ -759,6 +759,25 @@ def test_request_authority_a_restricted_lead_posts_only_in_its_accepted_request_
     assert len(_message_rows(db, api)) == 2
 
 
+def test_request_status_shows_only_the_outstanding_question(accepting):
+    from brindle import chat_verbs
+
+    api, root = _accepted_lead(accepting)
+    db = DB()
+    req = api.requests["req_1"]
+    req.update(open_question=True, exchange=[
+        {"at": 1, "by": req["to"], "type": "question", "text": "Which branch?"},
+        {"at": 2, "by": req["from"], "type": "answer", "text": "main"},
+        {"at": 3, "by": req["to"], "type": "question", "text": "Which index?"},
+    ])
+    status = chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
+    assert "Which index?" in status and "Which branch?" not in status
+
+    req["open_question"] = False
+    req["exchange"].append({"at": 4, "by": req["from"], "type": "answer", "text": "users"})
+    assert "Which index?" not in chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
+
+
 def test_request_authority_an_accepted_lead_reports_through_to_completion(accepting, monkeypatch):
     """Accept, then the lead's team_request_status answers and completes: the server's request carries no
     session field, so what binds the lead is the local request mark (owner, org and channel)."""
