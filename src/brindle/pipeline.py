@@ -2389,15 +2389,15 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     except (git.GitError, workspaces.WorkspaceError) as e:
         return _settled(db, ws) or f"Not merged: {e}"
     db.set_merged(ws.id, report.sha)
-    _upload_deliverables(db, ws, deliverables)
     text = f"Merged {ws.branch} into {ws.base_branch} at {target} ({report.summary()})."
     recorded = False
-    if gate is not None and not gate.waiting:
+    if gate is not None and (gate.after_push or not gate.waiting):
         try:
             note, recorded = milestone_gate.after_merge(db, gate, outcome, target, cfg)
             text += note
         except git.GitError:
             pass   # merged all the same; check_milestone records it instead
+    _upload_deliverables(db, ws, deliverables)
     if home is not None and old_target is not None:
         try:
             autopilot.recheck_after_merge(db, home, old_target, git.head(target))

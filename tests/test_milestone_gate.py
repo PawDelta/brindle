@@ -197,6 +197,26 @@ def test_integration_milestone_runs_only_when_its_last_part_merges(db, repo, ses
     assert runs(log) == 1 and milestone(db, "Both halves land").status == "passed"
 
 
+def test_after_push_last_worker_merges(db, session, monkeypatch):
+    _, part, _ = session
+    plan = autopilot.parse_goals("# Goal\n## CI\nafter_push: 678\ncheck: gh pr checks 678")
+    autopilot.set_goal(db, "boss", plan.goal, plan.milestones)
+    monkeypatch.setattr(gates, "run_checked", lambda *a, **kw: (False, "CI failed"))
+    remote = "first"
+    monkeypatch.setattr(autopilot, "remote_head", lambda *a: remote, raising=False)
+    first = part("feat-a", {"a.txt": "a"}, "CI")
+    last = part("feat-b", {"b.txt": "b"}, "CI")
+    boss = db.get_agent("boss")
+    assert pipeline.merge(db, boss, first).startswith("Merged")
+    remote = "previous"
+    result = pipeline.merge(db, boss, last)
+    assert db.merged_sha(last.id), result
+    m = milestone(db, "CI")
+    assert m.status == "pending"
+    home = db.get_workspace(boss.workspace_id)
+    assert json.loads(db.mark("boss", f"push_snapshot:{m.id}")) == [git.head(home.path), remote]
+
+
 @pytest.mark.parametrize("last", [
     pytest.param("here", marks=pytest.mark.variant("the other merge order: the attached part waits for the session repo's")),
     pytest.param("attached", marks=pytest.mark.variant("the attached repo's part merging last must start the check")),

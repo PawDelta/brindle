@@ -92,7 +92,9 @@ to be asked each step.
   checkout that exits 0 only when that milestone is done (e.g.
   `uv run pytest tests/test_settings.py -q`). A check must test what the
   milestone promises, not just that the suite passes: name the tests that
-  cover its acceptance criteria. Tell the user the plan in a few lines, then
+  cover its acceptance criteria. For CI follow-ups, use an after-push milestone
+  with `after_push` set to the PR number or remote/branch and a separate
+  local regression milestone. Tell the user the plan in a few lines, then
   start. If the session started with a goal, call `get_progress`.
 - A later request in this session becomes new milestones on this session's
   goal. Call `set_goal` with the new or updated milestones. Omitted milestones
@@ -255,12 +257,13 @@ class AutopilotError(RuntimeError):
 class Plan:
     goal: str
     detail: str | None
-    milestones: list[tuple]   # (title, check, detail[, profile[, repo[, phase]]])
+    milestones: list[tuple]   # title, check, detail, then optional profile, repo, phase, after_push
     refused: str | None = field(default=None, compare=False)   # why set_goal refused it (enable)
 
 
 PROFILE_RE = re.compile(r"^\s*profile:\s*`?([\w.-]+)`?\s*$", re.I)
 PHASE_RE = re.compile(r"^\s*phase:\s*(\S.*?)\s*$", re.I)
+AFTER_PUSH_RE = re.compile(r"^\s*after_push:\s*(\S+)\s*$", re.I)
 REPO_RE = re.compile(r"^\s*repo:\s*`?([\w.-]+)`?\s*$", re.I)
 CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*`?(.+?)`?\s*$", re.I)
 FENCED_CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*$", re.I)   # the command is the fenced block below
@@ -310,10 +313,13 @@ def parse_goals(text: str) -> Plan | None:
                 goal = m.group(1)
             continue
         if m := re.match(r"^##\s+(.+?)\s*$", line):
-            milestones.append([m.group(1), None, [], None, None, None])
+            milestones.append([m.group(1), None, [], None, None, None, None])
             continue
         if milestones and STATUS_RE.match(line):
             continue   # written by sync_goals_file: information only, never read back
+        if milestones and milestones[-1][6] is None and (m := AFTER_PUSH_RE.match(line)):
+            milestones[-1][6] = m.group(1)
+            continue
         if milestones and milestones[-1][3] is None and (m := PROFILE_RE.match(line)):
             milestones[-1][3] = m.group(1)
             continue
@@ -337,11 +343,13 @@ def parse_goals(text: str) -> Plan | None:
     if not goal:
         return None
     clean = lambda lines: "\n".join(lines).strip() or None  # noqa: E731
-    return Plan(goal, clean(detail_lines), [_item(t, c, clean(d), p, r, ph) for t, c, d, p, r, ph in milestones])
+    return Plan(goal, clean(detail_lines), [_item(t, c, clean(d), *fields) for t, c, d, *fields in milestones])
 
 
 def _item(title: str, check: str | None, detail: str | None,
-          profile: str | None, repo: str | None, phase: str | None = None) -> tuple:
+          profile: str | None, repo: str | None, phase: str | None = None, after_push: str | None = None) -> tuple:
+    if after_push:
+        return (title, check or None, detail, profile, repo, phase, after_push)
     item: tuple = (title, check or None, detail)
     if profile or repo or phase:
         item += (profile or None,)
@@ -357,7 +365,7 @@ def _escaped(detail: str) -> list[str]:
     other than detail text behind a backslash."""
     def special(line: str) -> bool:
         return (line.startswith(("\\", "#")) or any(r.match(line) for r in (
-            FENCE_RE, STATUS_RE, PROFILE_RE, PHASE_RE, REPO_RE, CHECK_RE, FENCED_CHECK_RE)))
+            FENCE_RE, STATUS_RE, PROFILE_RE, PHASE_RE, REPO_RE, AFTER_PUSH_RE, CHECK_RE, FENCED_CHECK_RE)))
     return ["\\" + line if special(line) else line for line in detail.splitlines()]
 
 
@@ -384,6 +392,8 @@ def render_goals(plan: Plan, statuses: list[str]) -> str:
         repo = item[4] if len(item) > 4 else None
         phase = item[5] if len(item) > 5 else None
         out += [f"## {title}", status]
+        if len(item) > 6 and item[6]:
+            out.append(f"after_push: {item[6]}")
         if phase:
             out.append(f"phase: {phase}")
         if check:
@@ -440,7 +450,7 @@ def _db_plan(db: DB, root_id: str) -> Plan | None:
     if not ap or not ap.goal:
         return None
     return Plan(ap.goal, (ap.detail or "").strip() or None,
-                [_item(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name)
+                [_item(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name, push_target(db, m))
                  for m in db.milestones(root_id)])
 
 
@@ -799,7 +809,7 @@ def set_enabled(db: DB, root_id: str, on: bool) -> None:
 
 def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]:
     """``set_goal``'s milestones from their JSON form, {"title", "check",
-    "detail", "profile", "repo", "phase"}; a check may name its repo as "@<alias>: <command>"."""
+    "detail", "profile", "repo", "phase", "after_push"}; checks may name a repo as "@<alias>: <command>"."""
     from brindle import repos
 
     items = []
@@ -815,7 +825,12 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
         item = (title, check, (str(m.get("detail") or "").strip() or None),
                 (str(m.get("profile") or "").strip() or None), repo_alias)
         phase = " ".join(str(m.get("phase") or "").split())
-        items.append(item + (phase,) if phase else item)
+        target = str(m.get("after_push") or "").strip()
+        if target or phase:
+            item += (phase or None,)
+        if target:
+            item += (target,)
+        items.append(item)
     return items
 
 
@@ -837,6 +852,9 @@ def set_goal(db: DB, root_id: str, goal: str,
     doesn't announce or land a passed phase again."""
     if not goal.strip():
         raise AutopilotError("the goal needs a title")
+    for item in milestones:
+        if len(item) > 6 and item[6] and not re.fullmatch(r"[1-9]\d*|[\w.][\w.-]*/[^\s:*?\[\\]+", item[6]):
+            raise AutopilotError("after_push needs a PR number or remote/branch")
     for m in [] if carried else milestones:
         refusal = spawn.check_refusal(m[1]) if m[1] else None
         if refusal:
@@ -873,7 +891,7 @@ def set_goal(db: DB, root_id: str, goal: str,
         dropped = list(dict.fromkeys(m.title for m in omitted if replace or m.title in drop_titles))
         if not replace:
             milestones = milestones + [
-                (m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name)
+                (m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name, push_target(db, m))
                 for m in omitted if m.title not in drop_titles
             ]
         if not milestones:
@@ -885,12 +903,30 @@ def set_goal(db: DB, root_id: str, goal: str,
         db.update_autopilot(root_id, goal=goal.strip(), detail=detail, state="running", note=None,
                             auditor_id=None, audit_sha=None, audit_ok=None, **fields)
         db.set_milestones(root_id, milestones)
-        for m in db.milestones(root_id):
+        # Row ids change on every edit. Bind their marks in the goal transaction:
+        # a gate seeing a new row must already see its after-push designation.
+        for m, item in zip(db.milestones(root_id), milestones):
             prev = old.get((m.title, m.check_cmd))
+            target = item[6] if len(item) > 6 else None
+            if prev and (target != push_target(db, prev) or (target and m.repo != prev.repo)):
+                prev = None
+            if target:
+                c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                          (root_id, f"after_push:{m.id}", target))
+                if prev:
+                    for kind in ("push_snapshot", "push_failure"):
+                        c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
+                                  (f"{kind}:{m.id}", root_id, f"{kind}:{prev.id}"))
             if prev and prev.status != "pending":
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
                                 passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
                                 ever_passed=prev.ever_passed)
+            elif target and prev:
+                c.execute("UPDATE milestones SET output=?, state_why=?, passed_sha=?, ever_passed=? WHERE id=?",
+                          (prev.output, prev.state_why, prev.passed_sha, prev.ever_passed, m.id))
+        for m in previous:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?)",
+                      (root_id, f"after_push:{m.id}", f"push_snapshot:{m.id}", f"push_failure:{m.id}"))
         db.bump_progress(root_id)
     from brindle import visuals
 
@@ -1940,6 +1976,94 @@ def recheck_after_merge(db: DB, ws: Workspace, old: str | None, new: str | None)
         run_queued_checks(db, root.id, home)
 
 
+def push_target(db: DB, m: Milestone) -> str | None:
+    return db.mark(m.root_id, f"after_push:{m.id}")
+
+
+def remote_head(path: str, target: str) -> str | None:
+    """The exact advertised ref, empty if absent, None if the remote couldn't be read."""
+    from brindle import git
+
+    if target.isdecimal():
+        remote, ref = "origin", f"refs/pull/{target}/head"
+    else:
+        remote, branch = target.split("/", 1)
+        ref = f"refs/heads/{branch}"
+    result = git.background(["ls-remote", "--refs", "--", remote, ref], path, git.QUICK_FETCH_SECONDS)
+    if result is None or result.returncode:
+        return None
+    if not result.stdout.strip():
+        return ""
+    sha, _, advertised = result.stdout.strip().partition("\t")
+    return sha if advertised == ref and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) else None
+
+
+def _push_pending(db: DB, m: Milestone, why: str) -> None:
+    db.conn.execute("UPDATE milestones SET status='pending', state=NULL, state_why=?, output=?, "
+                    "checked_at=NULL, checked_sha=NULL WHERE id=?", (why, why, m.id))
+
+
+def wait_for_push(db: DB, m: Milestone, sha: str, baseline: str | None) -> None:
+    db.set_mark(m.root_id, f"push_snapshot:{m.id}", json.dumps([sha, baseline]))
+    with db.tx():
+        _push_pending(db, m, "waiting for push")
+
+
+def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
+    return any(push_target(db, m) for m in db.milestones(root_id) if position is None or position == m.position)
+
+
+def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
+                 target: str) -> tuple[bool, bool]:
+    """Return (new pass, new regression). An inconclusive observation leaves the row pending."""
+    from brindle import workspaces
+
+    key = f"push_snapshot:{m.id}"
+    snapshot = db.mark(m.root_id, key)
+    merged, baseline = json.loads(snapshot) if snapshot else (None, None)
+    pushed = remote_head(checkout.path, target)
+    if baseline is None and pushed is not None:
+        # A missing merge-time reading can't prove this is a new push. Wait for
+        # another change, preserving any newer baseline a merge recorded meanwhile.
+        observed = json.dumps([merged, pushed])
+        if not db.swap_mark(m.root_id, key, snapshot, observed):
+            return False, False
+        snapshot = observed
+    waiting = not pushed or baseline is None or pushed == baseline
+    with db.tx():
+        if db.mark(m.root_id, key) != snapshot:
+            return False, False
+        if waiting or m.checked_sha != pushed:
+            _push_pending(db, m, "waiting for push" if waiting else "waiting for CI")
+    if waiting:
+        return False, False
+
+    env = {**workspaces.workspace_env(checkout, cfg), "BRINDLE_PUSHED_SHA": pushed}
+    try:
+        ok, out = run_check(m.check_cmd, checkout.path, env, cfg.check_timeout)
+    except OSError as e:
+        ok, out = False, f"$ {m.check_cmd}\n(crashed: {e})"
+    confirmed = remote_head(checkout.path, target)
+    pending = (out.rstrip().endswith("(exit 8)") or "\tpending\t" in out
+               or "no checks reported on the " in out)
+    with db.tx() as c:
+        if db.mark(m.root_id, key) != snapshot:
+            return False, False
+        if confirmed != pushed or pending:
+            _push_pending(db, m, "waiting for CI")
+            return False, False
+        state, why = check_state(ok, out, bool(m.ever_passed))
+        db.record_check(m.id, ok, out, pushed, state=state, state_why=why)
+        failure_key = f"push_failure:{m.id}"
+        regression = not ok and bool(m.passed_sha) and db.mark(m.root_id, failure_key) != pushed
+        if not ok:
+            c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                      (m.root_id, failure_key, pushed))
+    if regression:
+        escapes.milestone_regressed(db, checkout.repo_root, checkout.path, m.title, m.passed_sha, pushed)
+    return ok and m.passed_sha != pushed, regression
+
+
 def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | None,
                         detach=None, queue: bool = False) -> str:
     """Start the milestone checks detached and return at once. The result is
@@ -1953,7 +2077,7 @@ def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | Non
     atomically (``_claim``), so of two callers that both found it idle, one
     starts and the other is told (or queued)."""
     ap = db.get_autopilot(root_id)
-    if ap and ap.state == "done":
+    if ap and ap.state == "done" and not _checks_pushed_head(db, root_id, position):
         return progress(db, root_id, in_flight=False)
     if ap is None:
         return _start_check(db, root_id, ws, position, detach, None)
@@ -2121,7 +2245,7 @@ def _start_queued(db: DB, root_id: str, ws: Workspace, detach, claim: float) -> 
                 _queue_check(db, root_id, item)
                 raise
         ap = db.get_autopilot(root_id)
-        if ap is None or ap.state != "done":
+        if ap is None or ap.state != "done" or _checks_pushed_head(db, root_id, item):
             return _start_check(db, root_id, ws, item, detach, claim)
 
 
@@ -2132,9 +2256,9 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     from brindle import gates, git, repos, workspaces
 
     pre_pr = pre_pr_sha is not None
-    # Explicit verification requests leave completed goals alone.
+    # Local checks leave completed goals alone. Remote CI can move independently.
     ap = db.get_autopilot(root_id)
-    if ap and ap.state == "done" and merge is None and not pre_pr:
+    if ap and ap.state == "done" and merge is None and not pre_pr and not _checks_pushed_head(db, root_id, position):
         return progress(db, root_id, in_flight=False)
     cfg = cfg or workspace_config(ws, session=True)
     ms = db.milestones(root_id)
@@ -2177,7 +2301,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             return progress(db, root_id, in_flight=False)
         candidates = []
         for m in ms:
-            if m.status != "passed" or not m.check_cmd or m.id in deferred:
+            if m.status != "passed" or not m.check_cmd or m.id in deferred or push_target(db, m):
                 continue
             try:
                 at = site(m.repo)
@@ -2218,26 +2342,45 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
         db.record_check(m.id, ok, out, sha, state=state, state_why=why)
 
     def run(batch: list[Milestone]) -> None:
-        nonlocal interrupted
+        nonlocal interrupted, newly_passed
 
         for m in batch:
             if not m.check_cmd:
                 continue
+            target = push_target(db, m)
+            if target and pre_pr:
+                continue   # Publishing the local code is what enables this check.
             try:
                 at = site(m.repo)
             except Exception as e:   # e.g. the attached repo's checkout is gone
+                if target:
+                    with db.tx():
+                        _push_pending(db, m, "waiting for push (checkout unavailable)")
+                    continue
                 if pre_pr:
                     raise workspaces.WorkspaceError(f"milestone {m.position}'s checkout is unavailable: {e}") from e
                 db.record_check(m.id, False, f"$ @{m.repo}: {m.check_cmd}\n(checkout unavailable: {e})", None,
                                 state="failed", state_why="checkout missing")
                 continue
             if isinstance(at, str):
+                if target:
+                    with db.tx():
+                        _push_pending(db, m, "waiting for push (repo unavailable)")
+                    continue
                 if pre_pr:
                     raise workspaces.WorkspaceError(at)
                 db.record_check(m.id, False, f"$ @{m.repo}: {m.check_cmd}\n{at}", None,
                                 state="failed", state_why="repo isn't attached")
                 continue
             checkout, repo_cfg, sha = at
+            if target:
+                passed, regression = _verify_push(db, m, checkout, repo_cfg, target)
+                newly_passed |= passed
+                ran_ids.add(m.id)
+                was_passed.discard(m.id)
+                if regression:
+                    was_passed.add(m.id)
+                continue
             if pre_pr and (sha is None or commit_of(checkout) != sha):
                 raise workspaces.WorkspaceError(f"{checkout.branch} must be at a clean commit for the final milestone checks")
             if merge is not None and (sha != merged_head or commit_of(checkout) != sha):
@@ -2278,6 +2421,12 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
         if recheck:
             was_passed.update(m.id for m in recheck)
             run(recheck)
+    if not pre_pr and not interrupted and (position is not None or merge is not None):
+        # A local check can finish the goal. Before settling it, verify any
+        # earlier remote pass whose target might have advanced independently.
+        current = db.milestones(root_id)
+        if all(m.status == "passed" for m in current):
+            run([m for m in current if m.id not in ran_ids and push_target(db, m)])
     if pre_pr:
         if any(sha is None or commit_of(checkout) != sha for checkout, _cfg, sha in sites.values()):
             raise workspaces.WorkspaceError("a milestone checkout changed during the PR checks")
@@ -2295,10 +2444,10 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     if deferred or db.mark(root_id, RECHECK_DEFERRED):
         db.set_mark(root_id, RECHECK_DEFERRED, json.dumps(sorted(deferred)) if deferred else None)
     ms = db.milestones(root_id)
-    regressed = [m for m in ms if m.id in was_passed and m.status != "passed"]
+    regressed = [m for m in ms if m.id in was_passed and m.status == "failed"]
     if interrupted and not regressed:
         return progress(db, root_id, in_flight=False)
-    failed = next((m for m in ms if m.check_cmd and m.status != "passed"), None) if pre_pr else None
+    failed = next((m for m in ms if m.check_cmd and m.status != "passed" and not push_target(db, m)), None) if pre_pr else None
     if pre_pr and failed is None:
         return progress(db, root_id, in_flight=False)
     ms, done, audit, ap = settle_checked(db, root_id, cfg, head, newly_passed=newly_passed, position=position,
@@ -2316,6 +2465,8 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     for m in shown:
         if m.output and m.status == "failed":
             lines.append(f"\nMilestone {m.position} check output:\n{m.output}")
+        elif m.status == "pending" and m.state_why and push_target(db, m):
+            lines.append(f"Milestone {m.position}: {m.state_why}.")
     if done and audit is None:
         lines.append("\n" + GOAL_REACHED)
     elif done:

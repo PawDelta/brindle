@@ -605,6 +605,55 @@ def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_sessio
 
 
 @pytest.mark.variant("Incremental checks must retain earlier passes and finish the goal only after the last milestone passes")
+def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
+    _, ws = root
+    items = autopilot.milestone_items(db, "boss", [{"title": "CI", "check": "gh pr checks", "after_push": "origin/main"}])
+    autopilot.set_goal(db, "boss", "Publish", items)
+    m, = db.milestones("boss")
+    autopilot.wait_for_push(db, m, git.head(ws.path), "old")
+    head = "old"
+    green = False
+    move = False
+    pending = False
+    runs = 0
+
+    def ci(cmd, path, env, limit):
+        nonlocal head, runs
+        runs += 1
+        passed = green and not pending and env.get("BRINDLE_PUSHED_SHA") == head
+        if move:
+            head = "moved"
+        return passed, "(exit 8)" if pending else ""
+
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
+    monkeypatch.setattr(autopilot, "run_check", ci)
+    cfg = RepoConfig(goal_audit=False)
+
+    def verify():
+        autopilot.check_milestones(db, "boss", ws, cfg=cfg)
+        m, = db.milestones("boss")
+        return m.status, m.checked_sha
+
+    assert verify() == ("pending", None)
+    green = True
+    assert verify() == ("pending", None)
+    assert runs == 0
+    autopilot.set_goal(db, "boss", "Publish the fix", items)
+    head = "pushed"
+    assert verify() == ("passed", "pushed")
+    head, move = "second", True
+    assert verify() == ("pending", None)
+    move, pending = False, True
+    assert verify() == ("pending", None)
+    pending = False
+    assert verify() == ("passed", "moved")
+    head, green = "third", False
+    assert verify() == ("failed", "third")
+    assert verify() == ("failed", "third")
+    reports = [e["payload"]["regressed"] for e in bus.tail(db, kinds=("autopilot.checked",))]
+    assert reports[-2:] == [[1], []]
+
+
 def test_checks_verify_milestones_and_finish_the_goal(db, root, repo):
     agent, ws = root
     with_goal(db)
