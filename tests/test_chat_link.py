@@ -381,6 +381,23 @@ class BlockingApi(FakeApi):
         return page
 
 
+def test_paged_rejoin_keeps_only_the_channel_with_a_later_add(monkeypatch):
+    monkeypatch.setattr(chat_link, "PAGE", 2)
+    removed = {"seq": 2, "t": "member", "sub": "usr_me", "change": "removed"}
+    api = FakeApi(convs={
+        "c_back": [message("c_back", 1, "before"), removed,
+                   {**removed, "seq": 3, "change": "added"}, message("c_back", 4, "after")],
+        "c_gone": [message("c_gone", 1, "before"), removed, message("c_gone", 3, "later")],
+    })
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+    db = DB()
+    asyncio.run(link.resume())
+
+    assert link.members == {"c_back"}
+    assert cached(db, "c_back") == [1, 2, 3, 4]
+    assert chat_cache.conv_row(db, ORG, "c_gone") is None
+
+
 def test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted():
     convs = {c: [message(c, n, f"{c} {n}") for n in range(1, 4)] for c in ("c_gone", "c_late", "c_refused")}
     api = BlockingApi("c_late", convs=convs)
