@@ -583,8 +583,15 @@ def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
     row = _outbox_row(db, org, sub, params["client_id"])
     conv = row["doc"].split("/", 1)[1]
     if row["state"] == "refused":
-        plan_outbox.resend_chat(db, sub, row["doc"], row["client_id"])
-        row = {**row, "state": "waiting", "code": None}
+        outcome = plan_outbox.resend_chat(db, sub, row["doc"], row["client_id"])
+        if outcome == "missing":
+            # A refused file's copy is gone: nothing moves; the person attaches the file again.
+            raise ServiceError("file_missing", "a file this message names is no longer on this machine; attach it again",
+                               409)
+        if outcome == "moved":
+            row = {**row, "state": "waiting", "code": None}
+        else:       # no longer refused since it was read: discarded, or sent again by a double click
+            row = _outbox_row(db, org, sub, row["client_id"])
     _publish(db, org, "pending", conv=conv, client_id=row["client_id"])
     link.wake(conv)
     return JSONResponse(_pending_dto(conv, row), 202)
@@ -750,7 +757,11 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     root_id = _local_root(db, params)
     private = ChatPrivateDTO.model_validate(body).private
     with _cache_write(db, sub, link):
-        done = session_log.set_private(db, root_id, private)
+        try:
+            done = session_log.set_private(db, root_id, private, **({} if private else {"org": org}))
+        except OSError as e:     # the transcript could not be read to mark where sharing starts: stays private
+            raise ServiceError("transcript_unreadable", "the session's transcript can't be read now; "
+                                                        "it stays private, try again", 503) from e
     if done["delete_log"]:
         if _account(db) != (org, sub, link):
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
