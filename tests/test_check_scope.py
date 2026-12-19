@@ -62,6 +62,7 @@ def run(tests):
     pytest.param(1, False, True, id="pytest's failure stays exit 1"),
     pytest.param(3, False, False, id="a crash never reads as exit 1"),
 ])
+@pytest.mark.variant("each exit code runs the shell suffix differently; Python coverage can't see a shell line")
 def test_a_filtered_check_passes_only_on_no_tests_and_keeps_other_exits(tmp_path, code, ok, reads_as_one):
     """``gates`` reruns a duration-only failure only on exit 1, so the filter's
     "nothing selected" pass must not turn a crash's code into 1."""

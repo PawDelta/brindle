@@ -333,6 +333,7 @@ def test_a_duration_rerun_never_turns_a_real_failure_into_a_pass(db, repo, monke
     pytest.param(r"C:\proj\.venv\Scripts\pytest.exe -q", True, id="a Windows path to pytest"),
     pytest.param("uv run python scripts/check_new_tests.py --scoped", False, id="a script"),
 ])
+@pytest.mark.variant("each command form is one regex input a matcher can get wrong; lines alone can't tell them apart")
 def test_only_a_pytest_command_gets_a_duration_report(cmd, pytest_run):
     assert duration_rerun.runs_pytest(cmd) is pytest_run
 
