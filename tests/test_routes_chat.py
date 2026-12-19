@@ -704,14 +704,15 @@ def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param("restricted", marks=pytest.mark.variant("a restricted session with a saved Allow is refused")),
+    pytest.param("restricted", marks=pytest.mark.variant("a restricted session asks once per use")),
     pytest.param("preset_gone", marks=pytest.mark.variant("the mandatory preset entry is gone from the store")),
-    pytest.param("restricted_during_wait",
-                 marks=pytest.mark.variant("the session turns restricted while the owner decides"))])
+    pytest.param("preset_removed_during_ask",
+                 marks=pytest.mark.variant("the mandatory preset is removed while the owner decides"))])
 def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monkeypatch, case):
     """A saved exact Allow for this channel and file, written from an ordinary session, never uploads for a
-    session under the restricted preset (its own policy refuses an attachment), nor for one whose mandatory
-    preset is gone; and a session that turns restricted while the owner decides queues nothing."""
+    session under the restricted preset unasked: it is held, the owner's answer posts that once (an Allow
+    always learns no rule) and the next use asks again. A mandatory preset gone, at the call or during the
+    ask, posts nothing."""
     from test_chat_library import CONV, LibraryApi
 
     from brindle import agents, chat_verbs, permissions, plan_outbox
@@ -728,32 +729,40 @@ def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monk
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
     session_log.note_offered(db, "boss", ORG, CONV)
-    if case != "restricted_during_wait":
-        session_log.record_request(db, "boss", "req1", CONV, ORG, "restricted", seq=1, sub="usr_me")
-    if case == "restricted":
+    session_log.record_request(db, "boss", "req1", CONV, ORG, "restricted", seq=1, sub="usr_me")
+    if case != "preset_gone":
         permissions.set_session_preset("boss", "restricted")
-    if case != "restricted_during_wait":        # there an ordinary session must ask first
-        permissions.add_rule("other", f"{permissions.ATTACH_FILE}:{CONV}:plan.md", "allow")   # "Allow always" before
+    permissions.add_rule("other", f"{permissions.ATTACH_FILE}:{CONV}:plan.md", "allow")   # "Allow always" before
+    rules = len(permissions.load_store().rules)
     started, held = [], []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
 
-    def owner_allows(*_a, **_kw):
+    def owner_answers(*_a, **_kw):
         held.append(1)
-        permissions.set_session_preset("boss", "restricted")
-        return "allow_once"
+        if case == "preset_removed_during_ask":
+            with permissions.editing() as store:
+                store.session_presets.pop("boss")
+        return "allow_always"
 
-    monkeypatch.setattr(agents, "_hold_for_app", owner_allows)
-    args = {"channel": CONV, "kind": "update", "text": "the plan", "files": ["docs/plan.md"]}
-    if case == "restricted_during_wait":
-        chat_verbs.run(db, "boss", "team_post_message", args)
-        started[0]()
-        assert held == [1]
-    else:
-        args["thread"] = f"chat:{CONV}:1"           # the one thread a restricted lead may post in
+    def staged() -> int:
+        return len([r for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") if r["kind"] == "file"])
+
+    monkeypatch.setattr(agents, "_hold_for_app", owner_answers)
+    args = {"channel": CONV, "kind": "update", "text": "the plan", "files": ["docs/plan.md"],
+            "thread": f"chat:{CONV}:1"}              # the one thread a restricted lead may post in
+    if case == "preset_gone":
         with pytest.raises(chat_verbs.VerbError):
             chat_verbs.run(db, "boss", "team_post_message", args)
-        assert started == []
-    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
+        assert started == [] and staged() == 0
+        return
+    chat_verbs.run(db, "boss", "team_post_message", args)
+    assert len(started) == 1 and staged() == 0       # asked, nothing uploaded yet
+    started.pop()()
+    assert held == [1] and staged() == (0 if case == "preset_removed_during_ask" else 1)
+    assert len(permissions.load_store().rules) == rules        # the once-only approval learned nothing
+    if case == "restricted":
+        chat_verbs.run(db, "boss", "team_post_message", args)  # the saved Allow still doesn't settle the next use
+        assert len(started) == 1 and staged() == 1
 
 
 @pytest.mark.parametrize("target", [
