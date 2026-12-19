@@ -129,7 +129,10 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
       if (current()?.opened !== key) return;
       const asked = query?.before ? window.asked : window.named;
       // A second event can name the same seq (or no seq for a thread). Keep its refresh outstanding.
-      store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window });
+      // A read of the foot (not an older page) covers every event the daemon had cached, edits and deletes
+      // too, which `page.messages` does not show. `have`, not `head`: events not synced here are not read.
+      const through = query?.before ? undefined : page.have ?? page.head ?? 0;
+      store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window, through });
       setFailedAt(null);
     } catch {
       if (current() === window) setFailedAt(window);

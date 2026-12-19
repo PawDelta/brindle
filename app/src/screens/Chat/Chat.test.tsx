@@ -257,6 +257,47 @@ describe("Chat draft_isolation", () => {
   });
 });
 
+/* A log whose newest events are not messages (an edit): the daemon's `have` and `head` count events, the
+   rows it returns are only the messages. The read marker has to follow the events, not the rows. */
+describe("Chat event_reads", () => {
+  const open = (opts: { head: number; have: number; thread?: number }) => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);       // the app's window is in front
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
+      conversations: [{ conv: "c_general", type: "channel", name: "general", head: opts.head, read_seq: 0, unread: true }] } });
+    const reads: { seq: number; root?: number }[] = [];
+    const client = {
+      chatMessages: async (): Promise<ChatPageDTO> => ({ messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0 }),
+      chatThread: async (): Promise<ChatPageDTO> => ({ messages: [message(1, "its reply", { root: 1 })], pending: [], more: false, have: 2, head: 2 }),
+      chatRead: async (conv: string, seq: number, root?: number) => { reads.push({ seq, root }); return { conv, read_seq: seq, mentions: 0 }; },
+      onBus: () => () => {},
+    } as unknown as DaemonClient;
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={opts.thread} navigate={vi.fn()} /></StoreContext.Provider>);
+    return { store, reads };
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it("event_reads message 1 then an edit at 2: opening the channel reads through 2 and clears unread", async () => {
+    const { store, reads } = open({ head: 2, have: 2 });
+    await screen.findByText("first");
+    await waitFor(() => expect(reads).toContainEqual({ seq: 2, root: undefined }));
+    await waitFor(() => expect(store.getState().chat.convs.c_general.unread).toBe(false));
+  });
+
+  it("event_reads a log the daemon has not synced past 2 is read through 2 only, never through its head", async () => {
+    const { reads } = open({ head: 5, have: 2 });
+    await screen.findByText("first");
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    expect(Math.max(...reads.map((r) => r.seq))).toBe(2);
+  });
+
+  it("event_reads a thread read through its own newest event sends the root with it", async () => {
+    const { reads } = open({ head: 2, have: 2, thread: 1 });
+    await screen.findByText("its reply");
+    await waitFor(() => expect(reads).toContainEqual({ seq: 2, root: 1 }));
+  });
+});
+
 const PEOPLE: ChatPrincipalDTO[] = [
   { kind: "person", sub: "u_maya", handle: "maya", name: "Maya" },
   { kind: "person", sub: "u_jon", handle: "jon", name: "Jon" },
