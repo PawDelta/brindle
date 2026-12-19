@@ -832,15 +832,20 @@ def _pass_instruction(db: DB, root_id: str, mark: str, text: str) -> None:
     elif db.add_mark(root_id, mark, claim):
         # Perhaps typed into a pane, so outside any transaction. The claim stands for nothing dispatched yet:
         # send_message's receipt settles it with the inbox row that queues or records the message, or marks
-        # it unknown just before a paste (back to this claim when the pane then refused it), so only a
-        # failure that reached nobody releases it here.
+        # it unknown just before a paste, so only a failure that reached nobody releases it here: one before
+        # that, or the pane refusing that paste's first write (noted here, as a write could fail too).
+        held = [claim]
+
         def receipt(state: str) -> None:
-            db.set_mark(root_id, mark, {"sent": "sent", "unwritten": claim}.get(state, f"{state}:{token}"))
+            if state == "unwritten":
+                held[0] = f"pasting:{token}"
+            else:
+                db.set_mark(root_id, mark, "sent" if state == "sent" else f"{state}:{token}")
 
         try:
             agents.send_message(db, root_id, text, person=True, receipt=receipt)
         except BaseException:
-            db.clear_mark_if(root_id, mark, claim)
+            db.clear_mark_if(root_id, mark, held[0])
             raise
     if db.mark(root_id, mark) != "sent":
         raise ServiceError("pass_unsettled", "that instruction is being passed on already, or brindle can't tell "

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -495,6 +496,8 @@ def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_on
         def moving(self, agent, kind, value):
             if value.startswith("pasting:"):
                 db.conn.execute("UPDATE agents SET tmux_window='w2' WHERE id=?", (agent,))
+            elif value.startswith("sending:"):     # recording that the refused paste wrote nothing fails too
+                raise sqlite3.OperationalError("disk I/O error")
             set_mark(self, agent, kind, value)
 
         monkeypatch.setattr(DB, "set_mark", moving)
@@ -513,7 +516,6 @@ def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_del
     """A session in a pane: a failure after the message was queued (a hook provider) or typed (``shell``)
     reached it all the same, so passing it again delivers nothing more. A pass still being delivered by an
     overlapping attempt is answered unsettled, and one whose dispatch reached nobody is delivered next time."""
-    import sqlite3
 
     from brindle import agents, visual_offers
     from brindle.daemon import routes_chat
