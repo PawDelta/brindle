@@ -18,8 +18,8 @@ import traceback
 from dataclasses import dataclass, field
 
 import brindle
-from brindle import (agents, airgap, check_scope, pricing, provider_health, quota, redact, sidebar_follow, sidebar_logo,
-                     tmux, upgrade, view, watch_costs)
+from brindle import (agents, airgap, check_scope, pricing, provider_health, quota, redact, sessions, sidebar_follow,
+                     sidebar_logo, tmux, upgrade, view, watch_costs)
 from brindle.db import DB
 from brindle.service.inbox import awaiting_review, needs_you, summary  # noqa: F401 - moved; callers keep using watch.*
 
@@ -156,6 +156,8 @@ class NavState:
     collapsed: set[str] = field(default_factory=set)  # workspace ids folded away
     filter: str = ""
     filtering: bool = False        # typing into the filter
+    rename_id: str | None = None   # the session being renamed, even if the selection moves
+    rename_text: str = ""
     help: bool = False
     offset: int = 0
     follow: bool = True            # scroll the selection into view on the next draw
@@ -310,13 +312,18 @@ def render_agent(a: dict, ws: dict, now: float, width: int, spend: float | str |
         icon, label, style = "◆", reason, "alert"
     elif (pending_review := awaiting_review(a, ws)):  # autopilot will review it
         icon, label, style = "◇", pending_review, "dim"
-    name = a["profile"].replace("-", " ").capitalize()
-    if a["provider"] != "claude":
-        name += f" ({a['provider']})"
-    elif a.get("headless"):
-        name += " (headless)"
+    session_name, goal_summary = a.get("session_name"), a.get("session_summary")
+    name = session_name or goal_summary
+    if not name:
+        name = a["profile"].replace("-", " ").capitalize()
+        if a["provider"] != "claude":
+            name += f" ({a['provider']})"
+        elif a.get("headless"):
+            name += " (headless)"
     lines = [Line(fit(f"  {icon} {name}", width), style, agent=a, workspace=ws,
                   needs=1 if reason else 0)]
+    if session_name and goal_summary and goal_summary != session_name and width > 5:
+        lines.append(Line(fit(f"    {goal_summary}", width), "dim", workspace=ws))
     since = a.get("status_since")
     if a.get("waiting_on"):
         detail = [label]
@@ -461,6 +468,7 @@ KEYS = [
 # In the sidebar, q quits brindle itself: the session pauses, as when the chat
 # ends, and the person gets their prompt back.
 SIDEBAR_QUIT = ("q", "quit brindle (2×)")
+SIDEBAR_RENAME = ("r", "rename session")
 # h hides the sidebar (the chat zooms; prefix S or prefix z brings it back).
 SIDEBAR_HIDE = ("h", "hide (prefix S)")
 KEY_COLUMN = 9
@@ -468,7 +476,8 @@ KEY_COLUMN = 9
 
 def help_lines(width: int, in_tmux: bool = False, sidebar: bool = False) -> list[Line]:
     """The `?` overlay, drawn in place of the list."""
-    keys = [SIDEBAR_QUIT if sidebar and k == "q" else (k, what) for k, what in KEYS]
+    overrides = {"q": SIDEBAR_QUIT, "r": SIDEBAR_RENAME} if sidebar else {}
+    keys = [overrides.get(k, (k, what)) for k, what in KEYS]
     if sidebar:
         keys.insert(-1, SIDEBAR_HIDE)
     lines = [Line("Keys", "bold")]
@@ -487,11 +496,16 @@ def help_lines(width: int, in_tmux: bool = False, sidebar: bool = False) -> list
 
 def footer(state: NavState, width: int) -> Line | None:
     """The bottom line: the filter while there is one, else a key hint."""
-    if state.filtering or state.filter:
-        text = "/" + state.filter + ("▏" if state.filtering else "  Esc clears")
+    if state.rename_id is not None or state.filtering or state.filter:
+        if state.rename_id is not None:
+            prompt = "Name: " if state.rename_text else "Name (blank clears): "
+            text, editing = prompt + state.rename_text + "▏", True
+        else:
+            text = "/" + state.filter + ("▏" if state.filtering else "  Esc clears")
+            editing = state.filtering
         if len(text) > width:  # keep the end, where the typing happens
             text = "…" + text[len(text) - width + 1:] if width > 1 else ""
-        return Line(text, "accent" if state.filtering else "dim")
+        return Line(text, "accent" if editing else "dim")
     return next((Line(h, "dim") for h in HELP if len(h) <= width), None)
 
 # Closing a running agent stops it, so it takes a second `x` on the same row
@@ -643,15 +657,30 @@ def _toggle_group(state: NavState, lines: list[Line], i: int) -> None:
     state.selected, state.group, state.follow = f"g:{ws['id']}", ws["id"], True
 
 
-def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
+def handle_key(state: NavState, key: int | str, lines: list[Line], visible: int,
                sidebar: bool = True) -> str | None:
     """Apply ``key`` to ``state``. Returns what the loop has to do beyond
     redrawing: "quit", "refresh", or "attach"/"peek"/"close" on the selected
-    agent. ``visible`` is how many rows of ``lines`` fit on screen."""
+    agent, or "rename" on the session captured when the prompt opened.
+    ``visible`` is how many rows of ``lines`` fit on screen."""
     if key in (-1, KEY_RESIZE):
         return "refresh"
     if state.help:  # any key closes it, and does nothing else
         state.help = False
+        return None
+    if state.rename_id is not None:
+        if key == ESC:
+            state.rename_id, state.rename_text = None, ""
+        elif key in ENTER_KEYS:
+            return "rename"
+        elif key in BACKSPACE_KEYS:
+            state.rename_text = state.rename_text[:-1]
+        elif isinstance(key, str):
+            state.rename_text += key
+        elif 32 <= key < 127:
+            state.rename_text += chr(key)
+        return None
+    if isinstance(key, str):
         return None
     if state.filtering:
         if key == ESC:
@@ -674,6 +703,10 @@ def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
     if key in quit_keys(sidebar):
         return "quit"
     if key == ord("r"):
+        if (sidebar and agent and agent["mode"] == "interactive"
+                and agent.get("parent_id") is None and not agent.get("locked")):
+            state.rename_id = agent["id"]
+            return None
         return "refresh"
     if key == ord("h") and sidebar:
         return "hide"
@@ -911,6 +944,16 @@ def _start_status():
         return None
 
 
+def _read_key(stdscr, state: NavState) -> int | str:
+    if state.rename_id is None:
+        return stdscr.getch()
+    try:
+        key = stdscr.get_wch()
+    except curses.error:  # no key arrived before the next refresh
+        return -1
+    return ord(key) if isinstance(key, str) and not key.isprintable() else key
+
+
 def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
           logo: sidebar_logo.Braid | None = None) -> str | None:
     install = upgrade.InstallWatch()
@@ -1038,9 +1081,9 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         top = _header_rows(h, w, braid[1])
         bottom = [Line(t, "dim") for t in _wrap(notice, width, "")] \
             if notice and time.time() < notice_until else []
-        # The key hint only when it leaves room for a few rows; the filter always.
+        # The key hint only when it leaves room for a few rows; prompts always.
         if (last := footer(state, width)) and (h - top - len(bottom) >= 8 or state.filter
-                                               or state.filtering):
+                                               or state.filtering or state.rename_id is not None):
             bottom.append(last)
         raw_visible = max(0, h - top - 1 - len(bottom))
         state.offset = clamp_scroll(state.offset, len(lines), raw_visible)
@@ -1075,7 +1118,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 sidebar_logo.show(1, braid[0])
             shown = image
 
-        key = stdscr.getch()
+        key = _read_key(stdscr, state)
         # A complete frame, nothing typed, nothing committed, no notice to expire and
         # the slow tmux refresh not yet due: this tick has nothing to do.
         # Waiting here, not looping back, keeps a quiet tick from re-rendering or
@@ -1087,7 +1130,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                and time.time() - refreshed_at < IDLE_SECONDS
                and time.strftime("%H:%M") == last_clock):
             quiet = True
-            key = stdscr.getch()
+            key = _read_key(stdscr, state)
         if key == curses.KEY_RESIZE:
             shown = last_frame = None
         if key != -1 or any(a["status"] in ("processing", "starting") for ws in snap
@@ -1132,6 +1175,14 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         elif action == "hide":
             if sidebar and (own_pane := tmux.DIALECT.own_pane()):
                 tmux.toggle_sidebar(own_pane)
+        elif action == "rename" and state.rename_id is not None:
+            root_id, name = state.rename_id, state.rename_text
+            state.rename_id, state.rename_text = None, ""
+            try:
+                sessions.rename(db, root_id, name)
+            except agents.AgentError as e:
+                state.notice = str(e)
+            stale = True
         elif action == "attach" and selected is not None:
             _attach(lines[selected].agent, lines[selected].workspace, db)
             stdscr.clear()

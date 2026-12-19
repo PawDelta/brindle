@@ -20,7 +20,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import agents, bus, disk, git, history, knowledge, paths, pool, scratch, tmux, workspaces
+from brindle import agents, bus, disk, git, history, identity_lock, knowledge, paths, pool, scratch, tmux, workspaces
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
 
 # Free-tier retention. Read from the environment so a paid add-on (or a person
@@ -29,6 +29,32 @@ KEEP = int(os.environ.get("BRINDLE_KEEP_SESSIONS", "3"))
 MAX_AGE_DAYS = float(os.environ.get("BRINDLE_SESSION_DAYS", "7"))
 
 log = logging.getLogger(__name__)
+
+
+def normalize_name(raw: str | None) -> str | None:
+    """Keep a name on one line. An empty name clears it."""
+    return " ".join((raw or "").split())[:80] or None
+
+
+def rename(db: DB, root_id: str, name: str | None) -> str | None:
+    root = db.get_agent(root_id)
+    if root is None or root.parent_id is not None or root.mode != "interactive":
+        raise agents.AgentError(f"no session {root_id!r}")
+    identity_lock.ensure(root)
+    name = normalize_name(name)
+    db.update_agent(root.id, name=name)
+    return name
+
+
+def display_name(db: DB, root_id: str) -> str | None:
+    """The person's name or the automatic goal summary, if available."""
+    root = db.get_agent(root_id)
+    if root is None or identity_lock.locked_by(root_id):
+        return None
+    if root.name:
+        return root.name
+    ap = db.get_autopilot(root_id)
+    return ap.summary if ap else None
 
 
 @dataclass

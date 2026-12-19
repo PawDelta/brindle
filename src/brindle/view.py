@@ -486,6 +486,9 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
             headless=bool(a.headless),
             subagents=visible,
         )
+        if a.parent_id is None and a.mode == "interactive":
+            ap = db.get_autopilot(a.id)
+            entry.update(session_name=a.name, session_summary=ap.summary if ap else None)
     return entry
 
 
