@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ChatMeDTO } from "../../store/chat";
+import type { ChatConvDTO, ChatMeDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { inTestStore } from "../../test/harness";
@@ -38,5 +38,63 @@ describe("stale_notifications", () => {
   it("keeps a newer level received while the save was pending", async () => {
     const current: ChatMeDTO = { ...original, notify: "nothing" };
     expect(await saveAcrossRefresh(current)).toEqual(current);
+  });
+
+  const row = { conv: "c_team", head: 1, muted: false };
+  function startPreference(selector = "input[data-conv]") {
+    const store = createAppStore();
+    const refresh = (me: ChatMeDTO) => store.dispatch({
+      type: "chat_state", state: { on: true, org: "o_team", me, conversations: [row] },
+    });
+    refresh(original);
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [{
+      kind: "chat_thread_reply", reason: "", item_key: "thread",
+      chat: { key: "thread", org: "o_team", conv: row.conv, root: 1 },
+    }] });
+    const client = new FakeDaemon().client();
+    let resolve!: (next: ChatConvDTO) => void;
+    client.chatPrefs = () => new Promise<ChatConvDTO>((done) => { resolve = done; });
+    const view = render(inTestStore(<Notifications client={client} />, store));
+    fireEvent.click(view.container.querySelector(selector)!);
+    return {
+      ...view,
+      switchAccount: () => act(() => refresh({ sub: "u_other" })),
+      update: (next: ChatConvDTO | null) => act(() => store.dispatch({ type: "chat_conv", conv: row.conv, row: next })),
+      finish: async () => {
+        await act(async () => resolve({ ...row, muted: true }));
+        return store.getState().chat.convs[row.conv];
+      },
+    };
+  }
+
+  it("does not restore a removed channel when mute completes", async () => {
+    const save = startPreference();
+    save.update(null);
+    expect(await save.finish()).toBeUndefined();
+  });
+
+  it("ignores a mute after leaving settings", async () => {
+    const save = startPreference();
+    save.unmount();
+    expect(await save.finish()).toEqual(row);
+  });
+
+  it("does not mute the same channel for another account", async () => {
+    const save = startPreference();
+    save.switchAccount();
+    expect(await save.finish()).toEqual(row);
+  });
+
+  it("applies mute without rolling back incoming messages", async () => {
+    const save = startPreference();
+    save.update({ ...row, head: 2 });
+    expect(await save.finish()).toEqual({ ...row, head: 2, muted: true });
+  });
+
+  it("keeps the new account's matching thread visible after unfollow completes", async () => {
+    const save = startPreference("[data-key=thread] button");
+    save.switchAccount();
+    await save.finish();
+    expect(save.container.querySelector("[data-key=thread]")).toBeTruthy();
   });
 });
