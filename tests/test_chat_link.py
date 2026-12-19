@@ -309,16 +309,20 @@ def test_f3_edit_recovery_a_late_refusal_after_a_remove_and_rejoin_keeps_the_new
 
 
 class FlakyRereadApi(FakeApi):
-    """The first re-read of a message fails for a moment (the server is unreachable), the later ones answer."""
+    """The first re-read of a message fails for a moment (the server is unreachable), the next answers
+    without the message, the later ones answer in full."""
 
     def __init__(self, **kw) -> None:
         super().__init__(**kw)
-        self.failures = 1
+        self.failures, self.incomplete = 1, 1
 
     def around(self, conv: str, seq: int, n: int = 10) -> dict:
         if self.failures:
             self.failures -= 1
             raise OSError("unreachable")
+        if self.incomplete:
+            self.incomplete -= 1
+            return {"messages": []}
         return super().around(conv, seq, n)
 
 
@@ -350,6 +354,12 @@ def test_f3_edit_recovery_a_failed_reread_is_made_up_after_a_restart_and_reconne
 
     again = ChatLink(api, FakeTransport(ConfirmingConnection([])), clock=FakeClock())    # a restart
     asyncio.run(again.resume())
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert [m["message"]["text"] for m in shown] == ["v1"]          # an answer without the message settles nothing
+    assert chat_cache.pending_rereads(db, ORG, "c_general") == [(0, 1)]
+
+    last = ChatLink(api, FakeTransport(ConfirmingConnection([])), clock=FakeClock())
+    asyncio.run(last.resume())
     shown, _ = chat_cache.window(db, ORG, "c_general")
     assert [m["message"]["text"] for m in shown] == ["v2"]
     assert chat_cache.pending_rereads(db, ORG, "c_general") == []

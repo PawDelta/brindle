@@ -1165,8 +1165,11 @@ class ChatLink:
         def put(db: DB) -> bool:
             if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
-            if found and chat_cache.replace_message(db, self.org, conv, found[0]):
-                self._publish(db, "message", conv=conv, seq=seq)
+            if found:
+                if chat_cache.replace_message(db, self.org, conv, found[0]):
+                    self._publish(db, "message", conv=conv, seq=seq)
+            elif any(r["seq"] == seq for r in chat_cache.messages(db, self.org, conv, seq - 1, 1)):
+                return False        # an answer without the message the cache still holds: read again later
             chat_cache.settle_reread(db, self.org, conv, 0, seq)
             return True
 
@@ -1206,6 +1209,8 @@ class ChatLink:
             if found:
                 chat_cache.apply_thread(db, self.org, conv, root, {**page, "replies": found})
                 self._publish(db, "message", conv=conv, seq=seq, root=root)
+            else:
+                return False        # an answer without the reply the cache holds: read again later
             chat_cache.settle_reread(db, self.org, conv, root, seq)
             return True
 
