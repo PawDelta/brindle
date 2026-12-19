@@ -220,7 +220,7 @@ def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_a
     assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["file", "chat"]
 
 
-def test_l2_library_access_and_attachment_distinct_post_during_owner_approval(
+def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_attachment_waits_for_its_owner_or_the_policy(
         db, tmp_path, monkeypatch):
     plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "text": "the plan",
             "library": {"doc": "doc_plan", "title": "Billing plan", "kind": "plan"}}
