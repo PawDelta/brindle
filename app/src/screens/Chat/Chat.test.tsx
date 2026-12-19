@@ -135,6 +135,29 @@ describe("Chat draft_isolation", () => {
     expect(store.getState().chat.convs[conv]).toEqual(change === "updated" ? { ...latest, muted: true } : latest);
   });
 
+  it("stale_channel starting a group cannot reopen a destination removed while the direct conversation stays open", async () => {
+    const store = createAppStore();
+    const direct = { conv: "d_maya", type: "dm", name: "Maya" };
+    const group = { conv: "d_group", type: "dm", name: "Maya and Jon" };
+    store.dispatch({ type: "chat_state", state: { ...as("u_me"), conversations: [direct, group] } });
+    const { client } = fakeChat([]);
+    client.chatMembers = async () => ({ members: [{ sub: "u_me" }, { sub: "u_maya" }] });
+    client.chatPeople = async () => ({ people: PEOPLE });
+    const create = deferred<ChatConvDTO>();
+    let started = false;
+    client.chatCreate = () => { started = true; return create.promise; };
+    const routes: Route[] = [];
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv={direct.conv} navigate={(route) => routes.push(route)} /></StoreContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "Members" }));
+    await choose(await screen.findByTestId("principal-picker"), "u_jon");
+    fireEvent.click(screen.getByRole("button", { name: "Start a group with them" }));
+    expect(started).toBe(true);
+    act(() => store.dispatch({ type: "chat_conv", conv: group.conv, row: null }));
+    await act(async () => create.done(group));
+    expect(store.getState().chat.convs).toEqual({ [direct.conv]: direct });
+    expect(routes).toEqual([]);
+  });
+
   it("stale_channel an outstanding read neither marks the next account nor sends its queued followup", async () => {
     vi.useFakeTimers();
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
