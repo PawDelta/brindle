@@ -703,6 +703,59 @@ def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before
         assert staged == [b"the plan\n"]            # what was validated, never the file the symlink names
 
 
+@pytest.mark.parametrize("case", [
+    "restricted",
+    pytest.param("preset_gone", marks=pytest.mark.variant("the mandatory preset entry is gone from the store")),
+    pytest.param("restricted_during_wait",
+                 marks=pytest.mark.variant("the session turns restricted while the owner decides"))])
+def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monkeypatch, case):
+    """A saved exact Allow for this channel and file, written from an ordinary session, never uploads for a
+    session under the restricted preset (its own policy refuses an attachment), nor for one whose mandatory
+    preset is gone; and a session that turns restricted while the owner decides queues nothing."""
+    from test_chat_library import CONV, LibraryApi
+
+    from brindle import agents, chat_verbs, permissions, plan_outbox
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    request = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "text": "a work request"}
+    signed_in(monkeypatch, LibraryApi(convs={CONV: [request]}))
+    synced(db, CONV, [request])
+    worktree = tmp_path / "wt"
+    (worktree / "docs").mkdir(parents=True)
+    (worktree / "docs" / "plan.md").write_text("the plan\n")
+    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    if case != "restricted_during_wait":
+        session_log.record_request(db, "boss", "req1", CONV, ORG, "restricted", seq=1, sub="usr_me")
+    if case == "restricted":
+        permissions.set_session_preset("boss", "restricted")
+    if case != "restricted_during_wait":        # there an ordinary session must ask first
+        permissions.add_rule("other", f"{permissions.ATTACH_FILE}:{CONV}:plan.md", "allow")   # "Allow always" before
+    started, held = [], []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+
+    def owner_allows(*_a, **_kw):
+        held.append(1)
+        permissions.set_session_preset("boss", "restricted")
+        return "allow_once"
+
+    monkeypatch.setattr(agents, "_hold_for_app", owner_allows)
+    args = {"channel": CONV, "kind": "update", "text": "the plan", "files": ["docs/plan.md"]}
+    if case == "restricted_during_wait":
+        chat_verbs.run(db, "boss", "team_post_message", args)
+        started[0]()
+        assert held == [1]
+    else:
+        args["thread"] = f"chat:{CONV}:1"           # the one thread a restricted lead may post in
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, "boss", "team_post_message", args)
+        assert started == []
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
+
+
 @pytest.mark.parametrize("target", [
     pytest.param(".git", marks=pytest.mark.variant("a target inside the worktree that validation refuses")),
     pytest.param("../outside", marks=pytest.mark.variant("a folder outside the worktree"))])
