@@ -127,6 +127,7 @@ def test_worker_wait_on_and_list_agents_display(db, tmp_path, monkeypatch):
     assert "waiting on artifact build (7 min)" in listing
 
 
+@pytest.mark.variant("Making an offered session private must revoke both MCP discovery and an already built native toolbox")
 def test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_list(db, tmp_path, monkeypatch):
     """docs/design/team-chat/spec.md, 5.10: registered twice, written once; an offered session's lead only."""
     import asyncio
