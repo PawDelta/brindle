@@ -3225,6 +3225,33 @@ def push(workspace: Optional[str] = typer.Argument(None)) -> None:
     typer.echo(f"✓ pushed {ws.branch}")
 
 
+review_app = typer.Typer(no_args_is_help=True, help="Review integrated changes without publishing.")
+app.add_typer(review_app, name="review")
+
+
+@review_app.command("pr")
+def review_pr(
+    number: Optional[int] = typer.Argument(None, min=1, help="Published PR number. Defaults to the current checkout."),
+    base: Optional[str] = typer.Option(None, "--base", help="Override the target branch or commit."),
+) -> None:
+    """Review the committed diff. Exit 0 for approval, 1 for findings, 2 for an incomplete review."""
+    from brindle import pr_review
+
+    try:
+        target = pr_review.resolve_target(os.getcwd(), number, base)
+        typer.echo(f"Reviewing {target.base_sha}...{target.head_sha}")
+        verdict = pr_review.run_reviewer(target)
+    except (OSError, RuntimeError, ValueError) as exc:
+        from brindle.redact import mask
+        typer.echo(mask(str(exc)), err=True)
+        raise typer.Exit(2) from exc
+    typer.echo("Approved" if verdict.approved else "Changes requested")
+    if verdict.summary:
+        typer.echo(verdict.summary)
+    if not verdict.approved:
+        raise typer.Exit(1)
+
+
 @app.command(cls=_WorkCommand)
 def pr(
     workspace: Optional[str] = typer.Argument(None),

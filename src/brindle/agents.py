@@ -5519,15 +5519,19 @@ def submit_review(db: DB, caller_id: str, approved: bool, summary: str,
     # Acting on the verdict (finish_review) takes the lock, apart from the
     # reviewer, and finds whatever a merge in progress did: a second
     # reviewer's verdict for a branch that merged meanwhile is dropped there.
-    gone = "The branch is already merged or removed. You're done."
+    def gone() -> str:
+        from brindle import pr_review
+
+        if not pr_review.owns_teardown(ws.id):
+            close_later(caller_id)
+        return "The branch is already merged or removed. You're done."
+
     if db.get_workspace(ws.id) is None or not os.path.isdir(ws.path):
-        close_later(caller_id)
-        return gone
+        return gone()
     try:
         head = gates.head(ws)
     except git.GitError:   # removed just now
-        close_later(caller_id)
-        return gone
+        return gone()
     # For the commit it was started on: a branch that moved on since then
     # needs a review of its own, not this one carried over to its new head.
     sha = caller.review_sha or head
@@ -5572,7 +5576,7 @@ def finish_review_later(reviewer_id: str, ws_id: str) -> None:
 def finish_review(db: DB, reviewer_id: str, ws_id: str) -> None:
     """Hand a verdict submit_review recorded to the pipeline if the branch
     is piped, else to the supervisor, then close the reviewer."""
-    from brindle import pipeline
+    from brindle import pipeline, pr_review
 
     # Before a merge removes the workspace, and with it this reviewer's
     # record: the link to its root, whose sidebar close_removed may rescue.
@@ -5597,9 +5601,11 @@ def finish_review(db: DB, reviewer_id: str, ws_id: str) -> None:
     finally:
         # A merge removes the workspace but leaves the session this reviewer
         # runs in; once the reviewer is gone nobody else would end it.
-        if ws and db.get_workspace(ws_id) is None:
-            _closing_session(reviewer_id).write_text(f"{ws.tmux_session}\n{root_id}")
-        close_later(reviewer_id)
+        # Only the PR runner can check whether its checkout is still safe to tear down.
+        if not pr_review.owns_teardown(ws_id):
+            if ws and db.get_workspace(ws_id) is None:
+                _closing_session(reviewer_id).write_text(f"{ws.tmux_session}\n{root_id}")
+            close_later(reviewer_id)
 
 
 def _closing_session(agent_id: str):
