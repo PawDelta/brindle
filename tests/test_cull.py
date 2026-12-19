@@ -845,6 +845,9 @@ def test_handoff_read_during_its_send_is_not_sent_or_put_back(db, peer_mail, mon
                            connect=lambda path: db.read_held("boss"))
     monkeypatch.setattr(inbox, "usable", lambda a: a.id == "boss")
     monkeypatch.setattr(inbox, "socket", SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=lambda *a: sock))
+    # Windows' clock ticks slowly enough for the read and the send's claim to share a time.
+    now = time.time()
+    monkeypatch.setattr("brindle.db.time", SimpleNamespace(time=lambda: now))
     cull.sweep(db)
     assert sent == []
     assert db.message_delivered(mid) and db.unread("boss") == []
