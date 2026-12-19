@@ -10,7 +10,7 @@ import pytest
 
 from conftest import full_text, sh
 from portable import hold
-from brindle import agents, autopilot, cli, gates, workspaces
+from brindle import agents, autopilot, cli, config, gates, workspaces
 from brindle.config import load_repo_config
 from brindle.db import DB, Agent
 
@@ -272,7 +272,7 @@ def test_a_waiter_reuses_the_holders_failure_instead_of_rerunning(db, repo, monk
 
     passing = False
     monkeypatch.setattr(autopilot, "run_check", failing)
-    monkeypatch.setattr(gates, "_concurrency", lambda ws: 4)
+    monkeypatch.setattr(config, "host_check_concurrency", lambda: 4)
     monkeypatch.setattr(gates.os, "cpu_count", lambda: 10)
     results = []
 
