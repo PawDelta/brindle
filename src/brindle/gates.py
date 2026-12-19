@@ -525,7 +525,7 @@ def did_no_work(out: str) -> bool:
     """Whether a passing run's output says it ran nothing, so its duration says
     nothing about how long the check takes: the ``check_scope.NOTHING_IN_SCOPE``
     line, or pytest summaries that all count no test run (a filter left none, and
-    ``|| [ $? -eq 5 ]`` passed it)."""
+    ``check_scope._or_none_collected`` passed its exit 5)."""
     if any(line.startswith(check_scope.NOTHING_IN_SCOPE) for line in out.splitlines()):
         return True
     summaries = _PYTEST_SUMMARY.findall(out)
