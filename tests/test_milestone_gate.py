@@ -395,3 +395,35 @@ def test_slow_milestone_check_runs_before_the_lock_and_again_only_if_the_base_mo
     assert pipeline.merge(db, db.get_agent("boss"), ws).startswith("Merged")
     assert at_lock == [1] and runs(log) == expected_runs
     assert milestone(db, "Greeting file exists").passed_sha == git.out(["rev-parse", "HEAD"], repo)
+
+
+@pytest.mark.variant("queue order, not coverage: fails on base when the milestone check queues afresh under the base lock")
+def test_milestone_check_keeps_the_merges_place_in_the_check_queue(db, repo, session, monkeypatch):
+    # The merge holds the base lock from its repo checks through its milestone
+    # check: a check run of that merge sent to the back of the queue (behind
+    # every run that arrived meanwhile) holds up every other merge into the base.
+    goal, part, log = session
+    (repo / ".brindle" / "config.json").write_text(json.dumps(
+        {"checks": [ran(log)], "review": False, "auto_merge_default_branch": True, "check_concurrency": 1}))
+    sh("git commit -qam 'One repo check, one slot'", repo)
+    goal(("Greeting file exists", ran(log, "greeting.txt")))
+    ws = part("feat-a", {"greeting.txt": "hi\n"}, "Greeting file exists")
+    real_lock, real_enqueue = pipeline.base_lock, gates._enqueue
+    locked_at, places = [], []
+
+    @contextmanager
+    def watched(repo_root, base, wait=True):
+        with real_lock(repo_root, base, wait):
+            locked_at.append(time.time())
+            yield
+
+    def enqueue(queue, since, limit):
+        places.append(since)
+        return real_enqueue(queue, since, limit)
+
+    monkeypatch.setattr(pipeline, "base_lock", watched)
+    monkeypatch.setattr(gates, "_enqueue", enqueue)
+
+    assert pipeline.merge(db, db.get_agent("boss"), ws).startswith("Merged") and runs(log) == 2
+    # Both runs queued as of the merge's arrival, before it took the base lock.
+    assert len(places) == 2 and len(set(places)) == 1 and places[0] <= locked_at[0]
