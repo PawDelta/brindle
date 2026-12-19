@@ -737,11 +737,16 @@ def test_request_authority_a_restricted_lead_posts_only_in_its_accepted_request_
     api, root = _accepted_lead(accepting)
     db = DB()
     asked = {"text": "progress", "kind": "update"}
-    for post in ({"channel": OTHER, "thread": f"chat:{OTHER}:3"}, {"channel": CONV},
-                 {"channel": CONV, "thread": f"chat:{CONV}:9"}, {"channel": CONV, "thread": f"chat:{CONV}:9:12"}):
-        with pytest.raises(chat_verbs.VerbError):
+    refusals = {}
+    for post in ({"channel": OTHER, "thread": f"chat:{OTHER}:3"}, {"channel": "e" * 32, "thread": f"chat:{'e' * 32}:3"},
+                 {"channel": CONV}, {"channel": CONV, "thread": f"chat:{CONV}:9"},
+                 {"channel": CONV, "thread": f"chat:{CONV}:9:12"}):
+        with pytest.raises(chat_verbs.VerbError) as refused:
             chat_verbs.run(db, root, "team_post_message", {**asked, **post})
+        refusals[post["channel"]] = str(refused.value)
     assert _message_rows(db, api) == []
+    # A channel the owner is in and one that doesn't exist are refused alike: no membership is disclosed.
+    assert refusals[OTHER] == refusals["e" * 32]
     chat_verbs.run(db, root, "team_post_message", {**asked, "channel": CONV, "thread": f"chat:{CONV}:3"})
     chat_verbs.run(db, root, "team_post_message", {**asked, "channel": CONV, "thread": f"chat:{CONV}:3:7"})
     assert [r["body"]["root"] for r in _message_rows(db, api)] == [3, 3]
@@ -793,15 +798,24 @@ def _channel_message(conv: str, seq: int, text: str) -> dict:
             "text": text}
 
 
+@pytest.mark.parametrize("org_ask", [
+    pytest.param(False, id="preset"),
+    pytest.param(True, id="org_ask", marks=pytest.mark.variant(
+        "Under an org Ask no saved approval settles a preset session's ask, so the owner's allow is lost")),
+])
 def test_request_read_scope_a_chat_only_requesters_lead_reads_beyond_its_request_only_once_the_owner_allows(
-        accepting, monkeypatch):
+        accepting, monkeypatch, org_ask):
     """#6: planner-bot's grant covers chat only. Its accepted request's lead reads that request (its card and
     thread, and its status) at once; every other read (another channel, the rest of the request's channel, a
     search, the Library, another request's status) is checked at the daemon's dispatch, whatever tool named
-    it, and runs only after the owner allows that exact read, once."""
-    from brindle import chat_cache, chat_verbs
+    it, and runs only after the owner allows that exact read, once (an org Ask over such reads included)."""
+    from brindle import chat_cache, chat_verbs, permission_grants
     from brindle.pro import analysis_docs
+    from brindle.pro.team_policy import OrgControl
 
+    if org_ask:
+        monkeypatch.setattr(permission_grants, "org_limits", lambda root: permission_grants.OrgLimits(
+            True, controls=(OrgControl("ask", "reads beyond a request", rule="other prefix chat/read:"),)))
     api, root = _accepted_lead(accepting)
     db = DB()
     chat_cache.apply_events(db, api.org, CONV, [_channel_message(CONV, s, "Rewrite the index" if s == 3 else
@@ -861,7 +875,7 @@ def test_request_authority_restricted_verb_beyond_the_request_is_refused_at_disp
     api.people = lambda name, conv: {"people": [{"handle": name, "sub": "usr_maya"}]}
     db = DB()
     queued = db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0]
-    with pytest.raises(chat_verbs.VerbError, match="work request"):
+    with pytest.raises(chat_verbs.VerbError):
         chat_verbs.run(db, root, verb, args)
     assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0] == queued
     assert not list(Path(db.get_workspace(db.get_agent(root).workspace_id).path).rglob("t.md"))

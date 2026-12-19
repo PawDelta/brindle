@@ -176,6 +176,7 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
                             "repository isn't linked to a channel you are in, or Team chat is off")
         ctx = _Ctx(db, org, sub, link, root_id)
         if _request_bound(ctx):
+            args = dict(args)       # _request_scope pins a post's channel to the request's own
             waiting = _request_scope(ctx, verb, args)
             if waiting is not None:
                 return waiting
@@ -424,11 +425,25 @@ def _request_scope(ctx: _Ctx, verb: str, args: Args) -> str | None:
     if verb not in REQUEST_SCOPE_VERBS:
         raise VerbError("this session was started for a work request: in Team chat it reports on that request "
                         "(team_request_status, and team_post_message in its thread) and reads it, nothing else")
-    if verb == "team_post_message":
-        return None             # _post keeps it to the request's thread
     made = _request_mark(ctx)
     if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):
         raise VerbError("this session's accepted request isn't known here, so it can't use Team chat")
+    if verb == "team_post_message":
+        # Only the request's own conversation is looked at, by its id: any other channel named gets the same
+        # refusal whether or not the owner is in it (_post keeps it to the request's thread after this).
+        from brindle import chat_cache
+
+        want = str(args.get("channel") or "").strip().lstrip("#")
+        with _cache_read(ctx.db, ctx.sub, ctx.link):
+            row = chat_cache.conv_row(ctx.db, ctx.org, made["conv"]) or {}
+        try:
+            name = json.loads(row.get("row") or "{}").get("name") or ""
+        except ValueError:
+            name = ""
+        if not want or want not in (made["conv"], name):
+            raise VerbError(_thread_only(made))
+        args["channel"] = made["conv"]
+        return None
     if verb == "team_request_status":
         if str(args.get("id") or "").removeprefix("request:") != made["request"]:
             raise VerbError(f"this session was started for work request request:{made['request']}: it reads and "
@@ -471,7 +486,14 @@ def _ask_owner_to_read(ctx: _Ctx, verb: str, args: Args, made: dict) -> str | No
         raise VerbError(f"this read is refused: {decision.reason}")
     if decision.decision == "allow":
         return None
-    later = (f"Reading beyond work request request:{made['request']} needs your owner's allow, once for this exact "
+    approval = (ctx.root_id, ctx.org, ctx.sub, req.tool)
+    with _asking_lock:
+        # The owner's live allow of exactly this read, used once: the preset's ask and an org Ask alike (neither
+        # is settled by a saved approval under the preset), and only after decide found no deny just now.
+        if approval in _read_approvals:
+            _read_approvals.discard(approval)
+            return None
+    later =(f"Reading beyond work request request:{made['request']} needs your owner's allow, once for this exact "
              f"read. Call {verb} again with the same arguments once they allow it.")
     asked = (ctx.root_id, permissions.CHAT_READ, frozenset({req.tool}))
     with _asking_lock:
@@ -492,7 +514,8 @@ def _ask_owner_to_read(ctx: _Ctx, verb: str, args: Args, made: dict) -> str | No
             # Under the preset an allow is once, whatever was picked; and only while the session, the account
             # and the policy still allow it.
             if answer in ALLOWED and _still_allowed(db, ctx, [req], required) is not None:
-                permissions.save_once(req)
+                with _asking_lock:
+                    _read_approvals.add(approval)
         finally:
             with _asking_lock:
                 _asking.pop(asked, None)
@@ -513,8 +536,13 @@ def _restrict_to_request_thread(ctx: _Ctx, conv: str, root: Any) -> None:
     if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):
         raise VerbError("this session's accepted request isn't known here, so it can't post")
     if conv != made["conv"] or root != made["seq"]:
-        raise VerbError("this session was started for a work request: it posts only in that request's thread "
-                        f"(thread chat:{made['conv']}:{made['seq']})")
+        raise VerbError(_thread_only(made))
+
+
+def _thread_only(made: dict) -> str:
+    """The one refusal of a post outside the request's thread, whatever channel or thread it named."""
+    return ("this session was started for a work request: it posts only in that request's thread "
+            f"(thread chat:{made['conv']}:{made['seq']})")
 
 
 def _post(ctx: _Ctx, args: Args) -> str:
@@ -620,6 +648,9 @@ _DAEMON = {"team_search": _search, "team_read": _read, "team_list": _list, "team
 ALLOWED = ("allow_once", "allow_always")
 _asking: dict[tuple[str, str, frozenset], bool] = {}     # the attachment asks still open, by session, conv, names
 _asking_lock = threading.Lock()
+# The owner's allows of one exact read beyond a work request (_ask_owner_to_read), each used once, by session,
+# org, owner and the read's chat/read tool. Kept in the daemon only: after a restart the owner is asked again.
+_read_approvals: set[tuple[str, str, str, str]] = set()
 
 
 def _background(work: Any) -> None:
