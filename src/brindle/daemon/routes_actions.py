@@ -47,6 +47,7 @@ from brindle.db import DB, NATIVE_STOP_EVENT, Agent, Workspace
 from brindle.service import inbox
 from brindle.service import sessions as svc
 from brindle.service.dto import SessionDTO
+from brindle.daemon.library_listings import docs_api as docs_api, docs_scopes as docs_scopes, forget_docs_scopes as forget_docs_scopes
 from brindle.service.errors import ServiceError, from_exception, network_error
 
 log = logging.getLogger(__name__)
@@ -2740,26 +2741,6 @@ def _docs_entitlement(repo: str | None, store=None):
         raise upstream_error(e) from e
 
 
-def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | None = None,
-             query: dict[str, str] | None = None, scope: str | None = None) -> dict:
-    """One call to the library: ``scope`` is ``user`` or ``team:<id>`` /
-    ``org:<id>``. Entitlement is checked before sending anything. Library
-    refusals are translated by :func:`upstream_error`."""
-    from urllib.parse import urlencode
-
-    from brindle import keystore
-    from brindle.pro import analysis_docs, auth
-
-    ent = _docs_entitlement(repo)
-    query = dict(query or {})
-    if scope:
-        query.update(zip(("scope_kind", "scope_id"), doc_scope(scope, ent.sub)))
-    try:
-        return analysis_docs.api(method, path + (f"?{urlencode(query)}" if query else ""), body)
-    except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
-        raise upstream_error(e) from e
-
-
 def _library_busy(e: BaseException | None) -> ServiceError | None:
     """A local sign-in delay can surface through entitlement or Library errors."""
     from brindle.keystore import KEYCHAIN_UNBLOCK, KeychainReadBlocked
@@ -2955,42 +2936,6 @@ def put_doc_format(db: DB, params: dict, body: Body) -> Any:
     level = _get(body, "level", default=doc_templates.ORG)
     doc_templates.save(level, _get(body, "format", dict, required=True), version=_get(body, "version", int))
     return doc_templates.view(db, level)
-
-
-# The person's scopes, read once for SCOPES_KEPT_SECONDS (F-library-rules-6): every Library listing
-# (the designs, the folders, a scope picker) asks for them first, and each ask is one of the person's
-# 120 Library reads a minute, shared by all their devices. Who reads which team changes rarely.
-SCOPES_KEPT_SECONDS = 30.0
-_scopes_kept: dict[tuple[str, str], tuple[float, list[dict]]] = {}
-_scopes_asking: dict[tuple[str, str], threading.Lock] = {}
-_scopes_lock = threading.Lock()
-
-
-def forget_docs_scopes() -> None:
-    """Read the person's scopes from the server again next time."""
-    with _scopes_lock:
-        _scopes_kept.clear()
-
-
-def docs_scopes(repo: str | None = None) -> list[dict]:
-    """Every scope the person reads, as the server lists them
-    (``{kind, id, name, can_share}``; their teams too, docs or not). Kept
-    for SCOPES_KEPT_SECONDS per account and org; reads asked together are
-    one server call."""
-    ent = _docs_entitlement(repo)
-    key = (ent.sub, ent.org_id)
-    with _scopes_lock:
-        asking = _scopes_asking.setdefault(key, threading.Lock())
-    with asking:
-        with _scopes_lock:
-            kept = _scopes_kept.get(key)
-        if kept is None or time.monotonic() - kept[0] >= SCOPES_KEPT_SECONDS:
-            scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
-            kept = (time.monotonic(), [s for s in scopes or [] if isinstance(s, dict)
-                                       and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)])
-            with _scopes_lock:
-                _scopes_kept[key] = kept
-    return [dict(s) for s in kept[1]]
 
 
 def scope_spec(scope: dict) -> str:
