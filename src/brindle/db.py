@@ -4872,8 +4872,10 @@ class DB:
                 return
             c.execute("DELETE FROM agent_marks WHERE kind=?", (f"{INBOX_SEND}{msg.id}",))
             c.execute("DELETE FROM inbox WHERE id=?", (msg.id,))
-            c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
-                      (original.id, msg.created_at))
+            # An inbox send (born delivered) never marked the original read: a read in its tick is the agent's own.
+            if msg.delivered_at is None:
+                c.execute("UPDATE inbox SET delivered_at=NULL WHERE id=? AND delivered_at=?",
+                          (original.id, msg.created_at))
             c.execute("INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) "
                       "SELECT id, 'handoff-retry', ? FROM agents WHERE id=? AND stop_reminded_at>=?",
                       (str(original.id), msg.agent_id, original.created_at))
