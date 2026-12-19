@@ -282,18 +282,19 @@ def test_f3_joined_edits_a_slow_reread_does_not_replace_the_text_a_newer_edit_sa
     assert [m["message"]["text"] for m in shown] == ["v3"]
 
 
-def test_f3_joined_edits_a_refusal_after_a_remove_and_rejoin_keeps_the_new_membership():
+@pytest.mark.parametrize("read", ["_since_joined", "_catch_up_in_turn"])
+def test_f3_edit_recovery_a_late_refusal_after_a_remove_and_rejoin_keeps_the_new_membership(read):
     log = [message("c_general", 1, "v1"), {"t": "edit", "seq": 2, "target": 1, "at": 1765238500,
                                             "by": {"kind": "person", "sub": "usr_maya"}}]
     api = HeldRereadApi(convs={"c_general": log})
     api.refuse = "not_a_member"
     db = DB()
-    chat_cache.apply_events(db, ORG, "c_general", log[:1], head=1)
+    chat_cache.apply_events(db, ORG, "c_general", log[:1], head=2)
     link = ChatLink(api, FakeTransport(), clock=FakeClock())
     link.members.add("c_general")
 
     async def scenario() -> None:
-        joined = asyncio.create_task(link._since_joined("c_general"))
+        joined = asyncio.create_task(getattr(link, read)("c_general"))
         await asyncio.to_thread(api.asked.wait)
         await link.on_person_event({"seq": 1, "t": "member", "conv": "c_general", "change": "removed"})
         link.members.add("c_general")                    # added back, with a cache of its own
@@ -305,6 +306,53 @@ def test_f3_joined_edits_a_refusal_after_a_remove_and_rejoin_keeps_the_new_membe
     asyncio.run(scenario())
     assert "c_general" in link.members
     assert cached(db, "c_general") == [1]
+
+
+class FlakyRereadApi(FakeApi):
+    """The first re-read of a message fails for a moment (the server is unreachable), the later ones answer."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.failures = 1
+
+    def around(self, conv: str, seq: int, n: int = 10) -> dict:
+        if self.failures:
+            self.failures -= 1
+            raise OSError("unreachable")
+        return super().around(conv, seq, n)
+
+
+class ConfirmingConnection(FakeConnection):
+    """Confirms every subscription as it is sent."""
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe":
+            self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
+
+
+def test_f3_edit_recovery_a_failed_reread_is_made_up_after_a_restart_and_reconnect():
+    """The page that holds an edit moves ``have`` past it before the message is read again: a read that
+    failed was never made up, and the old text stayed in the cache (and its search) for good."""
+    log = [message("c_general", 1, "v1"), {"t": "edit", "seq": 2, "target": 1, "at": 1765238500,
+                                            "by": {"kind": "person", "sub": "usr_maya"}}]
+    api = FlakyRereadApi(convs={"c_general": log})
+    api.current[("c_general", 1)] = message("c_general", 1, "v2")
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", log[:1], head=2)
+    first = ChatLink(api, FakeTransport(), clock=FakeClock())
+    first.members.add("c_general")
+    asyncio.run(first.catch_up("c_general"))
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert chat_cache.conv_row(db, ORG, "c_general")["have"] == 2
+    assert [m["message"]["text"] for m in shown] == ["v1"]          # the read failed
+
+    again = ChatLink(api, FakeTransport(ConfirmingConnection([])), clock=FakeClock())    # a restart
+    asyncio.run(again.resume())
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert [m["message"]["text"] for m in shown] == ["v2"]
+    assert chat_cache.pending_rereads(db, ORG, "c_general") == []
 
 
 class BlockingApi(FakeApi):
