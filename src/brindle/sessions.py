@@ -79,11 +79,12 @@ def refresh_window_title(db: DB, root_id: str) -> None:
     server, is touched: tmux reuses pane ids after a restart, so a paused
     session's stored id can name another session's window. A rename or goal
     change landing while this writes is caught by reading the title again
-    afterwards, so the last writer leaves the newest title. A missing pane or
-    tmux leaves the window as it is."""
+    afterwards and writing again until they agree: every writer commits before
+    it refreshes, so whichever write comes last carries the newest title, however
+    many renames overlap. A missing pane or tmux leaves the window as it is."""
     from brindle import tmux
 
-    for _ in range(3):
+    while True:
         root = db.get_agent(root_id)
         title = window_title(db, root_id) if root is not None and root.parent_id is None else None
         if not title or not root.tmux_window:

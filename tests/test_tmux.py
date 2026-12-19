@@ -346,6 +346,10 @@ def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo
     assert title() == "sess · Supervisor"
     autopilot.set_goal(db, "sess1234", "Build the settings page", [("Do it", None, None)], summary="Settings page")
     assert title() == "sess · Settings page"
+    # Another set_goal titled the window between this one's read and its write of the same summary.
+    tmux.set_window_title(pane, "sess1234", "sess · Other goal")
+    autopilot.set_goal(db, "sess1234", "Build the settings page", [("Do it", None, None)], summary="Settings page")
+    assert title() == "sess · Settings page"
     sessions.rename(db, "sess1234", "Account tools")
     assert title() == "sess · Account tools"
     autopilot.set_goal(db, "sess1234", "Build sign-in", [("Do it", None, None)], summary="Sign-in", replace=True)
@@ -353,12 +357,13 @@ def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo
     sessions.rename(db, "sess1234", "")
     assert title() == "sess · Sign-in"
 
-    # A rename commits while a goal change is writing its older title: the newer name still wins.
+    # Renames keep committing while a goal change writes its older title: the newest name still wins.
     real = tmux.set_window_title
+    burst = ["Renamed meanwhile", "First rename", "Second rename", "Third rename"]   # popped from the end
 
     def rename_lands_meanwhile(*args, **kwargs):
-        monkeypatch.setattr(tmux, "set_window_title", real)
-        db.update_agent("sess1234", name="Renamed meanwhile")
+        if burst:
+            db.update_agent("sess1234", name=burst.pop())
         return real(*args, **kwargs)
 
     monkeypatch.setattr(tmux, "set_window_title", rename_lands_meanwhile)
@@ -373,6 +378,14 @@ def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo
     monkeypatch.setattr(tmux, "set_window_title", taken_over_meanwhile)
     sessions.rename(db, "sess1234", "Too late")
     assert title() == "sess · Renamed meanwhile"
+
+
+def test_window_title_is_left_alone_on_psmux(monkeypatch):
+    """psmux can't check pane ownership in the same command, so a reused pane id must not be retitled."""
+    sent = []
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Psmux())
+    monkeypatch.setattr(tmux, "_tmux", lambda *args, **kwargs: sent.append(args))
+    assert not tmux.set_window_title("%1", "sess1234", "sess · Name") and sent == []
 
 
 @pytest.mark.variant("the daemon start tests run this route but none reads the window title; failed before the fix")

@@ -503,19 +503,15 @@ def set_window_title(pane: str, agent: str, title: str, server: object = _THIS_S
     and tagged as ``agent``'s (owned_by), checked by tmux in the same command
     as each change. Each option is its own call, so an older tmux refusing one
     still gets the others. Returns whether the rename was sent."""
+    if isinstance(DIALECT, Psmux):
+        return False   # psmux can't check ownership in the same command: a reused pane would be retitled
     if not re.fullmatch(r"%\d+", pane) or not re.fullmatch(r"[\w.-]+", agent):
         return False
     literal = title.replace("#", "##")   # rename-window expands formats: #{..} and #(..) stay text
     cmds = [["rename-window", "-t", pane, literal],
             *(["set-option", "-w", "-t", pane, option, "off"] for option in ("automatic-rename", "allow-rename"))]
-    if isinstance(DIALECT, Psmux):
-        # psmux can't check and act in one command: the caller checked the tag.
-        if literal.endswith(";"):
-            cmds[0][-1] = literal[:-1] + "\\;"   # a last ";" would read as a separator; "\;" keeps it
-        results = [_tmux(*cmd, check=False, server=server).returncode == 0 for cmd in cmds]
-    else:
-        results = [_tmux("if-shell", "-F", "-t", pane, owned_by(agent), shlex.join(cmd),
-                         check=False, server=server).returncode == 0 for cmd in cmds]
+    results = [_tmux("if-shell", "-F", "-t", pane, owned_by(agent), shlex.join(cmd),
+                     check=False, server=server).returncode == 0 for cmd in cmds]
     return results[0]
 
 
