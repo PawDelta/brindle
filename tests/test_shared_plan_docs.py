@@ -1922,6 +1922,43 @@ def test_local_author_sees_an_optional_reviewers_request_on_its_imported_thread(
     assert plans.to_dto(db, plans.get(db, pid))["gate"]["change_request_threads"] == []
 
 
+@pytest.mark.variant("a teammate's request must never message the author's supervisor by itself")
+def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db, parts):
+    pid, lib, net = parts
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
+    lib.open_draft()                    # co-edited in a live draft, and its frozen version is out for sign-off
+    sd.sync(db, pid, **net)
+    lib.freeze()
+    sd.sync(db, pid, **net)
+    anchor = {"kind": "section", "section": "lede"}
+    lib.threads += [
+        {"id": 91, "rev": lib.rev, "author": "u_a", "kind": "comment", "request": True, "text": "Cover rollback.",
+         "status": "open", "at": 9, "anchor": anchor, "replies": []},
+        {"id": 92, "rev": lib.rev, "author": "u_a", "kind": "comment", "text": "Name the regions.",
+         "status": "open", "at": 9, "anchor": anchor, "replies": []},
+    ]
+    before, plan = len(messages(db)), plans.get(db, pid)
+    event_cursor = bus.tail(db)[-1]["id"]
+    sd.sync(db, pid, **net)
+    sd.sync(db, pid, **net)
+    assert not messages(db)[before:]
+    assert any(event["payload"]["visual"] == pid
+               for event in bus.tail(db, event_cursor, kinds=("visual.plan_changed",)))
+    after = plans.get(db, pid)
+    assert (after["state"], after["rev"], after["decision"]) == (plan["state"], plan["rev"], plan["decision"])
+    read = plans.to_dto(db, after)
+    assert read["gate"]["state"] == plans.CHANGES
+    assert read["gate"]["change_request_threads"] == [read["threads"][0]["id"]]
+    assert all(not thread["sent"] for thread in read["threads"])
+
+    # The author sends the live draft back without writing an additional comment.
+    plans.decide(db, pid, after["rev"], False, approval=PERSON_IN_APP)
+    sd.sync(db, pid, **net)
+    [verdict] = messages(db)[before:]
+    assert verdict.count("Cover rollback.") == verdict.count("Name the regions.") == 1
+    assert all(thread["sent"] for thread in plans.to_dto(db, plans.get(db, pid))["threads"])
+
+
 @pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")
 def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db, parts):
     pid, lib, net = parts
