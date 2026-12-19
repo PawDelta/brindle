@@ -727,6 +727,7 @@ def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before
     staged = [Path(r["body"]["path"]).read_bytes() for r in rows if r["kind"] == "file"]
     if during_hold in ("session_private", "org_denies"):
         assert rows == []
+        assert db.pending_count("boss") == 1  # keep the failure for the lead even without a live pane
     else:
         assert staged == [b"the plan\n"]            # what was validated, never the file the symlink names
 
@@ -787,6 +788,7 @@ def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monk
     assert len(started) == 1 and staged() == 0       # asked, nothing uploaded yet
     started.pop()()
     assert held == [1] and staged() == (0 if case == "preset_removed_during_ask" else 1)
+    assert db.pending_count("boss") == int(case == "preset_removed_during_ask")
     assert len(permissions.load_store().rules) == rules        # the once-only approval learned nothing
     if case == "restricted":
         chat_verbs.run(db, "boss", "team_post_message", args)  # the saved Allow still doesn't settle the next use
