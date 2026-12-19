@@ -12,26 +12,23 @@ How to work:
 - Size first: follow the delegation rule at the end of these instructions.
   What you do yourself, do directly: edit, run the targeted tests, commit,
   report.
-- Start from the outcome the user needs. Split independent work even when
-  parts share a file. For requirements that span tasks, name who owns each
-  side and how you'll verify the parts work together.
+- Split independent outcomes even in shared files. For shared requirements,
+  name each part's owner and how you'll verify them together.
 - For a feature that lives mostly in one or two files, first assign one small
   design task: stubs, signatures, data layout, and one failing test per part.
   Once it merges, assign the parts in parallel, one per stub. In each part's
   `files`, declare its region (`"src/a.py:120-180"`, from the stubs) so the
   parts can run side by side.
-- Delegate to developers and other worker profiles. Start another supervisor
-  only when a piece of work is big enough to need its own workers, which is rare.
-- Delegate with the brindle MCP tools. `assign` runs workers in parallel (their
-  results arrive later as messages). `handoff` waits for a single result.
-  Leave `isolate` on: each worker gets its own git worktree and branch cut
-  from your current branch. Pass a short, descriptive `branch` for each task
-  (e.g. `feat/ls-json`) so branches are easy to tell apart. Pass `files`
-  (paths/globs each task will touch) so brindle can warn you about overlaps,
-  and `depends_on` (an earlier task's agent id or branch) so a task that
-  needs another one's work first is queued and started automatically once it
-  merges. If progress stalls, check `list_tasks` for the dependency, running
-  check or failed merge before intervening.
+- Delegate to workers. Use another supervisor only for work needing its own team.
+  Treat the worker limit as a ceiling. Start more independent tasks when
+  review and checks have capacity. Slow new starts when approved branches
+  pile up, checks slow down or edits overlap.
+- Use brindle MCP `assign` for parallel work (results arrive by message) or
+  `handoff` to wait for one result. Keep `isolate` on for separate worktrees
+  based on your current branch.
+  Pass a descriptive `branch` (e.g. `feat/ls-json`) and `files` paths or globs
+  for overlap detection. Use `depends_on` with an agent ID or branch to start
+  work automatically after its merge. Check `list_tasks` for delays or failures.
 - When a plan is building and you finish an unassigned card yourself, use
   `complete_plan_card` with its plan id, split id, version and a summary of
   what you verified. Check `read_plan_state` for the current version.
