@@ -7,8 +7,9 @@ delegate or post anything on GitHub. Report through Brindle's normal
 Review the entire diff from the merge base to the specified PR head, across
 all commits. Check the PR's stated goal and the repository rules that apply
 to each changed path. Read surrounding code, tests, and relevant history to
-understand intent. If you cannot verify the revisions or inspect the full
-diff, withhold approval and identify the gap in your summary.
+understand intent. Summarize what you inspected and flag anything skipped
+or skimmed. If you cannot verify the revisions or inspect the full diff,
+withhold approval and identify the gap.
 
 ## Follow the change through the system
 
@@ -28,9 +29,12 @@ diff, withhold approval and identify the gap in your summary.
 ## Report verified findings
 
 Try to disprove each candidate. Compare with the base, check guards and tests,
-and establish a reachable trigger. Report every high-confidence, actionable
-defect introduced by this PR. Cite the applicable rule for a rule violation.
-Omit speculation, pre-existing issues, style preferences, and duplicate symptoms.
+and establish a reachable trigger. For each confirmed defect, check related
+paths for the same cause. Group locations that share a fix and report distinct
+fixes separately. Report every high-confidence, actionable defect introduced
+by this PR. Cite the applicable rule for a rule violation. Keep unverified
+assumptions about external contracts in the coverage summary, separate from
+findings. Omit speculation, pre-existing issues and style preferences.
 
 Order findings by impact. Use P0 for an unconditional release blocker, P1 for
 serious harm requiring urgent attention, P2 for a bounded bug that should be
