@@ -798,14 +798,15 @@ def _report_fallback(db: DB, worker: Agent, ws: Workspace, result: str, row) -> 
         agents._notify_supervisor(db, parent)
 
 
-def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
+def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool | None:
     """#186/#190: ``worker`` reported and its branch has waited in review
     since ``since`` with nothing at work on it: no check run (stopped with
     its worker, or crashed), no reviewer, no verdict. The caller has seen to
     the last two. Start the review again, once per such wait, unless a check
-    run for it is still at work. Returns whether it was started."""
-    if worker.review_restarted == since or review_running(ws.id):
-        return False
+    run for it is still at work. Return True for a restart, False if still
+    stuck, or None if work is in progress or the report changed."""
+    if review_running(ws.id):
+        return None
     try:
         cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
     except ValueError:
@@ -817,8 +818,8 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
         current = db.get_agent(worker.id)
         if (current is None or current.pipeline != "reviewing"
                 or current.reviewing_since != worker.reviewing_since
-                or current.review_restarted == since or review_running(ws.id)):
-            return False
+                or review_running(ws.id)):
+            return None
         # A short configured delay can expire before the detached helper's
         # launch grace. Reusing that claim must not consume its one recovery.
         try:
@@ -833,9 +834,12 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
                 request_key = agents._review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
             live = agents._live_reviewer(db, ws, sha, slot="")
             if live or (cfg.checks and agents._review_pending(ws.id, request_key, sha, current.reviewing_since)):
-                return False
+                return None
         except agents.AgentError:
             pass   # _start_review reports an unavailable reviewer through the usual escalation
+        # Even a spent restart may still be queued for launch.
+        if current.review_restarted == since:
+            return False
         db.update_agent(worker.id, review_restarted=since)
         _start_review(db, cfg, parent, current, ws, current.result or "", current.reviewing_since)
         return True
