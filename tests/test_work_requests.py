@@ -584,6 +584,35 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
 
 
 @pytest.mark.usefixtures("existing_checkout")
+def test_preset_unreadable_blocks_calls_without_failing_the_request(accepting, monkeypatch):
+    _api, _launched, client, repo = accepting
+    db, root, _ws = _accepted(client, repo)
+    path = permissions.store_path()
+    original = path.read_text(encoding="utf-8")
+    mark = session_log.request_of(db, root)
+
+    def blocked():
+        assert agents.preset_missing(db, root)
+        assert session_log.sweep_presets(db) == []
+        assert db.get_agent(root).status == "idle"
+        assert session_log.request_of(db, root) == mark
+        assert not db.conn.execute("SELECT 1 FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()
+
+    for invalid in ("{", "[]", '{"session_presets":[]}', '{"version":9999}', '{"rules":1}'):
+        path.write_text(invalid, encoding="utf-8")
+        blocked()
+    path.write_text(original, encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(permissions, "store_path", lambda: path.parent)
+        blocked()
+    assert not agents.preset_missing(db, root)
+    assert session_log.sweep_presets(db) == []
+    _without_preset(db, root)
+    assert session_log.sweep_presets(db)
+    assert db.get_agent(root).failed_why == session_log.FAILED_PRESET
+
+
+@pytest.mark.usefixtures("existing_checkout")
 @pytest.mark.parametrize("link", [
     pytest.param("live", marks=pytest.mark.variant("With the link signed in the failure is queued and sent at once")),
     pytest.param("gone", marks=pytest.mark.variant("With no chat link the failure waits in the outbox for the owner")),
