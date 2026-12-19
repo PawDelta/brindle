@@ -853,8 +853,17 @@ def restricted_decision(req: Request, *, checks: list[str] | None, write_files: 
         return denied
     if req.kind == "mcp":
         return Decision("allow", "one of brindle's own read-only tools, which the restricted preset allows")
+    # A Team chat attachment (attach_file) is the one "other" request the restricted lead may ask the owner
+    # for, once: no capability group's deny applies to it, so the preset's unmatched ask does. Its rules
+    # (denies) and every other request keep the preset's groups.
+    groups = {} if _team_chat_attachment(req) else permission_groups.preset_groups(RESTRICTED)
     return _decide(req, checks=checks, rules=restricted_rules(write_files), unmatched="ask", session=None,
-                   saved=[], spend=False, groups=permission_groups.preset_groups(RESTRICTED))
+                   saved=[], spend=False, groups=groups)
+
+
+def _team_chat_attachment(req: Request) -> bool:
+    """Whether ``req`` is the request :func:`attach_file` builds (a supervisor's Team chat attachment)."""
+    return req.provider == "team-chat" and req.kind == "other" and req.tool.startswith(ATTACH_FILE + ":")
 
 
 def _once_only(answer: Decision) -> Decision:
