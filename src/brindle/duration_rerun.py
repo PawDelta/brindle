@@ -147,7 +147,9 @@ def verdict(sessions: list[dict] | None, wanted: dict[str, float], limit: float)
     if len(sessions) != 1:
         return "it ran more than one pytest session", {}
     [s] = sessions
-    if not s["rerun"] or float(s["limit"]) != limit:
+    if not s["rerun"]:
+        return "its pytest session was not a rerun", {}
+    if float(s["limit"]) != limit:
         return "it did not run with the original limit", {}
     if s["status"] != 0:
         return f"pytest exited {s['status']}", {}

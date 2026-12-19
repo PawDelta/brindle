@@ -490,6 +490,20 @@ _DURATION_RUN: dict[str, str | None] = {"report": None, "rerun": None}
 _RERUN_TESTS: dict[str, list] = {}
 
 
+@contextmanager
+def fresh_duration_state():
+    """Run a test's fake pytest session against its own duration state, and put
+    this real session's back before the test's own report is logged: else the
+    real session would lose its report and its over-limit tests."""
+    global _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN
+    saved = _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN
+    _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN = [], {}, {"report": None, "rerun": None}
+    try:
+        yield
+    finally:
+        _SLOW_TESTS, _RERUN_TESTS, _DURATION_RUN = saved
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_cmdline_main(config):
     """Take brindle's duration-rerun settings out of the environment, so the

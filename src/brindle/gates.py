@@ -453,19 +453,23 @@ def _revision(ws: Workspace) -> str | None:
         return None
 
 
-def _quiet(cancel) -> bool:
+def _quiet(ws: Workspace, cancel) -> bool:
     """Wait, at most ``DURATION_RERUN_WAIT_MAX``, until at most
-    ``DURATION_RERUN_BUSY_SHARE`` of the cores are busy; whether they got there."""
+    ``DURATION_RERUN_BUSY_SHARE`` of the cores are busy; whether they got there.
+    Meanwhile the branch reads "checks waiting for room" (``checks_state``)."""
     from brindle import spawn
 
     pause = threading.Event()
     give_up = time.monotonic() + DURATION_RERUN_WAIT_MAX
-    while spawn._load() > DURATION_RERUN_BUSY_SHARE * spawn._cores():
-        if cancel is not None and cancel():
-            raise Abandoned("duration rerun")
-        if time.monotonic() >= give_up:
-            return False
-        pause.wait(SLOT_POLL)
+    if spawn._load() <= DURATION_RERUN_BUSY_SHARE * spawn._cores():
+        return True
+    with marker("checks-room", ws.id):
+        while spawn._load() > DURATION_RERUN_BUSY_SHARE * spawn._cores():
+            if cancel is not None and cancel():
+                raise Abandoned("duration rerun")
+            if time.monotonic() >= give_up:
+                return False
+            pause.wait(SLOT_POLL)
     return True
 
 
@@ -494,7 +498,7 @@ def _rerun_over_limit(ws: Workspace, cmd: str, env: dict[str, str], timeout: int
         return False, out
     again = os.path.join(folder, "rerun.jsonl")
     rerun_env = {**env, duration_rerun.REPORT_ENV: again, duration_rerun.RERUN_ENV: ids}
-    quiet = _quiet(cancel)   # before taking a slot, so the wait holds up no other check
+    quiet = _quiet(ws, cancel)   # before taking a slot, so the wait holds up no other check
     with _check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id):
         if _revision(ws) != revision:
             why, rerun_out, timings = "the commit changed before it ran", "", {}

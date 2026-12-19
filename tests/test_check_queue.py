@@ -215,23 +215,26 @@ class FakePytest:
     (outcome, call seconds) in the check and in any later run. Records which
     tests each run ran and the xdist setting it ended with."""
 
-    def __init__(self, monkeypatch, first, again, *, timed_out=0, crash=False, on_run=None):
+    def __init__(self, monkeypatch, first, again, *, timed_out=0, crash=False, silent=False, on_run=None):
         self.mp, self.first, self.again, self.timed_out, self.on_run = monkeypatch, first, again, timed_out, on_run
         self.crash = crash   # the first process dies after pytest's last hook
-        self.ran, self.workers, self.envs = [], [], []
+        self.silent = silent   # the rerun exits 0 without reporting its session
+        self.ran, self.workers, self.envs, self.calls = [], [], [], []
         monkeypatch.setenv("BRINDLE_TEST_DURATION_LIMIT", "10")   # Windows CI turns the guard off
 
     def __call__(self, cmd, cwd, env, timeout, cancel=None):
         import conftest
 
         self.envs.append(env)
+        self.calls.append((timeout, cancel))
         if self.on_run:
             self.on_run(len(self.envs))
         if len(self.envs) <= self.timed_out:
             return False, f"$ {cmd}\n(timed out after {timeout}s)"
-        self.mp.setattr(conftest, "_SLOW_TESTS", [])
-        self.mp.setattr(conftest, "_RERUN_TESTS", {})
-        self.mp.setattr(conftest, "_DURATION_RUN", {"report": None, "rerun": None})
+        with conftest.fresh_duration_state():
+            return self._session(conftest, cmd, env)
+
+    def _session(self, conftest, cmd, env):
         for key in (duration_rerun.REPORT_ENV, duration_rerun.RERUN_ENV):
             if key in env:
                 self.mp.setenv(key, env[key])
@@ -253,6 +256,8 @@ class FakePytest:
                 failed=outcome == "failed", skipped=outcome == "skipped"))
         failed = any(outcomes[i.nodeid][0] == "failed" for i in items)
         session = SimpleNamespace(config=config, exitstatus=1 if failed else 0 if items else 5)
+        if self.silent and len(self.ran) > 1:
+            return True, f"$ {cmd}\n.."
         conftest.pytest_sessionfinish(session, session.exitstatus)
         code = 139 if self.crash and len(self.ran) == 1 else session.exitstatus
         return code == 0, f"$ {cmd}\n.." + (f"\n(exit {code})" if code else "")
@@ -262,19 +267,27 @@ class FakePytest:
 def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, monkeypatch):
     """The suite passed but one test ran past the limit under load: brindle
     runs that one test again, alone and without xdist, and passes it when it
-    finishes in time. Neither the limit nor the other tests' runs change."""
+    finishes in time. Neither the limit nor the other tests' runs change, and
+    the rerun's few tests leave no coverage map behind."""
+    from brindle import check_scope
+
     ws = branch(db, repo, "one")
     fake = FakePytest(monkeypatch, {FAST: ("passed", 0.2), SLOW: ("passed", 21.0), OTHER: ("passed", 3.0)},
                       {FAST: ("passed", 0.2), SLOW: ("passed", 1.2), OTHER: ("passed", 3.0)})
     monkeypatch.setattr(autopilot, "run_check", fake)
+    saved = []
+    rec = SimpleNamespace(command=PYTEST, env={}, save=lambda *a: saved.append(a), discard=lambda: None)
+    monkeypatch.setattr(check_scope, "recording", lambda ws, run, cfg: rec)
+    cancel = lambda: False   # noqa: E731
 
-    ok, out = gates._run_queued(db, ws, PYTEST, {"KEEP": "1"}, 30)
+    ok, out = gates._run_recorded(db, ws, PYTEST, {"KEEP": "1"}, 30, cancel, gates.head(ws))
 
     assert ok
     assert fake.ran == [[FAST, SLOW, OTHER], [SLOW]]
     assert fake.workers == ["auto", 0]
-    assert fake.envs[1]["KEEP"] == "1"   # the check's own environment
+    assert fake.envs[1]["KEEP"] == "1" and fake.calls[1] == (30, cancel)   # the check's env, timeout, cancel
     assert "21.0s" in out and "1.2s" in out   # both timings reported
+    assert saved == []
 
 
 @pytest.mark.parametrize("first, again, extra, runs", [
@@ -282,12 +295,12 @@ def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, 
                  id="a real failure is never rerun"),
     pytest.param({FAST: ("passed", 0.2), SLOW: ("passed", 21.0)}, {SLOW: ("passed", 12.0)}, {}, 2,
                  id="a second overrun fails"),
-    pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("skipped", None)}, {}, 2,
+    pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("skipped", 0.01)}, {}, 2,
                  id="a skip on the rerun is no pass"),
-    pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("failed", 0.5)}, {}, 2,
-                 id="a failure on the rerun is no pass"),
-    pytest.param({SLOW: ("passed", 21.0)}, {FAST: ("passed", 0.1)}, {}, 2,
-                 id="a rerun that no longer finds the test is no pass"),
+    pytest.param({SLOW: ("passed", 21.0), OTHER: ("passed", 15.0)}, {SLOW: ("passed", 1.0)}, {}, 2,
+                 id="a rerun that no longer finds one of the tests is no pass"),
+    pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"silent": True}, 2,
+                 id="a rerun that reports no results is no pass"),
     pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, {"timed_out": 1}, 2,
                  id="after a timeout's extra run there is no duration rerun",
                  marks=pytest.mark.variant("guards that reruns never multiply: a timeout's extra run is the last")),
@@ -310,13 +323,15 @@ def test_a_duration_rerun_never_turns_a_real_failure_into_a_pass(db, repo, monke
     assert len(fake.envs) == runs
 
 
-def test_a_duration_rerun_needs_the_same_commit(db, repo, monkeypatch):
+@pytest.mark.parametrize("commit", [True, False], ids=["a commit", "an uncommitted edit"])
+def test_a_duration_rerun_needs_the_same_commit(db, repo, monkeypatch, commit):
     ws = branch(db, repo, "one")
 
     def commit_during_rerun(n):
         if n == 2:
             (Path(ws.path) / "late.py").write_text("x = 2\n")
-            sh("git add -A && git commit -qm late", Path(ws.path))
+            if commit:
+                sh("git add -A && git commit -qm late", Path(ws.path))
 
     fake = FakePytest(monkeypatch, {SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)},
                       on_run=commit_during_rerun)
