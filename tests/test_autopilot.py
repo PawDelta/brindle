@@ -1674,6 +1674,46 @@ def test_session_pr_state_of_a_payload(payload, expected):
     assert got == (expected and {"number": 391, "state": expected[0], "done": expected[1], "total": expected[2]})
 
 
+def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch):
+    from brindle.daemon import session_review
+
+    class Inline:
+        def submit(self, fn, *args):
+            fn(*args)
+            done = Future()
+            done.set_result(None)
+            return done
+
+    url, now, alive = "https://github.com/o/r/pull/392", [1.0], [False]
+    answers = []
+    db.conn.execute("UPDATE agents SET headless=1 WHERE id='boss'")
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('boss', 'feat', ?, 1)", (url,))
+    monkeypatch.setattr(session_review, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(session_review, "_pr_pool", Inline())
+    monkeypatch.setattr(session_review, "_pr_cache", {})
+    monkeypatch.setattr(session_review, "_pr_flights", {})
+    monkeypatch.setattr(session_review, "_pr_changed", set())
+    monkeypatch.setattr(workspaces, "pull_request_checks", lambda u, cwd: answers.pop(0))
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: alive[0])
+    told = lambda: db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id = 'boss'").fetchone()[0]
+
+    def sweep(payload):
+        answers.append(payload)
+        now[0] += session_review.PR_STATE_TTL
+        session_review.refresh_pr_states(db)
+
+    sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
+    assert told() == 0                          # not running: nothing claimed, told later
+    alive[0] = True
+    sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
+    first = told()
+    assert first > 0
+    sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
+    assert told() == first                      # same head: told once
+    sweep({**_rollup("FAILURE"), "headRefOid": "b" * 40})
+    assert told() > first                       # a new push that fails again is news
+
+
 def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):
     from brindle.daemon import session_review
 

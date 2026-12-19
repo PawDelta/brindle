@@ -816,6 +816,37 @@ def pr_problem(db: DB, root_id: str, url: str) -> tuple[str, str | None] | None:
     return None
 
 
+def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent) -> None:
+    """Tell the session's supervisor, once per PR head, that the PR's CI failed,
+    so it fixes it instead of the failure only showing in the sidebar. A
+    supervisor that can't take messages now (paused, not running) is told on a
+    later sweep: nothing is claimed until the message is queued."""
+    with _pr_lock:
+        cached = _pr_cache.get(url)
+    state = cached[1] if cached else None
+    head = state.get("head_sha") if state else None
+    if not state or state["state"] != "failed" or not head:
+        return
+    if db.conn.execute("SELECT 1 FROM session_pr_ci_notices WHERE url = ? AND head_sha = ?",
+                       (url, head)).fetchone() or not agents.is_alive(root):
+        return
+    failed = ", ".join(state.get("failed_checks") or []) or "one or more checks"
+    body = (f"CI failed on your PR {url} (commit {head[:12]}): {failed}. Find the cause"
+            f" (`gh pr checks {url}`, then `gh run view <run id> --log-failed`), fix it on this"
+            " session's branch (delegate it if it's more than a small fix), and push the fix to the PR."
+            " If the failure isn't caused by this change (a flaky or broken runner), re-run the"
+            " failed job and tell the person.")
+
+    def claim() -> bool:
+        return db.conn.execute("INSERT OR IGNORE INTO session_pr_ci_notices (url, head_sha) VALUES (?, ?)",
+                               (url, head)).rowcount == 1
+
+    try:
+        agents.send_system_message_once(db, root_id, body, claim)
+    except agents.AgentError:
+        log.info("brindle: couldn't tell %s its PR's CI failed yet", root_id)
+
+
 @sweep_timing.timed("refresh_pr_states")
 def refresh_pr_states(db: DB) -> None:
     """Daemon thread, every sweep: keep each open session PR's checks fresh
@@ -853,6 +884,7 @@ def refresh_pr_states(db: DB) -> None:
                     bus.publish_agent(db, "session.pr_checks", row["root_id"], url=row["url"], closed=True)
                 continue
             _auto_merge_session_pr(db, row, ws)
+            _notify_pr_ci_failure(db, row["root_id"], row["url"], root)
     with _pr_lock:
         found = {_head_roots[k] for k in _head_changed if k in _head_roots}
         _head_changed.clear()

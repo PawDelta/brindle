@@ -941,6 +941,12 @@ CREATE TABLE IF NOT EXISTS session_pr_merges (
     owner TEXT,                    -- unique token whose session-pr-merge marker is held while acting
     error TEXT
 );
+-- A session PR's failed CI, told to its supervisor once per PR head (session_review._notify_pr_ci_failure).
+CREATE TABLE IF NOT EXISTS session_pr_ci_notices (
+    url TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    PRIMARY KEY (url, head_sha)
+);
 -- What a phase landing's push (session_pr_merges state 'pushing') sends to the PR at url: kept with
 -- the claim, so a push whose owner went away is reconciled against the PR's head before any merge.
 CREATE TABLE IF NOT EXISTS session_pr_pushes (
