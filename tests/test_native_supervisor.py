@@ -404,6 +404,7 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, ro
     assert keystore.pane_keys(supervisor.credential_names(boss, str(repo))) == {"ORG_LLM_KEY": "stored"}
 
 
+@pytest.mark.slow("a real git repo and worktree: 1-2.5s here, over 10s on the loaded check machine")
 def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
     """POST /sessions as New session sends it (provider "native", model,
     profile): the lead's recorded route is the pick, judged on the pick's own
