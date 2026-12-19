@@ -704,7 +704,7 @@ def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before
 
 
 @pytest.mark.parametrize("case", [
-    "restricted",
+    pytest.param("restricted", marks=pytest.mark.variant("a restricted session with a saved Allow is refused")),
     pytest.param("preset_gone", marks=pytest.mark.variant("the mandatory preset entry is gone from the store")),
     pytest.param("restricted_during_wait",
                  marks=pytest.mark.variant("the session turns restricted while the owner decides"))])
