@@ -619,6 +619,7 @@ class ChatLink:
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
         self._catching: dict[str, asyncio.Task] = {}
         self._again: set[str] = set()                # conversations whose head rose during a catch-up
+        self._serials: dict[str, tuple[Any, asyncio.Lock]] = {}     # one page applied and reread at a time
         self._gate: tuple[Any, asyncio.Semaphore] | None = None
         self._person: asyncio.Task | None = None
         self._retention: asyncio.Task | None = None
@@ -998,6 +999,16 @@ class ChatLink:
             return
         self._catching[conv] = asyncio.get_running_loop().create_task(self._catch_up_in_turn(conv))
 
+    def _serial(self, conv: str) -> asyncio.Lock:
+        """Held while a page of ``conv`` is read, applied and its edits read again, by a catch-up and by
+        the read after a subscription is confirmed alike: a slow reread of an older edit then cannot
+        replace the newer text another one saved meanwhile."""
+        loop = asyncio.get_running_loop()
+        held = self._serials.get(conv)
+        if held is None or held[0] is not loop:
+            held = self._serials[conv] = (loop, asyncio.Lock())
+        return held[1]
+
     def _turn(self) -> asyncio.Semaphore:
         loop = asyncio.get_running_loop()
         if self._gate is None or self._gate[0] is not loop:
@@ -1024,21 +1035,24 @@ class ChatLink:
         if conv not in self.members:
             return
         epoch = self._epoch_of(conv)
-        have = int((await self._db(chat_cache.conv_row, self.org, conv) or {}).get("have") or 0)
-        try:
-            page = await self._server(self.api.events, conv, have, PAGE)
-        except Exception:  # noqa: BLE001 - its next thin event, or the next connect, catches up
-            log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
-            return
-        self.stats["fetches"] += 1
-        try:
-            got = await self._take_page(conv, epoch, page, have)
-        except ChatError as e:
-            if e.code != "not_a_member" and e.status != 404:
-                raise
-            got = _REMOVED
+        async with self._serial(conv):
+            have = int((await self._db(chat_cache.conv_row, self.org, conv) or {}).get("have") or 0)
+            try:
+                page = await self._server(self.api.events, conv, have, PAGE)
+            except Exception:  # noqa: BLE001 - its next thin event, or the next connect, catches up
+                log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
+                return
+            self.stats["fetches"] += 1
+            try:
+                got = await self._take_page(conv, epoch, page, have)
+            except ChatError as e:
+                if e.code != "not_a_member" and e.status != 404:
+                    raise
+                got = _REMOVED
         if got is _REMOVED:
-            await self.drop(conv)
+            # Removed, and maybe added back while this was pending: only the membership it read is dropped.
+            if self._epoch_of(conv) == epoch and conv in self.members:
+                await self.drop(conv)
         elif got:
             self._kick(conv)        # more than a page: the head the page gave is now cached
 
@@ -1047,23 +1061,24 @@ class ChatLink:
         ``have``. Returns how many events were applied."""
         applied = 0
         while conv in self.members:
-            epoch = self._epoch_of(conv)
-            row = await self._db(chat_cache.conv_row, self.org, conv) or {}
-            have, head = int(row.get("have") or 0), int(row.get("head") or 0)
-            if have >= head:
-                if conv in self._again:
-                    self._again.discard(conv)
-                    continue
-                return applied
-            page = await self._server(self.api.events, conv, have, PAGE)
-            self.stats["fetches"] += 1
-            got = await self._take_page(conv, epoch, page, have)
-            if got is _REMOVED:
-                await self.drop(conv)
-                return applied
-            if not got:     # discarded (the conversation moved on), or a gap in the page
-                return applied
-            applied += got
+            async with self._serial(conv):
+                epoch = self._epoch_of(conv)
+                row = await self._db(chat_cache.conv_row, self.org, conv) or {}
+                have, head = int(row.get("have") or 0), int(row.get("head") or 0)
+                if have >= head:
+                    if conv in self._again:
+                        self._again.discard(conv)
+                        continue
+                    return applied
+                page = await self._server(self.api.events, conv, have, PAGE)
+                self.stats["fetches"] += 1
+                got = await self._take_page(conv, epoch, page, have)
+                if got is _REMOVED:
+                    await self.drop(conv)
+                    return applied
+                if not got:     # discarded (the conversation moved on), or a gap in the page
+                    return applied
+                applied += got
         return applied
 
     async def _take_page(self, conv: str, epoch: tuple[int, int], page: dict, have: int) -> Any:
