@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -518,6 +519,73 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
     assert runner.permission_decision(db, root, ws, "Read", {"file_path": f"{ws.path}/README.md"}) == "deny"
     assert agents.pre_tool_decision(db, agent, read)["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert agents.permission_request_decision(db, agent, read)["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("cat {repo}/README.md", marks=pytest.mark.variant("The main checkout's file, named absolutely")),
+    pytest.param("cat {rel}/README.md", marks=pytest.mark.variant("The same file reached with ../ out of the worktree")),
+    pytest.param("cat {repo}/READ*", marks=pytest.mark.variant("A pattern the shell expands to the main checkout's file")),
+    pytest.param("cat outw*", marks=pytest.mark.variant(
+        "A pattern that starts inside the worktree and expands to a symlink pointing out of it")),
+    pytest.param("ls {repo}", marks=pytest.mark.variant("A lister names the checkout: ls is in NAME_ONLY, whose operands were unchecked")),
+    pytest.param("git commit -F {repo}/README.md", marks=pytest.mark.variant(
+        "The git commit prefix allow reads the owner's file as the message")),
+    pytest.param("git commit -F{repo}/README.md", marks=pytest.mark.variant("The same option with its value attached")),
+    pytest.param("git commit --fil={repo}/README.md", marks=pytest.mark.variant(
+        "Git takes an unambiguous abbreviation of a long option")),
+    pytest.param("ls {repo}/READ[[:alpha:]]*", marks=pytest.mark.variant(
+        "A POSIX class the pattern expansion can't read: the folder before it is outside")),
+    pytest.param("sed -n -e1p {repo}/README.md", marks=pytest.mark.variant(
+        "An attached sed script is not the first operand: the operand after it is the file")),
+    pytest.param("grep -R x .", marks=pytest.mark.variant(
+        "A recursive grep walks the worktree's own link that points out of it")),
+    pytest.param("find -L . -name x", marks=pytest.mark.variant(
+        "find -L lists through the link's target, which names alone never covered")),
+    pytest.param("git commit -F out[[:alpha:]]*", marks=pytest.mark.variant(
+        "A pattern with a local prefix that the scan can't expand must fail closed, not pass as local")),
+    pytest.param("grep -Rm 1 x", marks=pytest.mark.variant(
+        "A flag cluster ending in a value option: 1 is the match limit, x the pattern, and . the folder walked")),
+    pytest.param("find -E {repo} -name x", marks=pytest.mark.variant(
+        "A leading find option before the starting path must not hide the path")),
+    pytest.param("find . -newer {repo}/README.md", marks=pytest.mark.variant(
+        "A find test compares with a file: the file is read for its time")),
+    pytest.param("ls -", marks=pytest.mark.variant("A bare dash is a file name to ls: here a link to the checkout")),
+    pytest.param("sed -n 1p -f{repo}/README.md", marks=pytest.mark.variant(
+        "GNU sed takes an option after its operands: the attached script file is read")),
+    pytest.param("sed -n 1p ?foutward", marks=pytest.mark.variant(
+        "A pattern that matches a file named -foutward: sed reads the match as -f outward")),
+    pytest.param("rg x README.md", marks=pytest.mark.variant(
+        "A reader the restricted preset has no supported form for is refused, even on a local file")),
+    pytest.param("find -L sub* -name x", marks=pytest.mark.variant(
+        "A pattern that names a folder is expanded before the walk: the matched folder holds an outward link")),
+])
+def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_worktree(accepting, command):
+    """The Read tool is denied a file of the main checkout; the shell must be too (a plain `cat` used to
+    pass the read-only pipeline, which only checked explicit read denies)."""
+    _api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    (Path(repo) / "README.md").write_text("owner's readme\n")
+    (Path(ws.path) / "outward").symlink_to(Path(repo) / "README.md")
+    (Path(ws.path) / "-").symlink_to(Path(repo), target_is_directory=True)
+    (Path(ws.path) / "-foutward").write_text("")
+    (Path(ws.path) / "subdir").mkdir()
+    (Path(ws.path) / "subdir" / "outdir").symlink_to(Path(repo), target_is_directory=True)
+    rel = os.path.relpath(repo, ws.path)
+
+    def decide(tool, tool_input):
+        payload = {"tool_name": tool, "tool_input": tool_input, "cwd": ws.path, "permission_mode": "default"}
+        return agents.pre_tool_decision(db, db.get_agent(root), payload)["hookSpecificOutput"]["permissionDecision"]
+
+    assert decide("Read", {"file_path": f"{repo}/README.md"}) == "deny"
+    assert decide("Bash", {"command": command.format(repo=repo, rel=rel)}) == "deny"
+    # Its own worktree still reads and lists, and search text that merely looks like a path is no read.
+    assert decide("Bash", {"command": "cat README.md"}) == "allow"
+    assert decide("Bash", {"command": "ls ."}) == "allow"
+    assert decide("Bash", {"command": "grep /api README.md"}) != "deny"
+    # The supported forms with explicit local operands, whatever links the worktree holds.
+    for supported in ("grep -n x README.md", "head -n 3 README.md", "find . -name x -type f", "sed -n 1p README.md",
+                      "git add README.md"):
+        assert decide("Bash", {"command": supported}) == "allow", supported
 
 
 @pytest.mark.parametrize("link", [

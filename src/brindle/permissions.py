@@ -115,7 +115,7 @@ PATH_KINDS = ("read", "write", "edit")
 DECISIONS = ("allow", "deny", "ask")
 MATCH_TYPES = ("exact", "prefix", "glob")
 BUILTIN_MATCHERS = ("tracked", "check", "git-readonly", "git-push", "git-force", "push", "worktree",
-                    "readonly-pipeline", "rm-destructive")
+                    "readonly-pipeline", "rm-destructive", "outside-own-worktree")
 SOURCES = ("preset", "repo", "user", "learned", "profile", "org")
 STORE_SOURCES = ("preset", "user", "learned")    # what the person's store holds
 # Every field a stored rule may have (Rule.to_dict, and the 0.4.7 editor's rows).
@@ -574,7 +574,11 @@ def restricted_rules(write_files: bool = False) -> list[Rule]:
         writes = [_seed("d-r-write", "write", "*", "glob", "deny"), _seed("d-r-edit", "edit", "*", "glob", "deny")]
     local_git = [rule for cmd in ("git add", "git commit")
                  for rule in (_preset("bash", cmd, "exact", "allow"), _preset("bash", f"{cmd} ", "prefix", "allow"))]
+    # A shell command's file operands and expansions are reads too (readonly_pipeline checks each
+    # against the read denies), so the worktree boundary restricted_never puts on the path tools
+    # is a read deny here as well.
     return [*ROUTINE_ALLOWS, _seed("d-r-read", "read", "a file in the worktree", "worktree", "allow"), *writes,
+            _seed("d-r-read-outside", "read", "a file outside its own worktree", "outside-own-worktree", "deny"),
             *local_git, *CREDENTIAL_DENIES, *DESTRUCTIVE_DENIES,
             _seed("d-r-push", "bash", "git push", "git-push", "deny"),
             _seed("d-r-env-write", "write", "*/.env*", "glob", "deny"),
@@ -632,6 +636,146 @@ def _own_worktree(req: Request) -> bool:
     return bool(rel) and ".git" not in Path(rel).parts
 
 
+# The shell commands a restricted session may use to read or list files, as a positive list. Each is
+# (flags that take nothing, options that take a value, whether its first operand is a pattern);
+# only these single letters are understood (no long options, no recursion, no following links) and
+# every file operand must be a literal name or a pattern whose every match is inside the worktree.
+# Anything else a file reader or lister is asked to do is refused (_shell_reads_outside).
+_SHELL_READERS: dict[str, tuple[str, str, bool]] = {
+    "cat": ("nbsAET", "", False), "tac": ("", "", False), "rev": ("", "", False), "nl": ("", "", False),
+    "head": ("qv", "nc", False), "tail": ("qv", "nc", False), "wc": ("lwcmL", "", False),
+    "ls": ("1aAlhdtrSFGp", "", False), "sort": ("nrufbdhV", "", False), "uniq": ("cdui", "", False),
+    "cut": ("s", "dfc", False), "grep": ("nilcwvoxFEHhsqLI", "emABC", True),
+    "egrep": ("nilcwvoxFHhsqLI", "emABC", True), "fgrep": ("nilcwvoxHhsqLI", "emABC", True),
+}
+# Programs that list names, not contents, besides those of NAME_ONLY that only handle text.
+_LISTERS = frozenset({"ls", "tree", "find", "du", "df", "stat", "realpath", "readlink", "fd", "fdfind"})
+# git add/commit: the long flags and the short letters a restricted session may give them (a message
+# with -m, paths); any other option, such as -F or --template, reads a file and is refused.
+_GIT_LOCAL_FLAGS = frozenset({"--all", "--amend", "--no-edit", "--no-verify", "--allow-empty", "--quiet",
+                              "--verbose", "--signoff", "--dry-run", "--update", "--"})
+_GIT_LOCAL_LETTERS = "aAsnqvu"
+_FIND_TESTS = ("-name", "-iname", "-type", "-maxdepth", "-mindepth")
+
+
+def _shell_reads_outside(req: Request) -> bool:
+    """Whether a shell command is not one a restricted session may run for reading or listing
+    files, by what the session may touch: the commands of _SHELL_READERS (and find with -name,
+    -iname, -type, -maxdepth, -mindepth; sed -n with a print script; git add and commit with a
+    message and paths) used only with the options they list and with file operands that are
+    literal names or patterns every match of which is inside its own worktree (_own_worktree,
+    through symlinks). Any other file reader or lister, option or operand that can't be read exactly
+    (a variable, a pattern with a POSIX class, one matching too much) is refused, as the Read
+    path tool refuses a file outside the worktree. A command none of this concerns passes."""
+    from brindle.native.permissions import _simple_commands
+
+    parsed = _simple_commands(req.command or "")
+    cwd = req.cwd or req.worktree
+
+    def inside(word: str) -> bool:
+        """``word`` is a literal name, or a pattern, whose every match is in the worktree."""
+        # A bare "-" is stdin to some programs and a file name to others (ls -): checked as a name.
+        if any(c in word for c in "$`") or any(m in word for m in ("[:", "[=", "[.")):
+            return False
+        names = _expanded(req, word)
+        if names is None or any(name.startswith("-") and name != "-" and not word.startswith("-") for name in names):
+            return False    # or a match the program would read as an option (-fscript), not a file
+        return all(
+            _own_worktree(replace(req, kind="read", command=None, path=os.path.join(cwd, name))) for name in names)
+
+    def operands(args: list[str], flags: str, values: str, pattern_first: bool) -> list[str] | None:
+        """The file operands of ``args`` read with the options given, or None for an unsupported form."""
+        found, i, patterned, ended = [], 0, False, False
+        while i < len(args):
+            arg = args[i]
+            i += 1
+            if ended or arg == "-" or not arg.startswith("-"):
+                found.append(arg)
+            elif arg == "--":
+                ended = True
+            elif arg.startswith("--"):
+                return None
+            elif re.fullmatch(r"-\d+", arg) and values:    # head -5
+                continue
+            else:
+                for n, letter in enumerate(arg[1:], 1):
+                    if letter in flags:
+                        continue
+                    if letter not in values:
+                        return None
+                    patterned = patterned or letter == "e"
+                    if n == len(arg) - 1:    # its value is the next word
+                        if i >= len(args):
+                            return None
+                        i += 1
+                    break
+        if pattern_first and not patterned:
+            if not found:
+                return None
+            found = found[1:]
+        return found
+
+    def git_paths(gargs: list[str]) -> list[str] | None:
+        """The paths of a git add or commit that uses only the supported options, else None."""
+        paths, i = [], 0
+        while i < len(gargs):
+            arg = gargs[i]
+            i += 1
+            if arg in _GIT_LOCAL_FLAGS:
+                continue
+            if arg.startswith("--message="):
+                continue
+            if arg == "--message" or re.fullmatch(r"-[%s]*m" % _GIT_LOCAL_LETTERS, arg):
+                if i >= len(gargs):
+                    return None
+                i += 1    # the message is the next word
+            elif re.fullmatch(r"-[%s]*(m.*)?" % _GIT_LOCAL_LETTERS, arg) and arg != "-":
+                continue    # flags, or flags then -m with its message attached
+            elif arg.startswith("-"):
+                return None
+            else:
+                paths.append(arg)
+        return paths
+
+    for words, _after in parsed or []:
+        program, args = os.path.basename(words[0]), words[1:]
+        if program == "git":
+            for sub, gargs in _git_calls(shlex.join(words)):
+                if sub in ("add", "commit"):
+                    paths = git_paths(gargs)
+                    if paths is None or not all(inside(p) for p in paths):
+                        return True
+            continue
+        if program == "find":
+            paths = list(itertools.takewhile(lambda a: not a.startswith("-"), args))
+            tests, j = args[len(paths):], 0
+            while j < len(tests):
+                if tests[j] == "-print":
+                    j += 1
+                elif tests[j] in _FIND_TESTS and j + 1 < len(tests):
+                    j += 2
+                else:
+                    return True    # any other test or action (-L, -newer, -exec, -follow ...) is unsupported
+            if not all(inside(p) for p in paths):
+                return True
+            continue
+        if program == "sed":
+            if args[:1] != ["-n"] or len(args) < 2 or not _sed_readonly(args[:2]) or "-e" in args[:2]:
+                return True
+            # GNU sed takes options after its operands too (-f/script): none is supported there.
+            if any(f.startswith("-") and f != "-" for f in args[2:]) or not all(inside(f) for f in args[2:]):
+                return True
+            continue
+        from_files = frozenset(READONLY_PROGRAMS) | _LISTERS | {"awk", "jq", "yq", "rg", "diff", "tree"}
+        if program not in from_files - (NAME_ONLY - _LISTERS) - {"tr"} and program not in _SHELL_READERS:
+            continue
+        supported = _SHELL_READERS.get(program)
+        files = operands(args, *supported) if supported else None
+        if files is None or not all(inside(f) for f in files):
+            return True
+    return False
+
+
 def restricted_never(req: Request, write_files: bool) -> Decision | None:
     """The deny for what the restricted preset never allows, whatever is answered, or None:
     files outside the worktree, writes it wasn't given, a push, a merge, a deploy (DEPLOY_WORDS,
@@ -655,6 +799,8 @@ def restricted_never(req: Request, write_files: bool) -> Decision | None:
     from brindle import permission_groups
 
     command = req.command
+    if _shell_reads_outside(req):
+        return never("a file outside its worktree")
     for sub, args in _git_calls(command, loose=True):
         if sub == "push":
             return never("a push")
@@ -2944,6 +3090,8 @@ def _builtin_matches(rule: Rule, req: Request, checks: list[str]) -> bool:
         return req.kind == "read" and is_tracked(req.path, session_roots(req))
     if rule.match_type == "worktree":
         return req.kind in PATH_KINDS and _in_worktree(req)
+    if rule.match_type == "outside-own-worktree":
+        return req.kind == "read" and not _own_worktree(req)
     command = (req.command or "").strip()
     if not command:
         return False
