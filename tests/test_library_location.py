@@ -416,7 +416,7 @@ def test_kept_listing_without_an_entitlement_still_translates_a_refusal_for_now(
     assert refused.value.code == "unavailable"
 
 
-def test_listing_identity_switch_during_scope_fetch_cannot_fill_the_old_cache(remote):
+def test_listing_identity_switch_during_scope_fetch_cannot_fill_the_old_cache(remote, monkeypatch):
     from types import SimpleNamespace
 
     from brindle.daemon import routes_actions, routes_read
@@ -453,16 +453,32 @@ def test_listing_identity_switch_during_scope_fetch_cannot_fill_the_old_cache(re
     remote.routes[path] = [(503, {})]
     assert _get(docs, AUTH, query)[1]["docs"] == [saved]
 
-    # Switching back before the outer check must not let a nested request use B's token.
-    def read_as_other():
+    # Switch after discovery, then back before the outer listing checks its owner.
+    routes_actions.forget_docs_scopes()
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED[1:]})]
+    discover = routes_actions.docs_scopes
+
+    def discover_then_switch(repo):
+        scopes = discover(repo)
         sign_in(remote, sub="user_2")
+        return scopes
+
+    def read_all_scopes():
         try:
-            return routes_actions.docs_api("GET", "/analysis-docs", scope="team:team_1")
+            return routes_actions.docs_everywhere("/analysis-docs", None, {})
         finally:
             sign_in(remote)
 
+    monkeypatch.setattr(routes_actions, "docs_scopes", discover_then_switch)
     remote.routes[path] = [(200, {"docs": [{"doc_id": "other"}]})]
     calls = remote.paths().count(path)
+    request = SimpleNamespace(query_params={})
     with pytest.raises(ServiceError):
-        routes_read._kept_listing(SimpleNamespace(query_params={}), ("other",), read_as_other)
+        routes_read._kept_listing(request, ("all",), read_all_scopes)
     assert remote.paths().count(path) == calls
+
+    def offline():
+        raise ServiceError("unavailable", "offline", 503)
+
+    with pytest.raises(ServiceError):
+        routes_read._kept_listing(request, ("all",), offline)
