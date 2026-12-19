@@ -330,6 +330,57 @@ def test_build_only_latest_version(db, plan, clock):
     assert states == {v1: plans.V_ARCHIVED, v2: plans.V_BUILDING}
 
 
+def test_build_tells_the_supervisor_the_picks(db, plan, clock, monkeypatch):
+    from brindle import agents, plan_answers, plan_docs
+
+    monkeypatch.setattr(agents, "flush", lambda db, agent_id: None)
+    rev = 1
+    decisions = json.dumps([
+        {"id": decision, "title": decision, "mine": "a", "options": [
+            {"id": "a", "label": "One preset"}, {"id": "b", "label": "Presets per region"}]}
+        for decision in ("regions", "defaults", "rollout", "storage")
+    ])
+    with db.tx() as c:
+        c.execute("UPDATE plans SET decisions=? WHERE id=?", (decisions, plan))
+        c.execute("UPDATE plan_revisions SET decisions=? WHERE plan_id=? AND rev=?", (decisions, plan, rev))
+        c.execute("INSERT INTO plan_teammate_names (plan_id, sub, name) VALUES (?, 'maya', 'Maya')", (plan,))
+        c.execute("INSERT INTO plan_answers (plan_id, answer_id, decision_id, author, text, at)"
+                  " VALUES (?, 'own-maya', 'storage', ?, 'Keep presets in the service', ?)",
+                  (plan, plan_docs.TEAMMATE + "maya", clock.now))
+    plan_docs.confirm(db, plan, rev, "regions", "b")
+    plan_docs.confirm(db, plan, rev, "defaults", "a")
+    plan_answers.add(db, plan, rev, "rollout", "Start with a pilot org")
+    plan_docs.confirm(db, plan, rev, "storage", "own-maya")
+    version = plans.ask_for_approval(db, plan, rev, approval=PERSON_IN_APP, now=clock.tick())["version"]
+    plans.approve_version(db, plan, version, approval=PERSON_IN_APP, now=clock.tick())
+    anchor = {"kind": "section", "section": "goal"}
+    comment = plan_docs.comment(db, plan, rev, anchor, "Keep existing settings during rollout.")
+    teammate_comment = plan_docs.comment(db, plan, rev, anchor, "Consider a phased rollout.",
+                                         author=plan_docs.TEAMMATE + "maya")
+    question = plan_docs.comment(db, plan, rev, anchor, "Does the pilot include new orgs?", question=True,
+                                 author=plan_docs.TEAMMATE + "maya")
+    assert db.pending_count(ROOT) == 0
+
+    plans.build(db, plan, version, approval=PERSON_IN_APP, now=clock.tick())
+
+    assert db.pending_count(ROOT) == 1
+    body = db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (ROOT,)).fetchone()["body"]
+    assert "Presets per region" in body
+    assert "One preset" not in body
+    assert "Start with a pilot org" in body
+    assert "Maya" in body and "Keep presets in the service" in body
+    assert body.count("Keep existing settings during rollout.") == 1
+    assert "Consider a phased rollout." not in body
+    assert "Does the pilot include new orgs?" not in body
+    sent = {r["id"]: r["sent_rev"] for r in db.conn.execute("SELECT id, sent_rev FROM plan_threads")}
+    assert sent == {comment: rev, teammate_comment: None, question: None}
+
+    again = plans.build(db, plan, version, approval=PERSON_IN_APP, now=clock.tick())
+
+    assert not again["started"]
+    assert db.pending_count(ROOT) == 1
+
+
 def test_new_draft_pauses_and_tells_the_person(db, plan, clock, told):
     building(db, clock)
 
