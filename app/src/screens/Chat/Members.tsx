@@ -43,6 +43,7 @@ function useSourceRow(client: DaemonClient, conv: string) {
 }
 
 export function Members({ client, conv, onClose, onGroup }: MembersProps): ReactElement {
+  const store = useStore();
   const channel = conv.type === "channel";
   const captureSource = useSourceRow(client, conv.conv);
   const [members, setMembers] = useState<ChatMemberDTO[] | null>(null);
@@ -75,9 +76,12 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
     const people = [...current.filter((m) => (m.kind ?? "person") === "person" && m.sub).map((m) => ({ kind: "person" as const, id: m.sub! })), ...adding];
     setBusy(true);
     setError(null);
+    const before = store.getState().chat.convs;
     client.chatCreate({ type: "dm", members: people }).then(
       (made) => {
         if (!currentRow()) return;
+        // A previously known group may have disappeared while the server looked it up.
+        if (before[made.conv] && !store.getState().chat.convs[made.conv]) return;
         setAdding([]);
         onGroup?.(made);
       },
