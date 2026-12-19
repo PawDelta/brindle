@@ -604,7 +604,6 @@ def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_sessio
         other.conn.close()
 
 
-@pytest.mark.variant("Incremental checks must retain earlier passes and finish the goal only after the last milestone passes")
 def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     _, ws = root
     items = autopilot.milestone_items(db, "boss", [{"title": "CI", "check": "gh pr checks", "after_push": "origin/main"}])
@@ -654,6 +653,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     assert reports[-2:] == [[1], []]
 
 
+@pytest.mark.variant("Incremental checks must retain earlier passes and finish the goal only after the last milestone passes")
 def test_checks_verify_milestones_and_finish_the_goal(db, root, repo):
     agent, ws = root
     with_goal(db)
