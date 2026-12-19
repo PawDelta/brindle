@@ -1428,10 +1428,10 @@ def _title(p: dict, cur: dict, anchor: dict) -> str:
     return f"the diagram in {title}" if anchor["kind"] == "diagram" else title
 
 
-def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
-    """What the person and their teammates wrote on the doc that hasn't
-    reached the supervisor: open comments and suggestions, replies, and the
-    revisions the person made since the supervisor's last. Returns the
+def pending(db: DB, p: dict, *, for_build: bool = False) -> tuple[list[str], list[str], list[int]]:
+    """Feedback on the doc that hasn't reached the supervisor. Build carries
+    the person's own open comments, suggestions and replies. A verdict also
+    carries teammates' threads and edits since the supervisor's last revision. Returns the
     message's lines (with attachment references), the library record's lines
     (with file names) and the threads to mark sent with the verdict."""
     cur = revision(db, p["id"])
@@ -1439,11 +1439,11 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
     rows = [dict(r) for r in db.conn.execute(
         # Questions go directly to the supervisor. System notes about failed delivery stay on the doc.
         # Resolving a comment hides its replies until reopened. Accepting a suggestion doesn't.
-        "SELECT * FROM plan_threads AS t WHERE plan_id=? AND (author=? OR author LIKE ?)"
+        "SELECT * FROM plan_threads AS t WHERE plan_id=? AND (author=? OR (? AND author LIKE ?))"
         " AND sent_rev IS NULL AND status='open' AND question=0 AND failed_question_id IS NULL"
         " AND NOT EXISTS (SELECT 1 FROM plan_threads AS parent WHERE parent.id=t.parent_id"
         " AND (parent.question=1 OR parent.status='resolved'))"
-        " ORDER BY id", (p["id"], PERSON, TEAMMATE + "%"))]
+        " ORDER BY id", (p["id"], PERSON, not for_build, TEAMMATE + "%"))]
     for t in rows:
         files = json.loads(t["attachments"])
         teammate = (t.get("author_name") or "A teammate") if t["author"].startswith(TEAMMATE) else None
@@ -1467,6 +1467,8 @@ def pending(db: DB, p: dict) -> tuple[list[str], list[str], list[int]]:
         message.append(" ".join([line, *(f["ref"] for f in files)]))
         record.append(line + "".join(f" (attached: {f['name']})" for f in files))
         ids.append(t["id"])
+    if for_build:
+        return message, record, ids
     last = db.conn.execute("SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND author=?",
                            (p["id"], SUPERVISOR)).fetchone()[0] or 0
     for r in db.conn.execute("SELECT author, rev, source, changed FROM plan_revisions WHERE plan_id=?"
