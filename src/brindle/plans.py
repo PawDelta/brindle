@@ -1721,20 +1721,25 @@ def _own_answer(a: dict, teammates: dict[str, str]) -> str:
 SENT_BACK_BLANK = "sent it back without comments"
 
 
+def _pick_lines(p: dict, picks: dict, answers: dict, teammates: dict[str, str]) -> list[str]:
+    lines = []
+    for d in p["decisions"]:
+        pick = picks.get(d["id"])
+        if pick and d["id"] in answers:
+            lines.append(f"Decision {d['id']} ({d['title']}): they chose {_own_answer(answers[d['id']], teammates)}"
+                         " over your options.")
+        elif pick and pick != d["mine"]:
+            label = next(o["label"] for o in d["options"] if o["id"] == pick)
+            lines.append(f"Decision {d['id']} ({d['title']}): they chose {pick} ({label}) over yours.")
+    return lines
+
+
 def _message(p: dict, approved: bool, picks: dict, comments: list[dict], note: str | None, titles: dict,
              doc: list[str] = (), files: list[str] = (), drafting: bool = False, answers: dict | None = None,
              teammates: dict[str, str] | None = None) -> str:
     verb = "approved" if approved else "redirected"
     header = f"The person {verb} plan {p['id']} (r{p['rev']})."
-    lines = [header]
-    for d in p["decisions"]:
-        pick = picks.get(d["id"])
-        if pick and (answers or {}).get(d["id"]):
-            lines.append(f"Decision {d['id']} ({d['title']}): they chose {_own_answer(answers[d['id']], teammates or {})}"
-                         " over your options.")
-        elif pick and pick != d["mine"]:
-            label = next(o["label"] for o in d["options"] if o["id"] == pick)
-            lines.append(f"Decision {d['id']} ({d['title']}): they chose {pick} ({label}) over yours.")
+    lines = [header, *_pick_lines(p, picks, answers or {}, teammates or {})]
     for c in comments:
         lines.append(f"On \"{titles[c['section']]}\": {c['text']}")
     lines.extend(doc)
@@ -2725,7 +2730,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     (ApprovalReply). A held approval that builds (settle_held_approval) names itself in
     ``expected_hold``: it builds only while still held, and starting the build is what lets
     it go. Once started, the supervisor is told its tasks start."""
-    from brindle import agents, plan_docs
+    from brindle import agents, plan_answers, plan_docs
 
     _person_only(plan_id, approval, "builds a plan")
     p = _row(db, plan_id)
@@ -2759,9 +2764,16 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
             c.execute("UPDATE plan_versions SET state=?, built_at=? WHERE plan_id=? AND version=? AND state=?",
                       (V_BUILDING, at, p["id"], n, V_APPROVED))
             c.execute("UPDATE plan_shares SET approve_wanted=NULL WHERE plan_id=?", (p["id"],))
-            queued = _queue_message(c, p["root_id"], f"The person is building version {n} of plan {p['id']} "
-                                    f"(r{v['rev']}): the tasks you assigned behind the plan start now; assign the "
-                                    "rest as planned.", plan_id=p["id"])
+            # The draft check pins p to the version being built. Read its feedback and mark
+            # the comments sent in the same transaction as the build claim and notification.
+            picks = plan_docs.confirmed(db, p)
+            own = plan_answers.chosen(c, p, picks)
+            doc, _, threads = plan_docs.pending(db, p, for_build=True)
+            header = (f"The person is building version {n} of plan {p['id']} (r{v['rev']}): the tasks you assigned "
+                      "behind the plan start now; assign the rest as planned.")
+            lines = _pick_lines(p, picks, own, plan_docs.teammate_names(db, p["id"]))
+            queued = _queue_message(c, p["root_id"], "\n".join([header, *lines, *doc]), plan_id=p["id"])
+            plan_docs.mark_sent(c, threads, v["rev"])
             paused = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND state=?",
                                (p["id"], V_PAUSED)).fetchone()[0]
             archived = [r[0] for r in c.execute(

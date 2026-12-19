@@ -489,6 +489,31 @@ def logged_texts(db: DB) -> list[str]:
     return out
 
 
+@pytest.mark.variant("A live uploader must replay a batch after its outbox write rolls back")
+def test_failed_persistence_replays_batch_on_next_tick(tmp_path, monkeypatch):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
+    uploader.org = "org_1"
+    log_file.record("assistant", text="saved")
+    uploader.tick(1)
+    saved = session_log.row(db, "root_1")["log_seq"]
+
+    db.conn.execute("CREATE TEMP TRIGGER fail_log BEFORE INSERT ON plan_outbox WHEN NEW.tail='/log' "
+                    "BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END")
+    log_file.record("assistant", text="interrupted")
+    uploader.tick(2)
+    assert logged_texts(db) == ["saved"]
+    assert session_log.row(db, "root_1")["log_seq"] == saved
+
+    db.conn.execute("DROP TRIGGER fail_log")
+    log_file.record("assistant", text="later")
+    uploader.tick(3)
+    assert logged_texts(db) == ["saved", "interrupted", "later"]
+
+
 @pytest.mark.parametrize("restart", [
     pytest.param(False, marks=pytest.mark.variant("The running uploader's cached follower must not read past privacy")),
     pytest.param(True, marks=pytest.mark.variant("A restart reads from the saved log_seq, not the cached follower")),

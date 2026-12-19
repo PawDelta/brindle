@@ -57,6 +57,7 @@ sys.path.insert(0, str(ROOT / "src"))
 SERVER_REPO = Path.home() / "Github/pawdelta-web/.brindle/worktrees/brindle/session-4"
 LOCAL = "127.0.0.1"
 PATIENCE = 60.0         # seconds a step waits for what it expects
+HTTP_TIMEOUT = 30      # seconds per HTTP request
 STEP = 0.2              # between looks
 SERVER_STEP = 3.0       # between looks that ask the server itself (it rate-limits one address)
 USERS = ("owner", "member")
@@ -1275,12 +1276,12 @@ def _slack_continue(base: str, url: str) -> tuple[str, str]:
     Slack. Gives Slack's address and the attempt's cookie, which the callback needs."""
     parts = urllib.parse.urlsplit(url)
     local = base + parts.path.split("/api/brindle/v1", 1)[1] + "?" + parts.query
-    with urllib.request.urlopen(local, timeout=30):
+    with urllib.request.urlopen(local, timeout=HTTP_TIMEOUT):
         pass
     post = urllib.request.Request(local, data=b"", method="POST",
                                   headers={"Origin": f"{parts.scheme}://{parts.netloc}"})
     try:
-        urllib.request.build_opener(_Stay).open(post, timeout=30)
+        urllib.request.build_opener(_Stay).open(post, timeout=HTTP_TIMEOUT)
     except urllib.error.HTTPError as e:
         if e.code == 303:
             return e.headers["Location"], e.headers["Set-Cookie"].split(";")[0]
@@ -1324,7 +1325,7 @@ def section_b2(run: Run) -> None:
         query = urllib.parse.urlencode({"code": code, "state": state})
         req = urllib.request.Request(f"{seed['base']}{callback}?{query}", headers={"Cookie": cookie})
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
                 got = json.load(resp)
         except urllib.error.HTTPError as e:
             raise Failed(f"the server's {callback}: HTTP {e.code} {e.read()[:300]!r}") from e
