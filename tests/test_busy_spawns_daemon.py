@@ -74,6 +74,7 @@ def test_a_kept_answer_is_asked_again_when_a_file_git_reads_for_it_changes(repo)
     assert status_cache.tracked_dirty(repo) == ["crlf.txt"]
 
 
+@pytest.mark.slow("counts real Git processes across five worktrees through pushes, a merge, and repeated daemon sweeps")
 def test_a_repo_question_is_asked_once_however_many_sessions_are_at_work(db, repo, tmp_path, _repo_template,
                                                                          monkeypatch):
     """Three sessions in one repo: two whose goal is reached with a worker at
