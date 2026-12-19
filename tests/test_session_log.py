@@ -355,8 +355,24 @@ def test_private_boundary_a_tag_is_not_consent_to_share_an_older_session(tmp_pat
     chat_cache.set_person(db, "org_1", "on_since", 100)           # switched off and on again, later)
     assert (session_log._context(db, "org_1", "root_1", {}) == CONV) is offered
     assert session_log.row(db, "root_1")["tag"] == "mine"
-    session_log.set_private(db, "root_1", False)                  # the person's own choice shares it
+    session_log.set_private(db, "root_1", False, org="org_1")     # the person's own choice shares it
     assert session_log._context(db, "org_1", "root_1", {}) == CONV
+
+
+@pytest.mark.variant("A reopen's consent made in one organization must not offer the session in another after "
+                     "chat was switched off and on")
+def test_private_boundary_consent_does_not_outlive_its_organization_or_activation(tmp_path, monkeypatch):
+    db = DB()
+    native_session(db, tmp_path, monkeypatch, created_at=1)
+    chat_cache.set_person(db, "org_1", "on_since", 100)
+    session_log.set_private(db, "root_1", True)
+    session_log.set_private(db, "root_1", False, org="org_1")      # reopened while paused, never offered yet
+    chat_cache.forget_org(db, "org_1")                             # chat switched off first
+    chat_cache.save_bootstrap(db, "org_2", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    chat_cache.set_person(db, "org_2", "on_since", 150)            # then on in another organization
+    assert session_log._context(db, "org_2", "root_1", {}) is None
+    assert session_log.row(db, "root_1")["private"]
 
 
 def test_private_boundary_a_batch_read_before_privacy_is_not_saved_over_the_reopened_position(

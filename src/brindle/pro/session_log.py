@@ -254,13 +254,14 @@ def _transcript_end(db: DB, root_id: str) -> int:
     return native_events.last_seq(root.transcript_path)
 
 
-def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
+def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> dict[str, Any]:
     """The person's switch. Private: nothing more is uploaded at once (every row still waiting is dropped,
     except a log delete), and a session that had sent a status sends ``finish``; when ``delete_log`` says
     so, the delete of the uploaded log is queued in the same transaction as the switch, so a cut-off or a
     restart cannot leave a private session whose log is still there (``send_row`` delivers it). Returns
     ``{"private", "delete_log", "org", "delete_id"}`` (``delete_id``: the key of this person's delete row,
-    or None)."""
+    or None). Not private, made in ``org``: that is the person's consent to share a session older than chat,
+    for that organization and its current activation only."""
     with _lock(root_id):
         before = row(db, root_id)
         if private:
@@ -297,9 +298,11 @@ def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
         boundary = max(int((before or {}).get("log_seq") or 0), _transcript_end(db, root_id))
         with db.tx() as c:
             # Offered again at the uploader's next check, as a new start; the server keeps no old log.
-            # ``shared``: the person's own choice, the one thing that offers a session older than chat.
-            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={"shared": True}, status_at=None,
-                  session_conv=None, log_seq=boundary)
+            # ``shared``: the person's own choice, the one thing that offers a session older than chat. It
+            # holds for the organization and the chat activation (``on_since``) it was made in, no other.
+            consent = {"org": org, "on_since": chat_cache.person(db, org, "on_since")} if org else None
+            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={"shared": consent} if consent else {},
+                  status_at=None, session_conv=None, log_seq=boundary)
         return {"private": False, "delete_log": False, "org": before["org"] if before else None}
 
 
@@ -591,7 +594,9 @@ def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -
         return None
     on_since = chat_cache.person(db, org, "on_since")
     # A row that was never offered and the person never shared is metadata only (a tag): no consent.
-    metadata_only = found is None or (not found["org"] and not found["sent"].get("shared"))
+    consent = (found or {}).get("sent", {}).get("shared")
+    consented = isinstance(consent, dict) and consent == {"org": org, "on_since": on_since}
+    metadata_only = found is None or (not found["org"] and not consented)
     if metadata_only and isinstance(on_since, (int, float)) and root.created_at < on_since:
         with db.tx() as c:     # started while chat was off: private without a switch
             _save(c, root_id, private=1)
