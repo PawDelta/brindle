@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from brindle import chat_cache
 
 ORG = "org_1"
@@ -27,6 +29,7 @@ def _found(db, word: str) -> list:
     return chat_cache.search(db, ORG, word)
 
 
+@pytest.mark.variant("A delayed thread page can roll back an edit even when it advances the reply count, or vice versa")
 def test_thread_edits_delayed_page_keeps_newer_root_and_reply_count(db):
     root = _message(1, "original", replies=1, last_reply_at=201)
     chat_cache.apply_events(db, ORG, CONV, [root])
