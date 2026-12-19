@@ -1494,14 +1494,43 @@ def _gh(args: list[str], *, run=subprocess.run, input: str | None = None, intera
     return out
 
 
-def pr_head_sha(cwd: str, number: str, env: Mapping[str, str]) -> str | None:
-    """Read the head used by gh pr checks in this checkout."""
+def _checkout_gh_run(cwd: str, env: Mapping[str, str]):
     from functools import partial
 
-    run = partial(subprocess.run, cwd=cwd, env={**os.environ, **env, "GH_PROMPT_DISABLED": "1"})
+    return partial(subprocess.run, cwd=cwd, env={**os.environ, **env, "GH_PROMPT_DISABLED": "1"})
+
+
+def pr_head_sha(cwd: str, number: str, env: Mapping[str, str]) -> str | None:
+    """Read the head used by gh pr checks in this checkout."""
+    run = _checkout_gh_run(cwd, env)
     try:
         return _gh(["pr", "view", number, "--json", "headRefOid", "--jq", ".headRefOid"], run=run).strip()
     except CIError:
+        return None
+
+
+def commit_ci_state(cwd: str, sha: str, env: Mapping[str, str]) -> str | None:
+    """Combine check runs and legacy commit statuses for the pushed commit."""
+    run = _checkout_gh_run(cwd, env)
+    commit = f"repos/{{owner}}/{{repo}}/commits/{sha}"
+    try:
+        pages = json.loads(_gh(["api", f"{commit}/check-runs", "--paginate", "--slurp"], run=run))
+        status = json.loads(_gh(["api", f"{commit}/status"], run=run))
+        checks = [check for page in pages for check in page["check_runs"]]
+        if status["state"] in ("failure", "error") or any(
+            check["status"] == "completed" and check["conclusion"] in ("failure", "cancelled", "timed_out")
+            for check in checks
+        ):
+            return "failure"
+        # GitHub reports a pending combined state even when there are no legacy statuses.
+        has_status = status["total_count"] > 0
+        if (checks or has_status) and (not has_status or status["state"] == "success") and all(
+            check["status"] == "completed" and check["conclusion"] in ("success", "neutral", "skipped")
+            for check in checks
+        ):
+            return "success"
+        return "pending"
+    except (CIError, ValueError, KeyError, TypeError):
         return None
 
 

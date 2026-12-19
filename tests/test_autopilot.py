@@ -613,6 +613,13 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     move = False
     pending = False
     runs = 0
+    check_run = {"status": "in_progress", "conclusion": None}
+    status = {"total_count": 0, "state": "pending"}
+
+    def gh(args, **kwargs):
+        commit = f"repos/{{owner}}/{{repo}}/commits/{head}"
+        return json.dumps({f"{commit}/check-runs": [{"check_runs": [check_run]}],
+                           f"{commit}/status": status}[args[1]])
 
     def ci(cmd, path, env, limit, **kwargs):
         nonlocal head, runs
@@ -623,6 +630,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
         return passed, "(exit 8)" if pending else ""
 
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
+    monkeypatch.setattr(ci_client, "_gh", gh)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head, raising=False)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(git, "is_ancestor", lambda path, old, new: new not in {"unrelated", "pushed"})
@@ -652,6 +660,11 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     assert verify() == ("pending", None)
     assert runs == 0
     head = "pushed"
+    stale = []
+    for green in (False, True):
+        stale.append(verify())
+    assert stale == [("pending", None), ("pending", None)]
+    check_run.update(status="completed", conclusion="success")
     assert verify() == ("passed", "pushed")
     head, move = "second", True
     assert verify() == ("pending", None)
@@ -666,6 +679,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
         patch.setattr(autopilot, "run_check", real_run_check)
         assert verify() == ("pending", None)
     head, green = "third", False
+    status.update(total_count=1, state="failure")
     assert verify() == ("failed", "third")
     assert verify() == ("failed", "third")
     reports = [e["payload"]["regressed"] for e in bus.tail(db, kinds=("autopilot.checked",))]

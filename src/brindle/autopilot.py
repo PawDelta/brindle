@@ -2085,7 +2085,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         if waiting:
             _push_pending(db, m, f"waiting for push of {merged}" if merged else "waiting for push")
         elif not ready or m.checked_sha != pushed:
-            _push_pending(db, m, "waiting for CI")
+            _push_pending(db, m, f"waiting for CI on {pushed}")
     if not ready:
         return False, False
 
@@ -2099,12 +2099,13 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     report = out.removeprefix(prefix)
     pending = (report.rstrip().endswith("(exit 8)") or "\tpending\t" in report
                or "no checks reported on the " in report)
+    commit_state = ci_client.commit_ci_state(checkout.path, pushed, env) if matches and not pending else None
     out = prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
         if db.mark(m.root_id, key) != snapshot:
             return False, False
-        if not matches or pending:
-            _push_pending(db, m, "waiting for CI")
+        if commit_state != ("success" if ok else "failure"):
+            _push_pending(db, m, f"waiting for CI on {pushed}")
             return False, False
         state, why = check_state(ok, out, bool(m.ever_passed))
         db.record_check(m.id, ok, out, pushed, state=state, state_why=why)
