@@ -422,6 +422,12 @@ def test_uc23_instruction_replay_reaches_each_session_once_after_lost_replies_an
     monkeypatch.setattr(DB, "enqueue", lambda self, *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
     assert tell("boss", 2).status_code == 500
     monkeypatch.setattr(DB, "enqueue", enqueue)
+    # Settling the delivery fails: the message is taken back with it, so the next attempt delivers it.
+    set_mark = DB.set_mark
+    monkeypatch.setattr(DB, "set_mark", lambda self, agent, kind, value: (_ for _ in ()).throw(OSError("disk full"))
+                        if kind.startswith("pass-on:") else set_mark(self, agent, kind, value))
+    assert tell("boss", 2).status_code == 500
+    monkeypatch.setattr(DB, "set_mark", set_mark)
     assert tell("boss", 2).status_code == 200
     assert tell("lead", 1).status_code == 200            # another session is another delivery
     assert [("ship it 1" in b, "ship it 2" in b) for b in inbox("boss")] == [(True, False), (False, True)]
@@ -431,6 +437,73 @@ def test_uc23_instruction_replay_reaches_each_session_once_after_lost_replies_an
     assert sorted((c[2], c[3]["session"]) for c in api.calls if c[0] == "call") == [
         ("/conversations/c_general/messages/1/passed", "boss"), ("/conversations/c_general/messages/1/passed", "lead"),
         ("/conversations/c_general/messages/2/passed", "boss")]
+
+    # Another account signed in on this machine, same message and session ids: its own pass.
+    other = PassApi(convs={"c_general": []})
+    other.sub = "usr_other"
+    signed_in(monkeypatch, other)
+    assert tell("boss", 1).status_code == 200
+    assert len(inbox("boss")) == 3
+
+
+@pytest.mark.parametrize("provider", ["claude", "shell"])
+def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_delivers_twice(
+        db, tmp_path, monkeypatch, provider):
+    """A session in a pane: a failure after the message was queued (a hook provider) or typed (``shell``)
+    reached it all the same, so passing it again delivers nothing more. A pass still being delivered by an
+    overlapping attempt is answered unsettled, and one whose dispatch reached nobody is delivered next time."""
+    import sqlite3
+
+    from brindle import agents, tmux, visual_offers
+    from brindle.daemon import routes_chat
+    from brindle.db import Agent, Workspace
+    from brindle.service.errors import ServiceError
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", provider, None, "interactive", "idle", "w", None, 0))
+    monkeypatch.setattr(tmux, "window_alive", lambda *a, **kw: True)
+    pasted: list[str] = []
+    monkeypatch.setattr(agents, "_paste_message", lambda db, agent, text, *a, **kw: pasted.append(text))
+    monkeypatch.setattr(agents, "_hand_over", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
+    monkeypatch.setattr(DB, "enqueue_held", lambda *a, **kw: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
+    api = PassApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    synced(db, "c_general", [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": s,
+                              "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
+    client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
+    body = lambda seq: {"conv": "c_general", "seq": seq, "as": "instruction"}  # noqa: E731
+    tell = lambda seq: client.post("/v1/chat/sessions/boss/tell", json=body(seq))  # noqa: E731
+    queued = lambda: db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0]  # noqa: E731
+
+    # Before anything is dispatched, an overlapping attempt finds this one still delivering, and this one fails.
+    overlapping: list[str] = []
+
+    def spoke(*a, **kw):
+        try:
+            routes_chat.chat_session_tell(DB(), {"root": "boss"}, body(2))
+        except ServiceError as e:
+            overlapping.append(e.code)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(visual_offers, "person_spoke", spoke)
+    assert tell(2).status_code == 500
+    assert overlapping == ["pass_unsettled"] and (pasted, queued()) == ([], 0)
+    monkeypatch.setattr(visual_offers, "person_spoke", lambda *a, **kw: None)
+
+    assert tell(1).status_code == 500                    # queued or typed, then a write failed
+    again = tell(1)
+    if provider == "shell":
+        # Typed, and its record lost: brindle can't confirm it, so it says so and never types it again.
+        assert (again.status_code, again.json()["error"]["code"]) == (409, "pass_unsettled")
+        assert len(pasted) == 1
+    else:
+        assert again.status_code == 200 and queued() == 1
+    tell(2)                                              # the overlapped pass reached nobody: dispatched now
+    assert (len(pasted) if provider == "shell" else queued()) == 2
+    asyncio.run(link.deliver("c_general"))
+    assert [c[2] for c in api.calls if c[0] == "call"] == ([] if provider == "shell" else
+                                                           ["/conversations/c_general/messages/1/passed"])
 
 
 class SlackApi(FakeApi):

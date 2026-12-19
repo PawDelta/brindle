@@ -812,33 +812,38 @@ def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
 PASS_ON_MARK = "pass-on:"     # agent_marks kind prefix: an instruction passed on, by account, message and session
 
 
-def _pass_instruction(db: DB, root_id: str, mark: str, text: str) -> bool:
+def _pass_instruction(db: DB, root_id: str, mark: str, text: str) -> None:
     """The person's instruction to ``root_id``, delivered at most once per ``mark`` (its account, message and
-    session): the app sends a pass again when a reply is lost or a later write failed. Whether it was
-    delivered, now or by an earlier attempt; False while an earlier attempt holds it unsettled, which may
-    have reached the session, so it is never delivered a second time."""
+    session): the app sends a pass again when a reply is lost or a later write failed. Returns once it is
+    delivered, now or by an earlier attempt. 409 ``pass_unsettled`` while another attempt is delivering it,
+    or when one was cut off part way through a paste: it may have reached the session, so it is never
+    delivered a second time."""
     from brindle import agents
     from brindle.native import supervisor
 
+    token = uuid.uuid4().hex
+    claim = f"sending:{token}"
     if supervisor.is_native_supervisor(db.get_agent(root_id)):
         # Only queued: the message and its mark are one write, both or neither (db.enqueue joins it).
         with db.tx():
             if db.mark(root_id, mark) is None:
                 supervisor.queue_person_message(db, root_id, text)
                 db.set_mark(root_id, mark, "sent")
-        return db.mark(root_id, mark) == "sent"
-    # Delivered now, perhaps into a pane, so outside any transaction: claimed first, released when the
-    # delivery raised (nothing reached the session), settled once it returned.
-    claim = f"sending:{uuid.uuid4().hex}"
-    if not db.add_mark(root_id, mark, claim):
-        return db.mark(root_id, mark) == "sent"
-    try:
-        agents.send_message(db, root_id, text, person=True)
-    except BaseException:
-        db.clear_mark_if(root_id, mark, claim)
-        raise
-    db.swap_mark(root_id, mark, claim, "sent")
-    return True
+    elif db.add_mark(root_id, mark, claim):
+        # Perhaps typed into a pane, so outside any transaction. The claim stands for nothing dispatched yet:
+        # send_message's receipt settles it with the inbox row that queues or records the message, or marks
+        # it unknown just before a paste, so only a failure that reached nobody releases it here.
+        def receipt(state: str) -> None:
+            db.set_mark(root_id, mark, "sent" if state == "sent" else f"{state}:{token}")
+
+        try:
+            agents.send_message(db, root_id, text, person=True, receipt=receipt)
+        except BaseException:
+            db.clear_mark_if(root_id, mark, claim)
+            raise
+    if db.mark(root_id, mark) != "sent":
+        raise ServiceError("pass_unsettled", "that instruction is being passed on already, or brindle can't tell "
+                                             "whether it reached the session; check the session first", 409)
 
 
 def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
@@ -860,8 +865,7 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     key = None
     if tell.as_ == "instruction":
         mark = f"{PASS_ON_MARK}{org}:{sub}:{cached['conv']}:{tell.root or 0}:{tell.seq}"
-        if not _pass_instruction(db, root_id, mark, text):
-            return {"queued": True}     # an earlier attempt holds it: that attempt records it for the channel
+        _pass_instruction(db, root_id, mark, text)
         # One record however often it is passed: the next attempt after a failed write queues the same row.
         key = hashlib.sha256(f"{root_id}\0{mark}".encode()).hexdigest()[:32]
     else:
