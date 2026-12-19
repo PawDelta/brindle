@@ -53,6 +53,7 @@ from brindle import (
     workspaces,
 )
 from brindle.daemon import session_review
+from brindle.daemon.library_listings import _kept_listing as _kept_listing, forget_listings as forget_listings
 from brindle.daemon.routes_actions import (
     _doc_has_shares, doc_switches, docs_api, docs_everywhere, docs_org_api, docs_scopes, library_on_this_mac, own_scope,
     read_edit_target,
@@ -1370,53 +1371,6 @@ def _all_docs(request: Request, query: dict[str, str], *, plan_repos: bool = Fal
     return _with_kept(request, query, _for_now(request, lambda: [
         d for got in docs_everywhere("/analysis-docs", _repo(request), query) for d in got.get("docs") or []]),
         plan_repos=plan_repos)
-
-
-# The last answer of each Library listing, per account and org (F-library-rules-6): a listing the server
-# can't answer for now (rate limited, down) answers with it, rather than with fewer docs, so a shared
-# plan never looks unshared (a Draft from this Mac) for the minute a person's reads are refused.
-LISTINGS_KEPT = 64
-_listings: dict[tuple, Any] = {}
-_listings_lock = threading.Lock()
-
-
-def forget_listings() -> None:
-    with _listings_lock:
-        _listings.clear()
-
-
-def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
-    """``read()``, kept under ``key``; when the server can't answer it for now, the last answer kept."""
-    import copy
-
-    from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now
-
-    try:
-        ent = _docs_entitlement(_repo(request))
-        key = (ent.sub, ent.org_id, *key)
-    except ServiceError:
-        # Not entitled or not signed in, or the lookup failed for now: no account to keep a last list
-        # under or answer with, so the read below is the whole answer, its refusals translated as ever
-        # (and this Mac's plans stand in for it, in analysis_docs). The lookup is made once, before the
-        # read, so an account that changes while it runs never has its list kept under another's.
-        key = None
-    try:
-        got = read()
-    except (ServiceError, _RefusedForNow) as e:
-        error = e.error if isinstance(e, _RefusedForNow) else e
-        with _listings_lock:
-            kept = _listings.get(key) if key else None
-        if kept is None or not refused_for_now(error):
-            raise error  # noqa: B904 - the refusal itself, as the server gave it
-        log.info("library listing refused for now (%s): answered with the last one", error.code)
-        return copy.deepcopy(kept)
-    if key:
-        with _listings_lock:
-            _listings.pop(key, None)
-            _listings[key] = copy.deepcopy(got)
-            while len(_listings) > LISTINGS_KEPT:
-                _listings.pop(next(iter(_listings)))
-    return got
 
 
 def _listed_plan_shared(doc: dict) -> bool:
