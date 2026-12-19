@@ -608,15 +608,13 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     _, ws = root
     items = autopilot.milestone_items(db, "boss", [{"title": "CI", "check": "gh pr checks", "after_push": "origin/main"}])
     autopilot.set_goal(db, "boss", "Publish", items)
-    m, = db.milestones("boss")
-    autopilot.wait_for_push(db, m, git.head(ws.path), "old")
     head = "old"
     green = False
     move = False
     pending = False
     runs = 0
 
-    def ci(cmd, path, env, limit):
+    def ci(cmd, path, env, limit, **kwargs):
         nonlocal head, runs
         runs += 1
         passed = green and not pending and env.get("BRINDLE_PUSHED_SHA") == head
@@ -625,6 +623,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
         return passed, "(exit 8)" if pending else ""
 
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
+    real_run_check = autopilot.run_check
     monkeypatch.setattr(autopilot, "run_check", ci)
     cfg = RepoConfig(goal_audit=False)
 
@@ -646,6 +645,12 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     assert verify() == ("pending", None)
     pending = False
     assert verify() == ("passed", "moved")
+    with monkeypatch.context() as patch:
+        report = "building\tpending\t-\n" + "unit\tpass\t1s\n" * 32
+        proc = SimpleNamespace(returncode=1, communicate=lambda **kw: (report, ""))
+        patch.setattr(autopilot.spawn, "start", lambda *args, **kw: proc)
+        patch.setattr(autopilot, "run_check", real_run_check)
+        assert verify() == ("pending", None)
     head, green = "third", False
     assert verify() == ("failed", "third")
     assert verify() == ("failed", "third")

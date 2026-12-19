@@ -203,11 +203,18 @@ def test_after_push_last_worker_merges(db, session, monkeypatch):
     autopilot.set_goal(db, "boss", plan.goal, plan.milestones)
     monkeypatch.setattr(gates, "run_checked", lambda *a, **kw: (False, "CI failed"))
     remote = "first"
-    monkeypatch.setattr(autopilot, "remote_head", lambda *a: remote, raising=False)
+
+    def lookup(*args):
+        if remote == "previous":
+            autopilot.set_goal(db, "boss", plan.goal, [("Other", "true", None)])
+        return remote
+
+    monkeypatch.setattr(autopilot, "remote_head", lookup, raising=False)
     first = part("feat-a", {"a.txt": "a"}, "CI")
     last = part("feat-b", {"b.txt": "b"}, "CI")
     boss = db.get_agent("boss")
     assert pipeline.merge(db, boss, first).startswith("Merged")
+    db.record_check(milestone(db, "CI").id, True, "green", "previous")
     remote = "previous"
     result = pipeline.merge(db, boss, last)
     assert db.merged_sha(last.id), result

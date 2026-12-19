@@ -217,14 +217,14 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
 
     If any earlier pass needs verification, the merge queues the affected
     checks in touched mode, or dispatches the legacy recheck here in merge mode."""
-    m = next((x for x in db.milestones(gate.root_id) if x.id == gate.milestone.id), None)
     ap = db.get_autopilot(gate.root_id)
     home = _home(db, gate.root_id)
-    if m is None or ap is None or home is None:
+    if ap is None or home is None:
         return "", False
     if gate.after_push:
         return _wait_for_push(db, gate, home, target), False
-    if ap.state == "done":
+    m = next((x for x in db.milestones(gate.root_id) if x.id == gate.milestone.id), None)
+    if m is None or ap.state == "done":
         return "", False
     if not gate.here:
         return f" Milestone {m.position} ({m.title}): {_dispatch(db, gate, home)}", False
@@ -272,10 +272,12 @@ def _wait_for_push(db: DB, gate: Gate, home: Workspace, target: str) -> str:
         baseline = autopilot.remote_head(checkout.path, gate.after_push) if checkout else None
     except (git.GitError, workspaces.WorkspaceError):
         baseline = None
-    autopilot.wait_for_push(db, m, merged, baseline)
+    current = autopilot.wait_for_push(db, m, gate.after_push, merged, baseline)
+    if current is None:
+        return ""
     autopilot.settle_checked(db, gate.root_id, autopilot.workspace_config(home, session=True), None,
-                             newly_passed=False, position=m.position, done=False)
-    return f" Milestone {m.position} ({m.title}): waiting for push to {gate.after_push}."
+                             newly_passed=False, position=current.position, done=False)
+    return f" Milestone {current.position} ({current.title}): waiting for push to {gate.after_push}."
 
 
 def reconcile(db: DB, gate: Gate) -> str:

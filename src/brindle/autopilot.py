@@ -1873,10 +1873,10 @@ TIMED_OUT = "(timed out after"   # what run_check's output carries when it kille
 
 
 def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
-              cancel=None) -> tuple[bool, str]:
+              cancel=None, *, full_output: bool = False) -> tuple[bool, str]:
     """Run one check command, at normal priority (a throttled check only makes
     everything behind it wait longer). Returns (passed, the tail of its
-    output). ``cancel``, if given, is polled while the command runs; when it
+    output, or all output with ``full_output``). ``cancel``, if given, is polled while the command runs; when it
     turns true the command is killed and ``CheckCancelled`` is raised.
     A command this platform's shell can't run (a repo config's check, a
     milestone set before that was refused) fails with the refusal, unrun."""
@@ -1919,7 +1919,8 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
                     return False, f"$ {cmd}\n(timed out after {timeout}s)"
                 raise CheckCancelled(cmd)
         returncode = proc.returncode
-    output = tail((stdout or "") + (stderr or ""))
+    output = (stdout or "") + (stderr or "")
+    output = output.rstrip() if full_output else tail(output)
     status = "" if returncode == 0 else f"(exit {returncode})"
     return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p)
 
@@ -2003,10 +2004,18 @@ def _push_pending(db: DB, m: Milestone, why: str) -> None:
                     "checked_at=NULL, checked_sha=NULL WHERE id=?", (why, why, m.id))
 
 
-def wait_for_push(db: DB, m: Milestone, sha: str, baseline: str | None) -> None:
-    db.set_mark(m.root_id, f"push_snapshot:{m.id}", json.dumps([sha, baseline]))
-    with db.tx():
-        _push_pending(db, m, "waiting for push")
+def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | None) -> Milestone | None:
+    # Editing the goal recreates its rows. Resolve the original check and target
+    # after the remote read, under the same write lock that invalidates its pass.
+    with db.tx() as c:
+        for current in db.milestones(m.root_id):
+            if ((current.title, current.check_cmd, current.repo) == (m.title, m.check_cmd, m.repo)
+                    and push_target(db, current) == target):
+                c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                          (m.root_id, f"push_snapshot:{current.id}", json.dumps([sha, baseline])))
+                _push_pending(db, current, "waiting for push")
+                return current
+    return None
 
 
 def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
@@ -2040,12 +2049,15 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
 
     env = {**workspaces.workspace_env(checkout, cfg), "BRINDLE_PUSHED_SHA": pushed}
     try:
-        ok, out = run_check(m.check_cmd, checkout.path, env, cfg.check_timeout)
+        ok, out = run_check(m.check_cmd, checkout.path, env, cfg.check_timeout, full_output=True)
     except OSError as e:
         ok, out = False, f"$ {m.check_cmd}\n(crashed: {e})"
     confirmed = remote_head(checkout.path, target)
-    pending = (out.rstrip().endswith("(exit 8)") or "\tpending\t" in out
-               or "no checks reported on the " in out)
+    prefix = f"$ {m.check_cmd}\n"
+    report = out.removeprefix(prefix)
+    pending = (report.rstrip().endswith("(exit 8)") or "\tpending\t" in report
+               or "no checks reported on the " in report)
+    out = prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
         if db.mark(m.root_id, key) != snapshot:
             return False, False
