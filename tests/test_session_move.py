@@ -46,6 +46,7 @@ def test_handover_moves_goal_workers_tasks_and_carries_the_note(db, repo, monkey
     add(db, root, "onlooker")
     db.update_agent("old", profile="developer")   # launched before launches were supervisor-only
     worker = workspaces.create(db, str(repo), "w-branch").workspace
+    db.set_workspace_session_root(worker.id, "old")
     add(db, worker, "w1", mode="assign", parent="old")
     db.add_autopilot("old")
     autopilot.set_goal(db, "old", "ship it", [("one", "true", None), ("two", "false", "d", "reviewer")], "why", summary="Release")
@@ -84,6 +85,8 @@ def test_handover_moves_goal_workers_tasks_and_carries_the_note(db, repo, monkey
     ms = db.milestones("new")
     assert [(m.title, m.status, m.profile) for m in ms] == [("one", "passed", None), ("two", "pending", "reviewer")]
     assert db.get_agent("w1").parent_id == "new"
+    # Its worktree goes too: a removed worker's queued task still finds the live session.
+    assert db.get_workspace(worker.id).session_root == "new"
     task = db.get_task("t1")
     assert task.caller_id == "new" and task.caller_ws_id == dest.id
     # Only its caller may cancel an interrupted launch, so it must have one that is still at work.
