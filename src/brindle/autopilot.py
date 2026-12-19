@@ -1836,6 +1836,19 @@ CANCEL_POLL = 1.0  # seconds between looks at ``cancel`` while a check runs
 TIMED_OUT = "(timed out after"   # what run_check's output carries when it killed a run on its timeout
 
 
+def _check_output(stdout: str, stderr: str) -> str:
+    streams = [
+        [line for line in text.splitlines() if "MallocStackLogging" not in line]
+        for text in (stdout, stderr)
+    ]
+    half = OUTPUT_TAIL_LINES // 2
+    stdout_budget = min(len(streams[0]), max(half, OUTPUT_TAIL_LINES - len(streams[1])))
+    stderr_budget = OUTPUT_TAIL_LINES - stdout_budget
+    stdout_tail = streams[0][-stdout_budget:] if stdout_budget else []
+    stderr_tail = streams[1][-stderr_budget:] if stderr_budget else []
+    return "\n".join(stdout_tail + stderr_tail)
+
+
 def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
               cancel=None) -> tuple[bool, str]:
     """Run one check command, at normal priority (a throttled check only makes
@@ -1850,7 +1863,8 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
     proc = spawn.start(
         # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
         spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
-        cwd=cwd, env={**os.environ, **env}, stdout=subprocess.PIPE,
+        cwd=cwd, env={k: v for k, v in {**os.environ, **env}.items()
+                      if not k.startswith("MallocStackLogging")}, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
     )
     if cancel is None:
@@ -1883,7 +1897,7 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
                     return False, f"$ {cmd}\n(timed out after {timeout}s)"
                 raise CheckCancelled(cmd)
         returncode = proc.returncode
-    output = tail((stdout or "") + (stderr or ""))
+    output = _check_output(stdout or "", stderr or "")
     status = "" if returncode == 0 else f"(exit {returncode})"
     return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p)
 
