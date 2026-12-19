@@ -8,19 +8,29 @@ def test_session_name_survives_a_new_goal_until_cleared(db, repo):
     db.add_agent(root)
     milestones = [("Implement it", None, None)]
 
+    def entry():
+        return view.agent_entry(db, db.get_agent(root.id), detail=True, alive=True, read_screen=False)
+
     def rows():
-        entry = view.agent_entry(db, db.get_agent(root.id), detail=True, alive=True, read_screen=False)
-        return watch.render_agent(entry, {}, now=2, width=28)
+        return watch.render_agent(entry(), {}, now=2, width=28)
 
     autopilot.set_goal(db, root.id, "Build the settings page", milestones, summary="Settings page")
     assert "Settings page" in rows()[0].text
 
     cli.rename(root.id, "Account tools")
-    autopilot.set_goal(db, root.id, "Build the sign-in page", milestones, summary="Sign-in page", replace=True)
-    assert sessions.display_name(db, root.id) == "Account tools"
+    assert db.get_agent(root.id).name == "Account tools"
+    # A label may already have been stored before the sidebar sanitized it.
+    db.update_agent(root.id, name="Account\x1b tools\x07")
+    autopilot.set_goal(db, root.id, "Build the sign-in page", milestones, summary="Sign-\x9bin page", replace=True)
     renamed = rows()
     assert "Account tools" in renamed[0].text
     assert renamed[1].text.strip() == "Sign-in page" and renamed[1].style == "dim"
+    assert all(line.text.isprintable() for line in renamed)
+    assert sessions.display_name(db, root.id) == "Account tools"
+    session = entry()
+    workspace = {"branch": "main", "agents": [session]}
+    assert watch.matching_agents(workspace, "account tools") == [session]
+    assert watch.matching_agents(workspace, "sign-in page") == [session]
 
     cli.rename(root.id, "")
     assert sessions.display_name(db, root.id) == "Sign-in page"

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -29,6 +30,13 @@ KEEP = int(os.environ.get("BRINDLE_KEEP_SESSIONS", "3"))
 MAX_AGE_DAYS = float(os.environ.get("BRINDLE_SESSION_DAYS", "7"))
 
 log = logging.getLogger(__name__)
+
+_TERMINAL_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def clean_label(text: str | None) -> str:
+    """Remove terminal control characters from a stored label."""
+    return _TERMINAL_CONTROLS.sub("", text or "").strip()
 
 
 def normalize_name(raw: str | None) -> str | None:
@@ -51,10 +59,10 @@ def display_name(db: DB, root_id: str) -> str | None:
     root = db.get_agent(root_id)
     if root is None or identity_lock.locked_by(root_id):
         return None
-    if root.name:
-        return root.name
+    if name := clean_label(root.name):
+        return name
     ap = db.get_autopilot(root_id)
-    return ap.summary if ap else None
+    return (clean_label(ap.summary) or None) if ap else None
 
 
 @dataclass

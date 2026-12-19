@@ -283,7 +283,8 @@ def matching_agents(ws: dict, text: str) -> list[dict] | None:
     if not text or text in ws["branch"].lower() or text in (ws.get("name") or "").lower():
         return ws["agents"]
     kept = [a for a in ws["agents"]
-            if any(text in (a.get(k) or "").lower() for k in ("id", "profile", "provider"))]
+            if any(text in sessions.clean_label(a.get(k)).lower()
+                   for k in ("id", "profile", "provider", "session_name", "session_summary"))]
     return kept or None
 
 
@@ -312,7 +313,8 @@ def render_agent(a: dict, ws: dict, now: float, width: int, spend: float | str |
         icon, label, style = "◆", reason, "alert"
     elif (pending_review := awaiting_review(a, ws)):  # autopilot will review it
         icon, label, style = "◇", pending_review, "dim"
-    session_name, goal_summary = a.get("session_name"), a.get("session_summary")
+    session_name = sessions.clean_label(a.get("session_name"))
+    goal_summary = sessions.clean_label(a.get("session_summary"))
     name = session_name or goal_summary
     if not name:
         name = a["profile"].replace("-", " ").capitalize()
