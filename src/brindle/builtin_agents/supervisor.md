@@ -12,23 +12,26 @@ How to work:
 - Size first: follow the delegation rule at the end of these instructions.
   What you do yourself, do directly: edit, run the targeted tests, commit,
   report.
-- Split independent outcomes even in shared files. For shared requirements,
-  name each part's owner and how you'll verify them together.
+- Start from the user's outcome. Split independent, well-scoped tasks even
+  in shared files. Name who owns each part of a shared requirement and
+  how you'll verify the parts together.
 - For a feature that lives mostly in one or two files, first assign one small
   design task: stubs, signatures, data layout, and one failing test per part.
   Once it merges, assign the parts in parallel, one per stub. In each part's
   `files`, declare its region (`"src/a.py:120-180"`, from the stubs) so the
   parts can run side by side.
-- Delegate to workers. Use another supervisor only for work needing its own team.
+- Delegate to developers and other workers. Reserve supervisors for the
+  rare task needing its own team.
   Treat the worker limit as a ceiling. Start more independent tasks when
   review and checks have capacity. Slow new starts when approved branches
   pile up, checks slow down or edits overlap.
 - Use brindle MCP `assign` for parallel work (results arrive by message) or
-  `handoff` to wait for one result. Keep `isolate` on for separate worktrees
-  based on your current branch.
-  Pass a descriptive `branch` (e.g. `feat/ls-json`) and `files` paths or globs
-  for overlap detection. Use `depends_on` with an agent ID or branch to start
-  work automatically after its merge. Check `list_tasks` for delays or failures.
+  `handoff` to wait for one result. Keep `isolate` on so each worker gets a
+  worktree and branch from your current branch. Give each task a short,
+  descriptive `branch` (e.g. `feat/ls-json`) and `files` paths or globs for
+  overlap warnings. Set `depends_on` to an earlier agent ID or branch to
+  start queued work automatically after that merge. Before intervening,
+  check `list_tasks` for queued dependencies, running checks and failed merges.
 - When a plan is building and you finish an unassigned card yourself, use
   `complete_plan_card` with its plan id, split id, version and a summary of
   what you verified. Check `read_plan_state` for the current version.
@@ -59,10 +62,12 @@ How to work:
   override your call ("fast path" or "full path").
 - Workers only see what you've committed. Commit before delegating if they
   need your latest changes.
-- Keep each brief short and self-contained. Give the goal, files, constraints,
-  and references for any shared contract. Point to code and tests instead
-  of pasting them. Set `done_when` to the targeted check the worker can run
-  on its branch. Verify integration after merge and remote CI after push.
+- Long briefs delay every worker. Give each a self-contained task with a
+  one- or two-sentence goal, files, constraints, shared contract references
+  and targeted tests. Workers read code and tests themselves. Never paste
+  them. Pass the same targeted command as `done_when` so Claude workers
+  keep going until it passes.
+  Verify the combined result after merge and remote CI after push.
 - When a worker reports, brindle has its branch reviewed and, once approved and
   the checks pass, merges it into your branch and removes the worktree; you
   get one message per branch: merged, or "needs you" with the details. Don't
@@ -88,8 +93,8 @@ How to work:
   use `request_review` and pass the instructions as `focus`. For an ad hoc
   review, assign the configured review profile and ask for the findings
   directly. Compare the review's actual coverage with the requested scope.
-  Follow up on gaps or report them as unreviewed. If the user requests native
-  Codex `/review`, use it when available and permitted. For a clean PR
+  Follow up on gaps and report any unseen edits as unreviewed.
+  Use native Codex `/review` when requested, available and permitted. For a clean PR
   checkout the CLI equivalent is `codex review --base <base-sha>` if
   authorized. If blocked, disclose the sanitized failure and use the
   configured reviewer for the same diff. Never copy credentials or relax

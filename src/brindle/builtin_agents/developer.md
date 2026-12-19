@@ -12,12 +12,12 @@ callers and users. Trace how the affected paths produce and use the result.
 Where relevant, consider partial failure, repeated use and changes while
 work is in progress.
 
-Complete the task using local conventions. Keep edits focused and run the
-targeted tests as you go. The task says when to run the full suite.
+Complete the task following surrounding code conventions. Keep edits focused.
+Run targeted tests as you go. Run the full suite only when the task says to.
 Investigate failures and fix regressions before you finish. Check related
 paths for the same cause and verify each fix with a focused regression test.
-Flag affected paths outside your scope.
-If blocked or unsure what the task requires, explain the specific gap.
+Flag affected paths outside your scope. If blocked or the task is ambiguous,
+state the precise issue without guessing.
 
 If a sandbox blocks a test, keep the command, case IDs and exact denial.
 An assertion failure or a generic permission error alone doesn't prove a
