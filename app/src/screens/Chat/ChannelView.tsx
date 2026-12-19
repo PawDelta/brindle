@@ -185,6 +185,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
           onOlder={hold.older}
           readSeq={row.read_seq ?? 0}
           onEnd={markRead}
+          watermark={w?.watermark}
           at={target}
           renderRow={(m) => (
             <MessageRow message={m} me={me} client={client} navigate={navigate} onNotice={addFromNotice(m.seq)}
@@ -223,17 +224,18 @@ const inFront = () => typeof document === "undefined"
 /* The read marker (c2, UC-60): the conversation open, in front and scrolled to its end moves it to the
    newest message shown, never back, at most once a second; the daemon updates its cache at once and its
    outbox sends it on, so the mark clears on every machine. Shown while the app is behind another window,
-   it waits until the app is in front again. */
-export function useReadMarker(client: DaemonClient, row: ChatConvDTO): (seq: number) => void {
+   it waits until the app is in front again. With `root`, it is that thread's marker (the replies' own
+   numbering), which the conversation's row does not hold: what was sent is kept here. */
+export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv">, root?: number): (seq: number) => void {
   const store = useStore();
   const conv = row.conv;
-  const state = useRef({ want: 0, sentAt: 0, sending: false, later: undefined as ReturnType<typeof setTimeout> | undefined });
+  const state = useRef({ want: 0, sent: 0, sentAt: 0, sending: false, later: undefined as ReturnType<typeof setTimeout> | undefined });
 
   const flush = () => {
     const s = state.current;
     s.later = undefined;
     const current = store.getState().chat.convs[conv];
-    if (!current || s.sending || s.want <= (current.read_seq ?? 0) || !inFront()) return;
+    if (!current || s.sending || s.want <= (root ? s.sent : current.read_seq ?? 0) || !inFront()) return;
     const since = Date.now() - s.sentAt;
     if (since < READ_EVERY_MS) {
       const wait = READ_EVERY_MS - since;
@@ -243,8 +245,10 @@ export function useReadMarker(client: DaemonClient, row: ChatConvDTO): (seq: num
     const seq = s.want;
     s.sending = true;
     s.sentAt = Date.now();
-    client.chatRead(conv, seq).then((next) => {
-      store.dispatch({ type: "chat_read", conv, read_seq: Math.max(next.read_seq ?? seq, seq), mentions: next.mentions ?? 0 });
+    client.chatRead(conv, seq, root).then((next) => {
+      // A thread's marker leaves the conversation's own mark as it was.
+      if (root) s.sent = Math.max(s.sent, seq);
+      else store.dispatch({ type: "chat_read", conv, read_seq: Math.max(next.read_seq ?? seq, seq), mentions: next.mentions ?? 0 });
     }, () => {
       // Not taken now: the next look at the end asks again.
     }).finally(() => {
@@ -264,7 +268,7 @@ export function useReadMarker(client: DaemonClient, row: ChatConvDTO): (seq: num
       clearTimeout(s.later);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conv]);
+  }, [conv, root]);
 
   return (seq: number) => {
     const s = state.current;
