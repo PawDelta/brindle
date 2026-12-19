@@ -27,6 +27,7 @@ check: {UI_CHECK}
 """
 
 
+@pytest.mark.variant("long stderr noise after stdout pushed the failure summary out of the saved tail")
 def test_check_output_keeps_failure(tmp_path, monkeypatch):
     script = tmp_path / "check.py"
     script.write_text(
