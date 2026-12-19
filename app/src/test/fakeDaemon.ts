@@ -245,6 +245,10 @@ export interface FakeChat {
   rules?: TeamRulesDTO;
   /* s2: the person's own sessions on this machine as Team chat sees them, by root agent id. */
   sessions?: Record<string, ChatSessionDTO>;
+  /* The next PUT /chat/sessions/{root}/private is answered with this refusal, once. `applied`: the switch
+     was kept before the refusal, as routes_chat does when the uploaded log's delete can't reach the server
+     (503 chat_offline, 502 refused); without it the switch is not kept (503 transcript_unreadable). */
+  privateRefusal?: { code: string; status: number; message: string; applied: boolean };
   /* b2: the organization's Slack connection, and each Slack channel's name by id. */
   slack?: ChatSlackState;
   slackChannels?: Record<string, string>;
@@ -3670,7 +3674,10 @@ export class FakeDaemon {
       }
       if (own[2] === "private" && method === "PUT") {
         if (typeof body.private !== "boolean") return error("invalid", "private is true or false", 422);
-        kept.private = body.private;
+        const refusal = chat.privateRefusal;
+        chat.privateRefusal = undefined;
+        if (!refusal || refusal.applied) kept.private = body.private;
+        if (refusal) return error(refusal.code, refusal.message, refusal.status);
         return answer();
       }
       if (own[2] === "tell" && method === "POST") {

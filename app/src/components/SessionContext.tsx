@@ -202,6 +202,9 @@ const TAG = /^[a-z0-9][a-z0-9-]{0,15}$/;
    holds is refused with one that is free, offered in place. The daemon answers with the tag it keeps. */
 function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
   const [tag, setTag] = useState<string | null>(null);
+  // The person's private switch as the daemon keeps it; null until it has been read.
+  const [priv, setPriv] = useState<boolean | null>(null);
+  const [privState, setPrivState] = useState<{ kind: "idle" | "busy" | "delete-waiting" | "delete-refused" | "error"; text?: string }>({ kind: "idle" });
   // The tag the server keeps for this session, read again when the daemon says the session changed (a
   // session not yet offered to the team has none). A rename makes any read still out stale.
   const reads = useRef(0);
@@ -210,7 +213,9 @@ function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
     const read = () => {
       const mine = ++reads.current;
       client.chatSession(root).then((got) => {
-        if (current && mine === reads.current && got.tag) setTag(got.tag);
+        if (!current || mine !== reads.current) return;
+        if (got.tag) setTag(got.tag);
+        if (typeof got.private === "boolean") setPriv(got.private);
       }, () => {});
     };
     read();
@@ -247,7 +252,51 @@ function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
         ...(taken && e.suggest ? { suggest: e.suggest } : {}) });
     }).finally(() => setBusy(false));
   };
-  return (
+  // Private stops the session's status and log at once and has the daemon delete what was uploaded. The
+  // daemon keeps the switch before it asks the server to delete, so a refusal is read again: what it holds
+  // is what shows, and a delete that waits on the server (offline) is told apart from a switch that failed.
+  const switchPrivate = (want: boolean) => {
+    if (privState.kind === "busy") return;
+    setPrivState({ kind: "busy" });
+    reads.current++;
+    client.chatSessionPrivate(root, want).then((got) => {
+      reads.current++;
+      setPriv(got.private ?? want);
+      setPrivState({ kind: "idle" });
+    }, async (e: unknown) => {
+      const why = e instanceof Error ? e.message : String(e);
+      const code = e instanceof DaemonError ? e.code : "";
+      const held = await client.chatSession(root).then((got) => got.private ?? null, () => null);
+      reads.current++;
+      if (held !== null) setPriv(held);
+      if (held === null || held !== want) setPrivState({ kind: "error", text: `Couldn't switch ${want ? "private" : "back"}: ${why}` });
+      else if (!want) setPrivState({ kind: "idle" });
+      else if (code === "chat_offline" || code === "chat_connecting") setPrivState({ kind: "delete-waiting" });
+      else setPrivState({ kind: "delete-refused", text: `Private, but the uploaded log isn't deleted: ${why}` });
+    });
+  };
+  const privControl = priv !== null && (
+    <div className="mx-s1 flex shrink-0 flex-wrap items-center gap-1 px-s1 text-[11.5px] text-ink-3" data-testid="chat-private" data-state={privState.kind}
+      title="A private session shares no status or log with teammates, and what it uploaded is deleted.">
+      <button type="button" role="switch" aria-checked={priv} aria-label="Keep this session private" disabled={privState.kind === "busy"}
+        className="rounded border border-line px-1 text-ink-2 hover:text-ink aria-checked:bg-surface-2" onClick={() => switchPrivate(!priv)}>
+        {priv ? "Private ✓" : "Private"}
+      </button>
+      {privState.kind === "delete-waiting" && (
+        <span role="status">The uploaded log is deleted as soon as the server answers.</span>
+      )}
+      {(privState.kind === "delete-refused" || privState.kind === "error") && (
+        <span role="alert" className="text-sap">
+          {privState.text}
+          {privState.kind === "delete-refused" && (
+            <button type="button" className="ml-1 underline" onClick={() => switchPrivate(true)}>Delete again</button>
+          )}
+        </span>
+      )}
+    </div>
+  );
+  return (<>
+    {privControl}
     <div className="mx-s1 flex shrink-0 flex-wrap items-center gap-1 px-s1 text-[11.5px] text-ink-3" data-testid="chat-tag" data-state={editing ? "editing" : "shown"}
       title="What teammates call this session in Team chat. Messages that used an old tag keep it.">
       <span>Chat tag</span>
@@ -275,5 +324,5 @@ function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
         </span>
       )}
     </div>
-  );
+  </>);
 }

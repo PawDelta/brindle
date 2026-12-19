@@ -1,5 +1,6 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { ChatSessionDTO } from "../store/chat";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { connectDaemon, inTestContext } from "../test/harness";
 import { REPO, root } from "../test/fixtures";
@@ -58,5 +59,72 @@ describe("SessionContext chat tag", () => {
     chat.sessions.sup1.tag = "cache";
     act(() => void daemon.publish("chat.changed", { payload: { org: "o_acme", what: "session", session: "sup1" } }));
     await waitFor(() => expect(shown()).toContain("cache"));
+  });
+});
+
+describe("SessionContext owner_privacy", () => {
+  afterEach(cleanup);
+
+  // A session already offered to the team (it has a channel), so it is not private.
+  function offered(refusal?: { code: string; status: number; message: string; applied: boolean }) {
+    const chat = {
+      state: { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [] },
+      messages: {}, threads: {}, pending: [], members: {}, people: [],
+      sessions: { sup1: { root_id: "sup1", tag: "cache", conv: "c_sessions", private: false } as ChatSessionDTO },
+      privateRefusal: refusal,
+    };
+    const daemon = new FakeDaemon({
+      repos: [{ repo_root: REPO, name: "proj" }],
+      workspaces: [root],
+      sessions: [{ id: "sup1", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship ls --json" }],
+      chat,
+    });
+    const client = daemon.client();
+    const { store } = connectDaemon(daemon, client);
+    store.dispatch({ type: "chat_state", state: chat.state });
+    render(inTestContext(
+      <SessionContext session={{ root: "sup1", repo: REPO }} route={{ screen: "session", root: "sup1", repo: REPO }} navigate={() => {}} refresh={async () => {}} />,
+      { client, store }, { daemon: true, sessions: true }));
+    return { chat, daemon };
+  }
+  const control = () => screen.getByRole("switch", { name: "Keep this session private" });
+
+  it("the owner switches a session private and back from the session's context", async () => {
+    const { chat } = offered();
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(control());
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("true"));
+    expect(chat.sessions.sup1.private).toBe(true);
+    fireEvent.click(control());
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
+    expect(chat.sessions.sup1.private).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offline: private holds at once and the uploaded log's delete is shown as waiting, not failed", async () => {
+    const { chat } = offered({ code: "chat_offline", status: 503, message: "the uploaded log is not deleted yet", applied: true });
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(control());
+    await waitFor(() => expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("delete-waiting"));
+    expect(chat.sessions.sup1.private).toBe(true);
+    expect(control().getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a switch the daemon didn't keep stays off and says why", async () => {
+    offered({ code: "transcript_unreadable", status: 503, message: "the session's transcript can't be read now", applied: false });
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(control());
+    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+    expect(control().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("error");
+  });
+
+  it("a server that refuses the log's delete leaves the session private and tells the owner to switch again", async () => {
+    offered({ code: "forbidden", status: 502, message: "the server refused to delete the uploaded log", applied: true });
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(control());
+    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+    expect(control().getAttribute("aria-checked")).toBe("true");
   });
 });
