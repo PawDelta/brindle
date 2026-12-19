@@ -444,24 +444,6 @@ def test_a3_a_second_accept_starts_nothing(accepting):
     assert [a for a in api.acts if a[1]["action"] == "accept"] == [("req_1", {"action": "accept", "expect": "submitted"})]
 
 
-def test_a3_a_missing_preset_entry_stops_the_session(accepting):
-    api, launched, client, repo = accepting
-    db = DB()
-    root = client.post("/v1/chat/requests/req_1/act",
-                       json={"action": "accept", "expect": "submitted", "repo": repo}).json()["session"]
-    assert session_log.stop_without_preset(db, root) is False          # its entry is there: it runs on
-    assert db.get_agent(root).status == "idle"
-
-    with permissions.editing() as store:
-        del store.session_presets[root]
-    assert session_log.stop_without_preset(db, root) is True
-    stopped = db.get_agent(root)
-    assert stopped.status == "failed" and stopped.failed_why == session_log.FAILED_PRESET
-    assert root not in permissions.load_store().session_presets         # nothing is written back
-    fail = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()
-    assert json.loads(fail[0]) == {"action": "fail", "expect": "working", "reason": session_log.PRESET_MISSING}
-
-
 def _accepted(client, repo):
     """The root of the restricted session accept starts, and its workspace."""
     db = DB()
@@ -592,12 +574,13 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     pytest.param("live", marks=pytest.mark.variant("With the link signed in the failure is queued and sent at once")),
     pytest.param("gone", marks=pytest.mark.variant("With no chat link the failure waits in the outbox for the owner")),
 ])
-def test_preset_enforcement_the_daemon_sweep_stops_a_session_whose_entry_vanished(accepting, monkeypatch, link):
+def test_a3_a_missing_preset_entry_stops_the_session_on_daemon_sweep(accepting, monkeypatch, link):
     from brindle import cull
 
     _api, _launched, client, repo = accepting
     db, root, _ws = _accepted(client, repo)
     assert session_log.request_of(db, root)["preset"] == "restricted"
+    assert session_log.stop_without_preset(db, root) is False
     assert session_log.sweep_presets(db) == [] and db.get_agent(root).status == "idle"    # its entry is there
     _without_preset(db, root)
     if link == "gone":
@@ -605,8 +588,9 @@ def test_preset_enforcement_the_daemon_sweep_stops_a_session_whose_entry_vanishe
     cull.sweep(db, now=1e10)
     stopped = db.get_agent(root)
     assert stopped.status == "failed" and stopped.failed_why == session_log.FAILED_PRESET
+    assert root not in permissions.load_store().session_presets
     fail = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()
-    assert json.loads(fail[0])["action"] == "fail"
+    assert json.loads(fail[0]) == {"action": "fail", "expect": "working", "reason": session_log.PRESET_MISSING}
     first = db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()[0]
     cull.sweep(db, now=1e10)           # once: the sweep's other steps may move the root on, never fail it twice
     again = db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'waiting'").fetchone()[0]
@@ -841,6 +825,7 @@ def test_r2_an_outside_agents_proposal_changes_nothing_until_a_person_accepts_it
     assert client.get("/v1/chat/proposals", params={"conv": CONV}).json()["proposals"] == []
 
 
+@pytest.mark.variant("A pooled suggestion must return the committed path without mutating the frozen decision reply")
 def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db, tmp_path, monkeypatch):
     """UC-54, scope repo: the rule is written as a learned rule in this machine's checkout and the route
     answers where (it answered 400: its reply was changed after it was made, and the DTO is frozen)."""
@@ -851,9 +836,11 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "suggestion",
                                              "text": "Pin the parser.", "by": {"kind": "brindle"},
                                              "rule": {"suggestion": "sg_1", "repo": "github.com/acme/search"}}])
-    _checkout(db, tmp_path)
+    checkout = _checkout(db, tmp_path)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     added = client.post("/v1/chat/suggestions/sg_1/decide",
                         json={"action": "add", "scope": "repo", "text": "Pin the parser.", "conv": CONV})
     assert added.status_code == 200, added.text
-    assert "Pin the parser." in Path(added.json()["committed"]).read_text()
+    committed = Path(added.json()["committed"])
+    assert committed.resolve().is_relative_to(checkout.resolve())
+    assert "Pin the parser." in committed.read_text()
