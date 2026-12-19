@@ -1676,8 +1676,9 @@ def test_session_pr_state_of_a_payload(payload, expected):
 
 
 @pytest.mark.parametrize("recorded", [
-    True,
-    pytest.param(False, marks=pytest.mark.variant("A PR the supervisor opened with gh is found by HEAD, not session_prs")),
+    pytest.param(True, marks=pytest.mark.variant("The reported case: a PR brindle recorded in session_prs, swept by"
+                                                 " refresh_pr_states' own loop, not found by HEAD")),
+    False,
 ])
 def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch, recorded):
     from brindle.daemon import session_review
