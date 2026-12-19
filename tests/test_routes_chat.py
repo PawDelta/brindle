@@ -383,6 +383,56 @@ def test_uc23_a_message_passed_to_a_session_is_recorded_for_the_channel(db, tmp_
     assert client.get("/v1/chat/conversations/c_general/messages").json()["messages"][0]["passed"] == passed
 
 
+@pytest.mark.parametrize("native", [True, False], ids=["native", "pane"])
+def test_uc23_instruction_replay_reaches_each_session_once_after_lost_replies_and_failed_writes(
+        db, tmp_path, monkeypatch, native):
+    """Passing a message on as an instruction is the person's own word: sending it again after a lost reply,
+    or after the channel's record of it failed to write, must not deliver it to the session a second time,
+    while a dispatch that failed is delivered by the next attempt. Each message and session is its own."""
+    from brindle import plan_outbox, tmux
+    from brindle.db import Agent, Workspace
+
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    for root in ("boss", "lead"):
+        db.add_agent(Agent(root, ws.id, "supervisor", "native" if native else "claude", None, "interactive", "idle",
+                           "w", None, 0, headless=1))
+    monkeypatch.setattr(tmux, "window_alive", lambda *a, **kw: True)
+    api = PassApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    synced(db, "c_general", [{"t": "message", "seq": s, "id": f"c_general:{s}", "at": s,
+                              "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
+    client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
+    tell = lambda root, seq: client.post(f"/v1/chat/sessions/{root}/tell",  # noqa: E731
+                                         json={"conv": "c_general", "seq": seq, "as": "instruction"})
+    inbox = lambda root: [r[0] for r in db.conn.execute(  # noqa: E731
+        "SELECT body FROM inbox WHERE agent_id=? ORDER BY id", (root,))]
+
+    # The channel's record fails to write after the session has the message: sent again, it is recorded only.
+    queue_chat = plan_outbox.queue_chat
+    monkeypatch.setattr(plan_outbox, "queue_chat", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
+    assert tell("boss", 1).status_code == 500
+    monkeypatch.setattr(plan_outbox, "queue_chat", queue_chat)
+    assert tell("boss", 1).status_code == 200
+    assert tell("boss", 1).status_code == 200            # the reply was lost: the app sends it again
+    assert len(inbox("boss")) == 1 and "ship it 1" in inbox("boss")[0]
+
+    # The dispatch itself fails: nothing reached the session, so the next attempt delivers it.
+    enqueue = DB.enqueue
+    monkeypatch.setattr(DB, "enqueue", lambda self, *a, **kw: (_ for _ in ()).throw(OSError("disk full")))
+    assert tell("boss", 2).status_code == 500
+    monkeypatch.setattr(DB, "enqueue", enqueue)
+    assert tell("boss", 2).status_code == 200
+    assert tell("lead", 1).status_code == 200            # another session is another delivery
+    assert [("ship it 1" in b, "ship it 2" in b) for b in inbox("boss")] == [(True, False), (False, True)]
+    assert len(inbox("lead")) == 1
+
+    asyncio.run(link.deliver("c_general"))
+    assert sorted((c[2], c[3]["session"]) for c in api.calls if c[0] == "call") == [
+        ("/conversations/c_general/messages/1/passed", "boss"), ("/conversations/c_general/messages/1/passed", "lead"),
+        ("/conversations/c_general/messages/2/passed", "boss")]
+
+
 class SlackApi(FakeApi):
     """The server's Slack routes (server.md, "Settle 8"): a link answers the channel's ``Conv``."""
 
