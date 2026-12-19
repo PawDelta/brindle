@@ -76,7 +76,16 @@ export function Notifications({ client }: NotificationsProps): ReactElement {
   };
   const setMe = (what: string, change: Parameters<DaemonClient["chatMe"]>[0]) => act(what, async () => {
     const next = await client.chatMe(change);
-    store.dispatch({ type: "chat_me", me: { ...(store.getState().chat.me ?? {}), ...next } });
+    const current = store.getState().chat;
+    if (!current.on || current.gen !== chat.gen || current.org !== chat.org || current.me?.sub !== me?.sub) return;
+    if (next.sub != null && next.sub !== me?.sub) return;
+    // Each control edits one preference, but the server returns the whole profile.
+    for (const key of ["notify", "pause_until", "told_notify"] as const) {
+      if (key in change && key in next && current.me?.[key] === me?.[key]) {
+        store.dispatch({ type: "chat_me", me: { ...current.me, [key]: next[key] } });
+        return;
+      }
+    }
   });
   const mute = (conv: string, muted: boolean) => act(`mute:${conv}`, async () => {
     const row = store.getState().chat.convs[conv];
