@@ -1671,7 +1671,81 @@ def test_session_pr_state_of_a_payload(payload, expected):
     got = session_review.pr_state_of("https://github.com/o/r/pull/391", payload)
     if got is not None:
         assert got.pop("conflicting", False) == (payload.get("mergeable") == "CONFLICTING")
+        got.pop("failed_runs", None)
     assert got == (expected and {"number": 391, "state": expected[0], "done": expected[1], "total": expected[2]})
+
+
+@pytest.mark.parametrize("recorded", [
+    pytest.param(True, marks=pytest.mark.variant("The reported case: a PR brindle recorded in session_prs, swept by"
+                                                 " refresh_pr_states' own loop, not found by HEAD")),
+    False,
+])
+def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch, recorded):
+    from brindle.daemon import session_review
+
+    class Inline:
+        def submit(self, fn, *args):
+            fn(*args)
+            done = Future()
+            done.set_result(None)
+            return done
+
+    url, now, alive = "https://github.com/o/r/pull/392", [1.0], [False]
+    answers = []
+    db.conn.execute("UPDATE agents SET headless=1 WHERE id='boss'")
+    if recorded:
+        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('boss', 'feat', ?, 1)",
+                        (url,))
+    else:
+        # The Inbox's lookup of the PR holding the session's HEAD, already made.
+        monkeypatch.setattr(session_review.status_cache, "read_head", lambda path: "c" * 40)
+        monkeypatch.setattr(session_review, "_head_cache", {("c" * 40, root[1].path): (0.0, [{"url": url}])})
+    monkeypatch.setattr(session_review, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(session_review, "_pr_pool", Inline())
+    monkeypatch.setattr(session_review, "_pr_cache", {})
+    monkeypatch.setattr(session_review, "_pr_flights", {})
+    monkeypatch.setattr(session_review, "_pr_changed", set())
+    monkeypatch.setattr(workspaces, "pull_request_checks", lambda u, cwd: answers.pop(0))
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: alive[0])
+    told = lambda: db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id = 'boss'").fetchone()[0]
+
+    def sweep(payload):
+        answers.append(payload)
+        now[0] += session_review.PR_STATE_TTL
+        session_review.refresh_pr_states(db)
+
+    sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
+    assert told() == 0                          # not running: nothing claimed, told later
+    alive[0] = True
+    sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
+    first = told()
+    assert first > 0
+    sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
+    assert told() == first                      # same head: told once
+    sweep({**_rollup("FAILURE"), "headRefOid": "b" * 40})
+    second = told()
+    assert second > first                       # a new push that fails again is news
+    sweep({**_rollup(None), "headRefOid": "b" * 40})
+    sweep({**_rollup("FAILURE"), "headRefOid": "b" * 40})
+    third = told()
+    assert third > second                       # a re-run that fails again on the same head is news too
+
+    def run(name, conclusion, finished):
+        return {"name": name, "status": "COMPLETED", "conclusion": conclusion, "completedAt": finished} \
+            if finished else {"name": name, "status": "IN_PROGRESS"}
+
+    def checks(*runs):
+        return {"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "b" * 40, "statusCheckRollup": list(runs)}
+
+    sweep(checks(run(None, "FAILURE", "t1")))
+    fourth = told()
+    assert fourth > third                       # re-run, failed again, never seen running between two reads
+    sweep(checks(run(None, "FAILURE", "t1"), run("shard 2", "FAILURE", "t2"), run("shard 3", None, None)))
+    sweep(checks(run(None, "FAILURE", "t1"), run("shard 2", "FAILURE", "t2"), run("shard 3", "FAILURE", "t3")))
+    sweep(checks(run(None, "SUCCESS", "t4"), run("shard 2", "FAILURE", "t2"), run("shard 3", "FAILURE", "t3")))
+    assert told() == fourth                     # more shards of the same run failing, one fixed by a re-run: no news
+    sweep(checks(run(None, "SUCCESS", "t4"), run("shard 2", "FAILURE", "t5"), run("shard 3", "FAILURE", "t3")))
+    assert told() > fourth                      # a told shard re-run and failed again
 
 
 def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):
