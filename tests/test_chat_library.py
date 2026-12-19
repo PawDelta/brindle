@@ -159,6 +159,7 @@ def test_sent_expiry_removes_a_sent_upload_offline_though_its_thread_was_never_o
     assert client.get(f"/v1/chat/files/{file}").status_code == 404
 
 
+@pytest.mark.variant("after upload the message must still name only the masked file in a mixed batch")
 def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_file_is_uploaded(monkeypatch):
     api = LibraryApi(convs={CONV: []})
     signed_in(monkeypatch, api)
