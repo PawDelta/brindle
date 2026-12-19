@@ -692,10 +692,19 @@ def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch)
     assert results == [("pending", None), ("pending", None)]
 
 
-def test_after_push_branch_requires_commit_scoped_check(db, root):
-    item = ("CI", "gh pr checks 678", None, None, None, None, "origin/main")
-    with pytest.raises(autopilot.AutopilotError):
-        autopilot.set_goal(db, "boss", "Publish", [item])
+def test_after_push_branch_requires_commit_scoped_check(db, root, monkeypatch):
+    # Test the branch guard independently of the Windows check for unsupported POSIX syntax.
+    monkeypatch.setattr(autopilot.spawn, "check_refusal", lambda cmd: None)
+
+    def set_check(cmd):
+        autopilot.set_goal(db, "boss", "Publish", [("CI", cmd, None, None, None, None, "origin/main")])
+
+    for cmd in ("gh pr checks 678", "gh pr checks 678 # $BRINDLE_PUSHED_SHA",
+                "gh api 'commits/$BRINDLE_PUSHED_SHA/status'", r"gh api commits/\$BRINDLE_PUSHED_SHA/status"):
+        with pytest.raises(autopilot.AutopilotError):
+            set_check(cmd)
+    set_check('gh api "commits/$BRINDLE_PUSHED_SHA/status"')
+    assert len(db.milestones("boss")) == 1
 
 
 @pytest.mark.variant("Incremental checks must retain earlier passes and finish the goal only after the last milestone passes")

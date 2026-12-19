@@ -265,7 +265,6 @@ class Plan:
 PROFILE_RE = re.compile(r"^\s*profile:\s*`?([\w.-]+)`?\s*$", re.I)
 PHASE_RE = re.compile(r"^\s*phase:\s*(\S.*?)\s*$", re.I)
 AFTER_PUSH_RE = re.compile(r"^\s*after_push:\s*(\S+)\s*$", re.I)
-PUSHED_SHA_REF = re.compile(r"(?<!\\)\$(?:BRINDLE_PUSHED_SHA\b|\{BRINDLE_PUSHED_SHA\})")
 REPO_RE = re.compile(r"^\s*repo:\s*`?([\w.-]+)`?\s*$", re.I)
 CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*`?(.+?)`?\s*$", re.I)
 FENCED_CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*$", re.I)   # the command is the fenced block below
@@ -859,7 +858,7 @@ def set_goal(db: DB, root_id: str, goal: str,
             continue
         if not re.fullmatch(r"[1-9]\d*|[\w.][\w.-]*/[^\s:*?\[\\]+", item[6]):
             raise AutopilotError("after_push needs a PR number or remote/branch")
-        if not item[6].isdecimal() and not PUSHED_SHA_REF.search(item[1] or ""):
+        if not item[6].isdecimal() and not _checks_pushed_sha(item[1]):
             raise AutopilotError("A remote/branch after_push check must reference $BRINDLE_PUSHED_SHA")
     for m in [] if carried else milestones:
         refusal = spawn.check_refusal(m[1]) if m[1] else None
@@ -2028,6 +2027,12 @@ def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
     return any(push_target(db, m) for m in db.milestones(root_id) if position is None or position == m.position)
 
 
+def _checks_pushed_sha(command: str | None) -> bool:
+    from brindle.permissions import shell_references_variable
+
+    return shell_references_variable(command or "", "BRINDLE_PUSHED_SHA")
+
+
 def _push_contains_merge(path: str, target: str, pushed: str, merged: str) -> bool:
     from brindle import git
 
@@ -2071,7 +2076,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     def ci_matches_push() -> bool:
         if target.isdecimal():
             return ci_client.pr_head_sha(checkout.path, target, env) == pushed
-        return bool(PUSHED_SHA_REF.search(m.check_cmd or ""))
+        return _checks_pushed_sha(m.check_cmd)
 
     ready = not waiting and ci_matches_push()
     with db.tx():

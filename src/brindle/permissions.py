@@ -5398,6 +5398,18 @@ def _script_tokens(command: str, *, credential_scan: bool = False,
     return out
 
 
+def shell_references_variable(command: str, variable: str) -> bool:
+    """Whether a shell command word contains an expandable reference to the named variable."""
+    for token in _script_tokens(command, credential_scan=True) or ():
+        if token[0] == "word":
+            word = token[1]
+            if any(name == variable for _, _, name, _ in word.refs):
+                return True
+            if any(shell_references_variable(sub, variable) for sub in word.substitutions):
+                return True
+    return False
+
+
 def _script_items(tokens: list[tuple]) -> list[tuple]:
     """The script as ``("kw", word)`` (``("kw", word, piped)`` for a group's
     braces: a pipe before its { or after its }), ``("for", name, values or None)`` and
