@@ -757,7 +757,11 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     root_id = _local_root(db, params)
     private = ChatPrivateDTO.model_validate(body).private
     with _cache_write(db, sub, link):
-        done = session_log.set_private(db, root_id, private)
+        try:
+            done = session_log.set_private(db, root_id, private, **({} if private else {"org": org}))
+        except OSError as e:     # the transcript could not be read to mark where sharing starts: stays private
+            raise ServiceError("transcript_unreadable", "the session's transcript can't be read now; "
+                                                        "it stays private, try again", 503) from e
     if done["delete_log"]:
         if _account(db) != (org, sub, link):
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
