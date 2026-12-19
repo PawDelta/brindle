@@ -393,6 +393,8 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
             (old_root_id, old_root_id),
         )
         c.execute("UPDATE agents SET parent_id=? WHERE parent_id=?", (new.id, old_root_id))
+        # Its workers' worktrees belong to the session now led by ``new``.
+        c.execute("UPDATE workspaces SET session_root=? WHERE session_root=?", (new.id, old_root_id))
         # What its workers wait on is the new supervisor's to settle: left
         # here it would refuse the old session's stops, and it can't close it.
         c.execute("UPDATE open_items SET supervisor_id=? WHERE supervisor_id=?", (new.id, old_root_id))

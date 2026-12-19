@@ -266,7 +266,7 @@ def test_attachment_approval_files_given_to_the_mcp_tool_reach_the_daemons_permi
 
     signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
     synced(db, CONV, [])
-    (tmp_path / "plan.md").write_text("the plan\n")
+    (tmp_path / "plan.md").write_bytes(b"the plan\n")
     ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
