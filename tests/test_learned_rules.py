@@ -494,7 +494,11 @@ def _private_session(db, root, branch):
     session_log.set_private(db, "lead-p", True)
 
 
-@pytest.mark.parametrize("gone", ["workspace", "supervisor"])
+@pytest.mark.parametrize("gone", [
+    pytest.param("workspace", marks=pytest.mark.variant(
+        "the removed workspace leaves no agent to trace: the reported leak after a failed grouping, which the "
+        "base shares as soon as the branch has no live workspace")),
+    "supervisor"])
 def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_path, pro, team, gone):
     """The grouping failed while a private session was live; by the next refresh its workspace (or its lead) is
     gone. Its finding has no known owner now and stays on this machine; a public one still goes up."""
