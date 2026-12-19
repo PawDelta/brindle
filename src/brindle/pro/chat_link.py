@@ -1090,12 +1090,35 @@ class ChatLink:
             applied += got
         return applied
 
+    async def _removed(self, conv: str, epoch: tuple[int, int], page: dict, after: int) -> bool:
+        """A removal can belong to a previous membership. Look ahead for the rejoin before
+        applying anything from that page, keeping the normal cache writes one page at a time."""
+        removed = False
+        while self._epoch_of(conv) == epoch and conv in self.members:
+            events = [e for e in page.get("events") or [] if isinstance(e, dict)
+                      and isinstance(e.get("seq"), int) and e["seq"] > after]
+            mine = [e for e in events if e.get("t") == "member" and e.get("sub") == self.me.get("sub")]
+            if mine:
+                removed = max(mine, key=lambda e: e["seq"]).get("change") != "added"
+            if not removed:
+                return False
+            if not events:
+                return True
+            after = max(e["seq"] for e in events)
+            if not page.get("more") and after >= int(page.get("head") or 0):
+                return True
+            page = await self._server(self.api.events, conv, after, PAGE)
+            self.stats["fetches"] += 1
+        return False
+
     async def _take_page(self, conv: str, epoch: tuple[int, int], page: dict, have: int) -> Any:
         """A fetched page applied, then what its events leave to read again: the same for a catch-up and
         for the read after a subscription is confirmed. ``have`` is what the cache had before the page.
         How many events were applied, or ``_REMOVED``."""
+        if await self._removed(conv, epoch, page, have):
+            return _REMOVED
         got = await self._db(self._apply, conv, epoch, page)
-        if got is _REMOVED or not got:
+        if not got:
             return got
         self.stats["applied"] += got
         await self.reread_pending(conv, epoch)
@@ -1221,9 +1244,6 @@ class ChatLink:
         if self._epoch_of(conv) != epoch or conv not in self.members:
             return 0
         events = [e for e in page.get("events") or [] if isinstance(e, dict) and isinstance(e.get("seq"), int)]
-        mine = [e for e in events if e.get("t") == "member" and e.get("sub") == self.me.get("sub")]
-        if mine and max(mine, key=lambda e: e["seq"]).get("change") != "added":
-            return _REMOVED
         have = int((chat_cache.conv_row(db, self.org, conv) or {}).get("have") or 0)
         got = chat_cache.apply_events(db, self.org, conv, events, head=int(page.get("head") or 0),
                                       floor=int(page.get("floor") or 0))
