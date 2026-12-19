@@ -1629,9 +1629,8 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
             pass
         raise _AccountChanged("chat_connecting", "Team chat account changed", 503)
 
-    preset = view.get("preset") or None
-    if (view.get("from") or {}).get("kind") == "agent" and preset is None:
-        preset = "restricted"      # the server's Settle 6: an agent's work is never unrestricted
+    # The server omits the preset for teammates. Their work gets the same restrictions on launch and resume.
+    preset = view.get("preset") or "restricted"
     branch = _branch_for(view)
     root = launch.get("root")
     where = (sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}")

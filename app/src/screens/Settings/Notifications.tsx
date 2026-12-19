@@ -6,11 +6,11 @@
    holds notifications and sounds (the Inbox number and the sidebar's marks still update) and raises what
    arrived when it ends. */
 
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
 import { h2, quiet } from "../../components/ui";
-import { chatConvs, type ChatMeDTO } from "../../store/chat";
+import { chatConvs, type ChatMeDTO, type ChatState } from "../../store/chat";
 import { useAppState, useStore } from "../../store/useStore";
 import { convTitle } from "../Chat/ChannelHeader";
 
@@ -55,39 +55,68 @@ function Part({ id, title, blurb, children }: { id: string; title: string; blurb
 }
 
 export function Notifications({ client }: NotificationsProps): ReactElement {
-  const store = useStore();
-  const on = useAppState((s) => s.chat.on);
-  const me = useAppState((s) => s.chat.me);
   const chat = useAppState((s) => s.chat);
+  if (!chat.on) {
+    return <p className="text-sm text-ink-3" data-testid="notifications" data-state="off">Notifications are for Team chat, which needs your organization's brindle Pro account signed in.</p>;
+  }
+  // Busy, errors and hidden threads belong to this account only.
+  return <AccountNotifications key={JSON.stringify([chat.gen, chat.org, chat.me?.sub])} chat={chat} client={client} />;
+}
+
+function AccountNotifications({ client, chat }: NotificationsProps & { chat: ChatState }): ReactElement {
+  const store = useStore();
+  const { me } = chat;
   const inbox = useAppState((s) => s.inbox);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // A followed thread unfollowed here: its row goes from the list until the Inbox reads again.
   const [unfollowed, setUnfollowed] = useState<string[]>([]);
 
-  if (!on) {
-    return <p className="text-sm text-ink-3" data-testid="notifications" data-state="off">Notifications are for Team chat, which needs your organization's brindle Pro account signed in.</p>;
-  }
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
-  const act = (what: string, work: () => Promise<unknown>) => {
+  const currentAccount = () => {
+    const current = store.getState().chat;
+    return mounted.current && current.on && current.gen === chat.gen && current.org === chat.org
+      && current.me?.sub === me?.sub ? current : null;
+  };
+  const act = async <T,>(what: string, work: () => Promise<T>, apply: (next: T, current: ChatState) => void) => {
     setBusy(what);
     setError(null);
-    work().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(null));
+    try {
+      const next = await work();
+      const current = currentAccount();
+      if (current) apply(next, current);
+    } catch (e) {
+      if (currentAccount()) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (currentAccount()) setBusy(null);
+    }
   };
-  const setMe = (what: string, change: Parameters<DaemonClient["chatMe"]>[0]) => act(what, async () => {
-    const next = await client.chatMe(change);
-    store.dispatch({ type: "chat_me", me: { ...(store.getState().chat.me ?? {}), ...next } });
+  const setMe = (what: string, change: Parameters<DaemonClient["chatMe"]>[0]) => act(what, () => client.chatMe(change), (next, current) => {
+    if (next.sub != null && next.sub !== me?.sub) return;
+    // Each control edits one preference, but the server returns the whole profile.
+    for (const key of ["notify", "pause_until", "told_notify"] as const) {
+      if (key in change && key in next && current.me?.[key] === me?.[key]) {
+        store.dispatch({ type: "chat_me", me: { ...current.me, [key]: next[key] } });
+        return;
+      }
+    }
   });
-  const mute = (conv: string, muted: boolean) => act(`mute:${conv}`, async () => {
-    const row = store.getState().chat.convs[conv];
-    const next = await client.chatPrefs(conv, { muted });
-    if (row) store.dispatch({ type: "chat_conv", conv, row: { ...row, ...next } });
+  const mute = (conv: string, muted: boolean) => act(`mute:${conv}`, () => client.chatPrefs(conv, { muted }), (next, current) => {
+    const row = current.convs[conv];
+    if (!row || next.conv !== conv || next.muted == null || row.muted !== chat.convs[conv]?.muted) return;
+    store.dispatch({ type: "chat_conv", conv, row: { ...row, muted: next.muted } });
   });
-  const unfollow = (item: InboxItemDTO) => act(`follow:${item.item_key}`, async () => {
+  const unfollow = (item: InboxItemDTO) => {
     const c = item.chat!;
-    await client.chatPrefs(c.conv, { follow: { root: c.root!, on: false } });
-    setUnfollowed((now) => [...now, item.item_key ?? ""]);
-  });
+    return act(`follow:${item.item_key}`, () => client.chatPrefs(c.conv, { follow: { root: c.root!, on: false } }), () => {
+      setUnfollowed((now) => [...now, item.item_key ?? ""]);
+    });
+  };
 
   const level: Level = me?.notify ?? "all";
   const pausedUntil = me?.pause_until && me.pause_until * 1000 > Date.now() ? me.pause_until : null;
