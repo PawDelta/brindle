@@ -23,6 +23,7 @@ def test_over_limit(report, limit, over, monkeypatch):
     assert conftest._over_limit(report, limit) is over
     # Only a test over the limit fails the session, which names it.
     monkeypatch.setattr(conftest, "_SLOW_TESTS", [])
+    monkeypatch.setattr(conftest, "_DURATION_RUN", {"report": None, "rerun": None})   # not this run's report
     monkeypatch.setattr(conftest, "_duration_limit", lambda: limit)
     conftest.pytest_runtest_logreport(report)
     lines = []
