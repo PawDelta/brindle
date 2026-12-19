@@ -4,7 +4,7 @@
    author) is listed by name, generically. A change of links that lost to another member's shows what
    changed and is not sent again. */
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient, Repo } from "../../api/client";
 import { LoadingButton } from "../../components/LoadingButton";
 import { PersonAvatar } from "../../components/PersonAvatar";
@@ -27,9 +27,25 @@ export interface MembersProps {
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const KNOWN = new Set(["person", "team", "session"]);
 
+// Capture the account and sheet at request time. Only a still-open sheet can act on the reply.
+function useSourceRow(client: DaemonClient, conv: string) {
+  const store = useStore();
+  const lifetime = useRef(0);
+  useLayoutEffect(() => () => { lifetime.current++; }, [client, store, conv]);
+  return () => {
+    const { gen } = store.getState().chat;
+    const started = lifetime.current;
+    return () => {
+      const chat = store.getState().chat;
+      return started === lifetime.current && chat.gen === gen ? chat.convs[conv] : undefined;
+    };
+  };
+}
+
 export function Members({ client, conv, onClose, onGroup }: MembersProps): ReactElement {
   const store = useStore();
   const channel = conv.type === "channel";
+  const captureSource = useSourceRow(client, conv.conv);
   const [members, setMembers] = useState<ChatMemberDTO[] | null>(null);
   const [adding, setAdding] = useState<Who[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -55,17 +71,22 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
   // A group from a direct conversation: everyone in it and the people added, as one new conversation (the
   // server answers the one that exists for that set of people).
   const group = () => {
+    const currentRow = captureSource();
+    if (!currentRow()) return;
     const people = [...current.filter((m) => (m.kind ?? "person") === "person" && m.sub).map((m) => ({ kind: "person" as const, id: m.sub! })), ...adding];
     setBusy(true);
     setError(null);
     const before = store.getState().chat.convs;
-    client.chatCreate({ type: "dm", members: people }).then((made) => {
-      // A previously known group may have disappeared while the server looked it up.
-      if (before[made.conv] && !store.getState().chat.convs[made.conv]) return;
-      setAdding([]);
-      onGroup?.(made);
-    }, (e: unknown) => setError(said(e)))
-      .finally(() => setBusy(false));
+    client.chatCreate({ type: "dm", members: people }).then(
+      (made) => {
+        if (!currentRow()) return;
+        // A previously known group may have disappeared while the server looked it up.
+        if (before[made.conv] && !store.getState().chat.convs[made.conv]) return;
+        setAdding([]);
+        onGroup?.(made);
+      },
+      (e: unknown) => { if (currentRow()) setError(said(e)); },
+    ).finally(() => setBusy(false));
   };
   return (
     <Sheet label="Members" title="Members" subtitle={channel ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
@@ -115,6 +136,7 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
 /* The repositories linked to a channel: this machine's projects to tick, saved from the version shown. */
 function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   const store = useStore();
+  const captureSource = useSourceRow(client, conv.conv);
   const [repos, setRepos] = useState<Repo[]>([]);
   const linked = (conv.links ?? []).map((l) => l.repo_root).filter((r): r is string => !!r);
   const [chosen, setChosen] = useState<string[]>(linked);
@@ -126,18 +148,34 @@ function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
   const others = (conv.links ?? []).filter((l) => !l.repo_root);
   const dirty = chosen.slice().sort().join("\n") !== linked.slice().sort().join("\n");
   const save = async () => {
+    const currentRow = captureSource();
+    const base = currentRow();
+    if (!base) return;
     setConflict(null);
     setError(null);
+    let next: ChatConvDTO;
+    let conflict = false;
     try {
-      const next = await client.chatLinks(conv.conv, chosen, conv.version ?? undefined);
-      store.dispatch({ type: "chat_conv", conv: conv.conv, row: { ...conv, ...next } });
+      next = await client.chatLinks(conv.conv, chosen, conv.version ?? undefined);
     } catch (e) {
       const now = conflictOf(e);
-      if (now) {
-        setConflict({ was: conv, now });
-        store.dispatch({ type: "chat_conv", conv: conv.conv, row: { ...conv, ...now } });
-      } else setError(said(e));
+      if (!now) {
+        if (currentRow()) setError(said(e));
+        return;
+      }
+      next = now;
+      conflict = true;
     }
+    const current = currentRow();
+    if (!current || next.conv !== conv.conv) return;
+    if (current.version != null && next.version != null && current.version > next.version) return;
+    const row = { ...current, ...next };
+    // A conflict can include cached message and read state from before a bus update.
+    for (const key of ["head", "floor", "read_seq", "mentions", "muted", "unread", "behind"] as const) {
+      if (current[key] !== base[key]) Object.assign(row, { [key]: current[key] });
+    }
+    if (conflict) setConflict({ was: conv, now: row });
+    store.dispatch({ type: "chat_conv", conv: conv.conv, row });
   };
   return (
     <section className="grid gap-2" aria-label="Linked repositories">
