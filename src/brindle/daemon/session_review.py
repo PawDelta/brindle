@@ -876,7 +876,8 @@ def _notify_head_pr_ci_failures(db: DB) -> None:
     """The same for a PR a supervisor opened itself with ``gh`` that brindle
     hasn't recorded (only an autopilot goal read adopts one): found, as the
     Inbox finds it, by the session's HEAD. Reads only the HEAD lookups the
-    Inbox already made (the ones behind its failed-CI card), never starts one."""
+    Inbox already made (the ones behind its failed-CI card), never starts one,
+    and runs no git: a lookup is only made for a HEAD with session work."""
     for row in db.conn.execute(
             "SELECT id FROM agents WHERE parent_id IS NULL AND dismissed_at IS NULL"
             " AND status NOT IN ('done', 'exited', 'failed', 'paused')"
@@ -886,10 +887,10 @@ def _notify_head_pr_ci_failures(db: DB) -> None:
         if ws is None:
             continue
         try:
-            head = status_cache.read_head(ws.path)
-            if not head or not head_has_session_work(ws.path, ws.base_branch, head):
-                continue
+            head = status_cache.read_head(ws.path)    # a file read
         except (git.GitError, OSError):
+            continue
+        if not head:
             continue
         with _pr_lock:
             cached = _head_cache.get((head, ws.path))
