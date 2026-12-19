@@ -62,7 +62,8 @@ class RequestsApi(FakeApi):
         row["state"] = {"accept": "working", "reject": "rejected", "fail": "failed", "delete": "canceled",
                         "complete": "completed"}[action]
         if action == "accept":
-            row["preset"] = "restricted"
+            if row["from"]["kind"] == "agent":
+                row["preset"] = "restricted"
             # The server's exchange names who acted, from the authenticated caller (chat._by).
             row["exchange"] = [*row["exchange"], {"at": 1, "type": "accepted", "text": "", "by": {
                 "kind": "person", "sub": row["to"]["sub"], "device": self.accepted_by_device or self.device_id()}}]
@@ -184,8 +185,9 @@ def test_queued_accept_launches_once_on_delivery(accepting, monkeypatch, start_f
 
 
 @pytest.mark.variant("A stop after kickoff must not leave a request marker that skips the remote mail on restart")
-def test_queued_accept_resumes_both_messages_on_the_same_root_after_interruption(accepting, monkeypatch):
+def test_queued_accept_restricted_resumes_both_messages_on_the_same_root_after_interruption(accepting, monkeypatch):
     api, launched, _, repo = accepting
+    api.requests["req_1"]["from"] = {"kind": "person", "sub": "usr_maya"}
     db = DB()
     plan_outbox.queue_chat(db, api.sub, f"{api.org}/{CONV}",
                            ("act-accept-req_1", "/requests/req_1/act", {"action": "accept", "expect": "submitted"}),
@@ -207,12 +209,14 @@ def test_queued_accept_resumes_both_messages_on_the_same_root_after_interruption
         with pytest.raises(DaemonStopped):
             asyncio.run(chat_link.active().drain_outbox())
     root, = launched
+    assert permissions.load_store().session_presets.get(root) == "restricted"
     link = signed_in(monkeypatch, api)
     asyncio.run(link.drain_outbox())
     asyncio.run(link.drain_outbox())
     assert launched == [root] and session_log.session_for_request(db, "req_1") == root
+    assert session_log.request_of(db, root)["preset"] == "restricted"
     mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id=? ORDER BY id", (root,)).fetchall()
-    assert [row["sender_id"] for row in mail] == [None, "remote:agent:planner-bot"]
+    assert [row["sender_id"] for row in mail] == [None, "remote:person:usr_maya"]
     assert REQUEST_TEXT not in mail[0]["body"] and REQUEST_TEXT in mail[1]["body"]
 
 
@@ -660,9 +664,11 @@ def test_preset_enforcement_a_stop_that_fails_is_retried_and_overlapping_stops_q
     assert waiting.fetchone()[0] == 1 and db.get_agent(root).failed_why == session_log.FAILED_PRESET
 
 
-def test_preset_enforcement_resuming_a_paused_session_whose_entry_vanished_starts_nothing(accepting):
+def test_preset_enforcement_accept_restricted_blocks_resume_after_preset_loss(accepting):
     api, launched, client, repo = accepting
+    api.requests["req_1"]["from"] = {"kind": "person", "sub": "usr_maya"}
     db, root, _ws = _accepted(client, repo)
+    assert permissions.load_store().session_presets.get(root) == "restricted"
     db.set_status(root, "paused")
     _without_preset(db, root)
     assert agents.resume(db, root) == []
