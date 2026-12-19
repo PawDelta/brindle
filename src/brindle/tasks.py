@@ -548,11 +548,21 @@ def orphan_assignment(db: DB, task: Task, repo_root: str) -> bool:
             and db.get_workspace(task.caller_ws_id) is None)
 
 
+def _caller_root(db: DB, t: Task) -> str:
+    """The session ``t`` was queued for. A removed nested supervisor still
+    belongs to the session its workspace was cut for."""
+    from brindle import autopilot
+
+    if db.get_agent(t.caller_id) is None and (ws := db.get_workspace(t.caller_ws_id)) and ws.session_root:
+        return autopilot.root_of(db, ws.session_root)
+    return autopilot.root_of(db, t.caller_id)
+
+
 def stalled_holder(db: DB, holder: str, repo_root: str, *, probe: bool = True) -> str | None:
     """Why another session's ``holder`` in ``repo_root`` can't make progress,
     or None. The holder is a worker id or ``task:<id>`` (stalled when its own
     worker is paused, closed, locked to another sign-in or long idle with no
-    live process, or when its session is), or a session's ``workspace:<id>``
+    live process, or when its session is or its record is gone), or a session's ``workspace:<id>``
     or attached-repo branch (stalled when every session owning it is). A task
     is never held behind such work: it starts with a warning instead. Without
     ``probe`` the sign-in lock isn't asked (assign's reply reads only the
@@ -565,7 +575,7 @@ def stalled_holder(db: DB, holder: str, repo_root: str, *, probe: bool = True) -
         if t and orphan_assignment(db, t, repo_root):
             return ORPHAN_REASON
         worker = db.get_agent(t.agent_id) if t and t.agent_id else None
-        root_ids = [autopilot.root_of(db, t.caller_id)] if t and t.caller_id else []
+        root_ids = [_caller_root(db, t)] if t and t.caller_id else []
     elif not holder.startswith("workspace:") and (agent := db.get_agent(holder)) is not None:
         worker, root_ids = agent, [autopilot.root_of(db, agent.id)]
     else:   # a session's own workspace or attached branch: only its supervisors count
@@ -573,11 +583,12 @@ def stalled_holder(db: DB, holder: str, repo_root: str, *, probe: bool = True) -
     now = time.time()
     if worker is not None and worker.parent_id and (why := _agent_stalled(worker, probe, now)):
         return f"its worker {worker.id} {why}"
-    roots = [r for r in map(db.get_agent, dict.fromkeys(root_ids)) if r is not None]
-    whys = [_agent_stalled(r, probe, now) for r in roots]
+    # A session whose supervisor's record was removed lands nothing either.
+    roots = [(rid, db.get_agent(rid)) for rid in dict.fromkeys(root_ids)]
+    whys = [_agent_stalled(r, probe, now) if r else "is gone" for _, r in roots]
     if not whys or not all(whys):
         return None
-    return "; ".join(f"session {r.id} {why}" for r, why in zip(roots, whys))
+    return "; ".join(f"session {rid} {why}" for (rid, _), why in zip(roots, whys))
 
 
 def _unless_stalled(db: DB, clash: Clash, repo_root: str, *, probe: bool = True) -> Clash:
