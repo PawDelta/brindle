@@ -822,19 +822,28 @@ class Team:
         sent. A group's title and rule were worded from findings beyond its own: the grouping copies one
         wording to a group per profile, and a later match carries an existing group's wording to another
         profile's. So the wording's sources are the findings of every group in the repository with the
-        same title; when any of them isn't known to be shareable, a finding goes up in its own words."""
+        same title, as titles are saved (masked); when any of them isn't known to be shareable, or the
+        group isn't saved to trace them by, a finding goes up in its own words."""
+        def as_saved(title: str) -> str:
+            return _norm(mask(title or ""))   # saved titles are masked: mask both sides so they compare alike
+
+        saved = {r.key: r for r in self.db.learned_rules(self.repo_root)}
         worded: dict[str, set[int]] = {}
-        for r in self.db.learned_rules(self.repo_root):
-            worded.setdefault(_norm(r.title), set()).update(i for i in _ids(r.findings) if isinstance(i, int))
-        grouped = {f.id: worded.get(_norm(rule.title), set())
-                   | {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id}
-                   for f, rule, _matched in filed}
-        shareable = _shareable(self.db, set().union(*grouped.values()) if grouped else set())
+        for r in saved.values():
+            worded.setdefault(as_saved(r.title), set()).update(i for i in _ids(r.findings) if isinstance(i, int))
+        grouped: dict[int, set[int] | None] = {}
+        for f, rule, _matched in filed:
+            own = saved.get(rule.key)
+            grouped[f.id] = None if own is None else (
+                worded.get(as_saved(own.title), set()) | worded.get(as_saved(rule.title), set())
+                | {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id})
+        shareable = _shareable(self.db, {f.id for f, _r, _m in filed}.union(*(g for g in grouped.values() if g)))
         rows = []
         for f, rule, matched in filed:
             if f.id not in shareable:
                 continue
-            words = f"{rule.title}: {rule.rule}" if grouped[f.id] <= shareable else f.text
+            sources = grouped[f.id]
+            words = f"{rule.title}: {rule.rule}" if sources is not None and sources <= shareable else f.text
             summary = mask(_one_line(words))[:SUMMARY_CHARS]
             rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
                          "summary": summary, "seen_at": int(time.time())})

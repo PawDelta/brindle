@@ -526,7 +526,9 @@ def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_pa
     else:
         db.delete_agent("lead-p")                 # session retention drops the lead, keeping its workspace
     team.uploads.clear()
-    learned_rules.refresh(db, root, FakeModel(lambda ids: bare_except(ids, title="bare except in secret-billing-svc")))
+    # A title the saved group holds masked: the wording is traced by its saved form, not the model's.
+    title = "bare except in secret-billing-svc https://user:demo@example.org"
+    learned_rules.refresh(db, root, FakeModel(lambda ids: bare_except(ids, title=title)))
     [(_repo, uploaded)] = team.uploads
     assert [r["branch"] for r in uploaded] == ["feat/pub"]
     assert "secret-billing-svc" not in uploaded[0]["summary"]
