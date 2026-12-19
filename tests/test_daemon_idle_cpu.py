@@ -2,10 +2,41 @@
 whose git status can't be read isn't asked again every sweep, and a session
 root runs one sidebar, never two."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from brindle import bus
 from brindle.db import Agent, Workspace
+
+
+def test_daemon_idle_cpu_packed_refs_read_once_per_revision(tmp_path, monkeypatch):
+    from brindle import status_cache
+    from brindle.daemon import session_review
+
+    own = tmp_path / ".git"
+    own.mkdir()
+    (own / "HEAD").write_text("ref: refs/heads/session\n")
+    packed = own / "packed-refs"
+    ws = Workspace("w", str(tmp_path), "s", "worktree", "session", "main", str(tmp_path), None, "s", 0)
+    reads = 0
+    read_text = Path.read_text
+
+    def counted(path, *args, **kwargs):
+        nonlocal reads
+        if path == packed:
+            reads += 1
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    for version, sha in enumerate(("a" * 40, "b" * 40), start=1):
+        replacement = own / "new-refs"
+        replacement.write_text(f"{sha} refs/heads/session\n{sha} refs/remotes/origin/main\n")
+        replacement.replace(packed)
+        for _ in range(3):
+            assert status_cache.read_head(tmp_path) == sha
+            fp = session_review._fingerprint(ws, "main")
+            assert fp is not None and (fp.head, fp.origin) == (sha, sha)
+        assert reads == version
 
 
 def test_a_failing_status_backs_off_instead_of_running_git_every_sweep(db, tmp_path):
