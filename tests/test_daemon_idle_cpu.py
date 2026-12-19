@@ -72,6 +72,7 @@ def test_daemon_idle_cpu_db_open_avoids_redundant_permission_writes(tmp_path, mo
         first.conn.close()
 
 
+@pytest.mark.variant("Polling status and readiness together detects duplicate reads of the same packed refs.")
 def test_daemon_idle_cpu_packed_refs_read_once_per_revision(tmp_path, monkeypatch):
     from brindle import status_cache
     from brindle.daemon import session_review
