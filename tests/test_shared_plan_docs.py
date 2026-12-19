@@ -1918,7 +1918,7 @@ def test_local_author_sees_an_optional_reviewers_request_on_its_imported_thread(
     assert plans.to_dto(db, plans.get(db, pid))["gate"]["change_request_threads"] == []
 
 
-def test_a_library_change_request_notifies_session_once(db, parts):
+def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db, parts):
     pid, lib, net = parts
     sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
     lib.open_draft()                    # co-edited in a live draft, and its frozen version is out for sign-off
@@ -1931,34 +1931,27 @@ def test_a_library_change_request_notifies_session_once(db, parts):
          "status": "open", "at": 9, "anchor": anchor, "replies": []},
         {"id": 92, "rev": lib.rev, "author": "u_a", "kind": "comment", "text": "Name the regions.",
          "status": "open", "at": 9, "anchor": anchor, "replies": []},
-        {"id": 93, "rev": lib.rev, "author": "u_b", "kind": "comment", "text": "Looks fine to me.",
-         "status": "open", "at": 9, "anchor": anchor, "replies": []},
-        {"id": 94, "rev": lib.rev - 1, "author": "u_a", "kind": "comment", "text": "Earlier review.",
-         "status": "open", "at": 7, "anchor": anchor, "replies": []},
     ]
     before, plan = len(messages(db)), plans.get(db, pid)
+    event_cursor = bus.tail(db)[-1]["id"]
     sd.sync(db, pid, **net)
-    told = messages(db)[before:]
-    assert len(told) == 1
-    assert "Cover rollback." in told[0] and "Name the regions." in told[0] and "Looks fine" not in told[0]
-    assert "Earlier review." not in told[0]
+    sd.sync(db, pid, **net)
+    assert not messages(db)[before:]
+    assert any(event["payload"]["visual"] == pid
+               for event in bus.tail(db, event_cursor, kinds=("visual.plan_changed",)))
     after = plans.get(db, pid)
-    # Only a notice: no verdict, no new revision, and the gate still waits on the owner's next one.
     assert (after["state"], after["rev"], after["decision"]) == (plan["state"], plan["rev"], plan["decision"])
-    assert plans.to_dto(db, after)["gate"]["state"] == plans.CHANGES
+    read = plans.to_dto(db, after)
+    assert read["gate"]["state"] == plans.CHANGES
+    assert read["gate"]["change_request_threads"] == [read["threads"][0]["id"]]
+    assert all(not thread["sent"] for thread in read["threads"])
 
-    sd.sync(db, pid, **net)
-    assert len(messages(db)) == before + 1
-
-    # With only the request's comments open, the person sends the live draft back writing nothing more:
-    # the redirect points the supervisor at the request it was told of, not at an empty send-back.
-    lib.threads[2]["status"] = "resolved"
-    lib.threads[3]["status"] = "resolved"
-    sd.sync(db, pid, **net)
-    request = plans.to_dto(db, after)["gate"]["change_request_threads"]
+    # The author sends the live draft back without writing an additional comment.
     plans.decide(db, pid, after["rev"], False, approval=PERSON_IN_APP)
-    [verdict] = messages(db)[before + 1:]
-    assert plans.SENT_BACK_BLANK not in verdict and f"#{request[0]}" in verdict
+    sd.sync(db, pid, **net)
+    [verdict] = messages(db)[before:]
+    assert verdict.count("Cover rollback.") == verdict.count("Name the regions.") == 1
+    assert all(thread["sent"] for thread in plans.to_dto(db, plans.get(db, pid))["threads"])
 
 
 @pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")

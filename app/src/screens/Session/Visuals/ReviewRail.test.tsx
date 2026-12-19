@@ -75,12 +75,18 @@ it("requests changes against open feedback including the saved draft only while 
   let plan: SharedDesign = { ...visual, id: "drafted", state: "open", markdown: "", lede: "Summary", decisions: [decision], sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
     gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: false };
   const sent: string[] = [];
+  const requests: number[] = [];
   let hold: Promise<void> | null = null;
+  let holdRequest: Promise<void> | null = null;
   const client = { libraryPeople: async () => ({ people: [] }), sharedDesign: async () => plan,
     writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
       sent.push(`${tail}:${String(body.text)}`);
       await hold;
       const id = (plan.threads?.length ?? 0) + 1;
+      if (body.request_changes) {
+        requests.push(id);
+        await holdRequest;
+      }
       plan = { ...plan, gate: { ...gate!, change_request_threads: body.request_changes ? [id] : [] },
         threads: [...(plan.threads ?? []), { id, at: 2, rev: Number(body.rev), author: "person", kind: "comment", status: "open",
         question: false, text: String(body.text), anchor: body.anchor as { kind: "decision"; decision: string } }] };
@@ -118,7 +124,18 @@ it("requests changes against open feedback including the saved draft only while 
   // The returned plan includes the new comment before the reader has rendered it.
   fireEvent.click(within(screen.getByTestId("plan-decision")).getByRole("button", { name: "Comment" }));
   fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "Cover rollback." } });
+  let releaseRequest!: () => void;
+  holdRequest = new Promise<void>(resolve => { releaseRequest = resolve; });
+  hold = new Promise<void>(resolve => { release = resolve; });
   await act(async () => fireEvent.click(request));
+  expect(requests).toEqual([]);
+  hold = null;
+  await act(async () => release());
+  expect(requests).toEqual([4]);
+  // The comment has saved, and the request write is still outstanding.
+  await act(async () => fireEvent.click(request));
+  await act(async () => releaseRequest());
+  expect(requests).toEqual([4]);
   expect(plan.gate?.change_request_threads).toEqual([4]);
   expect(plan.threads).toHaveLength(4);
   expect(plan.threads![3].text.match(/#\d+/g)).toEqual(["#3"]);
@@ -127,7 +144,7 @@ it("requests changes against open feedback including the saved draft only while 
   expect(request).toHaveProperty("disabled", true);
 });
 
-it("stops at a refused draft even with older feedback, and distinguishes a queued request from a sent one", async () => {
+it.each(["refused", "waiting"] as const)("explains why a %s draft stops the request, and distinguishes a queued request from a sent one", async (state) => {
   const plan: SharedDesign = { ...visual, id: "delivery", state: "open", markdown: "", lede: "Summary", decisions: [decision],
     sections: [{ id: "context", title: "Context", markdown: "Notes" }], split: [], queued: 0,
     gate, me: "alice", author: "sam", can_comment: true, can_sign_off: true, signed_off: false,
@@ -135,7 +152,7 @@ it("stops at a refused draft even with older feedback, and distinguishes a queue
   const outbox: NonNullable<Plan["outbox"]> = [];
   const client = { libraryPeople: async () => ({ people: [] }), sharedDesign: async () => ({ ...plan, outbox: [...outbox] }),
     writeSharedDesign: async (_id: string, tail: string, body: Record<string, unknown>) => {
-      outbox.push({ client_id: String(body.client_id), tail: "/" + tail, state: body.request_changes ? "waiting" : "refused", body });
+      outbox.push({ client_id: String(body.client_id), tail: "/" + tail, state: body.request_changes ? "waiting" : state, body });
       return { id: plan.id, me: plan.me, outbox: [...outbox] } as SharedDesign;
     } };
   render(<SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />);
@@ -143,11 +160,12 @@ it("stops at a refused draft even with older feedback, and distinguishes a queue
   fireEvent.change(within(screen.getByTestId("thread-draft")).getByRole("textbox"), { target: { value: "New feedback" } });
   const request = screen.getByTestId("plan-request-changes");
   await act(async () => fireEvent.click(request));
-  expect(outbox.map(item => item.state)).toEqual(["refused"]);
-  expect(screen.getByTestId("shared-design-reader").querySelector('[data-state="refused"]')).toBeTruthy();
+  expect(outbox.map(item => item.state)).toEqual([state]);
+  expect(screen.getByTestId("shared-design-reader").querySelector(`[data-state="${state}"]`)).toBeTruthy();
   expect(screen.queryByTestId("request-changes-panel")).toBeNull();
+  expect(within(screen.getByTestId("plan-verdict")).getByRole("alert")).toBeTruthy();
   await act(async () => fireEvent.click(request));
-  expect(outbox.map(item => item.state)).toEqual(["refused", "waiting"]);
+  expect(outbox.map(item => item.state)).toEqual([state, "waiting"]);
   expect(screen.getByTestId("plan-next").dataset.state).toBe("pending");
   expect(request).toHaveProperty("disabled", true);
 });
@@ -231,7 +249,16 @@ it("records a required change note against the whole plan on a frozen revision",
   const submit = panel.getByRole("button", { name: "Request changes" });
   expect(submit).toHaveProperty("disabled", true);
   fireEvent.change(panel.getByRole("textbox"), { target: { value: "Cover rollback." } });
-  await act(async () => fireEvent.click(submit));
+  const text = panel.getByRole("textbox");
+  await act(async () => {
+    fireEvent.click(submit);
+    // Keep the newer draft while the request that was just submitted is saved.
+    fireEvent.change(text, { target: { value: "Also check the migration." } });
+  });
+  expect(submit).toHaveProperty("disabled", true);
+  expect(panel.getByRole("alert")).toBeTruthy();
+  expect(text).toHaveProperty("value", "Also check the migration.");
+  fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
   expect(plan.threads).toMatchObject([{ status: "open", kind: "comment", question: false, anchor: { kind: "section", section: "lede" } }]);
   expect(within(screen.getByTestId("thread-1")).getByText("Cover rollback.")).toBeTruthy();
   expect(screen.getByTestId("signoff-alice").dataset.state).toBe("changes");

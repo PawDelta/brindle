@@ -891,6 +891,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const authorName = teammate ? (teammate.author ? firstName(teammate.author) : "the author") : "you";
   const approver = teammate ? (authorName === "You" || authorName === "A teammate" ? "the author" : authorName) : undefined;
   const requestStatus = requestState === "pending" ? "Change request waiting to send." : `Change request sent to ${approver}.`;
+  const activeRequestDraftMessage = `${requestStatus} Your new draft is kept.`;
   const gateWhy = [...(gate?.waiting_on ?? []), ...(gate?.reviewers ?? []).flatMap((r) => r.changes_by ?? [])].reduce((text, who) => text.split(who).join(nameOf(who)), planReviewMessage(gate?.reason ?? ""));
   // Everyone the author chose has signed and only org rules are left.
   const unsigned = (gate?.reviewers ?? []).filter((r) => r.required && r.status !== "signed_off" && r.status !== "waived");
@@ -1227,7 +1228,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (rail) {
       const request = source.requestChanges;
       if (!request || ownRequestActive) {
-        setError("Changes can't be requested from here. What you wrote is kept.");
+        setError(ownRequestActive ? activeRequestDraftMessage : "Changes can't be requested from here. What you wrote is kept.");
         return false;
       }
       const payload = JSON.stringify([plan.id, requestRevision, on, text]);
@@ -1244,20 +1245,24 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     }));
   };
   // Only continue to a verdict if the draft wasn't edited or cancelled during the save.
-  const sendDraft = async () => {
+  const sendDraft = async (onUnsent?: () => void) => {
     let submissionId: string | undefined;
     const saved = await saveDraft(id => { submissionId = id; });
-    if (!saved || !clearDraft()) return null;
+    if (!saved) return null;
+    const cleared = clearDraft();
     // A queued draft belongs to the outbox now. Its delivery status stays visible, but
     // the older threads in a receipt-only response cannot support a new verdict.
     if (teammate && !(draft?.kind === "comment" && draft.rail)) {
       const receipt = saved.outbox?.find(item => item.client_id === submissionId);
-      if (receipt && receipt.state !== "sent") return null;
+      if (receipt && receipt.state !== "sent") {
+        onUnsent?.();
+        return null;
+      }
       const posted = saved.threads?.some(t => t.author === "person" && t.status === "open" &&
         (receipt?.body.thread_item !== undefined ? t.id === receipt.body.thread_item : !threads.some(old => old.id === t.id)));
       if (!posted) return null;
     }
-    return saved;
+    return cleared ? saved : null;
   };
 
   // A section's box, saved: only what changed between the text it was opened on and the box is
@@ -1724,10 +1729,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // written in the viewer's rail while it is open, and in the doc's once it is closed.
   const viewed = viewing && !raw && !historical ? plan.sections.find((s) => s.id === viewing && (s.kind === "mermaid" || s.kind === "svg")) : undefined;
   const draftInViewer = !!viewed && draft?.kind === "comment" && !draft.rail && draft.anchor.kind === "diagram" && draft.anchor.section === viewed.id;
-  const reviewerDraft = teammate && canComment && open && railDraft &&
+  const reviewerDraft = teammate && canComment && open && railDraft && <>
+    {ownRequestActive && <p role="alert" className="mb-2 text-xs text-sap">{activeRequestDraftMessage}</p>}
     <DraftCard draft={draft} number={Math.max(0, ...threads.map(t => t.id)) + 1} stale={draftStale} busy={busy || !!historical || !!ownRequestActive}
       text={drafting?.text ?? ""} onText={setDraftReason} onSend={() => void sendDraft()} onCancel={() => setDrafting(null)}
-      {...(designDoc ? { className: "grid gap-1.5 font-sans text-[12.5px] leading-normal text-ink-2" } : {})} />;
+      {...(designDoc ? { className: "grid gap-1.5 font-sans text-[12.5px] leading-normal text-ink-2" } : {})} />
+  </>;
   const startRequest = () => begin({ kind: "comment", rail: true, where: plan.title, anchor: { kind: "section", section: LEDE } });
   // What a request note is written against: this plan, this revision and version, while this
   // reader may still ask for changes. Kept current on every render for a request begun earlier.
@@ -1745,7 +1752,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     // The save can return before the reader renders the new thread. Check both its response
     // and the review still on screen before making the second write.
     const hasDraft = drafting?.text.trim() || draftChange?.before || draftChange?.after;
-    const saved = hasDraft ? await sendDraft() : plan;
+    const saved = hasDraft ? await sendDraft(() => {
+      if (alive.current && requestNow.current === requestOn) {
+        setError("Your comment hasn't been sent. Your change request wasn't made.");
+      }
+    }) : plan;
     if (!saved || !alive.current || requestNow.current !== requestOn || !stillApplies(plan, saved) ||
         !keepsRights(plan, saved) || ownRequestState(saved, requestRevision)) return;
     // A new review keeps old threads visible. Only a fresh reply on an older
