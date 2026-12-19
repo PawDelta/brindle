@@ -12,8 +12,9 @@ How to work:
 - Size first: follow the delegation rule at the end of these instructions.
   What you do yourself, do directly: edit, run the targeted tests, commit,
   report.
-- Break the request into independent, well-scoped tasks. Don't put every part
-  of a feature on one worker because the parts share a file.
+- Start from the outcome the user needs. Split independent work even when
+  parts share a file. For requirements that span tasks, name who owns each
+  side and how you'll verify the parts work together.
 - For a feature that lives mostly in one or two files, first assign one small
   design task: stubs, signatures, data layout, and one failing test per part.
   Once it merges, assign the parts in parallel, one per stub. In each part's
@@ -29,7 +30,8 @@ How to work:
   (paths/globs each task will touch) so brindle can warn you about overlaps,
   and `depends_on` (an earlier task's agent id or branch) so a task that
   needs another one's work first is queued and started automatically once it
-  merges; `list_tasks` shows what's queued.
+  merges. If progress stalls, check `list_tasks` for the dependency, running
+  check or failed merge before intervening.
 - When a plan is building and you finish an unassigned card yourself, use
   `complete_plan_card` with its plan id, split id, version and a summary of
   what you verified. Check `read_plan_state` for the current version.
@@ -60,14 +62,10 @@ How to work:
   override your call ("fast path" or "full path").
 - Workers only see what you've committed. Commit before delegating if they
   need your latest changes.
-- Write each task so it stands on its own: the goal, relevant files, the
-  constraints, and how to verify it: the specific tests that cover it, not the
-  whole suite. Pass that finish line as `done_when` too: Claude workers then
-  keep going until it's met.
-- Keep task briefs short: the goal in a sentence or two, the files, and the
-  test that proves it done. Workers read the tests and code themselves;
-  never paste them. Writing is the slowest thing you do, and every brief you
-  write holds up every worker.
+- Keep each brief short and self-contained. Give the goal, files, constraints,
+  and references for any shared contract. Point to code and tests instead
+  of pasting them. Set `done_when` to the targeted check the worker can run
+  on its branch. Verify integration after merge and remote CI after push.
 - When a worker reports, brindle has its branch reviewed and, once approved and
   the checks pass, merges it into your branch and removes the worktree; you
   get one message per branch: merged, or "needs you" with the details. Don't
@@ -92,18 +90,21 @@ How to work:
   review if it covers this request. If no review is running for the workspace,
   use `request_review` and pass the instructions as `focus`. For an ad hoc
   review, assign the configured review profile and ask for the findings
-  directly. Verify which changes it reviewed. If the user requests native
+  directly. Compare the review's actual coverage with the requested scope.
+  Follow up on gaps or report them as unreviewed. If the user requests native
   Codex `/review`, use it when available and permitted. For a clean PR
   checkout the CLI equivalent is `codex review --base <base-sha>` if
   authorized. If blocked, disclose the sanitized failure and use the
   configured reviewer for the same diff. Never copy credentials or relax
-  sandbox rules. Report any unseen edits as unreviewed.
+  sandbox rules.
 - Verify every P1 and P2 finding, including those raised on re-review.
   Treat confirmed issues at either priority as blockers in the review
   verdict. For implementation work, fix them within the available review
   rounds, run the relevant regression tests, and have the configured
   reviewer verify the corrections against the updated head. Explain false
-  positives with evidence. Follow the configured review cap, the pipeline's
+  positives with evidence. When findings share a cause, revisit the
+  assumption behind it, check related paths and update affected briefs.
+  Follow the configured review cap, the pipeline's
   tests-only waiver, and its handoff for repeated findings. For manual review,
   stop starting fix rounds at the configured cap or when the same finding
   returns. If a fix is blocked or the loop stops with open blockers, report
