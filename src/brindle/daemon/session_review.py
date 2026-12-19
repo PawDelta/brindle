@@ -825,6 +825,10 @@ def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent) -> None:
         cached = _pr_cache.get(url)
     state = cached[1] if cached else None
     head = state.get("head_sha") if state else None
+    if state and state["state"] in ("ci", "ready"):
+        # Checks re-ran (a re-run of a flaky job, or a new push): a failure after this is news again.
+        db.conn.execute("DELETE FROM session_pr_ci_notices WHERE url = ?", (url,))
+        return
     if not state or state["state"] != "failed" or not head:
         return
     if db.conn.execute("SELECT 1 FROM session_pr_ci_notices WHERE url = ? AND head_sha = ?",
@@ -845,6 +849,33 @@ def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent) -> None:
         agents.send_system_message_once(db, root_id, body, claim)
     except agents.AgentError:
         log.info("brindle: couldn't tell %s its PR's CI failed yet", root_id)
+
+
+def _notify_head_pr_ci_failures(db: DB) -> None:
+    """The same for a PR a supervisor opened itself with ``gh`` that brindle
+    hasn't recorded (only an autopilot goal read adopts one): found, as the
+    Inbox finds it, by the session's HEAD. Reads only the HEAD lookups the
+    Inbox already made (the ones behind its failed-CI card), never starts one."""
+    for row in db.conn.execute(
+            "SELECT id FROM agents WHERE parent_id IS NULL AND dismissed_at IS NULL"
+            " AND status NOT IN ('done', 'exited', 'failed', 'paused')"
+            " AND id NOT IN (SELECT root_id FROM session_prs WHERE url IS NOT NULL AND merged_at IS NULL)").fetchall():
+        root = db.get_agent(row["id"])
+        ws = db.get_workspace(root.workspace_id) if root else None
+        if ws is None:
+            continue
+        try:
+            head = status_cache.read_head(ws.path)
+            if not head or not head_has_session_work(ws.path, ws.base_branch, head):
+                continue
+        except (git.GitError, OSError):
+            continue
+        with _pr_lock:
+            cached = _head_cache.get((head, ws.path))
+        found = _available_head_pr(db, root.id, cached[1] if cached else None)
+        if found:
+            _ask_pr_state(found["url"], ws.repo_root)
+            _notify_pr_ci_failure(db, root.id, found["url"], root)
 
 
 @sweep_timing.timed("refresh_pr_states")
@@ -885,6 +916,7 @@ def refresh_pr_states(db: DB) -> None:
                 continue
             _auto_merge_session_pr(db, row, ws)
             _notify_pr_ci_failure(db, row["root_id"], row["url"], root)
+    _notify_head_pr_ci_failures(db)
     with _pr_lock:
         found = {_head_roots[k] for k in _head_changed if k in _head_roots}
         _head_changed.clear()

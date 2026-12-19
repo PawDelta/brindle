@@ -1674,7 +1674,11 @@ def test_session_pr_state_of_a_payload(payload, expected):
     assert got == (expected and {"number": 391, "state": expected[0], "done": expected[1], "total": expected[2]})
 
 
-def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch):
+@pytest.mark.parametrize("recorded", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("A PR the supervisor opened with gh is found by HEAD, not session_prs")),
+])
+def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch, recorded):
     from brindle.daemon import session_review
 
     class Inline:
@@ -1687,7 +1691,13 @@ def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch):
     url, now, alive = "https://github.com/o/r/pull/392", [1.0], [False]
     answers = []
     db.conn.execute("UPDATE agents SET headless=1 WHERE id='boss'")
-    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('boss', 'feat', ?, 1)", (url,))
+    if recorded:
+        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('boss', 'feat', ?, 1)",
+                        (url,))
+    else:
+        # The Inbox's lookup of the PR holding the session's HEAD, already made.
+        monkeypatch.setattr(session_review.status_cache, "read_head", lambda path: "c" * 40)
+        monkeypatch.setattr(session_review, "_head_cache", {("c" * 40, root[1].path): (0.0, [{"url": url}])})
     monkeypatch.setattr(session_review, "time", SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(session_review, "_pr_pool", Inline())
     monkeypatch.setattr(session_review, "_pr_cache", {})
@@ -1711,7 +1721,11 @@ def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch):
     sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
     assert told() == first                      # same head: told once
     sweep({**_rollup("FAILURE"), "headRefOid": "b" * 40})
-    assert told() > first                       # a new push that fails again is news
+    second = told()
+    assert second > first                       # a new push that fails again is news
+    sweep({**_rollup(None), "headRefOid": "b" * 40})
+    sweep({**_rollup("FAILURE"), "headRefOid": "b" * 40})
+    assert told() > second                      # a re-run that fails again on the same head is news too
 
 
 def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):
