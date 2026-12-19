@@ -497,16 +497,26 @@ def in_dir(cwd: str, command: list[str]) -> list[str]:
     return ["/bin/sh", "-c", 'cd -- "$0" && exec "$@"', cwd, *command]
 
 
-def set_window_title(pane: str, title: str, server: object = _THIS_SERVER) -> bool:
-    """Name the window ``pane`` is in, and keep tmux from renaming it after the
-    running command. Each option is its own call, so an older tmux refusing one
-    still gets the others. Returns whether the rename took."""
-    if title.endswith(";") and not title.endswith("\\;"):
-        title = title[:-1] + "\\;"   # tmux would read a trailing ";" as a command separator
-    renamed = _tmux("rename-window", "-t", pane, title, check=False, server=server).returncode == 0
-    for option in ("automatic-rename", "allow-rename"):
-        _tmux("set-option", "-w", "-t", pane, option, "off", check=False, server=server)
-    return renamed
+def set_window_title(pane: str, agent: str, title: str, server: object = _THIS_SERVER) -> bool:
+    """Name the window ``pane`` is in, shown as ``title`` exactly, and keep tmux
+    from renaming it after the running command; only while ``pane`` is live
+    and tagged as ``agent``'s (owned_by), checked by tmux in the same command
+    as each change. Each option is its own call, so an older tmux refusing one
+    still gets the others. Returns whether the rename was sent."""
+    if not re.fullmatch(r"%\d+", pane) or not re.fullmatch(r"[\w.-]+", agent):
+        return False
+    literal = title.replace("#", "##")   # rename-window expands formats: #{..} and #(..) stay text
+    cmds = [["rename-window", "-t", pane, literal],
+            *(["set-option", "-w", "-t", pane, option, "off"] for option in ("automatic-rename", "allow-rename"))]
+    if isinstance(DIALECT, Psmux):
+        # psmux can't check and act in one command: the caller checked the tag.
+        if literal.endswith(";"):
+            cmds[0][-1] = literal[:-1] + "\\;"   # a last ";" would read as a separator; "\;" keeps it
+        results = [_tmux(*cmd, check=False, server=server).returncode == 0 for cmd in cmds]
+    else:
+        results = [_tmux("if-shell", "-F", "-t", pane, owned_by(agent), shlex.join(cmd),
+                         check=False, server=server).returncode == 0 for cmd in cmds]
+    return results[0]
 
 
 def new_window(session: str, name: str, cwd: str, command: list[str], env: dict[str, str],

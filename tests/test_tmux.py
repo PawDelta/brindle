@@ -337,6 +337,9 @@ def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo
     sessions.rename(db, "sess1234", "Fix;")
     monkeypatch.setenv("BRINDLE_TMUX_SOCKET", server)
     assert title() == "sess · Fix;"
+    # A name is text: tmux format syntax in it isn't expanded (nor would a #(...) job run).
+    sessions.rename(db, "sess1234", "#{pane_id} x")
+    assert title() == "sess · #{pane_id} x"
 
     sessions.rename(db, "sess1234", "Early name")
     sessions.rename(db, "sess1234", "")   # cleared before any goal: the sidebar's fallback, not the stale name
@@ -361,3 +364,36 @@ def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo
     monkeypatch.setattr(tmux, "set_window_title", rename_lands_meanwhile)
     autopilot.set_goal(db, "sess1234", "Build sign-up", [("Do it", None, None)], summary="Sign-up", replace=True)
     assert title() == "sess · Renamed meanwhile"
+
+    # The pane passes the ownership look-up, then another session takes it over before the write.
+    def taken_over_meanwhile(*args, **kwargs):
+        tmux.set_pane_tag(pane, tmux.AGENT_TAG, "new55555")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tmux, "set_window_title", taken_over_meanwhile)
+    sessions.rename(db, "sess1234", "Too late")
+    assert title() == "sess · Renamed meanwhile"
+
+
+def test_window_title_takes_the_name_the_app_saves_after_launch(tmp_path, db, repo, monkeypatch):
+    """The app saves a new session's name after its launch thread may already have titled the window."""
+    from brindle import sessions, workspaces
+    from brindle.daemon import routes_actions
+    from brindle.db import Agent
+    from brindle.service import sessions as svc
+
+    tmux.ensure_session("brindle_app_title", str(tmp_path), {})
+    pane = tmux.new_window("brindle_app_title", "supervisor-sess", str(tmp_path), ["cat"], {},
+                           tag=(tmux.AGENT_TAG, "sess1234"))
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("sess1234", ws.id, "supervisor", "claude", None, "interactive", "idle", pane, None, 1))
+    db.update_agent("sess1234", tmux_server=tmux.current_server())
+    sessions.refresh_window_title(db, "sess1234")   # the launch thread, before the name is saved
+    monkeypatch.setattr(routes_actions.git, "missing_user_identity", lambda path: [])
+    monkeypatch.setattr(svc, "supervisor_provider", lambda repo_root, provider: "claude")
+    monkeypatch.setattr(routes_actions, "session_blockers", lambda db_, repo_, provider: None)
+    monkeypatch.setattr(svc, "start", lambda db_, repo_, **k: svc.Started(db_.get_agent("sess1234"), ws, False))
+
+    routes_actions.start_session(db, {}, {"repo": str(repo), "name": "Cache work"})
+    window = tmux._tmux("display-message", "-p", "-t", pane, "#{window_name}").stdout.strip()
+    assert window == "sess · Cache work"

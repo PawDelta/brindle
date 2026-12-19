@@ -317,6 +317,8 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
         got.agent.name = name
         if name:
             db.update_agent(got.agent.id, name=name)
+            # The launch thread may have titled the window already, from the fallback.
+            sessions_mod.refresh_window_title(db, got.agent.id)
         return {**got.to_json(), "notes": _notes(got.notes)}
     return got
 

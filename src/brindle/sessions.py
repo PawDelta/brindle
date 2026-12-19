@@ -91,7 +91,7 @@ def refresh_window_title(db: DB, root_id: str) -> None:
         try:
             if agents.own_panes(root).tags.get(root.tmux_window, {}).get(tmux.AGENT_TAG) != root.id:
                 return
-            tmux.set_window_title(root.tmux_window, title, server=agents.server_of(root))
+            tmux.set_window_title(root.tmux_window, root.id, title, server=agents.server_of(root))
         except (OSError, tmux.TmuxError):
             return
         if window_title(db, root_id) == title:
