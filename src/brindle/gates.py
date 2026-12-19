@@ -577,6 +577,16 @@ def tell(db: DB, to_id: str, text: str, sender_id: str | None = None) -> None:
         db.enqueue(to_id, text, sender_id)
 
 
+def tell_remote(db: DB, to_id: str, text: str, *, kind: str, handle: str, tag: str | None = None,
+                channel: str | None = None, ref: str | None = None) -> None:
+    """A teammate's message (Team chat) to a session's lead, through ``tell``: its sender is the remote id
+    ``remote:<kind>:<handle>[.<tag>]`` (wake.remote_sender), never the person's, so every delivery names it
+    as a remote teammate's, information only (docs/design/team-chat/spec.md, 5.11)."""
+    from brindle import wake
+
+    tell(db, to_id, wake.remote_body(text, channel, ref), sender_id=wake.remote_sender(kind, handle, tag))
+
+
 @contextmanager
 def _check_lock(repo_root: str, tree: str, cmd: str, cancel=None):
     """Exclusive lock for one (repo, tree, cmd); yields the path of the
@@ -664,6 +674,7 @@ def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None) -> str:
             if failed:
                 lines.append(f"SKIP `{cmd}` (skipped: earlier check failed)")
                 continue
+            # ``cancel`` is passed on only when given: existing stubs of run_checked don't take it.
             if cancel is None:
                 ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout)
             else:

@@ -2,13 +2,14 @@
 
 import json
 import logging
+import os
 import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from uuid import uuid4
 
-from brindle import airgap, config
+from brindle import airgap, bus, config
 from brindle.db import DB
 from brindle.pro.analysis_docs import FIREWALL, Refused, firewall_refused
 from brindle.pro.auth import AuthError
@@ -103,7 +104,7 @@ def _unclaimed_matches(conn, owner, doc, tail, body, view, prior_match, *, ancho
     if candidates:
         assigned = conn.execute(
             "SELECT json_extract(payload,'$.thread_item') FROM plan_outbox WHERE owner=? AND doc=? "
-            "AND state='sent' AND json_extract(payload,'$.parent') IS ?", (owner, doc, body.get("parent")))
+            "AND kind='plan' AND state='sent' AND json_extract(payload,'$.parent') IS ?", (owner, doc, body.get("parent")))
         candidates.difference_update(r[0] for r in assigned)
     return candidates
 
@@ -116,11 +117,12 @@ def _read_for_delivery(db, owner, doc, load):
             raise
         with db.tx() as tx:
             tx.execute("UPDATE plan_outbox SET state='refused', code='forbidden' "
-                       "WHERE owner=? AND doc=? AND state='waiting' AND attempted=0", (owner, doc))
+                       "WHERE owner=? AND doc=? AND kind='plan' AND state='waiting' AND attempted=0", (owner, doc))
             refused, unconfirmed = [], []
             for row in tx.execute(
                 "SELECT state,client_id,tail,json_extract(payload,'$.rev') AS rev FROM plan_outbox "
-                "WHERE owner=? AND doc=? AND state IN ('refused','waiting','unconfirmed') ORDER BY seq", (owner, doc)
+                "WHERE owner=? AND doc=? AND kind='plan' AND state IN ('refused','waiting','unconfirmed') "
+                "ORDER BY seq", (owner, doc)
             ):
                 receipts = refused if row["state"] == "refused" else unconfirmed
                 receipts.append({k: row[k] for k in ("client_id", "tail", "rev")})
@@ -202,8 +204,8 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
         )
     with _locks[hash((db.path, owner, doc)) % len(_locks)]:
         view = features = None
-        for row in conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND state IN ('waiting','unconfirmed') ORDER BY seq",
-                                (owner, doc)).fetchall():
+        for row in conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind='plan' "
+                                "AND state IN ('waiting','unconfirmed') ORDER BY seq", (owner, doc)).fetchall():
             unconfirmed = row["state"] == "unconfirmed"
             prior_read = observed.get(row["client_id"]) if unconfirmed else None
             if unconfirmed and (row["keyed"] or (view is None and prior_read is None)):
@@ -322,18 +324,20 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                         target["thread_item"] = candidates.pop()
                 if tail in ("/votes", "/sign-offs"):
                     conn.execute("UPDATE plan_outbox SET state='sent',sent_at=0,payload='{}' "
-                                 "WHERE owner=? AND doc=? AND tail=? AND seq<? AND state='refused' "
+                                 "WHERE owner=? AND doc=? AND kind='plan' AND tail=? AND seq<? AND state='refused' "
                                  "AND json_extract(payload,'$.decision') IS ? AND json_extract(payload,'$.rev') IS ?",
                                  (owner, doc, tail, row["seq"], body.get("decision"), body.get("rev")))
                 conn.execute("UPDATE plan_outbox SET state='sent', sent_at=NULL, payload=? WHERE seq=?",
                              (json.dumps(target), row["seq"]))
+                if tail == "/sign-offs":
+                    bus.publish(db, "visual.plan_changed", doc_id=doc)
         items = _items(conn, owner, doc)
         return view, items if view is None else _name_candidates(conn, owner, doc, items, view)
 
 
 def _items(conn, owner, doc):
     now = time.time()
-    rows = conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND "
+    rows = conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind='plan' AND "
                         "(state!='sent' OR sent_at IS NULL OR sent_at>?) ORDER BY seq", (owner, doc, now - 3))
     items = []
     for row in rows:
@@ -352,5 +356,235 @@ def acknowledge(db, owner, doc, client_ids):
     """Start the brief Sent window only after the reader has accepted the receipt."""
     now = time.time()
     db.conn.executemany("UPDATE plan_outbox SET sent_at=? WHERE owner=? AND doc=? AND client_id=? "
-                        "AND state='sent' AND sent_at IS NULL",
+                        "AND kind='plan' AND state='sent' AND sent_at IS NULL",
                         ((now, owner, doc, key) for key in client_ids))
+
+
+# -- Team chat's kinds (docs/design/team-chat/spec.md, 5.5) ----------------------------------------
+#
+# A chat row is one more kind of item in this table: its doc is ``<org>/<conv>`` (``<org>/s/<root>``
+# for a session), its tail the server path below the conversation, its client_id the idempotency
+# key. Nothing above reads a row whose kind is not 'plan', and nothing below reads a plan row.
+
+BUSY_WAIT = 1.0      # seconds a chat_busy waits: the server names it only in a header the client doesn't expose (1)
+
+
+def _named_refusal(exc):
+    """The code a refusal of the row itself is kept refused with, else None: send it again later. A
+    4xx is about the row and would be refused again: the server's code, or ``http_<status>`` when it
+    named none. A 401 (the sign-in), a 408 or a 429 (the server's load) says nothing about the row,
+    except ``chat_busy``, which the pass waits out."""
+    status, code = getattr(exc, "status", None), getattr(exc, "code", None)
+    if not isinstance(status, int) or not 400 <= status < 500 or status in (401, 408):
+        return None
+    named = code if isinstance(code, str) and code else None
+    if named == "chat_busy":
+        return named
+    if status == 429:
+        return None
+    return "forbidden" if status == 404 else named or f"http_{status}"
+
+
+def chat_rows(db, owner, doc):
+    """The doc's chat rows still to show the person (waiting or refused), in order."""
+    rows = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind!='plan' "
+                           "AND state IN ('waiting','refused') ORDER BY seq", (owner, doc)).fetchall()
+    return [{"kind": r["kind"], "client_id": r["client_id"], "tail": r["tail"], "state": r["state"],
+             "code": r["code"], "body": json.loads(r["payload"])} for r in rows]
+
+
+def queue_chat(db, owner, doc, item, *, kind="chat", launch=None):
+    """``item`` (``client_id``, ``tail``, ``body``) written to the outbox and nothing sent: a local
+    route answers at once and the chat link sends it (``deliver_chat``). One row per idempotency
+    key, so a double click is one row. Whether a row was written."""
+    client_id, tail, body = item
+    return db.conn.execute("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind,launch) VALUES(?,?,?,?,?,?,?) "
+                           "ON CONFLICT(owner,doc,client_id) DO NOTHING",
+                           (owner, doc, client_id, tail, json.dumps(mask_data(body)), kind,
+                            json.dumps(launch) if launch else None)).rowcount > 0
+
+
+def chat_row(db, owner, prefix, client_id):
+    """The chat row with ``client_id`` among the docs under ``prefix`` (``<org>/``), or None."""
+    row = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND kind!='plan' AND client_id=? "
+                          "AND substr(doc, 1, ?)=? ORDER BY seq DESC LIMIT 1",
+                          (owner, client_id, len(prefix), prefix)).fetchone()
+    if row is None:
+        return None
+    return {"doc": row["doc"], "kind": row["kind"], "client_id": row["client_id"], "tail": row["tail"],
+            "state": row["state"], "code": row["code"], "body": json.loads(row["payload"])}
+
+
+def chat_notices(db, owner, doc, client_ids):
+    """The notices the server answered to each sent message of ``client_ids`` that had any (card c2)."""
+    if not client_ids:
+        return {}
+    marks = ",".join("?" * len(client_ids))
+    rows = db.conn.execute(f"SELECT client_id, payload FROM plan_outbox WHERE owner=? AND doc=? AND kind='chat' "
+                           f"AND state='sent' AND tail='/messages' AND client_id IN ({marks})",
+                           (owner, doc, *client_ids)).fetchall()
+    found = {r["client_id"]: json.loads(r["payload"] or "{}").get("notices") for r in rows}
+    return {k: v for k, v in found.items() if isinstance(v, list) and v}
+
+
+def discard_chat(db, owner, doc, client_id):
+    """The person discards a refused row: it is never sent. Whether one was removed."""
+    return db.conn.execute("DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' "
+                           "AND state='refused'", (owner, doc, client_id)).rowcount > 0
+
+
+def _refused_files(db, owner, doc, client_id):
+    """The refused ``file`` rows the refused row ``client_id`` names, as ``(client_id, path)``."""
+    row = db.conn.execute("SELECT payload FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' "
+                          "AND state='refused'", (owner, doc, client_id)).fetchone()
+    named = json.loads(row["payload"]).get("files") if row else None
+    if not isinstance(named, list) or not named:
+        return []
+    marks = ",".join("?" * len(named))
+    rows = db.conn.execute(f"SELECT client_id, payload FROM plan_outbox WHERE owner=? AND doc=? AND kind='file' "
+                           f"AND state='refused' AND client_id IN ({marks})", (owner, doc, *map(str, named)))
+    return [(r["client_id"], str(json.loads(r["payload"]).get("path") or "")) for r in rows]
+
+
+def missing_files(db, owner, doc, client_id):
+    """The refused files the refused message ``client_id`` names whose copy is gone from this machine:
+    they cannot be sent again, so the message cannot either until the person attaches them anew."""
+    return [f for f, path in _refused_files(db, owner, doc, client_id) if not (path and os.path.isfile(path))]
+
+
+def resend_chat(db, owner, doc, client_id):
+    """The person sends a refused row again: it waits its turn, with the same key. A message's refused
+    files wait with it, since a refused file refuses the message that names it again at once. All in
+    one write transaction: the message is claimed first (a discarded one is not there to claim), and its
+    files move only while it is the claimed parent, so no file is uploaded for a message that is gone.
+    ``"moved"``; ``"missing"`` when a file's copy is gone (nothing moves: the person attaches it anew);
+    ``"none"`` when no such refused row."""
+    conn = db.conn
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        gone = missing_files(db, owner, doc, client_id)
+        if gone:
+            outcome = "missing"
+        else:
+            files = [f for f, _ in _refused_files(db, owner, doc, client_id)]
+            claimed = conn.execute("UPDATE plan_outbox SET state='waiting', code=NULL WHERE owner=? AND doc=? AND "
+                                   "client_id=? AND kind!='plan' AND state='refused'",
+                                   (owner, doc, client_id)).rowcount > 0
+            if claimed and files:
+                conn.execute(f"UPDATE plan_outbox SET state='waiting', code=NULL WHERE owner=? AND doc=? AND "
+                             f"kind='file' AND state='refused' AND client_id IN ({','.join('?' * len(files))}) "
+                             "AND EXISTS(SELECT 1 FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? "
+                             "AND kind!='plan' AND state='waiting')", (owner, doc, *files, owner, doc, client_id))
+            outcome = "moved" if claimed else "none"
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return outcome
+
+
+def confirmed_launches(db, owner, doc):
+    """Local choices survive acknowledgement until the session or its failure is recorded."""
+    rows = db.conn.execute("SELECT launch FROM plan_outbox WHERE owner=? AND doc=? AND kind='request' "
+                           "AND state='sent' AND launch IS NOT NULL ORDER BY seq", (owner, doc))
+    return [json.loads(row["launch"])["request"] for row in rows]
+
+
+def chat_docs_waiting(db, owner, prefix):
+    """The docs under ``prefix`` (``<org>/``) with a waiting chat row, oldest first."""
+    rows = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind!='plan' "
+                           "AND (state='waiting' OR (state='sent' AND launch IS NOT NULL)) "
+                           "AND substr(doc, 1, ?)=? GROUP BY doc ORDER BY min(seq)",
+                           (owner, len(prefix), prefix)).fetchall()
+    return [r["doc"] for r in rows]
+
+
+def refuse_chat(conn, doc_or_prefix, *, prefix=False):
+    """A conversation (or an organization) is gone: its waiting chat rows become refused,
+    ``forbidden``, and are kept for the person to copy or discard; they are never sent. Except the
+    delete of a private session's uploaded log: it is owed to the server whatever happens to the cache,
+    so it keeps waiting for its account's next sign-in."""
+    where = "substr(doc, 1, ?)=?" if prefix else "doc=?"
+    args = (len(doc_or_prefix), doc_or_prefix) if prefix else (doc_or_prefix,)
+    conn.execute(f"UPDATE plan_outbox SET state='refused', code='forbidden' WHERE kind!='plan' "
+                 f"AND state='waiting' AND NOT (kind='session' AND tail='/log/delete') AND {where}", args)
+
+
+def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
+    """Persist before sending, then send the doc's waiting chat rows in order, one at a time.
+
+    ``item`` is ``(client_id, tail, body)``, written first (one row per idempotency key: a double
+    click is one row). ``send(tail, body)`` makes the server call; each body carries its row's
+    client_id as ``idempotency_key``, so a row whose first send was cut off is simply sent again and
+    the server answers with the first result. A network error, a server error or a 429 stops the
+    pass and leaves the rows waiting; any other 4xx marks its row refused with the server's code (or
+    ``http_<status>``) and the pass goes on, except ``chat_busy``, which stops the pass. Returns
+    ``{"rows": chat_rows(...), "busy": seconds to wait before the next pass, or None}``."""
+    conn = db.conn
+    if item:
+        queue_chat(db, owner, doc, item, kind=kind)
+    busy = None
+    with _locks[hash((db.path, owner, doc)) % len(_locks)]:
+        files = {r["client_id"]: (r["state"], json.loads(r["payload"]).get("id")) for r in conn.execute(
+            "SELECT client_id,state,payload FROM plan_outbox WHERE owner=? AND doc=? AND kind='file' "
+            "AND state IN ('sent','refused')", (owner, doc))}
+        for row in conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind!='plan' "
+                                "AND state='waiting' ORDER BY seq", (owner, doc)).fetchall():
+            if airgap.enabled():
+                break
+            body = mask_data(json.loads(row["payload"]))
+            named = body.get("files") if isinstance(body.get("files"), list) else []
+            if any(files.get(f, ("", None))[0] == "refused" for f in named):
+                # A file is sent before the message that names it; a refused file refuses the message.
+                conn.execute("UPDATE plan_outbox SET state='refused', code='file_refused' WHERE seq=? "
+                             "AND client_id=? AND state='waiting'", (row["seq"], row["client_id"]))
+                continue
+            if named:
+                body["files"] = [files[f][1] if f in files and files[f][1] else f for f in named]
+            body["idempotency_key"] = row["client_id"]
+            try:
+                reply = send(row["tail"], body) or {}
+            except Exception as exc:
+                code = _named_refusal(exc)
+                if code is None:
+                    if network_error(exc) or isinstance(getattr(exc, "status", None), int):
+                        break
+                    raise
+                if code == "chat_busy":
+                    busy = BUSY_WAIT
+                    break
+                conn.execute("UPDATE plan_outbox SET state='refused', code=? WHERE seq=? AND client_id=? "
+                             "AND state='waiting'", (code, row["seq"], row["client_id"]))
+                if row["kind"] == "file":
+                    files[row["client_id"]] = ("refused", None)
+                continue
+            if row["tail"] == "/messages" and named:
+                from brindle import chat_cache
+
+                org, _, conv = doc.partition("/")
+                root = int(body.get("root") or 0)
+                seq = (reply.get("thread_seq") if root else None) or reply.get("seq")
+                if conv and isinstance(seq, int) and seq > 0:
+                    chat_cache.bind_uploads(db, org, conv, root, seq, body["files"])
+            # The text now lives in the cache; a file row keeps the id the server gave it (and, masked, its
+            # name, for the message that names it to say so), and a message the notices the server
+            # answered (a mentioned person who is not in the conversation: card c2).
+            kept = {"id": reply["id"]} if row["kind"] == "file" and isinstance(reply.get("id"), str) else {}
+            if kept and body.get("masked"):
+                kept |= {"masked": True, "name": body.get("name")}
+            if row["tail"] == "/messages" and isinstance(reply.get("notices"), list) and reply["notices"]:
+                kept = {"notices": reply["notices"]}
+            launch = row["launch"]
+            if launch:
+                # Distinguish a consumed intent from an old receipt that never stored local choices.
+                kept = {"launch_recorded": True}
+                view = reply.get("request") or {}
+                if (view.get("state") != "working" or view.get("request") != json.loads(launch)["request"]
+                        or view.get("conv") != doc.partition("/")[2] or (view.get("to") or {}).get("sub") != owner):
+                    launch = None
+            conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=? "
+                         "WHERE seq=? AND client_id=? AND state='waiting'",
+                         (time.time(), json.dumps(kept), launch, row["seq"], row["client_id"]))
+            if row["kind"] == "file":
+                files[row["client_id"]] = ("sent", kept.get("id"))
+    return {"rows": chat_rows(db, owner, doc), "busy": busy}

@@ -1,0 +1,109 @@
+/* A suggested team rule in a message, with its scope and Add or Not now (Team chat card r2;
+   docs/design/team-chat/spec.md, section 5.8, UC-54, UC-85). The server posts the card once findings from the
+   team's machines recur; an outside agent's proposed rule is the same card, marked with the agent's name.
+   Nothing applies until a person decides. Scope `repo` writes the rule into this machine's checkout of the
+   repository as a learned rule, for the person to commit; `channel` and `org` add it to the org's team rules. */
+
+import { useState, type ReactElement } from "react";
+import type { DaemonClient, TeamRuleScopeKind } from "../../api/client";
+import type { Route } from "../../routes";
+import { button, field, main, quiet } from "../../components/ui";
+import type { ChatPostDTO } from "../../store/chat";
+
+export interface RuleSuggestionProps {
+  message: ChatPostDTO;
+  conv: string;
+  client: Pick<DaemonClient, "chatDecide">;
+  /* Opens Team rules once the rule is added (MessageRow's navigation). */
+  navigate?(route: Route): void;
+}
+
+type State = { kind: "open" } | { kind: "busy" } | { kind: "added"; committed?: string | null } | { kind: "not_now" } | { kind: "failed"; error: string };
+
+const SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
+  { id: "repo", label: (repo) => `This repository only (${repo || "its repository"}), as a learned rule you commit` },
+  { id: "channel", label: () => "This channel's linked repositories" },
+  { id: "org", label: () => "Every repository the team works in" },
+];
+
+/* Where an outside agent's proposed rule applies: the agent chose it, and accepting keeps it (server.md). */
+const PROPOSED_SCOPE: Record<TeamRuleScopeKind, (repo: string) => string> = {
+  repo: (repo) => `This repository only (${repo || "its repository"}), as a learned rule you commit`,
+  channel: () => "This channel's linked repositories",
+  org: () => "Every repository the team works in",
+};
+
+export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggestionProps): ReactElement {
+  const rule = message.rule ?? {};
+  const [text, setText] = useState(rule.text ?? message.text ?? "");
+  const [scope, setScope] = useState<TeamRuleScopeKind>("channel");
+  const [state, setState] = useState<State>({ kind: "open" });
+  /* UC-85: an outside agent's proposed rule or learning is this card, marked with the agent's name (the card's
+     `proposed_by`; the message's own sender names the agent by its id alone). Its text and scope are the agent's,
+     shown as written and accepted as they are; Not now rejects it. */
+  const proposal = rule.proposal ?? null;
+  const learning = rule.area === "learnings";
+  const proposedScope: TeamRuleScopeKind = learning ? "repo" : rule.scope ?? "repo";
+  const byAgent = message.by?.kind === "agent" ? message.by.name || message.by.handle || "an outside agent" : null;
+  const agent = proposal ? rule.proposed_by || byAgent || "an outside agent" : byAgent;
+  const id = proposal ?? rule.suggestion;
+  const decide = (action: "add" | "not_now") => {
+    if (!id) return;
+    setState({ kind: "busy" });
+    const body = proposal ? { action, conv } : action === "add" ? { action, scope, text: text.trim(), conv } : { action, conv };
+    client.chatDecide(id, body).then(
+      (got) => setState(action === "add" ? { kind: "added", committed: got.committed } : { kind: "not_now" }),
+      (e: unknown) => setState({ kind: "failed", error: e instanceof Error ? e.message : String(e) }),
+    );
+  };
+  const seen = [rule.branches ? `${rule.branches} branch${rule.branches === 1 ? "" : "es"}` : "", rule.people ? `${rule.people} ${rule.people === 1 ? "person" : "people"}` : ""].filter(Boolean);
+  const busy = state.kind === "busy";
+  return (
+    <div className="mt-1 flex flex-col gap-2 rounded-md border border-line-strong bg-canvas-2 px-3 py-2.5" data-testid="rule-suggestion" data-state={state.kind}
+      data-proposal={proposal ?? undefined}>
+      <div className="flex flex-wrap items-baseline gap-x-2 text-[12.5px] text-ink-3">
+        <b className="font-medium text-ink" data-field="proposed-by">{agent ? `${learning ? "Learning" : "Rule"} proposed by ${agent}` : "Suggested team rule"}</b>
+        {rule.repo && <span className="font-mono">{rule.repo}</span>}
+        {seen.length > 0 && <span>· seen on {seen.join(" by ")}</span>}
+      </div>
+      {state.kind === "added" ? (
+        <p role="status" className="text-[13.5px] text-ink">
+          {state.committed ? <>Written to <code className="font-mono text-xs">{state.committed}</code>. Commit it to share it with the repository.</> : "Added as a team rule."}
+          {!state.committed && navigate && <button type="button" className={`${quiet} ml-2 px-1.5 py-0.5 text-xs`} onClick={() => navigate({ screen: "knowledge", view: "rules" })}>Open Team rules</button>}
+        </p>
+      ) : state.kind === "not_now" ? (
+        <p role="status" className="text-[13.5px] text-ink-2">{proposal ? `Not now. ${agent} is told it was rejected.` : "Not now. The suggestion comes back if the finding keeps recurring."}</p>
+      ) : proposal ? (
+        <>
+          {/* The agent's words, as data: nothing applies until a person adds it. */}
+          <blockquote className="whitespace-pre-wrap border-l-2 border-line pl-3 text-[13.5px] text-ink-2" data-remote="proposal-text">{rule.text ?? message.text ?? ""}</blockquote>
+          {rule.why && <p className="text-[12.5px] text-ink-3" data-remote="proposal-why">Why: {rule.why}</p>}
+          <p className="text-[12.5px] text-ink-3" data-field="scope">Applies to: {PROPOSED_SCOPE[proposedScope](rule.repo ?? "")}</p>
+          {state.kind === "failed" && <p role="alert" className="text-[12.5px] text-sap">{state.error}</p>}
+          <div className="flex gap-2">
+            <button type="button" className={main} disabled={busy} onClick={() => decide("add")}>{busy ? "Saving…" : learning ? "Add the learning" : "Add as a team rule"}</button>
+            <button type="button" className={button} disabled={busy} onClick={() => decide("not_now")}>Not now</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <textarea className={`${field} min-h-12 text-[13.5px]`} aria-label="Rule text" maxLength={2000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
+          <fieldset className="flex flex-col gap-1 text-[12.5px]" disabled={busy}>
+            <legend className="mb-0.5 text-ink-3">Applies to</legend>
+            {SCOPES.map((s) => (
+              <label key={s.id} className="flex items-center gap-2">
+                <input type="radio" name={`rule-scope-${message.seq}`} value={s.id} checked={scope === s.id} onChange={() => setScope(s.id)} />
+                {s.label(rule.repo ?? "")}
+              </label>
+            ))}
+          </fieldset>
+          {state.kind === "failed" && <p role="alert" className="text-[12.5px] text-sap">{state.error}</p>}
+          <div className="flex gap-2">
+            <button type="button" className={main} disabled={busy || !text.trim() || !rule.suggestion} onClick={() => decide("add")}>{busy ? "Saving…" : "Add as a team rule"}</button>
+            <button type="button" className={button} disabled={busy || !rule.suggestion} onClick={() => decide("not_now")}>Not now</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

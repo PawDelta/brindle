@@ -1,13 +1,18 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useReaderDoc } from "../../store/libraryReader";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient, type DocResults } from "../../api/client";
 import { AppRoot } from "../../components/AppRoot";
 import { DocsView } from "./DocsView";
 import { docQueue } from "../Library/libraryStages";
 import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 
-afterEach(cleanup);
+// These read the list: the person picked List (the Library opens on its board otherwise, UC-45).
+beforeEach(() => localStorage.setItem("brindle.library.view", "list"));
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem("brindle.library.view");
+});
 
 /* The library's answers as pawdelta-web's pro_api.analysis_docs gives them (_listed, _view, topics). */
 const listed = (doc_id: string, title: string, kind: string, session: string, extra: object = {}) => ({

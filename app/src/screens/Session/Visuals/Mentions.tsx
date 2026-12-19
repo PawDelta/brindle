@@ -5,7 +5,7 @@
    supervisor and goes at once; a note that doesn't stays between people. Sent, a mention reads as
    a quiet grey chip. */
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect,useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { PlanReplyDTO, PlanThreadDTO } from "../../../api/schema";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
 import { Avatar } from "./PlanCards";
@@ -17,6 +17,12 @@ export interface MentionPerson {
   name: string;
   /* Other words a sent note may name them by: the email address an earlier picker wrote. */
   aliases?: string[];
+  /* Team chat (c2): the picker's group. `member`: in the conversation; `outside`: in the organization but
+     not in it, so a mention notifies nobody and the sender is offered to add them. */
+  group?: "member" | "outside" | "supervisor";
+  /* Team chat (s3, UC-20, UC-21): a supervisor session's row. `name` is "<owner>.<tag>", `key` the
+     session id, `sub` its owner's account; `goal` narrows the picker ("@maya lay" finds the layout work). */
+  session?: { sub: string; owner: string; tag: string; goal?: string };
 }
 
 /* A person's name as a mention says it. Someone known only by an email address is named from its
@@ -37,6 +43,8 @@ export interface MentionScope {
   askInApp?(): void;
   hint?: string;
   repliesReach: boolean;
+  /* Team chat (c2): `@here` is offered (a channel's composer). */
+  here?: boolean;
   replyQuestions?: boolean;
 }
 
@@ -277,4 +285,134 @@ export function MentionBox({ multiline = false, reply = false, value, picked = [
       )}
     </div>
   );
+}
+
+/* ---- The chat composer's mention picker (Team chat card c2; spec.md UC-20, UC-22) ----
+   Typing "@" at the start of a word opens the list above the box: `@here` (everyone in a channel), the
+   conversation's members, then, under their own heading, people in the organization who are not in it
+   (a mention of one notifies nobody, and the sent message offers to add them). Typing narrows it by handle;
+   Enter, Tab or a click picks; Esc leaves a plain "@". s3 adds the supervisors' rows. */
+
+type PickRow = { key: string; name: string; group: "here" | "member" | "outside" | "supervisor"; goal?: string };
+
+const GROUP_HEADING: Record<PickRow["group"], string> = { here: "", member: "In this conversation", outside: "Not in this conversation", supervisor: "Supervisors" };
+
+/* s3 (UC-21): whether a supervisor row matches what is typed after "@": its "owner.tag" by any of its
+   words, or the owner then a word of its goal ("maya lay"). */
+function supervisorMatches(p: MentionPerson, q: string, matches: (name: string) => boolean): boolean {
+  if (!p.session) return false;
+  const [who, word] = q.split(" ");
+  if (word === undefined) return matches(p.name) || (!!q && words(p.session.goal).some((w) => w.startsWith(q)));
+  return p.session.owner.toLowerCase().startsWith(who) && (!word || words(p.session.goal).some((w) => w.startsWith(word)));
+}
+const words = (text?: string) => (text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
+export interface ChatMentions {
+  /* The list, to render beside the box (it opens upward), or null while closed. */
+  list: ReactNode;
+  /* The box's keydown, first: true when the picker took the key. */
+  onKeyDown(e: KeyboardEvent): boolean;
+  /* The caret moved (a key, a click, a change): open, narrow or close the list. */
+  onCaret(el: HTMLTextAreaElement | HTMLInputElement): void;
+  close(): void;
+}
+
+export function useChatMentions({ people, here, value, onText, box }: {
+  people?: MentionPerson[];
+  here?: boolean;
+  value: string;
+  onText(text: string): void;
+  box: { current: HTMLTextAreaElement | HTMLInputElement | null };
+}): ChatMentions {
+  const [token, setToken] = useState<{ start: number; query: string } | null>(null);
+  const dismissed = useRef<number | null>(null);
+  const [active, setActive] = useState(0);
+  const caret = useRef<number | null>(null);
+
+  const onCaret = (el: HTMLInputElement | HTMLTextAreaElement) => {
+    if (!people) return;
+    const end = el.selectionStart ?? el.value.length;
+    const before = el.value.slice(0, end);
+    // s3 (UC-21): "@maya lay" keeps the picker open on Maya's supervisors while a word of a goal is typed.
+    const owned = /(^|\s)@([\w-]+) ([^\s@]*)$/.exec(before);
+    const goal = owned && people.some((p) => p.session?.owner.toLowerCase() === owned[2].toLowerCase()) ? `${owned[2]} ${owned[3]}`.toLowerCase() : null;
+    const typed = goal === null ? /(^|\s)@([^\s@]*)$/.exec(before) : null;
+    const query = goal ?? typed?.[2] ?? null;
+    const start = query === null ? null : end - query.length - 1;
+    if (start === null || dismissed.current !== start) dismissed.current = null;
+    const next = start === null || query === null || dismissed.current === start ? null : { start, query };
+    if (!next || !token || token.start !== next.start) setActive(0);
+    setToken(next);
+  };
+
+  // The people are read after the conversation opens: what was typed before they arrived opens the
+  // picker then, not at the next keystroke.
+  const loaded = !!people;
+  useEffect(() => {
+    if (loaded && box.current && document.activeElement === box.current) onCaret(box.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
+
+  const q = token?.query.toLowerCase() ?? "";
+  const matches = (name: string) => !q || name.toLowerCase().startsWith(q) || name.toLowerCase().split(/[\s._-]+/).some((w) => w.startsWith(q));
+  const rows: PickRow[] = token && people ? [
+    ...(here && "here".startsWith(q) ? [{ key: "@here", name: "here", group: "here" as const }] : []),
+    ...people.filter((p) => p.group !== "outside" && p.group !== "supervisor" && !q.includes(" ") && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "member" as const })),
+    ...people.filter((p) => p.group === "supervisor" && supervisorMatches(p, q, matches)).map((p) => ({ key: p.key, name: p.name, group: "supervisor" as const, goal: p.session?.goal })),
+    ...people.filter((p) => p.group === "outside" && !q.includes(" ") && matches(p.name)).map((p) => ({ key: p.key, name: p.name, group: "outside" as const })),
+  ] : [];
+  const open = rows.length > 0;
+  const chosen = Math.min(active, rows.length - 1);
+
+  useLayoutEffect(() => {
+    if (caret.current === null || !box.current) return;
+    box.current.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  }, [value, box]);
+
+  const pick = (row: PickRow) => {
+    if (!token) return;
+    const rest = value.slice(token.start + 1 + token.query.length).replace(/^[\w.-]+/, "");
+    const word = `@${row.name}${rest ? "" : " "}`;
+    caret.current = token.start + word.length;
+    setToken(null);
+    onText(value.slice(0, token.start) + word + rest);
+    box.current?.focus();
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!open) return false;
+    const handled = () => { e.preventDefault(); e.stopPropagation(); return true; };
+    if (e.key === "ArrowDown") { setActive((chosen + 1) % rows.length); return handled(); }
+    if (e.key === "ArrowUp") { setActive((chosen - 1 + rows.length) % rows.length); return handled(); }
+    if ((e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey) || e.key === "Tab") { pick(rows[chosen]); return handled(); }
+    if (e.key === "Escape") { dismissed.current = token!.start; setToken(null); return handled(); }
+    return false;
+  };
+
+  const list = open && (
+    <ul role="listbox" aria-label="Mention" data-testid="mention-list"
+      className="absolute bottom-full left-3 z-20 m-0 mb-1 grid max-h-72 w-[280px] list-none overflow-y-auto rounded-[6px] border border-line-strong bg-canvas p-1 font-sans text-[12.5px] leading-[1.2] shadow-[0_18px_44px_-18px_rgba(0,0,0,.75)]"
+      onMouseDown={(e) => e.preventDefault()}>
+      {rows.map((row, i) => {
+        const heading = row.group !== "here" && rows[i - 1]?.group !== row.group ? GROUP_HEADING[row.group] : "";
+        return [
+          heading && <li key={`h:${row.group}`} role="presentation" className="px-[7px] pb-0.5 pt-1.5 text-[11px] font-medium text-ink-3" data-group-heading={row.group}>{heading}</li>,
+          <li key={row.key} role="option" aria-selected={i === chosen} data-mention={row.group} data-key={row.key}
+            className={`flex h-7 cursor-pointer items-center gap-2 rounded-[4px] px-[7px] text-ink ${i === chosen ? "bg-surface-2" : ""}`}
+            onMouseEnter={() => setActive(i)} onClick={() => pick(row)}>
+            {row.group === "here" ? <span className="inline-flex size-[18px] items-center justify-center font-mono text-ink-3">@</span> : <Avatar who={row.name} small />}
+            <span className="min-w-0 flex-1 truncate font-medium">@{row.name}</span>
+            {row.group === "here" && <span className="shrink-0 text-[11px] text-ink-3">everyone here</span>}
+            {row.group === "outside" && <span className="shrink-0 text-[11px] text-ink-3">won't be notified</span>}
+            {row.group === "supervisor" && row.goal && <span className="min-w-0 max-w-[45%] shrink truncate text-[11px] text-ink-3">{row.goal}</span>}
+          </li>,
+        ];
+      })}
+      {/* UC-20: what a mention of a supervisor does (mock.html's picker). */}
+      {rows.some((r) => r.group === "supervisor") && (
+        <li role="presentation" className="px-[7px] pb-1 pt-1.5 text-[11px] leading-[1.4] text-ink-3">The supervisor of a teammate takes your message as information. Only its owner can direct it.</li>
+      )}
+    </ul>
+  );
+  return { list: list || null, onKeyDown, onCaret, close: () => setToken(null) };
 }

@@ -3,6 +3,7 @@
    reads it to know which design "Move here" moves. */
 
 import { useContext, useSyncExternalStore } from "react";
+import type { AppStore } from "./store";
 import { StoreContext } from "./useStore";
 
 let current: string | null = null;
@@ -52,6 +53,9 @@ export function libraryChanged(): void {
   changeListeners.forEach((l) => l());
 }
 
+/* How many changes so far, for a read made outside a render (api/libraryReads' generation). */
+export const libraryChangeCount = (): number => changes;
+
 export const useLibraryChanges = (): number =>
   useSyncExternalStore(
     (l) => {
@@ -63,12 +67,73 @@ export const useLibraryChanges = (): number =>
 
 const noSubscribe = () => () => {};
 
-/* Readers and background sharing can change a draft while either Library view is open. */
+export function useLibraryDocChanges(doc: string): number {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store?.subscribe ?? noSubscribe, () =>
+    store?.getState().libraryDocChanges.get(doc) ?? 0);
+}
+
+/* How long a plan's events must stop before the Library reads again. One action (a plan shared, signed off,
+   taken) sends several events within a second, and each read of the Library costs the person a call to the
+   server per design and per scope (F-library-rules-6), so a burst of them is read once. */
+export const PLAN_EVENTS_SETTLE_MS = 400;
+/* A steady stream of them is read at least this often, so the Library never waits on it for good. */
+export const PLAN_EVENTS_MOST_MS = 2000;
+
+/* Wake the rail and board together. With one timer per view, the first listing can
+   finish before the other timer fires, leaving no in-flight request to share. */
+function planChanges(store: AppStore) {
+  const read = () => {
+    const state = store.getState();
+    return `${state.eventLossGeneration}:${state.libraryPlanEvent}`;
+  };
+  const listeners = new Set<() => void>();
+  let settled = read(), pending = settled;
+  let since: number | undefined, timer: number | undefined;
+  let stop: (() => void) | undefined;
+  const changed = () => {
+    const next = read();
+    if (pending === next) return;
+    pending = next;
+    since ??= Date.now();
+    window.clearTimeout(timer);
+    const wait = Math.min(PLAN_EVENTS_SETTLE_MS, Math.max(0, since + PLAN_EVENTS_MOST_MS - Date.now()));
+    timer = window.setTimeout(() => {
+      since = undefined;
+      settled = pending;
+      listeners.forEach(notify => notify());
+    }, wait);
+  };
+  return {
+    snapshot: () => stop ? settled : read(),
+    subscribe: (notify: () => void) => {
+      listeners.add(notify);
+      if (!stop) {
+        settled = pending = read();
+        stop = store.subscribe(changed);
+      }
+      return () => {
+        listeners.delete(notify);
+        if (!listeners.size) {
+          stop?.();
+          stop = undefined;
+          since = undefined;
+          window.clearTimeout(timer);
+        }
+      };
+    },
+  };
+}
+
+const readers = new WeakMap<AppStore, ReturnType<typeof planChanges>>();
+const noPlan = () => "";
+
 export function useLibraryPlanChanges(active: boolean): string {
   const store = useContext(StoreContext);
-  const current = active ? store : null;
-  return useSyncExternalStore(current?.subscribe ?? noSubscribe, () => {
-    const state = current?.getState();
-    return state ? `${state.eventLossGeneration}:${state.libraryPlanEvent}` : "";
-  });
+  let reader = active && store ? readers.get(store) : undefined;
+  if (active && store && !reader) {
+    reader = planChanges(store);
+    readers.set(store, reader);
+  }
+  return useSyncExternalStore(reader?.subscribe ?? noSubscribe, reader?.snapshot ?? noPlan);
 }

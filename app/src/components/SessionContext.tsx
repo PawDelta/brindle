@@ -11,7 +11,10 @@
 import { useContext, type CSSProperties } from "react";
 import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
+import { DaemonError } from "../api/errors";
+import { chatChanged } from "../api/events";
 import type { OpenUrl } from "../api/open";
+import type { ChatSessionDTO } from "../store/chat";
 import type { Route, SessionRef } from "../routes";
 import type { AppStore } from "../store/store";
 import { useGoal } from "../screens/Session/GoalPanel";
@@ -20,7 +23,7 @@ import { GoalPanel, SessionGoal } from "../screens/Session/GoalPanel";
 import { pausedNow } from "../store/overview";
 import { useCloseSession, useSessions } from "../store/sessions";
 import { useAppState, useStore } from "../store/useStore";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface SessionContextProps {
   /* The session whose context shows; null when none is selected. */
@@ -57,6 +60,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
   const rootAgent = useAppState((s) => s.workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === root) ?? null);
   const paused = row ? pausedNow(row, rootAgent) : false;
   const closeSession = useCloseSession(navigate);
+  const chatOn = useAppState((s) => s.chat.on);   // s3: the session's chat tag shows while Team chat is on
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const saving = useRef(false);
@@ -136,6 +140,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
           {renameError}
         </p>
       )}
+      {chatOn && <ChatTag key={root} client={client} root={root} />}
       {sidebarChanges.shown && (
         <ChangesRow
           client={client}
@@ -189,4 +194,147 @@ function ChangesRow({ client, root, store, open, onOpen }: { client: DaemonClien
       </button>
     </div>
   );
+}
+
+const TAG = /^[a-z0-9][a-z0-9-]{0,15}$/;
+
+/* What the daemon holds of the person's privacy for a session: the stored switch, apart from whether the
+   session is offered to the team now, and the delete of its uploaded log that a private session owes. */
+function heldShare(got: ChatSessionDTO) {
+  return typeof got.private === "boolean" ? { private: got.private, offered: !!got.offered, logDelete: got.log_delete ?? null } : null;
+}
+
+/* Team chat (s3, UC-30): the session's chat tag, renamed inline. Teammates address the session as
+   "@<handle>.<tag>"; messages that used the old tag keep it. A tag another live session of the person's
+   holds is refused with one that is free, offered in place. The daemon answers with the tag it keeps. */
+function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
+  const [tag, setTag] = useState<string | null>(null);
+  // The person's stored private switch, whether the session is offered to the team now, and the log delete
+  // it owes, as the daemon holds them; null until read.
+  const [share, setShare] = useState<{ private: boolean; offered: boolean; logDelete: "waiting" | "unconfirmed" | null } | null>(null);
+  const [privState, setPrivState] = useState<{ kind: "idle" | "busy" | "error"; text?: string }>({ kind: "idle" });
+  // The tag the server keeps for this session, read again when the daemon says the session changed (a
+  // session not yet offered to the team has none). A rename makes any read still out stale.
+  const reads = useRef(0);
+  useEffect(() => {
+    let current = true;
+    const read = () => {
+      const mine = ++reads.current;
+      client.chatSession(root).then((got) => {
+        if (!current || mine !== reads.current) return;
+        if (got.tag) setTag(got.tag);
+        const held = heldShare(got);
+        if (held) setShare(held);
+      }, () => {});
+    };
+    read();
+    const stop = client.onBus((e) => {
+      const changed = chatChanged(e);
+      if (e.kind === "resnapshot" || (changed?.what === "session" && changed.session === root)) read();
+    });
+    return () => { current = false; stop(); };
+  }, [client, root]);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<{ text: string; suggest?: string } | null>(null);
+  const save = (want: string) => {
+    const next = want.trim().toLowerCase();
+    if (busy) return;
+    if (!next || next === tag) {
+      setEditing(false);
+      setError(null);
+      return;
+    }
+    if (!TAG.test(next)) {
+      setError({ text: "A tag is up to 16 lowercase letters, digits and hyphens." });
+      return;
+    }
+    setBusy(true);
+    client.chatSessionTag(root, next).then((got) => {
+      reads.current++;
+      setTag(got.tag ?? next);
+      setEditing(false);
+      setError(null);
+    }, (e: unknown) => {
+      const taken = e instanceof DaemonError && e.code === "tag_taken";
+      setError({ text: taken ? `Another of your sessions is ${next}.` : `Couldn't rename the tag: ${e instanceof Error ? e.message : String(e)}`,
+        ...(taken && e.suggest ? { suggest: e.suggest } : {}) });
+    }).finally(() => setBusy(false));
+  };
+  // Private stops the session's status and log at once and has the daemon delete what was uploaded. The
+  // daemon keeps the switch before it asks the server to delete, so a refusal is read again: what it holds
+  // is what shows, and a delete that waits on the server (offline) is told apart from a switch that failed.
+  const switchPrivate = (want: boolean) => {
+    if (privState.kind === "busy") return;
+    setPrivState({ kind: "busy" });
+    reads.current++;
+    client.chatSessionPrivate(root, want).then((got) => {
+      reads.current++;
+      const held = heldShare(got);
+      if (held) setShare(held);
+      setPrivState({ kind: "idle" });
+    }, async (e: unknown) => {
+      // Whatever the refusal, what the daemon holds is what shows: the switch it kept, and the delete it owes.
+      const held = await client.chatSession(root).then(heldShare, () => null);
+      reads.current++;
+      if (held) setShare(held);
+      // Not an error when the daemon did keep the switch asked for: the delete's state says the rest.
+      setPrivState(held && held.private === want ? { kind: "idle" }
+        : { kind: "error", text: `Couldn't switch ${want ? "private" : "back"}: ${e instanceof Error ? e.message : String(e)}` });
+    });
+  };
+  const logDelete = share?.private ? share.logDelete : null;
+  const privControl = share && (
+    <div className="mx-s1 flex shrink-0 flex-wrap items-center gap-1 px-s1 text-[11.5px] text-ink-3" data-testid="chat-private"
+      data-state={privState.kind === "idle" && logDelete ? `delete-${logDelete}` : privState.kind} data-offered={share.offered}
+      title="A private session shares no status or log with teammates, and what it uploaded is deleted.">
+      <button type="button" role="switch" aria-checked={share.private} aria-label="Keep this session private" disabled={privState.kind === "busy"}
+        className="rounded border border-line px-1 text-ink-2 hover:text-ink aria-checked:bg-surface-2" onClick={() => switchPrivate(!share.private)}>
+        {share.private ? "Private ✓" : "Private"}
+      </button>
+      <span data-testid="chat-offer">{share.offered ? "Shared with the team" : "Not shared with the team"}</span>
+      {logDelete === "waiting" && (
+        <span role="status">The uploaded log is deleted as soon as the server answers.</span>
+      )}
+      {logDelete === "unconfirmed" && (
+        <span role="alert" className="text-sap">
+          The uploaded log may not be deleted yet.
+          <button type="button" className="ml-1 underline" disabled={privState.kind === "busy"} onClick={() => switchPrivate(true)}>Delete again</button>
+        </span>
+      )}
+      {privState.kind === "error" && (
+        <span role="alert" className="text-sap">{privState.text}</span>
+      )}
+    </div>
+  );
+  return (<>
+    {privControl}
+    <div className="mx-s1 flex shrink-0 flex-wrap items-center gap-1 px-s1 text-[11.5px] text-ink-3" data-testid="chat-tag" data-state={editing ? "editing" : "shown"}
+      title="What teammates call this session in Team chat. Messages that used an old tag keep it.">
+      <span>Chat tag</span>
+      {editing ? (
+        <input autoFocus aria-label="Chat tag" disabled={busy} defaultValue={tag ?? ""} placeholder="cache"
+          className="w-28 rounded border border-line bg-surface px-1 font-mono text-[11.5px] text-ink"
+          onKeyDown={(e) => {
+            if (e.key === "Enter") save(e.currentTarget.value);
+            if (e.key === "Escape") { setEditing(false); setError(null); }
+          }}
+          onBlur={(e) => save(e.currentTarget.value)} />
+      ) : (
+        <button type="button" className="font-mono text-ink-2 hover:text-ink" aria-label="Rename chat tag" onClick={() => setEditing(true)}>
+          {tag ?? "set"} ✎
+        </button>
+      )}
+      {error && (
+        <span role="alert" className="text-sap">
+          {error.text}
+          {error.suggest && (
+            <button type="button" className="ml-1 font-mono underline" onMouseDown={(e) => e.preventDefault()} onClick={() => save(error.suggest!)}>
+              Use {error.suggest}
+            </button>
+          )}
+        </span>
+      )}
+    </div>
+  </>);
 }

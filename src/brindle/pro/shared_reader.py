@@ -280,7 +280,7 @@ def _deliver_after_read(path, owner, doc, client, store, observed) -> None:
 def drain_pending(db, owner, client, store, *, org_id=None):
     """Deliver a signed-in reviewer's changes on the daemon's shared-plan sync pass."""
     _drain_visual_replies(db, owner, org_id, client, store)
-    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND state='waiting' "
+    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind='plan' AND state='waiting' "
                            "GROUP BY doc ORDER BY min(seq)", (owner,)).fetchall()
     for row in docs:
         key = (db.path, owner, row["doc"])
@@ -382,6 +382,9 @@ def _asked(doc_id: str, work, client, store) -> dict:
 
 
 def _write_view(doc_id: str, view: dict, me: str, client, store) -> dict:
+    if "rev" not in view and isinstance(view.get("access_request"), dict):
+        # Someone who may not read the design is told only that they asked (UC-36).
+        return {"id": doc_id, "me": me, "access_request": view["access_request"]}
     names = sd.member_names(doc_id, client=client, store=store) if _can(view, me, "can_edit") else None
     return _dto(doc_id, _titled(doc_id, view, client, store), me, names=names)
 

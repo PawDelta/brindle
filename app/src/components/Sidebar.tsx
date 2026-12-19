@@ -33,14 +33,14 @@ import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
 import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, type Route, type SessionRef } from "../routes";
-import { GearIcon, InboxIcon, LibraryIcon } from "./icons";
+import { BellOffIcon, GearIcon, InboxIcon, LibraryIcon } from "./icons";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
 import { useLibraryDocs } from "./useLibraryDocs";
 import { useLibraryChanges } from "../store/libraryReader";
 import { docQueue, stageCounts } from "../screens/Library/libraryStages";
 import { AccountAvatar, SettingsRail } from "./SettingsRail";
-import { pruneShown, seenKey } from "../screens/Inbox/items";
+import { pruneAside, pruneShown, seenKey } from "../screens/Inbox/items";
 import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
 import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
@@ -52,9 +52,12 @@ import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
+import { convMark } from "../store/chat";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
 import { Preflight } from "./Preflight";
+import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
+import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
@@ -137,6 +140,27 @@ function AccountButton({ route, navigate, reading, warning, failed, checking }: 
       {warning && <span aria-hidden="true" data-testid="usage-warning-dot" className="absolute left-6 top-0 size-1.5 rounded-full bg-sap ring-2 ring-canvas-2" />}
       <UsageReading reading={reading} warning={warning} failed={failed} checking={checking} />
     </button>
+  );
+}
+
+/* The foot's Paused marker, beside the person's name while notifications are paused (`pause_until` in the future). */
+function PauseMarker() {
+  const pausedUntil = useAppState((s) => s.chat.me?.pause_until ?? null);
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    if (!pausedUntil) return;
+    const left = pausedUntil * 1000 - Date.now();
+    if (left <= 0) return;
+    // Nothing else re-renders an idle app at expiry, so the marker would stay: re-render then.
+    const id = setTimeout(() => rerender((n) => n + 1), left + 50);
+    return () => clearTimeout(id);
+  }, [pausedUntil]);
+  if (!pausedUntil || pausedUntil * 1000 <= Date.now()) return null;
+  return (
+    <span className="inline-flex flex-none items-center gap-1 rounded-[var(--r-sm)] bg-sap-soft px-2 py-px text-[11px] font-semibold text-sap" data-paused title="Notifications are paused. Turn this off in Settings." aria-label="Notifications are paused">
+      <BellOffIcon size={12} />
+      <span className="hidden @[200px]/foot:inline">Paused</span>
+    </span>
   );
 }
 
@@ -669,7 +693,9 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
   const inbox = useAppState((s) => s.inbox);
   const synced = useAppState((s) => s.synced);
   useEffect(() => {
-    if (synced) pruneShown(inbox.map(seenKey));
+    if (!synced) return;
+    pruneShown(inbox.map(seenKey));
+    pruneAside(inbox.map(seenKey));
   }, [inbox, synced]);
   const last = useRef(total);
   const [pulse, setPulse] = useState(0);
@@ -694,6 +720,105 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
         </span>
       ) : null}
     </button>
+  );
+}
+
+/* Addresses whose suggested channel the person turned down ("Not now"): not suggested again on this machine. */
+const DISMISSED_KEY = "brindle.chat.suggestionsDismissed";
+function readDismissed(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((r): r is string => typeof r === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/* Team chat's groups (card c1; spec.md UC-10, UC-11, UC-35, UC-70): Channels and Direct messages, each
+   opening its conversation, with a create control, and a card suggesting a channel for a project of this
+   machine's that no channel links yet. Nothing shows while chat is off. Each row carries its unread mark
+   (c2, store/chat.ts convMark). */
+function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "navigate"> & { repos: { name: string; repo_root: string; demo?: boolean }[] | null }) {
+  const client = useContext(DaemonContext);
+  const store = useStore();
+  const on = useAppState((s) => s.chat.on);
+  const order = useAppState((s) => s.chat.order);
+  const convs = useAppState((s) => s.chat.convs);
+  const settings = useAppState((s) => s.chat.settings);
+  const [creating, setCreating] = useState<null | { direct: boolean; suggested?: { name: string; repo: string; address: string } }>(null);
+  const [dismissed, setDismissed] = useState(readDismissed);
+  // Each checkout's chat address (UC-70 suggests per root Git address): asked while chat is on, and again
+  // when the projects change; an answer for an earlier list is dropped.
+  const [addresses, setAddresses] = useState<Record<string, string>>({});
+  const roots = (repos ?? []).map((r) => r.repo_root).join("\n");
+  useEffect(() => {
+    if (!on || !client) return;
+    let current = true;
+    client.chatRepos().then(
+      (got) => { if (current) setAddresses(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))); },
+      () => { if (current) setAddresses({}); });
+    return () => { current = false; };
+  }, [client, on, roots]);
+  if (!on) return null;
+  const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
+  const channels = rows.filter((r) => r.type === "channel");
+  const direct = rows.filter((r) => r.type !== "channel" && r.type !== "session");
+  // A channel links addresses: any checkout of a linked address is linked, and an address is suggested once.
+  const linked = new Set(rows.flatMap((r) => (r.links ?? []).map((l) => l.address)));
+  const unlinked = (repos ?? []).filter((r) => !r.demo)
+    .map((r) => ({ ...r, address: addresses[r.repo_root] }))
+    .find((r) => r.address && !linked.has(r.address) && !dismissed.includes(r.address));
+  const canPrivate = settings?.private_channels !== false;
+  const open = (conv: string) => navigate({ screen: "chat", conv });
+  const dismiss = (repo: string) => {
+    const next = [...dismissed, repo];
+    setDismissed(next);
+    try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* kept for this launch only */ }
+  };
+  const row = (r: (typeof rows)[number]) => {
+    const current = route.screen === "chat" && route.conv === r.conv;
+    // c2's marks (UC-60, UC-61): a bold name for unread messages, a small number for a mention or an unread
+    // direct message; a muted conversation shows only a mention.
+    const mark = convMark(r);
+    return (
+      <li key={r.conv}>
+        <button type="button" data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
+          className={`mx-1 flex w-[calc(100%-8px)] items-center gap-1.5 rounded-md py-[5px] pl-2 pr-2 text-left text-[12.5px] ${current ? "bg-surface-2 text-ink" : mark.state !== "none" ? "font-semibold text-ink hover:bg-surface-2" : "text-ink-2 hover:bg-surface-2"}`}>
+          {r.type === "channel" ? <span className="font-mono text-ink-3" aria-hidden="true">#</span> : <span className="size-1.5 rounded-full bg-ink-3" aria-hidden="true" />}
+          <span className={`min-w-0 flex-1 truncate ${r.muted && mark.state === "none" ? "opacity-[var(--dim)]" : ""}`}>{r.name || (r.type === "channel" ? r.conv : "Direct message")}</span>
+          {mark.count > 0 && <span className="side-nb scale-[.85]" data-testid="conv-count" aria-label={`${mark.count} for you`}>{mark.count}</span>}
+        </button>
+      </li>
+    );
+  };
+  const heading = (label: string, add: string, onAdd: () => void) => (
+    <div className="side-h flex shrink-0 items-center">
+      {label}
+      {client && <button type="button" className="ml-auto inline-flex size-5 items-center justify-center rounded-sm text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
+    </div>
+  );
+  return (
+    <div className="flex max-h-[38%] shrink-0 flex-col overflow-y-auto" data-testid="chat-groups">
+      {heading("Channels", "Create a channel", () => setCreating({ direct: false }))}
+      <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
+      {unlinked?.address && client && (
+        <SuggestedChannel address={unlinked.address} name={channelName(unlinked.name)}
+          onCreate={() => setCreating({ direct: false, suggested: { name: channelName(unlinked.name), repo: unlinked.repo_root, address: unlinked.address! } })}
+          onDismiss={() => dismiss(unlinked.address!)} />
+      )}
+      {heading("Direct messages", "New message", () => setCreating({ direct: true }))}
+      <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
+      <div className="mx-2 h-px shrink-0 bg-line" role="separator" />
+      {creating && client && (
+        <CreateChannel client={client} canPrivate={canPrivate} direct={creating.direct} suggested={creating.suggested}
+          onClose={() => setCreating(null)}
+          onCreated={(conv) => {
+            setCreating(null);
+            store.dispatch({ type: "chat_conv", conv: conv.conv, row: conv });
+            open(conv.conv);
+          }} />
+      )}
+    </div>
   );
 }
 
@@ -954,6 +1079,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
+      <ChatGroups route={route} navigate={navigate} repos={repos} />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />
       <div className="side-h shrink-0">
@@ -1051,11 +1177,15 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       </nav>
       </div>
       <div className="flex shrink-0 flex-col gap-2 border-t border-line px-s1 pt-s1" data-testid="sidebar-foot">
-        <div className="flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+        <div className="@container/foot flex h-10 min-w-0 shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
           <AccountButton route={route} navigate={navigate} reading={reading} warning={warning} failed={usageError != null} checking={checkingUsage} />
+          <PauseMarker />
           <span className="flex-1" />
+          <button type="button" className="inline-flex size-7 flex-none items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch" aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: "notifications" })}>
+            <GearIcon size={15} />
+          </button>
           <LibraryButton open={libraryOpen} waiting={plansWaiting} onToggle={toggleLibrary} />
-          <TerminalToggle />
+          <TerminalToggle footLabel />
         </div>
       </div>
     </aside>

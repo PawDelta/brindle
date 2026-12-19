@@ -1,0 +1,229 @@
+/* A work request: the card in a message (`compact`) or its page, with Accept, Reject and the
+   exchange (Team chat card a3; docs/design/team-chat/spec.md, section 5.8). The request's text is
+   the sender's words, shown as they wrote them and never as the person's: accepting starts a session
+   under the restricted preset, whose first message is brindle's own (spec.md 5.12). */
+
+import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
+import type { DaemonClient } from "../../api/client";
+import { CHAT_CHANGED } from "../../api/events";
+import { ReasonForm } from "../../components/ReasonForm";
+import { main, quiet, field, alert, notice } from "../../components/ui";
+import type { Route } from "../../routes";
+import type { ChatBy, ChatRequestDTO } from "../../store/chat";
+import { StoreContext } from "../../store/useStore";
+
+export interface WorkRequestProps {
+  request: ChatRequestDTO;
+  client: DaemonClient;
+  repos: string[];
+  onDone(): void;
+  compact?: boolean;
+  /* After an accept: the session started for it, in the checkout picked. */
+  onStarted?(session: string, repo: string): void;
+}
+
+/* Who sent it: an outside agent by its name (the server names one by its id alone), a person by @handle. */
+export function senderName(by?: ChatBy | null): string {
+  if (!by) return "Someone";
+  const agent = (by as ChatBy & { agent?: string }).agent;
+  if (by.kind === "agent") return by.name || agent || "An outside agent";
+  return by.handle ? `@${by.handle}` : by.name || "Someone";
+}
+
+const STATES: Record<string, string> = {
+  submitted: "Waiting for you", working: "Being worked on", completed: "Finished", failed: "Failed",
+  canceled: "Withdrawn by its sender", rejected: "Rejected",
+};
+
+/* What an exchange entry is, in a word (server.md's exchange types). */
+const SAID: Record<string, string> = {
+  question: "asks", answer: "answers", rejected: "rejected it:", accepted: "accepted it", deleted: "withdrew it",
+  summary: "reports",
+};
+
+export function WorkRequest({ request, client, repos, onDone, compact = false, onStarted }: WorkRequestProps): ReactElement {
+  const [repo, setRepo] = useState(repos[0] ?? "");
+  const [rejecting, setRejecting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  useEffect(() => { if (!repo && repos[0]) setRepo(repos[0]); }, [repos, repo]);
+  const state = request.state ?? "submitted";
+  const actions = request.actions ?? [];
+  /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
+     starts no session, so there is no checkout to pick and no preset to explain. */
+  const plan = typeof request.about?.plan === "string" ? request.about.plan : null;
+
+  /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
+    setBusy(true);
+    setError(null);
+    client.chatAct(request.request, body).then((acted) => {
+      if (!mounted.current) return;
+      setPending(!!acted.pending);
+      if (acted.session && body.repo) onStarted?.(acted.session, body.repo);
+      if (!acted.pending) onDone();
+    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+  };
+
+  return (
+    <article className={compact ? "grid gap-2" : "grid gap-3"} data-testid="work-request" data-request={request.request} data-state={state}>
+      <header className="grid gap-0.5">
+        <div className="text-xs text-ink-3"><b className="font-semibold text-ink-2">{senderName(request.from)}</b> {plan ? "asks you to take a plan" : "asks for work"} · <span data-request-state={state}>{STATES[state] ?? state}</span></div>
+        <h3 className="text-[15px] font-semibold text-ink">{request.title || "A work request"}</h3>
+      </header>
+      {request.text && (
+        <blockquote className="whitespace-pre-wrap border-l-2 border-line pl-3 text-[13.5px] text-ink-2" data-remote="request-text">{request.text}</blockquote>
+      )}
+      {!compact && !plan && (
+        <p className="text-xs text-ink-3">
+          Accepting starts a session under the restricted preset: its own worktree, local git and tests{request.allow?.write_files ? ", and writing files there" : ""}. It never pushes, merges, deploys, installs or fetches from the network; anything else asks you once.
+        </p>
+      )}
+      {!compact && plan && <p className="text-xs text-ink-3">Accepting sends your answer. The plan's owner does not change.</p>}
+      {request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
+      {!compact && !!request.exchange?.length && (
+        <ol className="grid gap-1.5" data-testid="request-exchange">
+          {request.exchange.map((e, i) => (
+            <li key={i} className="text-[13px]" data-exchange={e.type}>
+              <b className="font-semibold text-ink-2">{senderName(e.by)}</b> <span className="text-ink-3">{SAID[e.type] ?? e.type}</span>
+              {/* The sender's words are theirs, shown as data (as the request's text is). */}
+              {e.text && <span className="whitespace-pre-wrap text-ink" data-remote={e.by?.kind === "agent" ? "exchange-text" : undefined}> {e.text}</span>}
+            </li>
+          ))}
+        </ol>
+      )}
+      {request.session && <p className={notice} data-testid="request-session">A session on this machine works on it.</p>}
+      {pending && <p className={notice} data-state="pending">The server can't be reached; your answer is sent when it can.</p>}
+      {error && <p className={alert} role="alert">{error}</p>}
+      {actions.includes("accept") && !rejecting && (
+        <div className="flex flex-wrap items-center gap-2">
+          {!plan && repos.length > 1 && (
+            <select className={field} aria-label="Checkout to work in" value={repo} onChange={(e) => setRepo(e.target.value)}>
+              {repos.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          )}
+          <button type="button" className={main} disabled={busy || (!plan && !repo)}
+            onClick={() => act(plan ? { action: "accept" } : { action: "accept", repo })}>Accept</button>
+          {actions.includes("reject") && <button type="button" className={quiet} disabled={busy} onClick={() => setRejecting(true)}>Reject</button>}
+        </div>
+      )}
+      {/* Its sender's, while it waits (UC-53): the assignee's card then shows it withdrawn. */}
+      {actions.includes("delete") && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={quiet} disabled={busy} data-action="request-delete"
+            onClick={() => act({ action: "delete" })}>Delete the request</button>
+        </div>
+      )}
+      {rejecting && (
+        <div className="grid gap-1 text-[13px] text-ink-2" data-testid="request-reject">
+          Why are you rejecting it?
+          <ReasonForm label="Why are you rejecting it?" placeholder="Your reason goes back to the sender" required max={2000}
+            submit="Reject" field="request-reject-form" action="request-reject-confirm" disabled={busy} busy={busy}
+            onSubmit={(reason) => act({ action: "reject", reason })} onCancel={() => setRejecting(false)} />
+        </div>
+      )}
+    </article>
+  );
+}
+
+const noSubscribe = () => () => undefined;
+
+/* Who the request is read for: null while chat is off (signed out, turned off) or has no person yet (the
+   daemon's connecting answer, which refuses reads), else the store's account generation with the person
+   and organization, so a person arriving through connecting is read for afresh. Outside the app's store
+   (a preview) nothing revokes it. */
+function useRequestAccess(): string | null {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store ? store.subscribe : noSubscribe, () => {
+    if (!store) return "open";
+    const { on, gen, org, me } = store.getState().chat;
+    return on && me?.sub ? `${gen}|${org ?? ""}|${me.sub}` : null;
+  });
+}
+
+/* Whether the person is still in the conversation the request was made in (false once the daemon's state
+   no longer lists it, with no request event to say so). A request with no conversation has no membership to lose. */
+function useInConversation(conv: string | undefined): boolean {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store ? store.subscribe : noSubscribe, () => !store || !conv || store.getState().chat.convs[conv] !== undefined);
+}
+
+/* The request read and kept fresh, with this machine's checkouts to start in. What is read belongs to the
+   account it was read for: when access goes (the account changes, chat goes off) or a read is refused, the
+   request is dropped at once, and an answer to a read begun under an earlier account is never shown. */
+export function useWorkRequest(client: DaemonClient, request: string | null | undefined) {
+  const access = useRequestAccess();
+  const [read, setRead] = useState<{ key: string; dto: ChatRequestDTO } | null>(null);
+  const [repos, setRepos] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [turn, setTurn] = useState(0);
+  const key = `${access ?? ""}|${request ?? ""}`;
+  useEffect(() => {
+    if (!request || access === null) { setRead(null); setError(null); return; }
+    let live = true;
+    client.chatRequest(request).then(
+      (r) => { if (live) { setRead({ key, dto: r }); setError(null); } },
+      (e: unknown) => { if (live) { setRead(null); setError(e instanceof Error ? e.message : String(e)); } },
+    );
+    return () => { live = false; };
+  }, [client, request, turn, access, key]);
+  const member = useInConversation(read?.dto.conv);
+  // Out of the conversation: dropped, and an answer still in flight is dropped as it lands (the same check).
+  useEffect(() => { if (read && !member) setRead(null); }, [read, member]);
+  const got = read?.key === key && member ? read.dto : null;
+  /* Read again when the daemon says this request changed (the server's `request` person event: its sender
+     withdrew it, answered a question, ...), or the bus lost events. A newer read's answer wins: the one
+     before it is dropped above. */
+  useEffect(() => {
+    if (!request) return;
+    return client.onBus((e) => {
+      const named = e.payload.request;
+      if (e.kind === "resnapshot" || (e.kind === CHAT_CHANGED && e.payload.what === "request" && (typeof named !== "string" || named === request))) {
+        setTurn((t) => t + 1);
+      }
+    });
+  }, [client, request]);
+  useEffect(() => {
+    let live = true;
+    client.repos().then((rs) => { if (live) setRepos(rs.map((r) => r.repo_root)); }, () => undefined);
+    return () => { live = false; };
+  }, [client]);
+  return { request: got, repos, error: access === null ? null : error, reload: () => setTurn((t) => t + 1) };
+}
+
+/* The card in a message of kind `work_request` (MessageRow): read when shown; its title until then. */
+export function WorkRequestCard({ client, request, title, navigate }: { client: DaemonClient; request: string; title: string; navigate(route: Route): void }): ReactElement {
+  const got = useWorkRequest(client, request);
+  return (
+    <div className="mt-1 rounded-md border border-line p-3" data-kind="work_request">
+      {got.request
+        ? <WorkRequest compact request={got.request} client={client} repos={got.repos} onDone={got.reload}
+            onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />
+        : <p className="text-[14px] text-ink">{title}</p>}
+      <button type="button" className={`${quiet} mt-1 px-1.5 py-0.5 text-xs`} onClick={() => navigate({ screen: "chat-request", request })}>Open</button>
+    </div>
+  );
+}
+
+export interface WorkRequestPageProps {
+  client: DaemonClient;
+  request: string;
+  navigate(route: Route): void;
+}
+
+export function WorkRequestPage({ client, request, navigate }: WorkRequestPageProps): ReactElement {
+  const got = useWorkRequest(client, request);
+  return (
+    <main className="mx-auto grid w-full max-w-2xl gap-4 p-6" data-testid="work-request-page">
+      {got.error && <p className={alert} role="alert">{got.error}</p>}
+      {got.request && (
+        <WorkRequest request={got.request} client={client} repos={got.repos} onDone={got.reload}
+          onStarted={(root, repo) => navigate({ screen: "session", root, repo })} />
+      )}
+    </main>
+  );
+}

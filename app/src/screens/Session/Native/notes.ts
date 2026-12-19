@@ -72,7 +72,8 @@ export function planNotes(turns: Turn[], how: NoteStyle = style): Map<number, Tu
     }
     const prompt = turn.prompt;
     const activity = prompt?.activity;
-    if (!prompt || !activity) continue;
+    // A teammate's note (Team chat) is its own card, never a worker's news.
+    if (!prompt || !activity || activity.kind === "told") continue;
     if (activity.kind === "report") {
       const w = worker(prompt.from ?? "worker", activity.branch);
       w.finished = prompt.at;
@@ -87,7 +88,8 @@ export function planNotes(turns: Turn[], how: NoteStyle = style): Map<number, Tu
     }
   }
   for (const turn of turns) {
-    const activity = turn.prompt?.activity;
+    const told = turn.prompt?.activity?.kind === "told";
+    const activity = told ? undefined : turn.prompt?.activity;
     const w = of.get(turn.seq);
     const steps = foldOf(turn).steps;
     // Only a turn that ended well folds anything away: a running one keeps its steps, its

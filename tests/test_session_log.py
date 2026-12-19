@@ -1,0 +1,654 @@
+"""Supervisor sessions in Team chat: status, log and the permission events (card s2;
+docs/design/team-chat/spec.md, sections 5.11 and 5.13)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from brindle import bus, chat_cache, plan_outbox, wake
+from brindle.db import DB, Agent, Workspace
+from brindle.pro import session_log
+from brindle.pro.chat_link import ChatApi
+
+
+CONV = "c" * 32
+
+
+# The fields the server's status route takes; it refuses any other (StatusIn, extra="forbid").
+STATUS_FIELDS = {"repo", "branch", "tag", "goal", "state", "milestone", "blocked_on", "plan", "conv", "request",
+                 "preset", "event"}
+
+
+class Server:
+    """The two session routes as the server takes them: each body recorded as it arrives."""
+
+    def __init__(self) -> None:
+        self.got: list[tuple[str, dict]] = []
+        self.head = 0
+
+    def session_status(self, session: str, body: dict) -> dict:
+        self.got.append(("status", body))
+        return {"tag": body["tag"], "session_conv": "e" * 32}
+
+    def log_append(self, session: str, body: dict) -> dict:
+        self.got.append(("log", body))
+        if body["first"] == self.head + 1:
+            self.head += len(body["events"])
+        return {"head": self.head}
+
+
+def deliver(db: DB, server: Server) -> None:
+    """What the chat link does with the session's waiting rows (ChatLink.deliver_session)."""
+    plan_outbox.deliver_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
+                             lambda tail, body: session_log.send_row(db, server, "root_1", tail, body), kind="session")
+
+
+def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_path, monkeypatch):
+    db = DB()
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
+    session_log.note_offered(db, "root_1", "org_1", CONV)     # the uploader found it offered in #search
+    assert session_log.queue_status(db, "root_1", "start")
+    hold = {"id": "req_1", "kind": "bash", "detail": "git push origin main", "waits_on": "usr_me"}
+    session_log.publish_permission(db, "root_1", hold)
+    session_log.publish_permission_state(db, "root_1", "req_1", "answered")
+    queued = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'session' ORDER BY seq").fetchall()
+    assert [row[0].count('"permission_') for row in queued] == [0, 1, 1]
+    [request] = json.loads(queued[1][0])["events"]
+    assert (request["id"], request["state"], request["waits_on"], request["masked"]) == ("req_1", "pending", "usr_me", 1)
+    assert not any("allow" in row[0] for row in queued)                 # nothing about the answer itself
+    assert not hasattr(ChatApi, "permission_answer")
+
+    server = Server()
+    deliver(db, server)
+    # The server's tag is now held, so the app is told to read the session again (F-settings-off-10).
+    changed = bus.tail(db, kinds=("chat.changed",))
+    assert [(e["payload"]["what"], e["payload"]["session"]) for e in changed] == [("session", "root_1")]
+    assert [kind for kind, _ in server.got] == ["status", "log", "log"]
+    assert set(server.got[0][1]) <= STATUS_FIELDS                       # the outbox's key stays off the status
+    assert [body["first"] for _, body in server.got[1:]] == [1, 2]      # each batch after the server's head
+
+    session_log.publish_permission(db, "root_1", {**hold, "id": "req_2"})   # still waiting when made private
+    session_log.set_private(db, "root_1", True)                         # a private session publishes none of this
+    session_log.publish_permission(db, "root_1", {**hold, "id": "req_3"})
+    waiting = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'session' AND state = 'waiting'"
+                              " AND tail != '/log/delete'").fetchall()
+    assert [json.loads(row[0]).get("event") for row in waiting] == ["finish"]   # what still waited is dropped
+
+
+def _offered_session(tmp_path, monkeypatch) -> DB:
+    db = DB()
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    return db
+
+
+def _waiting_status_events(db: DB) -> list[str]:
+    rows = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind='session' AND state='waiting' "
+                           "AND tail='/status' ORDER BY seq").fetchall()
+    return [json.loads(r[0])["event"] for r in rows]
+
+
+def test_status_privacy_a_body_built_before_the_switch_is_not_queued_after_it(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
+    assert session_log.queue_status(db, "root_1", "start")
+    build = session_log.status_body
+
+    def build_then_switch(db, root_id, event):
+        body = build(db, root_id, event)
+        if event == "renew":            # the person goes private while the renewal's body is being built
+            session_log.set_private(db, root_id, True)
+        return body
+
+    monkeypatch.setattr(session_log, "status_body", build_then_switch)
+    assert not session_log.queue_status(db, "root_1", "renew")
+    assert _waiting_status_events(db) == ["finish"]         # the finish stays; the old body is not queued after it
+
+
+def test_status_privacy_a_row_purged_by_the_switch_is_not_sent_but_the_finish_is(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
+    assert session_log.queue_status(db, "root_1", "start")
+    assert session_log.queue_status(db, "root_1", "state")
+
+    class Quiet(Server):
+        def log_delete(self, session):
+            return {}
+
+    send = session_log.send_row
+
+    def switch_after_first(db, api, root_id, tail, body, **kw):
+        reply = send(db, api, root_id, tail, body, **kw)
+        if len(api.got) == 1 and not session_log.row(db, root_id)["private"]:
+            # Between the dispatches: deliver_chat has already selected the second row.
+            other = DB()
+            try:
+                session_log.set_private(other, root_id, True)
+            finally:
+                other.conn.close()
+        return reply
+
+    monkeypatch.setattr(session_log, "send_row", switch_after_first)
+    server = Quiet()
+    deliver(db, server)
+    assert [b["event"] for _, b in server.got] == ["start"]     # the purged "state" body never leaves
+    deliver(db, server)
+    assert [b["event"] for _, b in server.got] == ["start", "finish"]   # the intentional finish is still sent
+
+
+def test_status_privacy_each_dispatch_is_held_under_the_switch_lock_the_suggested_tag_one_too(tmp_path, monkeypatch):
+    from brindle.pro.chat_link import ChatError
+
+    db = _offered_session(tmp_path, monkeypatch)
+    assert session_log.queue_status(db, "root_1", "start")
+    held: list[bool] = []
+
+    class TagTaken(Server):
+        def session_status(self, session, body):
+            held.append(session_log._lock(session).locked())    # the switch cannot land inside a dispatch
+            if len(held) == 1:
+                raise ChatError(409, "tag_taken", "", {"suggest": "search-2"})
+            return super().session_status(session, body)
+
+    server = TagTaken()
+    deliver(db, server)
+    assert held == [True, True]
+    assert [b["tag"] for _, b in server.got] == ["search-2"]
+
+
+@pytest.mark.parametrize("org, conv", [
+    pytest.param("org_2", "d" * 32, marks=pytest.mark.variant(
+        "A re-offer in another organization is a live offer the private check alone lets through")),
+    pytest.param("org_1", CONV, marks=pytest.mark.variant(
+        "A re-offer to the same place still must not revive a body built before the switch")),
+])
+def test_status_privacy_a_body_built_for_one_offer_is_not_queued_for_another(tmp_path, monkeypatch, org, conv):
+    other_conv = "d" * 32
+    db = _offered_session(tmp_path, monkeypatch)
+    chat_cache.save_bootstrap(db, "org_2", {"me": {"sub": "usr_other"}, "conversations": [
+        {"conv": other_conv, "type": "channel", "links": ["github.com/acme/search"]}]})
+    assert session_log.queue_status(db, "root_1", "start")
+    build = session_log.status_body
+
+    def build_then_reoffer(db, root_id, event):
+        body = build(db, root_id, event)
+        if event == "renew":    # private, shared again, and offered again (maybe elsewhere) before the enqueue
+            session_log.set_private(db, root_id, True)
+            session_log.set_private(db, root_id, False)
+            session_log.note_offered(db, root_id, org, conv)
+        return body
+
+    monkeypatch.setattr(session_log, "status_body", build_then_reoffer)
+    assert not session_log.queue_status(db, "root_1", "renew")
+    queued = db.conn.execute("SELECT owner, doc FROM plan_outbox WHERE kind='session' AND state='waiting' "
+                             "AND tail='/status'").fetchall()
+    assert [tuple(r) for r in queued] == [("usr_me", session_log.doc("org_1", "root_1"))]   # only the old finish
+
+
+@pytest.mark.parametrize("reopen", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "The sender must discard a selected log batch when the session stays private")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "Reopening before delivery must not revive a transcript batch withdrawn while private")),
+])
+def test_selected_log_is_discarded_when_session_goes_private(reopen, monkeypatch):
+    from test_chat_link import FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    class SwitchDuringStatus(Server):
+        org = "org_1"
+
+    send = session_log.send_row
+
+    def switch_after_status(db, api, root_id, tail, body, **kw):
+        reply = send(db, api, root_id, tail, body, **kw)
+        if tail == "/status":       # between the dispatches: deliver_chat has already selected both rows
+            other = DB()
+            try:
+                session_log.set_private(other, root_id, True)
+                if reopen:  # Public again, but the old batch was withdrawn.
+                    session_log.set_private(other, root_id, False)
+                    session_log.note_offered(other, root_id, api.org, CONV)
+            finally:
+                other.conn.close()
+        return reply
+
+    monkeypatch.setattr(session_log, "send_row", switch_after_status)
+    db = DB()
+    server = SwitchDuringStatus()
+    session_log.note_offered(db, "root_1", server.org, CONV)
+    doc = session_log.doc(server.org, "root_1")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("start", "/status", {"tag": "index"}), kind="session")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("batch", "/log", {"events": [{"text": "draft"}]}), kind="session")
+    link = ChatLink(server, FakeTransport())
+    link.me = {"sub": "usr_me"}
+    asyncio.run(link.deliver_session("root_1"))
+
+    assert bool(session_log.row(db, "root_1")["private"]) is not reopen
+    assert [kind for kind, _ in server.got] == ["status"]
+    assert session_log.row(db, "root_1")["uploaded_seq"] == 0
+
+
+@pytest.fixture(autouse=True)
+def signed_in_as_usr_me(monkeypatch):
+    """Who is signed in, as the delete's send reads it (a test changes it to sign someone else in)."""
+    from brindle.pro import chat_link
+
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: ("org_1", "usr_me"))
+
+
+class Deleting(Server):
+    """A server whose transcript delete is cut off (network loss) until ``up``, or refused with ``refuse``."""
+
+    org = "org_1"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.up = False
+        self.refuse = False
+        self.deleted: list[str] = []
+
+    def log_delete(self, session: str) -> dict:
+        from brindle.pro.chat_link import ChatError
+
+        if self.refuse:
+            raise ChatError(403, "denied", "not yours")
+        if not self.up:
+            raise ChatError(503, "offline", "offline")
+        self.deleted.append(session)
+        self.got.append(("delete", {}))
+        return {"deleted": True}
+
+
+def uploaded(db: DB, sub: str = "usr_me") -> None:
+    """A session that sent its status to #search and shows its log there, for the person ``sub``."""
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": sub}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    session_log.set_private(db, "root_1", False)
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    with db.tx() as c:
+        session_log._save(c, "root_1", status_at=1, uploaded_seq=3)
+
+
+def deliver_as(server: Server, sub: str = "usr_me") -> None:
+    """The chat link's own pass over the session's waiting rows, for the person ``sub``."""
+    from test_chat_link import FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    link = ChatLink(server, FakeTransport())
+    link.me = {"sub": sub}
+    asyncio.run(link.deliver_session("root_1"))
+
+
+def sign_in(monkeypatch, account: tuple[str, str] | None) -> None:
+    from brindle.pro import chat_link
+
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: account)
+
+
+def waiting_deletes(db: DB, owner: str | None = None) -> int:
+    return db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind='session' AND tail='/log/delete' "
+                           "AND state='waiting' AND (? IS NULL OR owner=?)", (owner, owner)).fetchone()[0]
+
+
+@pytest.mark.variant("A second private switch must neither queue a second delete nor drop the waiting one")
+def test_private_delete_delivery_survives_going_public_and_private_again():
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    session_log.set_private(db, "root_1", False)    # public again before the delete got through
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    session_log.set_private(db, "root_1", True)     # nothing uploaded since: no second delete, and none lost
+    assert waiting_deletes(db) == 1
+
+
+@pytest.mark.variant("A reopened session's first upload must not reach the server before the pending delete, "
+                     "or the delete would erase the new log")
+def test_private_delete_delivery_goes_before_a_new_upload_of_the_reopened_session():
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    session_log.set_private(db, "root_1", False)
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    plan_outbox.queue_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
+                           ("again", "/status", {"tag": "index"}), kind="session")
+    server = Deleting()
+    deliver_as(server)
+    assert server.got == []                     # the new start waits behind the delete that is still cut off
+    server.up = True
+    deliver_as(server)
+    assert [kind for kind, _ in server.got] == ["delete", "status"]
+
+
+def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queuing_one(monkeypatch):
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    server = Deleting()
+    server.up = True
+    # Who is signed in now (not the cache): another person, another organization, nobody.
+    for live in (("org_1", "usr_other"), ("org_2", "usr_me"), None):
+        sign_in(monkeypatch, live)
+        deliver_as(server)
+        assert server.deleted == [] and waiting_deletes(db) == 1
+    sign_in(monkeypatch, ("org_1", "usr_me"))
+    deliver_as(server)
+    assert server.deleted == ["root_1"]
+
+
+@pytest.mark.variant("Sign-out (forget_org) must not refuse the waiting delete, and another person's delete of the "
+                     "same session must not be taken for it")
+def test_private_delete_delivery_survives_sign_out_and_waits_for_the_next_sign_in(monkeypatch):
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    plan_outbox.queue_chat(db, "usr_me", session_log.doc("org_1", "root_1"),
+                           ("later", "/status", {"tag": "index"}), kind="session")
+    chat_cache.forget_org(db, "org_1")                  # signed out: the cache and the old rows go
+    assert waiting_deletes(db, "usr_me") == 1           # the delete is the one thing still owed to the server
+    assert not chat_cache.person(db, "org_1", "me")     # nothing in the cache says who owned it now
+
+    uploaded(db, "usr_b")                               # a colleague signs in and shares the reopened session
+    session_log.set_private(db, "root_1", True)
+    assert waiting_deletes(db, "usr_b") == 1 and waiting_deletes(db, "usr_me") == 1
+    server = Deleting()
+    server.up = True
+    sign_in(monkeypatch, ("org_1", "usr_b"))
+    deliver_as(server, "usr_b")
+    assert server.deleted == ["root_1"] and waiting_deletes(db, "usr_me") == 1     # B's own, not A's
+    sign_in(monkeypatch, ("org_1", "usr_me"))
+    deliver_as(server)                                  # A signs in again
+    assert server.deleted == ["root_1", "root_1"] and waiting_deletes(db) == 0
+
+
+def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_offline(monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from test_chat_link import FakeApi
+    from test_routes_chat import signed_in
+
+    from brindle.daemon.routes_chat import CHAT_ROUTES
+    from brindle.pro import chat_link
+
+    api = FakeApi(convs={CONV: []})
+    server = Deleting()
+    monkeypatch.setattr(api, "log_delete", server.log_delete, raising=False)
+    signed_in(monkeypatch, api)
+    db = DB()
+    ws = Workspace("ws", "/tmp/x", "search", "main", "main", None, "/tmp/x", None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    with db.tx() as c:
+        session_log._save(c, "root_1", org=api.org, status_at=1)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    def seen() -> dict:
+        return client.get("/v1/chat/sessions/root_1").json()
+
+    # Never offered is not the person's switch: the stored switch is off, and no delete is owed.
+    assert (seen()["private"], seen()["offered"], seen()["log_delete"]) == (False, False, None)
+    reply = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
+    assert reply.status_code == 503, reply.text
+    assert session_log.row(db, "root_1")["private"] and waiting_deletes(db) == 1
+    assert (seen()["private"], seen()["log_delete"]) == (True, "waiting")      # queued: it goes by itself
+    server.up = True
+    asyncio.run(chat_link.active().deliver_session("root_1"))     # the link's next pass, through the real outbox
+    assert server.deleted == ["root_1"] and waiting_deletes(db) == 0
+    assert seen()["log_delete"] is None
+
+    server.refuse = True                                          # the server refuses a second delete for good
+    refused = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
+    assert refused.status_code == 502 and waiting_deletes(db) == 0
+    assert (seen()["private"], seen()["log_delete"]) == (True, "unconfirmed")  # not known to be gone: repeatable
+    server.refuse = False                                         # then the person switches again and it goes
+    again = client.put("/v1/chat/sessions/root_1/private", json={"private": True})
+    assert again.status_code == 200, again.text                  # the old refusal is not this request's answer
+    assert server.deleted == ["root_1", "root_1"]
+    assert seen()["log_delete"] is None
+
+
+def test_a_delete_owed_to_an_account_this_machine_cannot_name_is_unconfirmed_not_clear():
+    db = DB()
+    with db.tx() as c:                      # uploaded for org_x, whose signed-in owner is not cached here
+        session_log._save(c, "root_1", org="org_x", conv=CONV, status_at=1)
+    session_log.set_private(db, "root_1", True)
+    assert waiting_deletes(db) == 0                                     # none could be queued
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+    # Another account's waiting delete for the same session confirms nothing for this one.
+    plan_outbox.queue_chat(db, "usr_other", session_log.doc("org_x", "root_1"),
+                           ("d1", session_log.LOG_DELETE, {}), kind="session")
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+
+
+@pytest.mark.variant("A background delivery that ends in a refusal must tell the mounted control, once, not stay silent")
+def test_the_app_is_told_when_the_delete_a_private_session_owes_changes_hands():
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)
+    assert session_log.log_delete_state(db, "root_1") == "waiting"
+    told = lambda: [(e["payload"]["what"], e["payload"]["session"]) for e in bus.tail(db, kinds=("chat.changed",))]  # noqa: E731
+    assert told() == []
+    server = Deleting()
+    server.refuse = True                                    # a later pass: the server refuses it for good
+    deliver_as(server)
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+    assert told() == [("session", "root_1")]                # the mounted control reads it again
+    deliver_as(server)                                      # nothing changed: nothing said
+    assert told() == [("session", "root_1")]
+
+
+def test_the_app_is_told_when_a_session_is_offered_again_with_the_same_tag(monkeypatch):
+    db = DB()
+    uploaded(db)
+    session_log.set_tag(db, "root_1", "cache")
+    session_log.set_private(db, "root_1", True)
+    session_log.set_private(db, "root_1", False)            # back: not offered until the uploader's next check
+    assert not session_log.offered(db, "root_1")
+    monkeypatch.setattr(session_log, "_context", lambda *a: CONV)
+    monkeypatch.setattr(session_log, "queue_status", lambda *a, **k: True)
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    uploader._step(db, "org_1", "root_1", 0, {}, object())
+    assert session_log.offered(db, "root_1") and session_log.row(db, "root_1")["tag"] == "cache"
+    assert [(e["payload"]["what"], e["payload"]["session"]) for e in bus.tail(db, kinds=("chat.changed",))] == [("session", "root_1")]
+
+
+def native_session(db: DB, tmp_path, monkeypatch, created_at: float = 0) -> Path:
+    """A native root session in a repo linked to #search, with its transcript; the person is signed in."""
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    transcript = tmp_path / "events.jsonl"
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, created_at,
+                       transcript_path=str(transcript)))
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
+    return transcript
+
+
+def logged_texts(db: DB) -> list[str]:
+    """The text of every transcript event queued for upload, in order."""
+    out: list[str] = []
+    for (payload,) in db.conn.execute("SELECT payload FROM plan_outbox WHERE kind='session' AND tail='/log' "
+                                      "ORDER BY seq"):
+        out += [e["text"] for e in json.loads(payload)["events"]]
+    return out
+
+
+@pytest.mark.parametrize("restart", [
+    pytest.param(False, marks=pytest.mark.variant("The running uploader's cached follower must not read past privacy")),
+    pytest.param(True, marks=pytest.mark.variant("A restart reads from the saved log_seq, not the cached follower")),
+])
+def test_private_boundary_transcript_written_while_private_is_never_uploaded(tmp_path, monkeypatch, restart):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    log_file.record("assistant", text="before")
+    assert uploader.upload_log(db, "root_1") == 1
+
+    session_log.set_private(db, "root_1", True)
+    log_file.record("assistant", text="secret one")
+    assert uploader.upload_log(db, "root_1") == 0              # private: the tick uploads nothing
+    log_file.record("assistant", text="secret two")
+    session_log.set_private(db, "root_1", False)
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    log_file.record("assistant", text="after")
+    if restart:
+        uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    uploader.upload_log(db, "root_1")
+    assert logged_texts(db) == ["after"]       # going private dropped the waiting "before"; nothing from privacy
+
+
+@pytest.mark.parametrize(("created_at", "offered"), [
+    pytest.param(1, False, marks=pytest.mark.variant("A session older than Team chat stays private when only tagged")),
+    pytest.param(200, True, marks=pytest.mark.variant("A session newer than Team chat is still offered once tagged")),
+])
+def test_private_boundary_a_tag_is_not_consent_to_share_an_older_session(tmp_path, monkeypatch, created_at, offered):
+    db = DB()
+    native_session(db, tmp_path, monkeypatch, created_at)
+    session_log.set_tag(db, "root_1", "mine")                     # a tag-only row, before chat came on (or was
+    chat_cache.set_person(db, "org_1", "on_since", 100)           # switched off and on again, later)
+    assert (session_log._context(db, "org_1", "root_1", {}) == CONV) is offered
+    assert session_log.row(db, "root_1")["tag"] == "mine"
+    session_log.set_private(db, "root_1", False, org="org_1")     # the person's own choice shares it
+    assert session_log._context(db, "org_1", "root_1", {}) == CONV
+
+
+@pytest.mark.variant("A reopen's consent made in one organization must not offer the session in another after "
+                     "chat was switched off and on")
+def test_private_boundary_consent_does_not_outlive_its_organization_or_activation(tmp_path, monkeypatch):
+    db = DB()
+    native_session(db, tmp_path, monkeypatch, created_at=1)
+    chat_cache.set_person(db, "org_1", "on_since", 100)
+    session_log.set_private(db, "root_1", True)
+    session_log.set_private(db, "root_1", False, org="org_1")      # reopened while paused, never offered yet
+    chat_cache.forget_org(db, "org_1")                             # chat switched off first
+    chat_cache.save_bootstrap(db, "org_2", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    chat_cache.set_person(db, "org_2", "on_since", 150)            # then on in another organization
+    assert session_log._context(db, "org_2", "root_1", {}) is None
+    assert session_log.row(db, "root_1")["private"]
+
+
+def test_private_boundary_a_batch_read_before_privacy_is_not_saved_over_the_reopened_position(
+        tmp_path, monkeypatch):
+    from brindle.native import events as native_events
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    log_file.record("assistant", text="public")
+    read = native_events.Follower.events
+
+    def read_then_switch(self, limit=None):
+        events = read(self, limit)
+        monkeypatch.setattr(native_events.Follower, "events", read)     # only this one read is overtaken
+        session_log.set_private(db, "root_1", True)
+        log_file.record("assistant", text="secret")
+        session_log.set_private(db, "root_1", False)
+        session_log.note_offered(db, "root_1", "org_1", CONV)
+        return events
+
+    monkeypatch.setattr(native_events.Follower, "events", read_then_switch)
+    assert uploader.upload_log(db, "root_1") == 0       # the stale batch is discarded
+    log_file.record("assistant", text="after")
+    uploader.upload_log(db, "root_1")
+    assert logged_texts(db) == ["after"]
+
+
+def test_private_boundary_an_unreadable_transcript_keeps_the_session_private(tmp_path, monkeypatch):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    transcript = native_session(db, tmp_path, monkeypatch)
+    log_file = EventLog(transcript)
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    session_log.set_private(db, "root_1", True)
+    log_file.record("assistant", text="secret")
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        if self == transcript:
+            raise PermissionError("transient")
+        return real_stat(self, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "stat", stat)
+        with pytest.raises(OSError):
+            session_log.set_private(db, "root_1", False)
+    assert session_log.row(db, "root_1")["private"]
+    session_log.set_private(db, "root_1", False)                    # access is back: the boundary is the end
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    log_file.record("assistant", text="after")
+    uploader.upload_log(db, "root_1")
+    assert logged_texts(db) == ["after"]
+
+
+def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
+    db = DB()
+    framed = wake.frame(db, "Is the index rebuilt?", "remote:person:jon", "n0nce")
+    first = framed.split("\n", 1)[0]
+    assert "jon (remote" in first                       # named as a remote teammate, by its recorded sender
+    assert "agent" not in first                         # never as one of this session's agents
+
+
+def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_asked(tmp_path):
+    # F-inbox-supervisors-9 (spec.md UC-40; mock.html's "Generation numbers" thread): the session's question
+    # is a reply in the thread of its own update, and the member's answer in that thread is passed to it.
+    from test_chat_link import FakeApi, FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    me = {"kind": "person", "sub": "usr_me", "session": "root_1", "tag": "index"}
+    jon = {"kind": "person", "sub": "usr_jon", "handle": "jon"}
+    log = [{"t": "message", "id": "m1", "seq": 1, "root": None, "at": 1, "by": me, "kind": "update",
+            "text": "Update: every segment swap now publishes a generation number."},
+           {"t": "thread", "seq": 2, "at": 2, "by": me, "root": 1, "thread_seq": 1},
+           {"t": "thread", "seq": 3, "at": 3, "by": jon, "root": 1, "thread_seq": 2}]
+    replies = [{"seq": 1, "root": 1, "id": "r1", "at": 2, "by": me, "kind": "question", "expects_answer": True,
+                "text": "@jon does the billing export read segment files directly?"},
+               {"seq": 2, "root": 1, "id": "r2", "at": 3, "by": jon, "text": "Only through the reader."}]
+
+    class Api(FakeApi):
+        def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
+            self.calls.append(("thread", conv, root, after))
+            return {"replies": [r for r in replies if r["seq"] > after], "more": False}
+
+    db = DB()
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    chat_cache.apply_events(db, "org_1", CONV, log, head=3)
+
+    link = ChatLink(Api(org="org_1"), FakeTransport())
+    link.me = {"sub": "usr_me"}
+    link._mail(db, CONV, log[2:])
+    for running in [t for t in threading.enumerate() if t.name == "brindle-chat-mail"]:
+        running.join()
+
+    mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id='root_1'").fetchall()
+    assert [row["sender_id"] for row in mail] == ["remote:person:jon"]
+    assert "answered your question" in mail[0]["body"]

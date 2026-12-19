@@ -108,6 +108,7 @@ import { RepoSettings } from "./ProjectSettingsScreen";
 import { LoadingButton } from "../../components/LoadingButton";
 import { alert, button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
 import { useProviders } from "../../store/providers";
+import { Notifications } from "./Notifications";
 import { StoreContext, useAppState } from "../../store/useStore";
 import {
   MARK,
@@ -177,6 +178,7 @@ export const message = (e: unknown) => plain(e instanceof Error ? e.message : St
 
 /* Each tab's one line under the title. Account's is the panel's own (it follows the plan). */
 const LEDE: Record<SettingsTab, string> = {
+  notifications: "What from Team chat notifies you, a pause, and muted conversations.",
   account: "Your brindle plan, sign-in and what brindle is spending.",
   usage: "Each provider's subscription windows: how much is used and when it resets.",
   general: "Your settings apply to every project; a project can override them.",
@@ -1432,6 +1434,9 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
           </button>
         </div>
       )}
+      <Pane id="notifications" {...panes}>
+        <Notifications client={client} />
+      </Pane>
       <Pane id="account" {...panes}>
         <AccountPanel client={client} openUrl={openUrl} orgLink={org ? { org, ask: ask ?? 0 } : undefined} onNavigate={(to) => (to === "settings" ? (onTab ? onTab("general") : setTab("general")) : onNavigate?.(to))} />
       </Pane>

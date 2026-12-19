@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AnalysisDoc, DaemonClient, DocScope, LibraryFolder } from "../../api/client";
 import { LibraryRail } from "../../components/LibraryRail";
 import { useLibraryFolders } from "../../components/useLibraryFolders";
@@ -10,6 +10,8 @@ import { DocsView, type DocsClient } from "../Knowledge/DocsView";
 import { Card } from "./LibraryBoard";
 import { docQueue } from "./libraryStages";
 
+// These start from the list: the person picked List (the Library opens on its board otherwise, UC-45).
+beforeEach(() => localStorage.setItem("brindle.library.view", "list"));
 afterEach(() => {
   vi.useRealTimers();
   cleanup();

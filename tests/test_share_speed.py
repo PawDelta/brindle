@@ -1,18 +1,188 @@
 """Call counts for the plan sharing paths."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier, BrokenBarrierError, Event
 
 import pytest
 from starlette.testclient import TestClient
 
 from brindle import plan_docs, plans, spawn, visual_offers
+from brindle.daemon import routes_actions, routes_chat
 from brindle.daemon.app import build_app
 from brindle.db import DB
 from brindle.pro import auth, credentials, shared_docs, shared_reader
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plans import AUTH, TOKEN, session  # noqa: F401 - fixture
 from test_shared_plan_docs import BASE, DESIGN, DOC, TEAM, parts  # noqa: F401 - fixture
+
+
+@pytest.mark.variant("server calls for sharing a plan with the channel and Library open")
+def test_share_with_channel_and_library_open(parts, backend, db, monkeypatch):
+    from test_chat_library import CONV, LibraryApi
+    from test_routes_chat import ME, signed_in
+    from brindle.pro import chat_link
+
+    pid, library, net = parts
+    monkeypatch.setattr(credentials, "request_store", lambda: net["store"])
+    monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
+    message = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME,
+               "library": {"doc": DOC, "title": library.title, "kind": "plan"}}
+    link = signed_in(monkeypatch, LibraryApi(convs={CONV: [message]}))
+    api = chat_link.ChatApi(link.org, session=lambda: (net["client"], net["store"]), device=lambda: "device")
+    link.api = api
+    remote = f"/orgs/{link.org}/chat"
+    backend.routes.update({
+        f"GET {remote}/people?q=&conv={CONV}": lambda f, h: (200, {"people": []}),
+        f"GET {remote}/conversations/{CONV}/members": lambda f, h: (200, {"members": []}),
+        f"GET {remote}/library/{DOC}/links": lambda f, h: (200, {"links": [{"conv": CONV, "seq": 1}]}),
+        f"POST {remote}/conversations/{CONV}/messages": lambda f, h: (200, {"seq": 1}),
+        f"GET {remote}/conversations/{CONV}/events?after=0&limit=100": lambda f, h: (200, {"events": [message]}),
+    })
+    scopes = [{"kind": "user", "id": "user_1"}, TEAM, {"kind": "org", "id": link.org}]
+    backend.routes["GET /analysis-docs/scopes"] = lambda f, h: (200, {"scopes": scopes})
+    for scope in scopes:
+        path = f"/analysis-docs?scope_kind={scope['kind']}&scope_id={scope['id']}"
+        backend.routes[f"GET {path}"] = lambda f, h: (200, {"docs": [{"doc_id": DOC}]})
+
+    params = {"conv": CONV}
+    routes_actions.docs_scopes()
+    routes_chat.chat_people(db, params, {})
+    routes_chat.chat_members(db, params, {})
+    visible_scopes = [scopes[0], TEAM]
+    backend.routes[f"GET {BASE}"] = lambda f, h: (200, {"doc_id": DOC, "title": library.title,
+                                                        "design": library.view(), "scope": scopes[0],
+                                                        "scopes": visible_scopes})
+    backend.calls.clear()
+    shared_docs.share(db, pid, TEAM, **net)
+    api.send(CONV, {"library": message["library"]})
+    link._apply(db, CONV, link._epoch_of(CONV), api.events(CONV, 0))
+    assert routes_actions.docs_everywhere("/analysis-docs", None, {})[0]["docs"]
+    assert routes_actions.docs_api("GET", BASE)["design"]
+    card, = routes_chat.chat_library_links(db, {"doc": DOC}, {})["links"]
+    for _ in range(2):
+        routes_chat.chat_people(db, params, {})
+        routes_chat.chat_members(db, params, {})
+    assert len(backend.calls) <= 10, backend.paths()
+    assert card["access"] and card["stage"] == "in-review"
+    visible_scopes.remove(TEAM)
+    assert routes_chat.chat_library_links(db, {"doc": DOC}, {})["links"][0]["stage"] == "drafting"
+    library.sign_offs.append({"sub": "reviewer", "rev": library.rev})
+    assert routes_chat.chat_library_links(db, {"doc": DOC}, {})["links"][0]["stage"] == "approved"
+    added = {"sub": "u_new", "name": "New member"}
+    backend.routes[f"GET {remote}/conversations/{CONV}/members"] = lambda f, h: (200, {"members": [added]})
+    link._apply(db, CONV, link._epoch_of(CONV), {"head": 2, "events": [
+        {"t": "member", "seq": 2, "change": "added", "sub": added["sub"]}]})
+    assert routes_chat.chat_members(db, params, {})["members"][0]["sub"] == added["sub"]
+
+
+@pytest.mark.variant("the Share panel's complete daemon traffic includes the first sync and both Library views")
+def test_mounted_library_share_budget(parts, backend, monkeypatch, db):
+    pid, library, net = parts
+    monkeypatch.setattr(credentials, "request_store", lambda: net["store"])
+    monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
+    scopes = [{"kind": "user", "id": "user_1"}, TEAM, {"kind": "org", "id": "org_1"}]
+    backend.routes["GET /analysis-docs/scopes"] = lambda f, h: (200, {"scopes": scopes})
+    for scope in scopes:
+        query = f"scope_kind={scope['kind']}&scope_id={scope['id']}"
+        listed = [{"doc_id": "saved", "kind": "design"}] if scope == scopes[0] else []
+        if scope in scopes[:2]:
+            listed.append({"doc_id": DOC, "kind": "design"})
+        backend.routes[f"GET /analysis-docs?{query}"] = lambda f, h, listed=listed: (200, {"docs": listed})
+        backend.routes[f"GET /analysis-folders?{query}"] = lambda f, h: (200, {"folders": []})
+    backend.routes["GET /analysis-docs/saved"] = lambda f, h: (200, {"doc_id": "saved"})
+    backend.routes[f"GET {BASE}"] = lambda f, h: (200, {"doc_id": DOC, "title": library.title, "design": library.view(),
+                                                        "scope": scopes[0], "scopes": scopes[:2]})
+    for doc in ("saved", DOC):
+        backend.routes[f"GET /orgs/org_1/analysis-docs/{doc}/work-items"] = lambda f, h: (200, {"items": []})
+    traffic = Path(__file__).parents[1] / "app/src/screens/Knowledge/shareRequests.test.json"
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        # The Library was already open on the saved card before the person pressed Share.
+        for path in ("/v1/analysis-docs/scopes", "/v1/library/work-items?ids=saved"):
+            assert app.get(path).is_success
+        backend.calls.clear()
+        start = db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0]
+        for request in json.loads(traffic.read_text()):
+            method, path, *body = request.replace("v_checkout", pid).replace("filed", DOC).split(" ", 2)
+            response = app.request(method, path, json=json.loads(body[0]) if body else None)
+            assert response.is_success, (path, response.text)
+            if path.endswith("/share"):
+                assert response.json()["access"]["shared"]
+        changes = db.conn.execute(
+            "SELECT kind, json_extract(payload,'$.doc_id') FROM events WHERE id>?"
+            " AND kind IN ('library.plan_filed','visual.plan_changed') AND json_extract(payload,'$.library_refresh_deferred') IS NULL"
+            " ORDER BY id", (start,))
+        assert [tuple(row) for row in changes] == [("library.plan_filed", DOC)]
+        assert library.rev and len(backend.calls) <= 10, "\n".join(backend.paths())
+        _add_teammate_comment(library)
+        assert app.post(f"/v1/plans/{pid}/sync", json={}).is_success
+        assert db.conn.execute("SELECT COUNT(*) FROM events WHERE id>? AND kind='visual.plan_changed'"
+                               " AND json_extract(payload, '$.doc_id')=? AND json_extract(payload,'$.library_refresh_deferred') IS NULL",
+                               (start, DOC)).fetchone()[0] == 1
+
+
+def test_share_still_files_the_plan_when_its_access_sync_is_unavailable(parts, backend, monkeypatch, db):
+    pid, _, net = parts
+    monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
+    backend.routes[f"GET {DESIGN}"] = lambda f, h: (503, {"error": "unavailable"})
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        response = app.post(f"/v1/plans/{pid}/share", json={"scope": TEAM, "include_access": True})
+    assert response.is_success and response.json()["shared"] and response.json()["access"] is None
+    assert db.conn.execute("SELECT 1 FROM events WHERE kind='library.plan_filed' AND json_extract(payload,'$.doc_id')=?",
+                           (DOC,)).fetchone()
+
+
+@pytest.mark.variant("a blocked outbound send separates the pull and delivery notifications beyond one Library refresh")
+def test_first_share_pulls_and_sends_before_invalidating_the_library(parts, backend, monkeypatch, db):
+    pid, library, net = parts
+    monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: backend)
+    _add_teammate_comment(library)
+    sending, release = Event(), Event()
+
+    def share_scope(form, headers):
+        nonlocal start
+        # A local comment after the plan has a Library document is eligible for delivery.
+        writer = DB()
+        try:
+            plan_docs.comment(writer, pid, 1, {"kind": "section", "section": "summary"}, "Keep the host dedicated.")
+            start = writer.conn.execute("SELECT MAX(id) FROM events").fetchone()[0]
+        finally:
+            writer.conn.close()
+        return library.share(form, headers)
+
+    def send_comment(form, headers):
+        sending.set()
+        release.wait()
+        return library.comment(form, headers)
+
+    backend.routes[f"POST {DESIGN}/comments"] = send_comment
+    backend.routes[f"POST {BASE}/share"] = share_scope
+    start = db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0]
+
+    def invalidations():
+        return [r[0] for r in db.conn.execute(
+            "SELECT kind FROM events WHERE id>? AND json_extract(payload,'$.doc_id')=?"
+            " AND kind IN ('visual.plan_changed','library.plan_filed')"
+            " AND json_extract(payload,'$.library_refresh_deferred') IS NULL", (start, DOC))]
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app, ThreadPoolExecutor(max_workers=1) as pool:
+        share = pool.submit(app.post, f"/v1/plans/{pid}/share", json={"scope": TEAM, "include_access": True})
+        share.add_done_callback(lambda _: sending.set())
+        try:
+            sending.wait()
+            assert not share.done(), (share.result().text, backend.paths())
+            assert any(t["author"].endswith("u_e") for t in plan_docs.fields(db, plans.get(db, pid))["threads"])
+            assert invalidations() == []
+        finally:
+            release.set()
+        assert share.result().is_success
+    assert len(library.threads) == 2
+    assert invalidations() == ["library.plan_filed"]
 
 
 @pytest.mark.variant("call-count budget: the speed audit's one-draft-lookup fix stays fixed")

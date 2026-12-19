@@ -477,8 +477,15 @@ def no_usable_provider() -> ServiceError:
 def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | None = None,
            watch: bool = True, autopilot: bool | None = None,
            defer: Callable[[], None] | None = None, route=None,
-           carried: dict[str, str] | None = None) -> Started:
+           carried: dict[str, str] | None = None, preset: str | None = None,
+           write_files: bool = False,
+           on_row: Callable[[Agent], None] | None = None) -> Started:
     """Start the supervisor chat in ``ws`` with the goal driver always on.
+    ``on_row``: called with the agent once its row exists, before its CLI starts
+    (after the preset's record, when there is one).
+    ``preset``: a session preset (permissions.SESSION_PRESETS) recorded for the
+    session before its CLI starts, and no goals.md claimed: if the record can't
+    be written, nothing launches. ``write_files``: whether it may write files.
     ``route``: a native lead's route (native_route), recorded and run as is;
     ``carried``: its key values as checked, for its pane.
     ``defer``: answer once its row exists and start the CLI behind that; the
@@ -494,9 +501,22 @@ def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | 
         if defer is not None:
             defer()
 
+    restricted: dict[str, Any] = {}
+    if preset is not None:
+        restricted = {"claim_goals": False}
+
+    def row_made(agent: Agent) -> None:
+        if preset is not None:
+            from brindle import permissions
+
+            permissions.set_session_preset(agent.id, preset, write_files=write_files)
+        if on_row is not None:
+            on_row(agent)
+
     a = agents.spawn(db, ws, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
                      watch_pane=watch, background_setup=True, autopilot=True, person_prompt=True,
-                     **({"route": route, "carried": carried} if route is not None else {}),
+                     **({"on_row": row_made} if preset is not None or on_row is not None else {}),
+                     **({"route": route, "carried": carried} if route is not None else {}), **restricted,
                      **({"defer_launch": True, "launched": launched} if defer else {}))
     if defer is None and ready is not None:
         ready.window = time.time()      # launched before answering
@@ -714,7 +734,10 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
           watch: bool = True, autopilot: bool | None = None, branch: str | None = None,
           worktree: str | None = None, choice: str | None = None,
           session_id: str | None = None, fetched: Future[str] | None = None,
-          defer: bool = False, model: str | None = None, profile: str | None = None) -> Started | Opened | Conflict:
+          defer: bool = False, model: str | None = None, profile: str | None = None,
+          preset: str | None = None, write_files: bool = False,
+          before_launch: Callable[[], None] | None = None,
+          on_row: Callable[[Agent], None] | None = None) -> Started | Opened | Conflict:
     """A fresh supervisor session in ``repo_root``'s checkout, or (with
     ``branch``/``worktree``) in that worktree. With a session already running
     in the repo, a Conflict until ``choice`` and ``session_id`` say what to do
@@ -728,7 +751,12 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     (a failed launch marks the session failed and says why on the bus, see
     agents._launch_deferred); a caller that prints errors (the CLI) leaves it off.
     ``model`` and ``profile``: the person's pick for a lead on brindle's own
-    loop (provider "native"; see native_route)."""
+    loop (provider "native"; see native_route). ``preset`` and ``write_files``:
+    a session preset for the new session (launch; an accepted work request's,
+    docs/design/team-chat/spec.md 5.12). ``on_row``: called with the new session's
+    agent once its row exists and before its CLI starts (a caller records the
+    root there, so a stop after the launch can resume on it); if it raises, the
+    session is marked failed and nothing launches."""
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
@@ -769,8 +797,12 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
                 # After the chat's window exists and is recorded: the cull's session
                 # retention closes dropped sessions' windows by their stored pane ids,
                 # which a freshly started tmux server hands out again from %0.
+                if before_launch is not None:
+                    before_launch()
                 started = launch(db, ws, provider=provider, prompt=prompt, watch=watch, autopilot=autopilot,
                                  **({"route": route, "carried": lead["credentials"]} if route is not None else {}),
+                                 **({"preset": preset, "write_files": write_files} if preset else {}),
+                                 **({"on_row": on_row} if on_row is not None else {}),
                                  defer=(lambda: cull_detached(ws.repo_root)) if defer else None)
         finally:
             agents._launch_steps.reset(token)

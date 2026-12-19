@@ -1389,7 +1389,8 @@ def _invalidate_signin() -> None:
 
 
 def authed(client: Client, store, method: str, path: str, form: dict | None = None,
-           *, now: float | None = None, headers: dict | None = None) -> tuple[int, dict]:
+           *, now: float | None = None, headers: dict | None = None,
+           expect: Callable[[dict], bool] | None = None) -> tuple[int, dict]:
     """Call a Bearer endpoint (with extra ``headers``), refreshing the access
     token first if it is about to expire and once more if the backend answers 401.
     With a warm sign-in for ``store`` (the daemon's), its in-memory token is used:
@@ -1397,8 +1398,15 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
     again only with a newer token of the same sign-in already at hand (else a
     renewal is started). It fails closed (``record_changed``) rather than send for
     another sign-in or backend than the one ``store`` (a pinned view) and ``client``
-    were made for."""
+    were made for. ``expect``: on the store's own record (every one it reads, also after a
+    renewal), ``expect(record)`` must hold or nothing is sent (``record_changed``): the caller's
+    way to send only for the sign-in it was made for when the store is read from disk here."""
     from brindle.pro import credentials
+
+    def checked(record: dict) -> dict:
+        if expect is not None and not expect(record):
+            raise AuthError("the stored sign-in changed", code="record_changed")
+        return record
 
     warm = _warm_for(store) if now is None else None
     if warm is not None:
@@ -1410,17 +1418,17 @@ def authed(client: Client, store, method: str, path: str, form: dict | None = No
                 status, body = client.call(method, path, form, token=newer, headers=headers)
         return status, body
     t = time.time() if now is None else now
-    cur = credentials.request_load(store) or {}
+    cur = checked(credentials.request_load(store) or {})
     if not cur.get("refresh_token"):
         raise AuthError("not logged in to brindle Pro (run `brindle account login`)",
                         code="not_logged_in")
     if float(cur.get("access_expires_at") or 0) <= t + ACCESS_SLACK:
         refresh(client, store, cur, now=now)
-        cur = credentials.request_load(store) or {}
+        cur = checked(credentials.request_load(store) or {})
     status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
     if status == 401:
         refresh(client, store, cur, now=now, force=True)
-        cur = credentials.request_load(store) or {}
+        cur = checked(credentials.request_load(store) or {})
         status, body = client.call(method, path, form, token=cur.get("access_token"), headers=headers)
     return status, body
 

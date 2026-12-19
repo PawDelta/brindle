@@ -1,0 +1,1430 @@
+"""Team chat's link to the server and the device cache (card f3; docs/design/team-chat/spec.md,
+sections 5.3 and 5.4). The fake transport and fake ``ChatApi`` here are what later cards' tests import.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from brindle import chat_cache
+from brindle.db import DB
+from brindle.pro import chat_link, live_docs
+from brindle.pro.chat_link import RECHECK, AccountLink, ChatError, ChatLink, channel
+
+ORG = "org_a"
+
+
+def message(conv: str, seq: int, text: str, **extra) -> dict:
+    return {"t": "message", "id": f"m{seq}", "seq": seq, "root": None, "at": 1765238400 + seq,
+            "by": {"kind": "person", "sub": "usr_maya", "device": "d1"}, "text": text, **extra}
+
+
+class FakeClock:
+    def __init__(self, now: float = 1765238400.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FakeApi:
+    """The server's side of ``ChatApi``: a log per conversation, a bootstrap, and every call recorded."""
+
+    def __init__(self, org: str = ORG, convs: dict[str, list[dict]] | None = None) -> None:
+        self.org = org
+        self.sub = "usr_me"
+        self.log = convs or {}
+        self.calls: list[tuple] = []
+        self.members: dict[str, bool] = {conv: True for conv in self.log}
+        self.types: dict[str, str] = {}             # a conversation's type, "channel" if not named
+        self.person: list[dict] = []                # the person log
+        self.refused: dict[str, str] = {}           # conversation -> the code its fetch is refused with
+        self.current: dict[tuple[str, int], dict] = {}   # a message as it stands now, after an edit
+        self.convs: dict[str, dict] = {}            # a conversation's own fields now (its Conv), beyond its type
+
+    def device_id(self) -> str:
+        return "d" * 32
+
+    def library_pin(self) -> dict:
+        return {}
+
+    def bootstrap(self) -> dict:
+        self.calls.append(("bootstrap",))
+        rows = [{"conv": conv, "type": self.types.get(conv, "channel"), "head": len(events), "floor": 0}
+                for conv, events in self.log.items() if self.members.get(conv)]
+        return {"settings": {"team_chat": True}, "me": {"sub": self.sub, "head": 0}, "conversations": rows,
+                "delivery": {"mode": "local", "url": "ws://fake/chat/live", "auth": "frame"}}
+
+    def register_device(self) -> None:
+        self.calls.append(("register_device",))
+
+    def person_events(self, after: int) -> dict:
+        self.calls.append(("person_events", after))
+        events = [e for e in self.person if e["seq"] > after]
+        return {"events": events, "head": max([after, *(e["seq"] for e in events)]), "more": False}
+
+    def events(self, conv: str, after: int, limit: int = 100) -> dict:
+        self.calls.append(("events", conv, after))
+        if conv in self.refused:
+            raise ChatError(403, self.refused[conv])
+        events = [e for e in self.log.get(conv, []) if e["seq"] > after]
+        return {"events": events[:limit], "head": len(self.log.get(conv, [])), "floor": 0,
+                "more": len(events) > limit}
+
+    def around(self, conv: str, seq: int, n: int = 10) -> dict:
+        self.calls.append(("around", conv, seq))
+        found = self.current.get((conv, seq)) or next((e for e in self.log.get(conv, []) if e["seq"] == seq), None)
+        return {"messages": [found] if found else []}
+
+    def conversation(self, conv: str) -> dict:
+        self.calls.append(("conversation", conv))
+        return {"conversation": {"conv": conv, "type": self.types.get(conv, "channel"), **self.convs.get(conv, {})}}
+
+
+class FakeConnection:
+    def __init__(self, frames: list[dict]) -> None:
+        self.frames = [json.dumps(f) for f in frames]
+        self.sent: list[dict] = []
+        self.closed = False
+
+    async def send(self, text: str) -> None:
+        self.sent.append(json.loads(text))
+
+    async def recv(self) -> str | None:
+        return self.frames.pop(0) if self.frames else None
+
+    async def close(self, code: int = 1000) -> None:
+        self.closed = True
+
+
+class FakeTransport:
+    def __init__(self, *connections: FakeConnection) -> None:
+        self.connections = list(connections)
+        self.urls: list[str] = []
+
+    async def connect(self, url: str) -> FakeConnection:
+        self.urls.append(url)
+        if not self.connections:
+            raise OSError("offline")
+        return self.connections.pop(0)
+
+
+def cached(db: DB, conv: str) -> list[int]:
+    return [row["seq"] for row in chat_cache.messages(db, ORG, conv)]
+
+
+def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
+    log = [message("c_general", n, f"line {n}") for n in range(1, 6)]
+    api = FakeApi(convs={"c_general": log})
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", log[:2], head=2)       # what it had before it went offline
+
+    thin = {"type": "data", "id": "c1", "event": {"v": 1, "org": ORG, "conv": "c_general", "seq": 4, "t": "message"}}
+    link = ChatLink(api, FakeTransport(FakeConnection([thin])), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert cached(db, "c_general") == [1, 2, 3, 4, 5]
+    assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
+    assert chat_cache.conv_row(db, ORG, "c_general")["have"] == 5
+    # The thin event for a sequence it already has changes nothing and fetches nothing.
+    asyncio.run(link.on_thin_event(thin["event"]))
+    assert cached(db, "c_general") == [1, 2, 3, 4, 5]
+    assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
+
+
+class JoiningApi(FakeApi):
+    """The person is added to ``c_new`` once the link reads the person log (its bootstrap before that
+    does not list it). A message is posted there after the bootstrap that lists it and before its
+    subscription is confirmed, so the socket reports it to nobody here."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.person = [{"seq": 1, "t": "member", "conv": "c_new", "change": "added"}]
+
+    def person_events(self, after: int) -> dict:
+        self.log.setdefault("c_new", [])
+        self.members["c_new"] = True
+        return super().person_events(after)
+
+
+class GapConnection(FakeConnection):
+    """Posts a message into each of ``convs`` as its subscription is sent, then confirms the subscription."""
+
+    def __init__(self, api: FakeApi, *convs: str) -> None:
+        super().__init__([])
+        self.api, self.convs = api, convs
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        for conv in self.convs:
+            if frame.get("type") == "subscribe" and frame["channel"] == channel(ORG, conv):
+                log = self.api.log[conv]
+                log.append(message(conv, len(log) + 1, "posted in the gap"))
+                self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
+
+
+def test_f3_initial_subscription_fetches_a_message_posted_before_it_is_confirmed():
+    """A new conversation, and one already joined and cached up to the bootstrap's head (so no catch-up
+    starts for it): a message posted before the subscription is confirmed sends no thin event here."""
+    before = [message("c_general", 1, "before")]
+    api = JoiningApi(convs={"c_general": list(before)})
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", before, head=1)
+    link = ChatLink(api, FakeTransport(GapConnection(api, "c_new", "c_general")), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert cached(db, "c_new") == [1]
+    assert cached(db, "c_general") == [1, 2]
+
+
+class EditGapConnection(GapConnection):
+    """As ``GapConnection``, but what is posted in the gap is an edit of the conversation's first message."""
+
+    async def send(self, text: str) -> None:
+        await FakeConnection.send(self, text)
+        frame = json.loads(text)
+        for conv in self.convs:
+            if frame.get("type") == "subscribe" and frame["channel"] == channel(ORG, conv):
+                log = self.api.log[conv]
+                log.append({"t": "edit", "id": f"e{len(log) + 1}", "seq": len(log) + 1, "target": 1, "root": None,
+                            "at": 1765238500, "by": {"kind": "person", "sub": "usr_maya", "device": "d1"}})
+                self.api.current[(conv, 1)] = message(conv, 1, "edited in the gap")
+                self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
+
+
+@pytest.mark.variant("the read after a subscription is confirmed once applied events without the rereads catch-up does")
+def test_f3_joined_edits_in_the_subscription_gap_reread_the_cached_message():
+    """An edit posted before the subscription is confirmed reaches the cache through the joined read, which
+    must read the message again as a catch-up does: nothing later starts past the edit."""
+    before = [message("c_general", 1, "before")]
+    api = JoiningApi(convs={"c_general": list(before)})
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", before, head=1)
+    link = ChatLink(api, FakeTransport(EditGapConnection(api, "c_general")), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert chat_cache.conv_row(db, ORG, "c_general")["have"] == 2
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert [m["message"]["text"] for m in shown] == ["edited in the gap"]
+
+
+class HeldRereadApi(FakeApi):
+    """The first re-read of a message answers as the server stood when asked, but only once the test lets
+    it, and then refuses with ``refuse`` if one is set."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.asked, self.answer, self.refuse, self._held = threading.Event(), threading.Event(), None, False
+
+    def around(self, conv: str, seq: int, n: int = 10) -> dict:
+        page = super().around(conv, seq, n)
+        if not self._held:
+            self._held = True
+            self.asked.set()
+            self.answer.wait()
+            if self.refuse:
+                raise ChatError(403, self.refuse)
+        return page
+
+
+class WatchedLock(asyncio.Lock):
+    """Says when something has to wait for it."""
+
+    def __init__(self, waiting: asyncio.Event) -> None:
+        super().__init__()
+        self.waiting = waiting
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.waiting.set()
+        return await super().acquire()
+
+
+@pytest.mark.variant("a slow reread of an older edit, read after the subscription was confirmed, overwrote the newer text a catch-up saved")
+def test_f3_joined_edits_a_slow_reread_does_not_replace_the_text_a_newer_edit_saved():
+    log = [message("c_general", 1, "v1"), {"t": "edit", "seq": 2, "target": 1, "at": 1765238500,
+                                            "by": {"kind": "person", "sub": "usr_maya"}}]
+    api = HeldRereadApi(convs={"c_general": log})
+    api.current[("c_general", 1)] = message("c_general", 1, "v2")
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", log[:1], head=1)
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    link.members.add("c_general")
+
+    async def scenario() -> None:
+        waiting = asyncio.Event()
+        lock = WatchedLock(waiting)
+        link._serial = lambda conv: lock     # one lock for the one conversation, watched
+        joined = asyncio.create_task(link._since_joined("c_general"))
+        await asyncio.to_thread(api.asked.wait)          # the joined read holds the answer for edit 2
+        log.append({"t": "edit", "seq": 3, "target": 1, "at": 1765238600, "by": {"kind": "person", "sub": "usr_maya"}})
+        api.current[("c_general", 1)] = message("c_general", 1, "v3")
+        await link.on_thin_event({"v": 1, "org": ORG, "conv": "c_general", "seq": 3, "t": "edit"})
+        catching = link._catching["c_general"]
+        # Without the lock the catch-up finishes first; with it, it waits for the joined read.
+        waits = asyncio.create_task(waiting.wait())
+        await asyncio.wait({catching, waits}, return_when=asyncio.FIRST_COMPLETED)
+        api.answer.set()
+        await asyncio.gather(joined, catching)
+        waits.cancel()
+        await link.stop()
+
+    asyncio.run(scenario())
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert [m["message"]["text"] for m in shown] == ["v3"]
+
+
+@pytest.mark.parametrize("read", ["_since_joined", "_catch_up_in_turn"])
+def test_f3_edit_recovery_a_late_refusal_after_a_remove_and_rejoin_keeps_the_new_membership(read):
+    log = [message("c_general", 1, "v1"), {"t": "edit", "seq": 2, "target": 1, "at": 1765238500,
+                                            "by": {"kind": "person", "sub": "usr_maya"}}]
+    api = HeldRereadApi(convs={"c_general": log})
+    api.refuse = "not_a_member"
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", log[:1], head=2)
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    link.members.add("c_general")
+
+    async def scenario() -> None:
+        joined = asyncio.create_task(getattr(link, read)("c_general"))
+        await asyncio.to_thread(api.asked.wait)
+        await link.on_person_event({"seq": 1, "t": "member", "conv": "c_general", "change": "removed"})
+        link.members.add("c_general")                    # added back, with a cache of its own
+        chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "again")], head=1)
+        api.answer.set()
+        await joined
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert "c_general" in link.members
+    assert cached(db, "c_general") == [1]
+
+
+class FlakyRereadApi(FakeApi):
+    """The first re-read of a message fails for a moment (the server is unreachable), the next answers
+    without the message, the later ones answer in full."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.failures, self.incomplete = 1, 1
+
+    def around(self, conv: str, seq: int, n: int = 10) -> dict:
+        if self.failures:
+            self.failures -= 1
+            raise OSError("unreachable")
+        if self.incomplete:
+            self.incomplete -= 1
+            return {"messages": []}
+        return super().around(conv, seq, n)
+
+
+class ConfirmingConnection(FakeConnection):
+    """Confirms every subscription as it is sent."""
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe":
+            self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
+
+
+def test_f3_edit_recovery_a_failed_reread_is_made_up_after_a_restart_and_reconnect():
+    """The page that holds an edit moves ``have`` past it before the message is read again: a read that
+    failed was never made up, and the old text stayed in the cache (and its search) for good."""
+    log = [message("c_general", 1, "v1"), {"t": "edit", "seq": 2, "target": 1, "at": 1765238500,
+                                            "by": {"kind": "person", "sub": "usr_maya"}}]
+    api = FlakyRereadApi(convs={"c_general": log})
+    api.current[("c_general", 1)] = message("c_general", 1, "v2")
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", log[:1], head=2)
+    first = ChatLink(api, FakeTransport(), clock=FakeClock())
+    first.members.add("c_general")
+    asyncio.run(first.catch_up("c_general"))
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert chat_cache.conv_row(db, ORG, "c_general")["have"] == 2
+    assert [m["message"]["text"] for m in shown] == ["v1"]          # the read failed
+
+    again = ChatLink(api, FakeTransport(ConfirmingConnection([])), clock=FakeClock())    # a restart
+    asyncio.run(again.resume())
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert [m["message"]["text"] for m in shown] == ["v1"]          # an answer without the message settles nothing
+    assert chat_cache.pending_rereads(db, ORG, "c_general") == [(0, 1)]
+
+    last = ChatLink(api, FakeTransport(ConfirmingConnection([])), clock=FakeClock())
+    asyncio.run(last.resume())
+    shown, _ = chat_cache.window(db, ORG, "c_general")
+    assert [m["message"]["text"] for m in shown] == ["v2"]
+    assert chat_cache.pending_rereads(db, ORG, "c_general") == []
+
+
+class BlockingApi(FakeApi):
+    """A fetch for ``hold`` waits inside the server call until the test lets it answer."""
+
+    def __init__(self, hold: str, **kw) -> None:
+        super().__init__(**kw)
+        self.hold, self.asked, self.answer = hold, threading.Event(), threading.Event()
+
+    def events(self, conv: str, after: int, limit: int = 100) -> dict:
+        page = super().events(conv, after, limit)
+        if conv == self.hold:
+            self.asked.set()
+            self.answer.wait()
+        return page
+
+
+def test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted():
+    convs = {c: [message(c, n, f"{c} {n}") for n in range(1, 4)] for c in ("c_gone", "c_late", "c_refused")}
+    api = BlockingApi("c_late", convs=convs)
+    db = DB()
+    for conv in convs:
+        chat_cache.apply_events(db, ORG, conv, convs[conv][:1], head=1)
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        # The bootstrap no longer lists c_gone: its cache goes before anything is fetched for it.
+        api.members["c_gone"] = False
+        await link.refresh()
+        assert chat_cache.conv_row(db, ORG, "c_gone") is None
+        assert not [c for c in api.calls if c[0] == "events" and c[1] == "c_gone"]
+        await link.on_thin_event({"v": 1, "org": ORG, "conv": "c_gone", "seq": 9, "t": "message"})
+        assert chat_cache.conv_row(db, ORG, "c_gone") is None
+
+        # Removed while a fetch for c_late is in flight: the late page is discarded, not applied.
+        fetch = asyncio.create_task(link.catch_up("c_late"))
+        await asyncio.to_thread(api.asked.wait)
+        await link.on_person_event({"seq": 1, "t": "member", "conv": "c_late", "change": "removed"})
+        api.answer.set()
+        await fetch
+
+        # A fetch the server refuses as not_a_member deletes that conversation's cache too.
+        api.refused["c_refused"] = "not_a_member"
+        await link._catch_up_in_turn("c_refused")
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert chat_cache.conv_row(db, ORG, "c_late") is None
+    assert cached(db, "c_late") == []
+    assert chat_cache.conv_row(db, ORG, "c_refused") is None
+    assert cached(db, "c_refused") == []
+
+
+class HeldBootstrapApi(FakeApi):
+    """The bootstrap is read, then held inside the server call until the test lets it answer."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.asked, self.answer = threading.Event(), threading.Event()
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        self.asked.set()
+        self.answer.wait()
+        return boot
+
+
+def test_hold659_a_bootstrap_read_before_a_removal_does_not_bring_the_conversation_back():
+    convs = {c: [message(c, 1, c)] for c in ("c_general", "c_gone")}
+    api = HeldBootstrapApi(convs=convs)
+    db = DB()
+    for conv in convs:
+        chat_cache.apply_events(db, ORG, conv, convs[conv], head=1)
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        # The bootstrap still lists c_gone; the removal is applied before its answer is saved.
+        refresh = asyncio.create_task(link.refresh())
+        await asyncio.to_thread(api.asked.wait)
+        await link.on_person_event({"seq": 1, "t": "member", "conv": "c_gone", "change": "removed"})
+        api.answer.set()
+        await refresh
+        assert chat_cache.conv_row(db, ORG, "c_gone") is None
+        assert link.members == {"c_general"}
+
+        # A bootstrap read after the removal is the newer word: the person was added back.
+        await link.refresh()
+        assert chat_cache.conv_row(db, ORG, "c_gone") is not None
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+def test_c1_an_edit_event_reads_its_message_again_and_the_cache_takes_the_new_text():
+    # The server's edit event names the message and carries no text; the row changed in place there.
+    edit = {"t": "edit", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_maya"}, "target": 1}
+    api = FakeApi(convs={"c_general": [message("c_general", 1, "teh cache is warm"), edit]})
+    api.current[("c_general", 1)] = message("c_general", 1, "the cache is warm", edited_at=1765238402)
+    db = DB()
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert chat_cache.messages(db, ORG, "c_general")[0]["message"]["text"] == "the cache is warm"
+    assert [c for c in api.calls if c[0] == "around"] == [("around", "c_general", 1)]
+
+
+def test_uc23_an_edit_event_on_a_reply_reads_that_reply_again():
+    # A pass-on of a thread reply is signalled as an edit of it (target, under its root).
+    edit = {"t": "edit", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_me"}, "target": 1, "root": 1}
+    api = FakeApi(convs={"c_general": [message("c_general", 1, "the reader")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(FakeConnection([]), FakeConnection([])), clock=FakeClock())
+
+    async def scenario():
+        await link.resume()
+        reply = {**message("c_general", 1, "expects v2"), "root": 1}
+        chat_cache.apply_thread(db, ORG, "c_general", 1, {"replies": [reply]})
+        passed = [{"handle": "david", "session": "s1", "as": "information"}]
+        api.thread = lambda conv, root, after=0, limit=50: {"replies": [{**reply, "passed": passed}]}
+        api.log["c_general"].append(edit)
+        await link.resume()
+        await link.stop()
+
+    asyncio.run(scenario())
+
+    [cached] = chat_cache.messages(db, ORG, "c_general", thread=1)
+    assert cached["message"]["passed"][0]["as"] == "information"
+
+
+def test_b2_a_conv_event_reads_the_conversation_again_and_the_cache_takes_its_slack_link():
+    # Linking a channel to Slack appends a conv event that names what changed, never the new value.
+    linked = {"t": "conv", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_admin"}, "changed": ["slack"]}
+    api = FakeApi(convs={"c_general": [message("c_general", 1, "hello"), linked]})
+    api.convs["c_general"] = {"name": "general", "slack": True, "slack_channel": {"id": "C0123ABCD", "name": "eng"},
+                              "version": 3}
+    db = DB()
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    row = json.loads(chat_cache.conv_row(db, ORG, "c_general")["row"])
+    assert row["slack"] is True and row["slack_channel"] == {"id": "C0123ABCD", "name": "eng"}
+    assert [c for c in api.calls if c[0] == "conversation"] == [("conversation", "c_general")]
+
+
+def test_uc41_a_request_event_in_the_conversation_tells_an_open_card_of_a_request_this_person_is_no_party_to():
+    # The owner completes planner-bot's request to them: the member, in the channel but neither its sender nor
+    # its assignee, has no person event for it, only the conversation's `request` event.
+    from brindle import bus
+
+    done = {"t": "request", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_owner"},
+            "request": "wr_1", "state": "completed", "action": "complete", "req": "wr_1"}
+    api = FakeApi(convs={"c_general": [message("c_general", 1, "the changelog entry"), done]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+
+    def told() -> list[tuple]:
+        return [(e["payload"].get("request"), e["payload"].get("conv")) for e in bus.tail(db, kinds=("chat.changed",))
+                if e["payload"].get("what") == "request"]
+
+    async def scenario() -> None:
+        await link.resume()
+        assert told() == [("wr_1", "c_general")]
+        # A party's person log names it too: for a conversation the link holds, that is the same news, and an
+        # open card told twice reads the request twice from the server.
+        await link.on_person_event({"seq": 1, "t": "request", "request": "wr_1", "state": "completed",
+                                    "conv": "c_general", "action": "complete"})
+        await link.on_person_event({"seq": 2, "t": "request", "request": "wr_2", "state": "submitted",
+                                    "conv": "c_elsewhere", "action": "create"})
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert told() == [("wr_1", "c_general"), ("wr_2", "c_elsewhere")]
+
+
+def test_c2_a_mention_person_event_raises_the_cached_count_and_reads_the_inbox_feed(monkeypatch):
+    # The server's word on a mention (spec.md 5.7, 5.9): a `read` event with the new count at the same
+    # marker, and an `inbox` event, which has the Inbox feed read at once rather than at the next poll.
+    from brindle import inbox_team
+
+    polls: list[bool] = []
+    monkeypatch.setattr(inbox_team, "poll", lambda db, **_: polls.append(True) or True)
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", n, f"m{n}") for n in (1, 2, 3)], head=3)
+    chat_cache.set_read(db, ORG, "c_general", 2, 0)
+    link = ChatLink(FakeApi(), FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        await link.on_person_event({"seq": 1, "t": "read", "conv": "c_general", "read_seq": 2, "mentions": 1})
+        await link.on_person_event({"seq": 2, "t": "inbox", "conv": "c_general"})
+        await link.on_person_event({"seq": 3, "t": "read", "conv": "c_general", "read_seq": 1, "mentions": 0})
+        await link.stop()
+
+    asyncio.run(scenario())
+    row = chat_cache.conv_row(db, ORG, "c_general")
+    assert (row["read_seq"], row["mentions"]) == (2, 1)        # an older marker moves nothing back
+    assert polls == [True]
+
+
+class SettingsApi(FakeApi):
+    """The organization's chat settings as an admin leaves them. With Team chat off the server's gate
+    answers ``chat_off`` to the bootstrap and to the person log alike."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.settings = {"team_chat": True, "private_channels": True}
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        if not self.settings["team_chat"]:
+            raise ChatError(403, "chat_off")
+        return {**boot, "settings": dict(self.settings)}
+
+    def person_events(self, after: int) -> dict:
+        if not self.settings["team_chat"]:
+            raise ChatError(403, "chat_off")
+        return super().person_events(after)
+
+    def change(self, seq: int, **settings) -> dict:
+        """An admin's change: the settings, the person log's `settings` event, and its thin event."""
+        self.settings.update(settings)
+        self.person.append({"seq": seq, "t": "settings", "changed": list(settings)})
+        return {"v": 1, "org": ORG, "person": "usr_me", "seq": seq, "t": "settings"}
+
+
+def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows_the_switch():
+    # An admin's change reaches a member as a `settings` person event (server.md, PersonEvent): the
+    # member's create form and sidebar follow it. Switched off, the person log itself is refused, and that
+    # refusal switches the link off; switched on again, the next person event brings it back.
+    api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def heard(thin: dict) -> None:
+        await link.on_thin_event(thin)
+        await link._person
+
+    async def scenario() -> None:
+        await link.refresh()
+        await heard(api.change(1, private_channels=False))
+        assert chat_cache.person(db, ORG, "settings")["private_channels"] is False
+
+        await heard(api.change(2, team_chat=False))
+        assert link.off == "chat_off"
+        assert chat_cache.conv_row(db, ORG, "c_general") is None
+
+        await heard(api.change(3, team_chat=True))
+        assert link.off is None and link.members == {"c_general"}
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+class EndedConnection(FakeConnection):
+    """Live until the test's last frame: the server, rechecking, ends the person's own subscription
+    because Team chat was switched off meanwhile."""
+
+    def __init__(self, api: SettingsApi) -> None:
+        super().__init__([])
+        self.api = api
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe" and "/p/" in frame["channel"]:
+            self.frames.append(json.dumps({"type": "subscribe_error", "id": frame["id"]}))
+
+    async def recv(self) -> str | None:
+        if self.frames:
+            self.api.settings["team_chat"] = False
+        return await super().recv()
+
+
+def test_settings_off_2_the_server_ending_the_persons_subscription_while_off_switches_the_link_off():
+    api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    conn = EndedConnection(api)
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        link._stopping = True
+
+    link = ChatLink(api, FakeTransport(conn), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert link.off == "chat_off" and chat_cache.conv_row(db, ORG, "c_general") is None
+    assert waits == [RECHECK]       # nothing would hear it come on: checked again as when off at connect
+
+
+class RefusingConnection(FakeConnection):
+    """A server that ends the person's own subscription each time it is made, while chat stays on (its
+    recheck fails closed), at most ``times`` times; otherwise live until the link closes it."""
+
+    def __init__(self, times: int = 4) -> None:
+        super().__init__([])
+        self.times = times
+        self.poked = asyncio.Event()
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe" and "/p/" in frame["channel"] and self.times:
+            self.times -= 1
+            self.frames.append(json.dumps({"type": "subscribe_error", "id": frame["id"]}))
+            self.poked.set()
+
+    async def recv(self) -> str | None:
+        while not self.frames and self.times and not self.closed:
+            self.poked.clear()
+            await self.poked.wait()
+        return self.frames.pop(0) if self.frames else None
+
+    async def close(self, code: int = 1000) -> None:
+        await super().close(code)
+        self.poked.set()
+
+
+def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin():
+    api = SettingsApi(convs={"c_general": []})
+    conns = [RefusingConnection() for _ in range(3)]
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 3:
+            link._stopping = True
+
+    link = ChatLink(api, FakeTransport(*conns), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert [sum(f["type"] == "subscribe" and "/p/" in f["channel"] for f in c.sent) for c in conns] == [1, 1, 1]
+    assert waits == list(chat_link.live_docs.BACKOFF[:3])      # the backoff grows: no reconnect every second
+
+
+class OffLogApi(SettingsApi):
+    """A person log that answers ``chat_off`` ``times`` times while the bootstrap answers."""
+
+    def __init__(self, times: int, **kw) -> None:
+        super().__init__(**kw)
+        self.times = times
+
+    def person_events(self, after: int) -> dict:
+        self.calls.append(("person_events", after))
+        if self.times:
+            self.times -= 1
+            raise ChatError(403, "chat_off")
+        return super().person_events(after)
+
+
+@pytest.mark.variant("a person log refusing chat_off while the bootstrap still answers")
+def test_hold_a_person_log_refusal_the_bootstrap_contradicts_is_read_once():
+    api = OffLogApi(times=3, convs={"c_general": []})
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        await link.refresh()
+        await link.read_person_log()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert sum(c[0] == "person_events" for c in api.calls) == 1 and link.off is None
+
+
+class NoChatApi(FakeApi):
+    """A server that doesn't serve ``GET /orgs/<org>/chat`` yet."""
+
+    def bootstrap(self) -> dict:
+        self.calls.append(("bootstrap",))
+        raise ChatError(404, "http_404")
+
+
+def test_hold659_a_server_without_team_chat_is_checked_again_after_recheck_and_the_cache_is_kept():
+    api = NoChatApi(convs={"c_general": []})
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "kept")], head=1)
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            link._stopping = True
+
+    link = ChatLink(api, FakeTransport(), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert waits == [RECHECK, RECHECK]
+    assert api.calls == [("bootstrap",), ("bootstrap",)]
+    assert cached(db, "c_general") == [1] and link.off is None
+
+
+class Rechecks:
+    """``AccountLink``'s injected wait: each recheck waits until the test lets it check again."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._go: asyncio.Future | None = None
+        self._parked: asyncio.Future | None = None
+
+    async def wait(self, seconds: float) -> None:
+        assert seconds == RECHECK
+        self.count += 1
+        self._go = asyncio.get_running_loop().create_future()
+        if self._parked is not None and not self._parked.done():
+            self._parked.set_result(None)
+        await self._go
+
+    async def next(self) -> None:
+        """One more check of who is signed in, and back to waiting."""
+        self._parked = asyncio.get_running_loop().create_future()
+        self._go.set_result(None)
+        await self._parked
+
+
+def offline_links(*orgs: str) -> tuple[dict[str, asyncio.Future], Callable[[str], ChatLink]]:
+    """``make`` for an ``AccountLink``: a link per org that reads its bootstrap, finds the socket
+    offline and waits until it is stopped; ``idle[org]`` is done once it got that far."""
+    idle = {org: asyncio.get_running_loop().create_future() for org in orgs}
+
+    def make(org: str) -> ChatLink:
+        async def wait(seconds: float) -> None:
+            if not idle[org].done():
+                idle[org].set_result(None)
+            await asyncio.get_running_loop().create_future()
+
+        return ChatLink(FakeApi(org=org, convs={"c_general": [message("c_general", 1, "hi")]}), FakeTransport(),
+                        clock=FakeClock(), wait=wait)
+
+    return idle, make
+
+
+@asynccontextmanager
+async def switching_accounts(monkeypatch):
+    from brindle.pro import analysis_docs
+
+    ent = SimpleNamespace(org_id=ORG, sub="usr_me")
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda: ent)
+    rechecks = Rechecks()
+    idle, make = offline_links(ORG)
+
+    def create(org: str) -> ChatLink:
+        link = make(org)
+        link.api.sub = ent.sub
+        return link
+
+    async def recheck():
+        nonlocal idle, make
+        idle, make = offline_links(ORG)
+        await rechecks.next()
+        assert old._stopping and acct.link is not old
+        if acct.link is not None:
+            await idle[ORG]
+
+    acct = AccountLink(make=create, wait=rechecks.wait)
+    acct.start()
+    try:
+        await idle[ORG]
+        old = acct.link
+        yield ent, old, recheck
+    finally:
+        await acct.stop()
+
+
+def test_same_org_identity_switch_hides_the_old_cache_before_recheck_and_starts_clean(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    params = {"conv": "c_general"}
+
+    async def scenario() -> None:
+        async with switching_accounts(monkeypatch) as (ent, old, recheck):
+            await old.catch_up("c_general")
+            assert routes_chat.chat_messages(db, params, {})["messages"]
+
+            ent.sub = "usr_next"
+            assert not routes_chat.chat_state(db, {}, {}).get("conversations")
+            with pytest.raises(ServiceError):
+                routes_chat.chat_messages(db, params, {})
+
+            # A reconnect with the new credentials must not relabel the old cache.
+            old.api.sub = ent.sub
+            with pytest.raises(ChatError):
+                await old.refresh()
+            assert chat_cache.person(db, ORG, "me")["sub"] == "usr_me"
+
+            await recheck()
+            assert routes_chat.chat_state(db, {}, {})["me"]["sub"] == ent.sub
+            assert routes_chat.chat_messages(db, params, {})["messages"] == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.variant("A private channel created before a same-org account switch must not enter the next member's cache")
+def test_same_org_identity_late_channel_creation_does_not_enter_the_new_cache(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    async def scenario():
+        async with switching_accounts(monkeypatch) as (ent, old, recheck):
+            loop = asyncio.get_running_loop()
+
+            def create(body):
+                ent.sub = "usr_next"
+                asyncio.run_coroutine_threadsafe(recheck(), loop).result()
+                return {"conversation": {**body, "conv": "c_secret", "version": 1}}
+
+            old.api.create_conv = create
+
+            def request():
+                body = {"type": "channel", "name": "secret", "visibility": "private", "members": []}
+                return routes_chat.chat_create_conv(DB(), {}, body)
+
+            result = await asyncio.gather(asyncio.to_thread(request), return_exceptions=True)
+            state = routes_chat.chat_state(DB(), {}, {})
+            assert state["me"]["sub"] == "usr_next"
+            assert [row["conv"] for row in state["conversations"]] == ["c_general"]
+            assert isinstance(result[0], ServiceError)
+
+    asyncio.run(scenario())
+
+
+def test_same_org_identity_switch_during_privacy_change_refuses_cached_session(monkeypatch, tmp_path):
+    from brindle.daemon import routes_chat
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    db.add_workspace(Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0))
+    db.add_agent(Agent("boss", "ws", "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    set_private = session_log.set_private
+
+    async def scenario():
+        async with switching_accounts(monkeypatch) as (ent, _, recheck):
+            params = {"root": "boss"}
+            routes_chat.chat_session_tag(db, params, {"tag": "secret"})
+
+            def switch(db, root_id, private):
+                done = set_private(db, root_id, private)
+                ent.sub = "usr_next"
+                return done
+
+            monkeypatch.setattr(session_log, "set_private", switch)
+            with pytest.raises(ServiceError):
+                routes_chat.chat_session_private(db, params, {"private": True})
+            # Fail the tag cleanup after the cache owner deletion. The next check
+            # must still discover the old account and finish clearing its data.
+            db.conn.execute("CREATE TRIGGER fail_clear BEFORE UPDATE OF tag ON chat_sessions "
+                            "BEGIN SELECT RAISE(ABORT, 'blocked tag cleanup'); END")
+            await recheck()
+            assert chat_link.active() is None
+            db.conn.execute("DROP TRIGGER fail_clear")
+            await recheck()
+            assert routes_chat.chat_state(db, {}, {})["me"]["sub"] == ent.sub
+            assert not routes_chat.chat_session_get(db, params, {}).get("tag")
+            assert session_log.row(db, "boss")["private"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("path, reader, answer", [
+    ("/v1/chat", "convs", lambda r: r.json()["link"] == "connecting" and not r.json().get("conversations")),
+    pytest.param("/v1/chat/conversations/c_old/messages", "window", lambda r: r.status_code == 503,
+                 marks=pytest.mark.variant("a message page is a second reader: it marks rows mine by the old sub")),
+])
+def test_account_switch_io_cache_read_never_mixes_two_owners(monkeypatch, path, reader, answer):
+    """A same-org sign-in change while a route reads the cache: the answer is the old owner's whole
+    or nothing, never the old owner's identity over the new owner's rows."""
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from test_routes_chat import signed_in
+
+    from brindle.daemon.routes_chat import CHAT_ROUTES
+
+    old = FakeApi(convs={"c_old": []})
+    signed_in(monkeypatch, old)
+    new = FakeApi(convs={"c_new": []})
+    new.sub = "usr_new"
+    read = getattr(chat_cache, reader)
+
+    def switched(db, org, *args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_cache, reader, read)
+            chat_cache.forget_org(db, org)
+            signed_in(patch, new)
+            return read(db, org, *args, **kwargs)
+
+    monkeypatch.setattr(chat_cache, reader, switched)
+    assert answer(TestClient(Starlette(routes=CHAT_ROUTES)).get(path))
+
+
+def test_account_switch_io_old_link_outbox_is_not_sent_with_the_new_credentials(monkeypatch):
+    from test_routes_chat import signed_in
+
+    from brindle import plan_outbox
+    from brindle.pro import auth
+
+    old = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, old)
+    api = chat_link.ChatApi(old.org, session=lambda: (object(), "new-sign-in"), device=lambda: "d1")
+    link = ChatLink(api, FakeTransport())
+    link.me = {"sub": old.sub}
+    link.expected_sub = old.sub
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (old.org, "usr_new"))
+    sent: list = []
+    monkeypatch.setattr(auth, "authed", lambda client, store, *args, **kwargs: sent.append(store) or (200, {}))
+    db = DB()
+    plan_outbox.queue_chat(db, old.sub, f"{old.org}/c_general", ("old-draft", "/messages", {"text": "old account"}))
+    asyncio.run(link.drain_outbox())
+    assert sent == []
+    # Kept for the old account's next sign-in, not refused.
+    assert plan_outbox.chat_row(db, old.sub, f"{old.org}/", "old-draft")["state"] == "waiting"
+
+
+def test_account_switch_io_cold_store_changed_after_the_account_check_sends_nothing(monkeypatch):
+    """The store is read by ``auth.authed`` itself: a cold store that changed to another account after
+    the signed-in check but before its record was read must send nothing."""
+    from test_routes_chat import signed_in
+
+    from brindle import plan_outbox
+    from brindle.pro import license
+
+    old = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, old)                     # the account check still says the old account
+    owner = {"entitlement": "new-account"}
+    store = SimpleNamespace(load=lambda: {"refresh_token": "r", "access_token": "t",
+                                          "access_expires_at": 2e12, **owner})
+    calls: list = []
+    client = SimpleNamespace(base="https://pro.example", call=lambda *args, **kwargs: calls.append(args) or (200, {}))
+    monkeypatch.setattr(license, "verify", lambda token, **kwargs: SimpleNamespace(
+        org_id=old.org, sub="usr_new" if token == "new-account" else old.sub))
+    api = chat_link.ChatApi(old.org, session=lambda: (client, store), device=lambda: "d1")
+    link = ChatLink(api, FakeTransport())
+    link.me = {"sub": old.sub}
+    link.expected_sub = old.sub
+    db = DB()
+    plan_outbox.queue_chat(db, old.sub, f"{old.org}/c_general", ("cold-draft", "/messages", {"text": "old account"}))
+    asyncio.run(link.drain_outbox())
+    assert calls == []
+    owner["entitlement"] = "old-account"            # the old account signs back in: the same row now goes
+    asyncio.run(link.drain_outbox())
+    assert len(calls) == 1
+
+
+def test_account_switch_io_socket_token_is_never_the_new_accounts(monkeypatch):
+    """The old link's socket takes its token after the bootstrap: a sign-in change in between must not
+    put the new account's token in an auth frame for the old account's channels."""
+    from test_routes_chat import signed_in
+
+    from brindle.pro import analysis_docs, license
+
+    old = FakeApi(convs={"c_general": []})
+    signed_in(monkeypatch, old)
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: None)
+    owner = {"entitlement": "new-account"}
+    store = SimpleNamespace(load=lambda: {"refresh_token": "r", "access_token": "t",
+                                          "access_expires_at": 2e12, **owner})
+    client = SimpleNamespace(base="https://pro.example")
+    monkeypatch.setattr(license, "verify", lambda token, **kwargs: SimpleNamespace(
+        org_id=old.org, sub="usr_new" if token == "new-account" else old.sub))
+    monkeypatch.setattr(analysis_docs, "_session", lambda *args, **kwargs: (client, store))
+    link = chat_link.AccountLink._chat_link(old.org)        # the daemon's own link, as it builds one
+    link.expected_sub = old.sub
+    opened: list = []
+
+    async def open_connection(*args, **kwargs):
+        opened.append(args)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    transport = link.transport
+    with pytest.raises(chat_link.ChatError):
+        asyncio.run(transport.connect("wss://127.0.0.1:9/chat"))
+    assert opened == []
+    owner["entitlement"] = "old-account"            # the old account's own record: the socket is opened
+    with pytest.raises(ConnectionRefusedError):
+        asyncio.run(transport.connect("wss://127.0.0.1:9/chat"))
+    assert len(opened) == 1
+
+
+def test_account_switch_io_conflict_answer_never_carries_the_new_owners_conversation(monkeypatch):
+    """A 409 shows the conversation as it is now: read where the cache could already be the new
+    owner's, it is refused instead of raised with the new owner's read position."""
+    from test_routes_chat import signed_in
+
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    old = FakeApi(convs={"c_old": []})
+    signed_in(monkeypatch, old)
+    new = FakeApi(convs={"c_old": []})
+    new.sub = "usr_new"
+    row = chat_cache.conv_row
+
+    def switched(db, org, conv):
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_cache, "conv_row", row)
+            chat_cache.forget_org(db, org)
+            signed_in(patch, new)
+            return row(db, org, conv)
+
+    def lost(version):
+        raise chat_link.ChatError(409, "conflict", "another member changed it first")
+
+    monkeypatch.setattr(chat_cache, "conv_row", switched)
+    link = chat_link.active()
+    with pytest.raises(ServiceError) as raised:
+        routes_chat._change(DB(), old.sub, link, "c_old", 1, lost)
+    assert raised.value.http_status == 503
+
+
+def test_account_switch_io_library_links_answer_is_one_accounts(monkeypatch):
+    """The back-links, the message the snapshot is read from and the Library's access answer are one
+    account's: a sign-in change after the back-links return answers nothing from the new one."""
+    from test_routes_chat import signed_in
+
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    old = FakeApi(convs={"c_old": []})
+    link = signed_in(monkeypatch, old)
+    new = FakeApi(convs={"c_new": []})
+    new.sub = "usr_new"
+    asked: list = []
+
+    def links(doc):
+        chat_cache.forget_org(DB(), old.org)
+        signed_in(monkeypatch, new)
+        return {"links": [{"conv": "c_new", "seq": 1}]}
+
+    monkeypatch.setattr(link.api, "library_links", links, raising=False)
+    monkeypatch.setattr(routes_chat, "_library_access",
+                        lambda doc, link: asked.append(doc) or {"title": "new account's"})
+    with pytest.raises(ServiceError) as raised:
+        routes_chat.chat_library_links(DB(), {"doc": "d1"}, {})
+    assert raised.value.http_status == 503 and asked == []
+
+
+def test_account_switch_io_library_request_is_never_sent_with_the_new_accounts_credentials(monkeypatch):
+    """The Library is asked with the credentials its own call picks: with every account check still
+    answering the old account, a store that already holds the new account's record sends nothing."""
+    from test_routes_chat import signed_in
+
+    from brindle.daemon import routes_chat
+    from brindle.pro import analysis_docs, license
+    from brindle.service.errors import ServiceError
+
+    old = FakeApi(convs={"c_old": []})
+    link = signed_in(monkeypatch, old)               # every account check says the old account
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: None)
+    store = SimpleNamespace(load=lambda: {"refresh_token": "r", "access_token": "t", "access_expires_at": 2e12,
+                                          "entitlement": "new-account"})
+    sent: list = []
+    client = SimpleNamespace(base="https://pro.example", call=lambda *args, **kwargs: sent.append(args) or (200, {}))
+    monkeypatch.setattr(license, "verify", lambda token, **kwargs: SimpleNamespace(
+        org_id=old.org, sub="usr_new" if token == "new-account" else old.sub))
+    real = chat_link.ChatApi(old.org, session=lambda: (client, store), device=lambda: "d1")
+    real.pinned_sub = old.sub
+    monkeypatch.setattr(link.api, "library_pin", real.library_pin)
+    monkeypatch.setattr(link.api, "library_links",
+                        lambda doc: {"links": [{"conv": "c_old", "seq": 1, "root": 1}]}, raising=False)
+    with pytest.raises(ServiceError) as raised:
+        routes_chat.chat_library_links(DB(), {"doc": "d1"}, {})
+    assert raised.value.http_status == 503 and sent == []
+
+
+def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
+    db = DB()
+    rechecks = Rechecks()
+    answers: list = [(ORG, "usr_me"), RuntimeError("the keychain is busy"), None]
+
+    def account() -> tuple[str, str] | None:
+        answer = answers[rechecks.count]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def scenario() -> None:
+        idle, make = offline_links(ORG)
+        acct = AccountLink(account=account, make=make, wait=rechecks.wait)
+        task = asyncio.create_task(acct.run())
+        await idle[ORG]
+        assert rechecks.count == 1          # the signed-in org is checked again while the link runs
+        link = acct.link
+        assert chat_link.active() is link and chat_cache.orgs(db) == [ORG]
+
+        await rechecks.next()               # the sign-in can't be read: unknown, nothing changes
+        assert acct.link is link and not link._stopping and chat_cache.orgs(db) == [ORG]
+
+        await rechecks.next()               # signed out
+        assert link._stopping and acct.link is None and chat_link.active() is None
+        assert chat_cache.orgs(db) == []
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.variant("A first check that answers signed out must clean up too: only a live sign-out transition did")
+def test_offline_cleanup_a_signed_out_cold_start_deletes_the_cache_an_earlier_run_left():
+    db = DB()
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "hi")], head=1)
+    assert chat_cache.orgs(db) == [ORG]
+    rechecks = Rechecks()
+
+    async def scenario() -> None:
+        parked = rechecks._parked = asyncio.get_running_loop().create_future()
+        acct = AccountLink(account=lambda: None, wait=rechecks.wait)     # the daemon was stopped before the sign-out
+        task = asyncio.create_task(acct.run())
+        await parked                    # the first check answered: definitively signed out
+        assert acct.link is None and chat_cache.orgs(db) == []
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+class DailyWaits:
+    """A link's injected wait: each wait parks until released, and ``parked`` says which one is waiting."""
+
+    def __init__(self) -> None:
+        self.gates: dict[float, asyncio.Future] = {}
+        self.arrived: dict[float, asyncio.Future] = {}
+
+    def future(self, table: dict[float, asyncio.Future], seconds: float) -> asyncio.Future:
+        """One future per wait until it is released: an arrival that came before ``parked`` is kept."""
+        return table.setdefault(seconds, asyncio.get_running_loop().create_future())
+
+    async def wait(self, seconds: float) -> None:
+        gate = self.future(self.gates, seconds)
+        if not (arrived := self.future(self.arrived, seconds)).done():
+            arrived.set_result(None)
+        await gate
+
+    async def parked(self, seconds: float) -> None:
+        """Until a wait of ``seconds`` is parked; a link that never makes one fails the test, not hangs it."""
+        await asyncio.wait_for(asyncio.shield(self.future(self.arrived, seconds)), 5)
+
+    def release(self, seconds: float) -> None:
+        self.arrived.pop(seconds, None)
+        self.gates.pop(seconds).set_result(None)
+
+
+class DownApi(FakeApi):
+    def bootstrap(self) -> dict:
+        self.calls.append(("bootstrap",))
+        raise OSError("offline")
+
+
+@pytest.mark.variant("Retention must run from run() while the bootstrap keeps failing, not only after a bootstrap succeeds")
+def test_offline_cleanup_retention_sweeps_at_start_and_daily_while_the_bootstrap_fails():
+    db = DB()
+    clock = FakeClock()
+    chat_cache.set_person(db, ORG, "retention_days", 1)
+    chat_cache.apply_events(db, ORG, "c_general", [message("c_general", 1, "old")], head=1)
+    clock.now += 2 * chat_link.DAY                  # the device was off for two days; its cache is past retention
+    backoff, daily = DailyWaits(), DailyWaits()
+
+    async def scenario() -> None:
+        link = ChatLink(DownApi(), FakeTransport(), clock=clock, wait=backoff.wait)
+        link._retain_wait = daily.wait              # (a link without a retention timer ignores this)
+        link.start()
+        await backoff.parked(live_docs.BACKOFF[0])  # the bootstrap failed and the link is waiting to reconnect
+        assert ("bootstrap",) in link.api.calls and not link.live
+        try:
+            await daily.parked(chat_link.DAY)       # the start sweep is done
+        except TimeoutError:                        # no sweep is scheduled: the checks below show what stays
+            pass
+        assert cached(db, "c_general") == []        # nothing readable or searchable stays past retention
+
+        chat_cache.apply_events(db, ORG, "c_general", [{**message("c_general", 2, "new"), "at": int(clock.now)}], head=2)
+        clock.now += 2 * chat_link.DAY
+        daily.release(chat_link.DAY)
+        await daily.parked(chat_link.DAY)           # the daily sweep ran with the bootstrap still failing
+        assert cached(db, "c_general") == []
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+class StricterApi(FakeApi):
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        boot["settings"]["retention_days"] = 1
+        return boot
+
+
+@pytest.mark.variant("A bootstrap that tightens retention after the start sweep stamped the day must sweep again")
+def test_offline_cleanup_a_stricter_bootstrap_policy_sweeps_again_after_the_start_sweep():
+    db = DB()
+    clock = FakeClock()
+    day = chat_link.DAY
+    chat_cache.set_person(db, ORG, "retention_days", 30)
+    old, newer = {**message("c_general", 1, "two days old"), "at": int(clock.now - 2 * day)}, \
+        {**message("c_general", 2, "half a day old"), "at": int(clock.now - day / 2)}
+    chat_cache.apply_events(db, ORG, "c_general", [old, newer], head=2)
+    daily = DailyWaits()
+
+    async def scenario() -> None:
+        link = ChatLink(StricterApi(convs={"c_general": [old, newer]}), FakeTransport(), clock=clock)
+        link._retain_wait = daily.wait
+        retaining = asyncio.create_task(link._retain_daily())
+        await daily.parked(day)                     # the start sweep, from the cached 30 days
+        assert cached(db, "c_general") == [1, 2]
+        clock.now += 10
+        await link.refresh()                        # the server says one day: the same day's sweep runs again
+        assert cached(db, "c_general") == [2]
+        clock.now += day - 10                       # the daily tick is a day after the start, not after the refresh
+        daily.release(day)
+        await daily.parked(day)
+        assert cached(db, "c_general") == []
+        retaining.cancel()
+        await asyncio.gather(retaining, return_exceptions=True)
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.variant("A sweep that failed must not count as done: the next refresh with the same policy repeats it")
+def test_offline_cleanup_a_failed_sweep_is_repeated_by_the_next_refresh(monkeypatch):
+    db = DB()
+    clock = FakeClock()
+    chat_cache.set_person(db, ORG, "retention_days", 30)
+    old = {**message("c_general", 1, "two days old"), "at": int(clock.now - 2 * chat_link.DAY)}
+    chat_cache.apply_events(db, ORG, "c_general", [old], head=1)
+    real, failures = chat_cache.apply_retention, [OSError("the cache is locked")]
+
+    def flaky(db: DB, org: str, days: int, now: float) -> int:
+        if days == 1 and failures:
+            raise failures.pop()
+        return real(db, org, days, now)
+
+    monkeypatch.setattr(chat_cache, "apply_retention", flaky)
+
+    async def scenario() -> None:
+        link = ChatLink(StricterApi(convs={"c_general": [old]}), FakeTransport(), clock=clock)
+        await link._retain()                        # the cached 30 days keep it
+        with pytest.raises(OSError):
+            await link.refresh()                    # the stricter policy is saved, its sweep fails
+        assert cached(db, "c_general") == [1]
+        await link.refresh()                        # the same policy again, the same day
+        assert cached(db, "c_general") == []
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+def test_offline_cleanup_a_link_made_by_a_factory_that_fails_once_is_made_by_the_next_check():
+    rechecks = Rechecks()
+
+    async def scenario() -> None:
+        idle, make = offline_links(ORG)
+        failures = [OSError("the link couldn't be built")]
+
+        def flaky(org: str) -> ChatLink:
+            if failures:
+                raise failures.pop()
+            return make(org)
+
+        parked = rechecks._parked = asyncio.get_running_loop().create_future()
+        acct = AccountLink(account=lambda: (ORG, "usr_me"), make=flaky, wait=rechecks.wait)
+        task = asyncio.create_task(acct.run())
+        await parked
+        assert acct.link is None                    # the first setup failed
+        await rechecks.next()                       # the same account is checked again
+        assert acct.link is not None and chat_link.active() is acct.link
+        await idle[ORG]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.variant("Switching organizations must evict the old cache even when the subject stays the same")
+def test_hold659_an_org_switch_stops_the_old_link_deletes_its_cache_and_starts_the_new_orgs():
+    db = DB()
+    rechecks = Rechecks()
+    answers = [(ORG, "usr_me"), ("org_b", "usr_me")]
+
+    async def scenario() -> None:
+        idle, make = offline_links(ORG, "org_b")
+        acct = AccountLink(account=lambda: answers[rechecks.count], make=make, wait=rechecks.wait)
+        task = asyncio.create_task(acct.run())
+        await idle[ORG]
+        assert rechecks.count == 1
+        old = acct.link
+        assert chat_cache.orgs(db) == [ORG]
+
+        await rechecks.next()               # the person switched to org_b
+        assert old._stopping and acct.link is not old and acct.link.org == "org_b"
+        assert chat_link.active() is acct.link
+        await idle["org_b"]
+        assert chat_cache.orgs(db) == ["org_b"]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.variant("a session conversation must be cached in the same tables: a schema change for it is the bug")
+def test_f3_a_session_type_conversation_is_cached_with_no_schema_change():
+    log = [message("s_root1", n, f"step {n}") for n in range(1, 4)]
+    api = FakeApi(convs={"s_root1": log})
+    api.types["s_root1"] = "session"
+    db = DB()
+    schema = db.conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert cached(db, "s_root1") == [1, 2, 3]
+    assert chat_cache.conv_row(db, ORG, "s_root1")["type"] == "session"
+    assert db.conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == schema
+
+
+class ProfileApi(FakeApi):
+    """A server whose person profile another device changes: the bootstrap's `me` is what it holds now."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.profile: dict = {"handle": "maya", "notify": {"paused": False}}
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        boot["me"] = {**boot["me"], **self.profile}
+        return boot
+
+
+def test_profile_refresh_another_devices_profile_change_reaches_the_cached_me():
+    # Device A holds the profile it read at bootstrap. Device B pauses notifications and changes the
+    # handle; the server's `profile` person event reaches A, whose `GET /chat` serves the cached `me`.
+    api = ProfileApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    states: list[str] = []
+    link._publish = lambda db, what, **fields: states.append(what)
+
+    async def scenario() -> None:
+        await link.refresh()
+        assert chat_cache.person(db, ORG, "me")["handle"] == "maya"
+        api.profile = {"handle": "maya2", "notify": {"paused": True}}      # device B's change
+        states.clear()
+        await link.on_person_event({"seq": 1, "t": "profile"})
+        await link.stop()
+
+    asyncio.run(scenario())
+
+    me = chat_cache.person(db, ORG, "me")
+    assert (me["handle"], me["notify"]) == ("maya2", {"paused": True})
+    assert (link.me["handle"], link.me["notify"]) == ("maya2", {"paused": True})
+    assert "state" in states

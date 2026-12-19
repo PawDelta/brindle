@@ -280,6 +280,14 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
     name = _session_name(_get(body, "name"))     # checked with the rest, before anything launches
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
+    chat_private = _get(body, "chat_private", bool, False)
+
+    def mark_private(agent):
+        # This runs before the pane exists, so no live-session scan can offer it first.
+        from brindle.pro import session_log
+
+        session_log.set_private(db, agent.id, True)
+
     fetched = None
     with svc.create_timing():
         with svc.create_step("checks_s"):
@@ -308,7 +316,8 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                             worktree=worktree, choice=_get(body, "choice"),
                             session_id=_get(body, "session_id"), fetched=fetched, defer=True,
                             # New session's "In brindle" pick (native.leads): what the lead runs on.
-                            model=_get(body, "model"), profile=_get(body, "profile"))
+                            model=_get(body, "model"), profile=_get(body, "profile"),
+                            **({"on_row": mark_private} if chat_private else {}))
     if isinstance(got, svc.Opened):
         return {"opened": SessionDTO.from_agent(got.root).to_json()}
     if isinstance(got, svc.Started):
@@ -2948,12 +2957,40 @@ def put_doc_format(db: DB, params: dict, body: Body) -> Any:
     return doc_templates.view(db, level)
 
 
+# The person's scopes, read once for SCOPES_KEPT_SECONDS (F-library-rules-6): every Library listing
+# (the designs, the folders, a scope picker) asks for them first, and each ask is one of the person's
+# 120 Library reads a minute, shared by all their devices. Who reads which team changes rarely.
+SCOPES_KEPT_SECONDS = 30.0
+_scopes_kept: dict[tuple[str, str], tuple[float, list[dict]]] = {}
+_scopes_asking: dict[tuple[str, str], threading.Lock] = {}
+_scopes_lock = threading.Lock()
+
+
+def forget_docs_scopes() -> None:
+    """Read the person's scopes from the server again next time."""
+    with _scopes_lock:
+        _scopes_kept.clear()
+
+
 def docs_scopes(repo: str | None = None) -> list[dict]:
     """Every scope the person reads, as the server lists them
-    (``{kind, id, name, can_share}``; their teams too, docs or not)."""
-    scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
-    return [s for s in scopes or [] if isinstance(s, dict) and s.get("kind") in DOC_SCOPES.values()
-            and isinstance(s.get("id"), str)]
+    (``{kind, id, name, can_share}``; their teams too, docs or not). Kept
+    for SCOPES_KEPT_SECONDS per account and org; reads asked together are
+    one server call."""
+    ent = _docs_entitlement(repo)
+    key = (ent.sub, ent.org_id)
+    with _scopes_lock:
+        asking = _scopes_asking.setdefault(key, threading.Lock())
+    with asking:
+        with _scopes_lock:
+            kept = _scopes_kept.get(key)
+        if kept is None or time.monotonic() - kept[0] >= SCOPES_KEPT_SECONDS:
+            scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
+            kept = (time.monotonic(), [s for s in scopes or [] if isinstance(s, dict)
+                                       and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)])
+            with _scopes_lock:
+                _scopes_kept[key] = kept
+    return [dict(s) for s in kept[1]]
 
 
 def scope_spec(scope: dict) -> str:
@@ -2964,7 +3001,10 @@ def scope_spec(scope: dict) -> str:
 def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[dict]:
     """GET ``path`` (a list the server answers per scope) in each scope of
     :func:`docs_scopes`: the answers that came back. A scope that refuses
-    is skipped unless every one does."""
+    (a team without the feature) is skipped unless every one does; one
+    the server can't answer for now (:func:`refused_for_now`: rate
+    limited, down) fails the whole list, which would otherwise look like
+    that scope's docs had stopped being shared."""
     from concurrent.futures import ThreadPoolExecutor
 
     def ask(spec: str) -> tuple[Any, ServiceError | None]:
@@ -2978,10 +3018,18 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
     with ThreadPoolExecutor(max_workers=min(8, max(1, len(specs)))) as pool:
         answers = list(pool.map(spawn.carry(ask), specs))
     got = [a for a, e in answers if e is None]
+    if for_now := next((e for _, e in answers if e is not None and refused_for_now(e)), None):
+        raise for_now
     refused = next((e for _, e in answers if e is not None), None)
     if refused and not got:
         raise refused
     return got
+
+
+def refused_for_now(e: ServiceError) -> bool:
+    """A Library refusal that says nothing about what the person may read: too many
+    requests, or the server or the sign-in not answering just now."""
+    return e.http_status == 429 or e.http_status >= 500
 
 
 def doc_scope(spec: str, sub: str) -> tuple[str, str]:

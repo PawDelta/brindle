@@ -172,6 +172,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   const [adding, setAdding] = useState<{ how: "open" | "clone"; ask: number } | null>(add ? { how: add, ask: 0 } : null);
   const [prompt, setPrompt] = useState("");
   const [options, setOptions] = useState(false);
+  const [chatPrivate, setChatPrivate] = useState(false);
   const [branch, setBranch] = useState("");
   const [sessionName, setSessionName] = useState("");
   const [provider, setProvider] = useState(readPick);
@@ -340,6 +341,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     const ok = await start(
       {
         autopilot: true,
+        ...(chatPrivate ? { chat_private: true } : {}),
         prompt: prompt.trim() || undefined,
         // Pause it and start here means this checkout: a Branch given in Options would start elsewhere.
         branch: how === "p" ? undefined : branch.trim() || undefined,
@@ -353,6 +355,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       setPrompt("");
       setBranch("");
       setSessionName("");
+      setChatPrivate(false);
     }
   };
   const submit = (e: FormEvent) => {
@@ -548,6 +551,10 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           </label>
           <span className="text-[11.5px] text-ink-3">Shown in the sidebar. Empty: named from the goal.</span>
           <span className="text-[11.5px] text-ink-3">Its own worktree. Empty: brindle picks one.</span>
+          <label className="col-span-2 mt-2 flex items-center gap-2 text-xs text-ink-2">
+            <input type="checkbox" checked={chatPrivate} disabled={busy} onChange={(e) => setChatPrivate(e.target.checked)} />
+            Keep this session private in Team Chat
+          </label>
         </div>
       )}
       <div className="flex flex-col gap-s1 border-t border-line px-4 py-3 empty:hidden">{rest}</div>

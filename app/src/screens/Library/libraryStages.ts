@@ -10,8 +10,10 @@
 
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DesignVersion, DocScope, FolderGroup, LibraryFolder, TrackerLink, WorkItemLink } from "../../api/client";
 import type { DesignTaskDTO, InboxItemDTO, RepoDTO } from "../../api/schema";
-import type { LibraryStage } from "../../routes";
+import type { LibraryStage, Route } from "../../routes";
 import { speaksOwnership } from "../../api/engine";
+import { sharedDoc, sharedWorkItems } from "../../api/libraryReads";
+import type { ChatConvDTO, ChatOrderDTO, ChatWorkDTO } from "../../store/chat";
 
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
@@ -158,8 +160,13 @@ const spoke = new WeakMap<object, boolean>();
    A shared plan's ownership block is kept only from a daemon whose API has the ownership routes
    (api/engine.ts speaksOwnership): below it the daemon still passes the server's block on, and the
    board, its columns and its counts behave as before. */
-export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pick<DaemonClient, "libraryWorkItems" | "meta">>, docs: AnalysisDoc[], repo?: string): Promise<Map<string, DesignRecord>> {
+/* `generation`: read each design's record and work items once for the views that ask at it (api/libraryReads). */
+export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pick<DaemonClient, "libraryWorkItems" | "meta">>, docs: AnalysisDoc[], repo?: string, generation?: string): Promise<Map<string, DesignRecord>> {
   const saved = docs.filter((d) => !d.draft);
+  const readDoc = (id: string) => generation === undefined ? client.doc(id, repo) : sharedDoc(client, id, repo, generation);
+  const workItems = client.libraryWorkItems;
+  const readWork = workItems && (generation === undefined ? workItems.bind(client)
+    : (ids: string[], r?: string) => sharedWorkItems(client as Pick<DaemonClient, "libraryWorkItems">, ids, r, generation));
   // A failed read of the daemon's API keeps the last answer from this client, so cards don't jump column.
   const ownership = client.meta
     ? client.meta().then((m) => { const yes = speaksOwnership(m?.api_version); spoke.set(client, yes); return yes; }, () => spoke.get(client) ?? false)
@@ -170,9 +177,9 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     return rest;
   };
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => client.doc(d.id, repo).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
+    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
     // The linked work item is a nicety: a failed or refused read leaves the column empty, never the list.
-    client.libraryWorkItems ? loadWorkItems(client.libraryWorkItems.bind(client), saved.map((d) => d.id), repo) : Promise.resolve({}),
+    readWork ? loadWorkItems(readWork, saved.map((d) => d.id), repo) : Promise.resolve({}),
   ]);
   const records = new Map<string, DesignRecord>();
   saved.forEach((d, i) => {
@@ -354,6 +361,83 @@ export function repoName(root: string, repos?: Pick<RepoDTO, "name" | "repo_root
 
 const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
 export const newestFirst = (docs: AnalysisDoc[]) => [...docs].sort((a, b) => changed(b) - changed(a));
+
+/* Team chat r2 (spec.md 2 and 5.6): the order people gave the first three columns, kept by the server for the
+   channel and saved whole. Building and Shipped follow the plan's tasks, so they keep newest first. */
+export type OrderColumn = "drafting" | "in_review" | "approved";
+export const ORDER_COLUMNS: Partial<Record<DesignStage, OrderColumn>> = { drafting: "drafting", "in-review": "in_review", approved: "approved" };
+
+/* A column's cards in the stored order. A card the order doesn't name yet (new since the last move) comes first,
+   newest first, so nothing new hides at the bottom. */
+export function orderedColumn(docs: AnalysisDoc[], ids: string[]): AnalysisDoc[] {
+  const at = new Map(ids.map((id, i) => [id, i]));
+  const placed = docs.filter((d) => at.has(d.id)).sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+  return [...newestFirst(docs.filter((d) => !at.has(d.id))), ...placed];
+}
+
+/* The order after a card moves to ``index`` in its own column; null for a drop on another column, which the
+   board refuses (a card changes column only by its stage). ``shown`` is the column as drawn, so a card the order
+   didn't name yet keeps the place it was shown at. The version stays the one read: the save sends it as
+   if_version. */
+export function moveCard(order: ChatOrderDTO, id: string, from: string, to: string, index: number, shown?: string[]): ChatOrderDTO | null {
+  if (from !== to || !["drafting", "in_review", "approved"].includes(from)) return null;
+  const column = from as OrderColumn;
+  const base = shown ?? order.columns?.[column] ?? [];
+  const rest = base.filter((x) => x !== id);
+  const ids = [...rest.slice(0, Math.max(0, index)), id, ...rest.slice(Math.max(0, index))];
+  return { ...order, columns: { drafting: [], in_review: [], approved: [], ...order.columns, [column]: ids } };
+}
+
+/* Team chat r2, the board and Active work linked both ways (UC-17, UC-51). An Active work row that builds a plan
+   (its `plan`, the plan's Library id) opens that card on the channel's board; a card in Building names the session
+   building it, which opens Active work on that session's row. */
+export type Builder = { conv: string; session: string; tag: string };
+
+export const planCardRoute = (conv: string, plan: string): Route => ({ screen: "knowledge", view: "docs", stage: "building", conv, card: plan });
+
+export const builderRoute = (b: Builder): Route => ({ screen: "chat", conv: b.conv, work: b.session });
+
+/* r2 (UC-46): the board's order is a channel's. The channels a board can show the order of: the person's live
+   channels that link this Library's repository (`repo`, its root on this machine), in the sidebar's order. With
+   no repository, none: a channel linking some other repository's work has no claim on this board (a channel
+   the board was opened from, its header or Active work, still shows its order). */
+export type BoardChannel = { conv: string; name: string };
+export function boardChannels(convs: Record<string, ChatConvDTO>, order: string[], repo?: string | null): BoardChannel[] {
+  if (!repo) return [];
+  return order.map((id) => convs[id]).filter((c): c is ChatConvDTO => !!c && c.type === "channel" && !c.ended_at
+    && c.state !== "archived" && (c.links ?? []).some((l) => l.repo_root === repo))
+    .map((c) => ({ conv: c.conv, name: c.name || c.conv }));
+}
+
+/* Which channel's order the board shows (`channels`: those linking this Library's repository): the person's
+   pick in the switcher while it is one of them (a pick made for another repository no longer counts), else the
+   channel the board was opened from (`opened`, its header or Active work, shown whatever it links), else the
+   last channel opened on this device when it is one of them, else the first; null when there is none (the board
+   then has no order: no arrows, no note). */
+export function boardChannel(picked: string | null | undefined, opened: string | null | undefined, last: string | null,
+  channels: BoardChannel[]): string | null {
+  const among = (conv: string | null | undefined) => !!conv && channels.some((c) => c.conv === conv);
+  if (among(picked)) return picked!;
+  if (opened) return opened;
+  if (among(last)) return last;
+  return channels[0]?.conv ?? null;
+}
+
+/* Who builds each plan, from the channels' Active work: the first live session naming it. */
+export function buildersOf(works: { conv: string; work: ChatWorkDTO }[]): Map<string, Builder> {
+  const out = new Map<string, Builder>();
+  for (const { conv, work } of works)
+    for (const p of work.people ?? [])
+      for (const s of p.sessions ?? [])
+        if (s.plan && s.session && !out.has(s.plan)) out.set(s.plan, { conv, session: s.session, tag: s.tag ?? s.session });
+  return out;
+}
+
+/* Team chat l2 (UC-48): whether a board card offers Ask a teammate, a request to take the plan. Only a shared
+   plan with no build yet: before approval there is nothing to take, and once building someone has it; a draft
+   kept on this Mac is one a teammate could never open. */
+export const asksTeammate = (doc: AnalysisDoc, stage: DesignStage, record?: DesignRecord | null): boolean =>
+  stage === "approved" && !doc.draft && !doc.local_only && isPlanDoc(doc, record);
 
 /* The sidebar's folders, grouped by repo: each repo with its folders, newest first (a folder by the
    last change to a design in it, else when it was made; a repo by its newest folder). Folders

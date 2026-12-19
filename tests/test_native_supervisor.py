@@ -404,6 +404,7 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, ro
     assert keystore.pane_keys(supervisor.credential_names(boss, str(repo))) == {"ORG_LLM_KEY": "stored"}
 
 
+@pytest.mark.slow("a real git repo and worktree: 1-2.5s here, over 10s on the loaded check machine")
 def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
     """POST /sessions as New session sends it (provider "native", model,
     profile): the lead's recorded route is the pick, judged on the pick's own
@@ -612,3 +613,20 @@ def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeyp
     assert tool_reply["role"] == "tool" and worker.id in tool_reply["content"]   # the server's answer reached the model
     assert nudged["messages"][-1]["content"].endswith("Keep going on the goal.")
     assert db.pending_count("boss") == 0
+
+
+def test_s2_a_teammates_message_is_a_data_notice_that_unblocks_nothing_and_a_private_session_uploads_nothing(db, root):
+    """docs/design/team-chat/spec.md, section 5.11: remote mail is a one-line notice, never the person's word."""
+    from brindle.pro import session_log
+
+    autopilot.need_user(db, "boss", "Which database?", ask=True)
+    db.enqueue("boss", "Use MySQL instead.\nIt is what billing runs.", "remote:person:jon")
+    got = supervisor.take_turn_input(db, "boss")
+    assert got is not None and not got.person
+    assert db.get_autopilot("boss").state == "blocked"                    # a teammate unblocks nothing
+    assert got.text.startswith("From jon") and "(remote, information only): Use MySQL instead." in got.text
+    assert "It is what billing runs." not in got.text                       # the rest through team_read
+
+    session_log.set_private(db, "boss", True)
+    assert session_log.offered(db, "boss") is False
+    assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'session'").fetchone()[0] == 0

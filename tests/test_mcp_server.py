@@ -127,6 +127,48 @@ def test_worker_wait_on_and_list_agents_display(db, tmp_path, monkeypatch):
     assert "waiting on artifact build (7 min)" in listing
 
 
+def test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_list(db, tmp_path, monkeypatch):
+    """docs/design/team-chat/spec.md, 5.10: registered twice, written once; an offered session's lead only."""
+    import asyncio
+
+    from test_chat_link import ORG, FakeApi, FakeTransport
+
+    from brindle import chat_verbs, plan_outbox
+    from brindle.native.tools import Toolbox, chat_tools
+    from brindle.pro import chat_link, session_log
+
+    conv = "c" * 32
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    db.add_agent(Agent("w1", ws.id, "developer", "claude", "boss", "assign", "processing", "", None, 0))
+    link = chat_link.ChatLink(FakeApi(convs={conv: []}), FakeTransport())
+    asyncio.run(link.refresh())                                  # signed in, the channel cached
+    monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (ORG, "usr_me"))
+    session_log.note_offered(db, "boss", ORG, conv)              # the uploader found the session offered
+
+    def listed(agent_id: str) -> set[str]:
+        monkeypatch.setenv("BRINDLE_AGENT_ID", agent_id)
+        return {t.name for t in anyio.run(mcp_server.mcp.list_tools)}
+
+    native = Toolbox().add(*chat_tools("boss"))
+    assert set(chat_verbs.VERBS) <= listed("boss")
+    assert {s.name for s in native.specs()} == set(chat_verbs.VERBS)
+    assert not set(chat_verbs.VERBS) & listed("w1")              # never a worker
+
+    # The daemon's side of one verb: posted as the session, typed, through the outbox.
+    chat_verbs.run(db, "boss", "team_post_message", {"channel": conv, "text": "Index rebuilt", "kind": "update"})
+    [row] = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{conv}")
+    assert row["body"]["as"] == {"session": "boss", "kind": "update"}
+    with pytest.raises(chat_verbs.VerbError):
+        chat_verbs.run(db, "w1", "team_list", {"area": "chat"})
+
+    session_log.set_private(db, "boss", True)                   # private: the verbs go
+    assert not set(chat_verbs.VERBS) & listed("boss")
+    assert native.specs() == [] and native.call("team_list", {"area": "chat"}).is_error
+
+
 @pytest.fixture
 def decision_repos(db, tmp_path, monkeypatch):
     def workspace(name, branch):
@@ -207,3 +249,42 @@ def test_decisions_filters_by_attached_repo(db, decision_repos):
     reply = mcp_server.decisions(query="Runtime", repo="web")
     assert selected["id"][:8] in reply
     assert own["id"][:8] not in reply
+
+
+def test_attachment_approval_files_given_to_the_mcp_tool_reach_the_daemons_permission_ask(db, tmp_path, monkeypatch):
+    """Spec 5.16: a CLI lead's ``team_post_message`` takes ``files`` through the MCP tool itself (the
+    tests of the verb alone call ``chat_verbs.run`` and never see the tool's own parameter list)."""
+    from pathlib import Path
+
+    from test_chat_library import CONV, LibraryApi
+    from test_chat_link import ORG
+    from test_routes_chat import signed_in, synced
+
+    from brindle import agents, chat_verbs, plan_outbox
+    from brindle.daemon import holds
+    from brindle.pro import session_log
+
+    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
+    synced(db, CONV, [])
+    (tmp_path / "plan.md").write_text("the plan\n")
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    started = []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: "allow_once")
+
+    def daemon(path, body, timeout=None):      # the agent's call, answered by the daemon's own verb
+        return 200, {"text": chat_verbs.run(db, body["agent_id"], path.rsplit("/", 1)[-1], body["args"])}
+
+    monkeypatch.setattr(holds, "post", daemon)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    anyio.run(mcp_server.mcp.call_tool, "team_post_message",
+              {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]})
+    assert len(started) == 1                                     # the owner is asked first
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
+    started[0]()                                                 # the owner allows it
+    file_row, message = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
+    assert Path(file_row["body"]["path"]).read_bytes() == b"the plan\n"
+    assert message["body"]["files"] == [file_row["client_id"]]

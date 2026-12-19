@@ -2,6 +2,7 @@
    reviewers' faces with their sign-off rings, and how the scope a design lives in is named. */
 
 import type { DesignVersion, DocScope, WorkItemLink } from "../../api/client";
+import { personTone, subInitials } from "../../components/PersonAvatar";
 import { pill } from "../../components/ui";
 import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
 import { signOffs, taskProgress } from "./libraryStages";
@@ -72,14 +73,9 @@ export function WorkItem({ item }: { item?: WorkItemLink | null }) {
   );
 }
 
-const TONES = ["--group-1", "--group-2", "--group-4", "--group-7", "--group-8", "--group-6", "--group-5", "--group-9"];
-const tone = (sub: string) => TONES[[...sub].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % TONES.length];
-/* Two letters for a person: the first of each part of their name or address. */
-export function initials(sub: string): string {
-  const name = sub.split("@")[0].replace(/^u_/, "");
-  const parts = name.split(/[._\-\s]+/).filter(Boolean);
-  return (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toUpperCase();
-}
+/* Two letters for a person, from their id or address, and their colour: PersonAvatar's. */
+const tone = personTone;
+const initials = subInitials;
 
 export function Face({ sub, ring }: { sub: string; ring?: "done" | "wait" }) {
   const shadow = ring === "done" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--pass)" : ring === "wait" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--sap)" : "0 0 0 1.5px var(--canvas)";

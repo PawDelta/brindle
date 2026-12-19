@@ -610,6 +610,7 @@ def test_ask_the_supervisor_on_a_local_doc(db, parts):
 
 def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(db, parts, backend, monkeypatch):
     """Sharing, editing reviewers, a teammate's sign-off and the build, as the app drives them."""
+    from brindle import bus
     from brindle.pro import library_folders
 
     pid, lib, net = parts
@@ -645,7 +646,10 @@ def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(d
         assert post("decide", rev=1, approved=True).json()["error"]["code"] == "gate_closed"
 
         # The owner signs from the doc; a teammate signs in the Library and the sync brings it back.
+        before_sign_off = bus.tail(db)[-1]["id"]
         assert post("sign-off", rev=1).json()["gate"]["signed"] == 1
+        assert any(e["payload"].get("doc_id") == DOC
+                   for e in bus.tail(db, before_sign_off, kinds=("visual.plan_changed",)))
         lib.sign_offs.append({"rev": 1, "sub": "u_a", "at": 9.0})
         assert post("sync").json()["gate"]["state"] == "ready"
         from brindle.pro import shared_reader

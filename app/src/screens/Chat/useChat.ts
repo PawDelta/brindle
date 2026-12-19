@@ -1,0 +1,187 @@
+/* The chat screens' hold on the store (docs/design/team-chat/spec.md, section 5.7): the conversation rows
+   read from GET /v1/chat whenever the slice asks for them again (`reread`), and each open window (a
+   conversation, or one of its threads) read from the daemon's cache when a chat.changed names it. A read
+   is dispatched with the `gen` and the window's `opened` it was asked under, so the reducer drops one for
+   a window the person has since left or moved from. */
+
+import { createElement, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import type { DaemonClient } from "../../api/client";
+import type { BusEvent } from "../../api/events";
+import { chatWindow, type ChatPageDTO, type ChatWindow } from "../../store/chat";
+import { createAppStore, type AppStore } from "../../store/store";
+import { StoreContext, useAppState, useStore } from "../../store/useStore";
+
+/* How many rows a window's first read, and each older page, asks for. */
+export const PAGE = 50;
+
+/* GET /v1/chat into the slice: on mount and each time the slice asks again. Reads may overlap; an answer
+   to a read begun before the one last applied is older than it and dropped. */
+export function useChatSync(client: DaemonClient | null, store: AppStore): void {
+  const [reread, setReread] = useState(() => store.getState().chat.reread);
+  useEffect(() => store.subscribe(() => setReread(store.getState().chat.reread)), [store]);
+  const reads = useRef({ begun: 0, applied: 0 });
+  useEffect(() => {
+    if (!client) return;
+    const mine = ++reads.current.begun;
+    Promise.resolve().then(() => client.chatState()).then((state) => {
+      if (mine < reads.current.applied) return;
+      reads.current.applied = mine;
+      store.dispatch({ type: "chat_state", state });
+    }, () => {
+      // Unreachable or refused: the rows shown stay, and the next chat.changed asks again.
+    });
+  }, [client, store, reread]);
+}
+
+/* A chat screen rendered without the app's store (a test, a preview) keeps a store of its own, fed by the
+   client's bus; inside the app it uses the app's store, which App.tsx keeps in step. */
+export function ChatScope({ client, children }: { client: DaemonClient; children: ReactNode }) {
+  const shared = useContext(StoreContext);
+  if (shared) return children;
+  return createElement(OwnStore, { client, children });
+}
+
+function OwnStore({ client, children }: { client: DaemonClient; children: ReactNode }) {
+  const [store] = useState(createAppStore);
+  useChatSync(client, store);
+  useEffect(() => client.onBus((e) => {
+    const message = e.kind === "resnapshot"
+      ? { type: "resnapshot" as const, reason: typeof e.payload.reason === "string" ? e.payload.reason : "events_lost" }
+      : ({ type: "event", id: 0, ts: Date.now() / 1000, kind: e.kind, payload: e.payload, repo_root: null, root_id: null,
+          agent_id: null, workspace_id: null, task_id: null } satisfies BusEvent);
+    store.dispatch({ type: "stream", message });
+  }), [client, store]);
+  return createElement(StoreContext.Provider, { value: store }, children);
+}
+
+export interface WindowHold {
+  window: ChatWindow | undefined;
+  /* The last read failed; the next chat.changed for this window reads again. */
+  failed: boolean;
+  /* Ask for the page before the window's oldest row. */
+  older(): void;
+  /* Ask for older pages until the row `seq` is in the window, or the cache holds no more. Settles when it is
+     shown or no longer reachable; a window since closed or opened again ends it. */
+  through(seq: number): Promise<void>;
+}
+
+/* The most rows one read may ask for (routes_chat.PAGE_MAX). */
+const PAGE_MAX = 200;
+
+type Query = { before?: number; after?: number; limit?: number };
+
+/* `conv`'s window (or, with `root`, one of its threads), opened while the screen shows it and closed when
+   it stops, and read whenever the slice marks it stale. A single change can include both edits to rows
+   already shown and several pages of new posts. Publish the whole read together. A read that
+   fails is not asked again until the bus next names this conversation. */
+export function useChatWindow(client: DaemonClient, conv: string, root?: number): WindowHold {
+  const store = useStore();
+  const known = useAppState((s) => s.chat.convs[conv] !== undefined);
+  const w = useAppState((s) => chatWindow(s.chat, conv, root));
+  useEffect(() => {
+    if (!known) return;
+    store.dispatch({ type: "chat_open", conv, root });
+    return () => store.dispatch({ type: "chat_close", conv, root });
+  }, [store, known, conv, root]);
+
+  const inflight = useRef<number | null>(null);
+  // The read in flight, so a caller that needs older rows can wait for it instead of dropping its ask.
+  const flight = useRef<Promise<void> | null>(null);
+  // The window as it was when a read failed: the slice makes a new one whenever the bus names it again.
+  const [failedAt, setFailedAt] = useState<ChatWindow | null>(null);
+  const [settled, setSettled] = useState(0);
+
+  const run = async (window: ChatWindow, query?: Query) => {
+    const { gen } = store.getState().chat;
+    const key = window.opened;
+    inflight.current = key;
+    const current = () => chatWindow(store.getState().chat, conv, root);
+    const ask = (q: Query) => root ? client.chatThread(conv, root, q) : client.chatMessages(conv, q);
+    try {
+      let page: ChatPageDTO;
+      let covered: number | undefined;   // how far a read of the foot proved it reached
+      if (query) {
+        page = await ask(query);
+      } else {
+        const messages = [];
+        let more = window.more;
+        for (let i = 0; i < window.messages.length; i += PAGE_MAX) {
+          const limit = Math.min(PAGE_MAX, window.messages.length - i);
+          const shown = await ask({ after: window.messages[i].seq - 1, limit });
+          if (current()?.opened !== key) return;
+          if (!i) more = !!shown.more;
+          messages.push(...(shown.messages ?? []));
+        }
+        // 'more' points backwards. Advance by returned seq, since edits leave gaps in the log.
+        let after = window.newest;
+        let through: number | undefined;
+        for (;;) {
+          page = await ask({ after, limit: PAGE_MAX });
+          if (current()?.opened !== key) return;
+          const rows = page.messages ?? [];
+          messages.push(...rows);
+          const last = rows.at(-1)?.seq;
+          through ??= Math.max(window.named, page.have ?? page.head ?? 0);
+          if (!last) { covered = page.have ?? page.head ?? after; break; }   // nothing past `after`: the foot
+          if (last <= after) { covered = after; break; }
+          // Stopped on a full page: only what was returned is read, however far `have` has grown since.
+          if (last >= through) { covered = last; break; }
+          after = last;
+        }
+        page = { ...page, messages, more };
+      }
+      if (current()?.opened !== key) return;
+      const asked = query?.before ? window.asked : window.named;
+      // A second event can name the same seq (or no seq for a thread). Keep its refresh outstanding.
+      // A read of the foot (not an older page) covers every event up to where it proved it reached, edits and
+      // deletes too, which `page.messages` does not show. Never the remote head or an event named but not read.
+      const through = query?.before ? undefined : covered ?? page.have ?? page.head ?? 0;
+      store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window, through });
+      setFailedAt(null);
+    } catch {
+      if (current() === window) setFailedAt(window);
+    } finally {
+      if (inflight.current === key) inflight.current = null;
+      setSettled((n) => n + 1);
+    }
+  };
+
+  const begin = (window: ChatWindow, query?: Query) => {
+    const read = run(window, query).finally(() => { if (flight.current === read) flight.current = null; });
+    flight.current = read;
+    return read;
+  };
+
+  useEffect(() => {
+    const window = chatWindow(store.getState().chat, conv, root);
+    if (!window || !window.stale || inflight.current === window.opened || failedAt === window) return;
+    void begin(window, window.loaded ? undefined : { limit: PAGE });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [w, settled, failedAt, conv, root]);
+
+  return {
+    window: w,
+    failed: failedAt !== null && failedAt === w,
+    older: () => {
+      const window = chatWindow(store.getState().chat, conv, root);
+      if (!window || !window.more || inflight.current === window.opened) return;
+      void begin(window, { before: window.oldest, limit: PAGE });
+    },
+    through: async (seq) => {
+      const first = chatWindow(store.getState().chat, conv, root);
+      if (!first) return;
+      for (;;) {
+        const window = chatWindow(store.getState().chat, conv, root);
+        // Gone, replaced by another opening, not read yet, or already reaching back to `seq`.
+        if (!window || window.opened !== first.opened || !window.loaded || !window.more || window.oldest <= seq) return;
+        if (flight.current) {
+          await flight.current;
+          continue;
+        }
+        await begin(window, { before: window.oldest, limit: PAGE });
+        // A page that added nothing (the read failed) ends the walk instead of asking again.
+        if (chatWindow(store.getState().chat, conv, root)?.oldest === window.oldest) return;
+      }
+    },
+  };
+}

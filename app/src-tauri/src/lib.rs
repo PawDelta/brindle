@@ -77,9 +77,17 @@ fn tray_action(id: &str) -> Option<TrayAction> {
 }
 
 /// The tray icon's badge: the count beside the icon (macOS menu bar) and in
-/// its tooltip. Windows has no tray icon, and so no count.
+/// its tooltip, and the same count on the app's own icon (the macOS dock,
+/// a Linux launcher that shows one: Team chat card c2, UC-80). Windows has
+/// no tray icon, and its taskbar takes an overlay picture rather than a
+/// count, so it shows none.
 #[tauri::command]
 fn set_inbox_count(app: AppHandle, count: u32) -> Result<(), String> {
+    #[cfg(not(target_os = "windows"))]
+    if let Some(window) = app.get_webview_window("main") {
+        // A launcher that keeps no badge refuses it; the tray's count still shows.
+        let _ = window.set_badge_count((count > 0).then_some(i64::from(count)));
+    }
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };

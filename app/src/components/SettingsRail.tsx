@@ -1,8 +1,10 @@
 import { Fragment } from "react";
 import { SETTINGS_TABS, type RailPage, type SettingsTab } from "../routes";
 import { useAppState } from "../store/useStore";
+import { initials as personInitials } from "./PersonAvatar";
 
 const ICONS: Record<SettingsTab, string> = {
+  notifications: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0",
   account: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M5 21v-2a7 7 0 0 1 14 0v2",
   usage: "M4 19h16M7 16V10M12 16V6M17 16v-4",
   general: "M12 3v3M12 18v3M3 12h3M18 12h3M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
@@ -28,9 +30,8 @@ export function AccountAvatar() {
   const account = useAppState((s) => s.account);
   const name = account?.signed_in ? account.name?.trim() : "";
   const email = account?.signed_in ? account.email?.trim() : "";
-  const initials = name
-    ? name.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase()
-    : email?.split("@")[0]?.slice(0, 1).toUpperCase();
+  const letters = name ? personInitials(name) : email ? personInitials(email) : "";
+  const initials = letters === "?" ? "" : letters;
   return (
     <span className={`flex size-7 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] ${account?.signed_in ? "border-pass/35 bg-pass-soft text-pass" : "border-dashed border-line-strong text-ink-3"}`}>
       {initials || <Icon id="account" />}
@@ -46,7 +47,10 @@ const AGENTS_ICON = "M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20v-1a5 5 0 0 1 5-5h4a5
    own, listed under "brindle" after General. */
 export function SettingsRail({ tab, page = null, onTab, onPage, onBack }: { tab: SettingsTab | null; page?: RailPage | null; onTab(tab: SettingsTab): void; onPage?(page: RailPage): void; onBack(): void }) {
   const account = useAppState((s) => s.account);
-  const tabs = SETTINGS_TABS.filter(item => item.id !== "organization" || (account?.signed_in && (account.role === "owner" || account.role === "admin")));
+  // Notifications are Team chat's (c2): shown while chat is on.
+  const chat = useAppState((s) => s.chat.on);
+  const tabs = SETTINGS_TABS.filter(item => (item.id !== "organization" || (account?.signed_in && (account.role === "owner" || account.role === "admin")))
+    && (item.id !== "notifications" || chat));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto">
       <button type="button" onClick={onBack} className="rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">
@@ -59,7 +63,7 @@ export function SettingsRail({ tab, page = null, onTab, onPage, onBack }: { tab:
       <div role="tablist" aria-label="Settings" aria-orientation="vertical" className="flex flex-col gap-px">
         {tabs.map((item, index) => (
           <Fragment key={item.id}>
-            {GROUPS[item.id] && <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-ink-3">{GROUPS[item.id]}</div>}
+            {(index === 0 ? "You" : item.id === "account" ? null : GROUPS[item.id]) && <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-ink-3">{index === 0 ? "You" : GROUPS[item.id]}</div>}
             {item.id === "organization" && <div className="px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-ink-3">{account?.orgs?.find(org => org.current)?.name ?? "Your organization"}</div>}
             {item.id === "about" && <div role="separator" className="mx-1 mb-1 mt-2 border-t border-line" />}
             <button

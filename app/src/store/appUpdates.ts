@@ -6,7 +6,7 @@
    `automatic`) has one. */
 
 import type { AppUpdateStatus, AppUpdates } from "../api/tauri";
-import { activeRows, onTriage, unread, type Part } from "../screens/Inbox/queue";
+import { activeRows, isChat, onTriage, unread, type ChatPrefs, type Part } from "../screens/Inbox/queue";
 import { inboxActionHidden, type AppState, type AppStore } from "./store";
 
 export interface AppUpdateItem {
@@ -22,14 +22,32 @@ export function appUpdateItem(status: AppUpdateStatus | null): AppUpdateItem | n
   return null;
 }
 
-function attentionRows(state: AppState, part: Part) {
-  const { inbox, inboxActions } = state;
-  return activeRows(inbox.filter((item) => !inboxActionHidden(inboxActions, item)), part);
+/* What the person set for Team chat, as the Inbox applies it (queue.chatShown): their level, the
+   conversations they muted and their pause. Kept per state object, so every reader of one state shares it. */
+const prefsOf = new WeakMap<object, ChatPrefs>();
+export function chatPrefs(state: Pick<AppState, "chat">): ChatPrefs {
+  const chat = state.chat;
+  let found = prefsOf.get(chat);
+  if (!found) {
+    found = { notify: chat.me?.notify ?? null, pauseUntil: chat.me?.pause_until ?? null,
+      muted: new Set(Object.values(chat.convs).filter((c) => c.muted).map((c) => c.conv)) };
+    prefsOf.set(chat, found);
+  }
+  return found;
 }
 
-/* Everything waiting on the person: the engine's inbox and the app's own item. What the team did that
-   stops nothing (the Inbox's From the team) isn't waiting, so the count can reach zero; it shows as a dot. */
-export const waitingCount = (state: AppState): number => attentionRows(state, "wait").length + (appUpdateItem(state.appUpdate) ? 1 : 0);
+function attentionRows(state: AppState, part: Part) {
+  const { inbox, inboxActions } = state;
+  return activeRows(inbox.filter((item) => !inboxActionHidden(inboxActions, item)), part, null, chatPrefs(state));
+}
+
+/* Everything waiting on the person: the engine's inbox, the Team chat messages to them not read yet (a
+   mention, a direct message, a reply: Team chat card c2, decided with the server's "the Inbox number is
+   the count of unread rows"), and the app's own item. Other team news stops nothing and isn't counted,
+   so the count can reach zero; it shows as a dot. */
+export const waitingCount = (state: AppState): number => attentionRows(state, "wait").length
+  + attentionRows(state, "team").filter((row) => row.items.some(isChat) && unread(row)).length
+  + (appUpdateItem(state.appUpdate) ? 1 : 0);
 
 /* A team row the person hasn't read: the sidebar's dot beside the count. */
 export const teamNews = (state: AppState): boolean => attentionRows(state, "team").some(unread);

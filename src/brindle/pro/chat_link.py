@@ -1,0 +1,1672 @@
+"""Team chat's link to the server (docs/design/team-chat/spec.md, sections 5.2 and 5.3).
+
+``ChatApi`` is the one place a chat route's path is written: one method per server contract
+the daemon calls. ``ChatLink`` is the daemon's one link per account: thin events in over the
+delivery socket, content by a fetch by sequence into the device cache (``brindle.chat_cache``).
+``ChatTransport`` opens the delivery socket with ``live_docs.WsConnection`` and the token of
+``live_docs._bearer``. Card f3 builds the link; each later card fills its own ``ChatApi``
+methods (section 3.1).
+
+``AccountLink`` is what the daemon starts (``start_chat_link`` in ``daemon/lifecycle.py``): the
+link for whoever is signed in. Writes leave through the outbox (``plan_outbox.deliver_chat``),
+one row per idempotency key, in order per conversation.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import threading
+import time
+import urllib.parse
+from collections.abc import Awaitable, Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+from brindle import chat_cache
+from brindle.db import DB
+from brindle.pro import live_docs
+
+PAGE = 100          # events per catch-up page (section 5.3)
+DIRECTORY_KEPT_SECONDS = 30
+
+log = logging.getLogger(__name__)
+
+
+class ChatError(RuntimeError):
+    """A server refusal: the server's code (``not_a_member``, ``chat_off``, ...) and status."""
+
+    def __init__(self, status: int, code: str, message: str = "", reply: dict | None = None) -> None:
+        super().__init__(f"{code} (HTTP {status}){': ' + message if message else ''}")
+        self.status, self.code = status, code
+        self.reply = reply or {}
+
+
+def accepted_here(view: dict, request: str, device: str) -> bool:
+    """Whether the working request was accepted by its assignee on ``device``. The server records who
+    acted in the request's exchange, from the authenticated caller; another person's or another
+    device's accept is theirs, and is never claimed."""
+    if view.get("request") != request or view.get("state") != "working":
+        return False
+    accepted = [e for e in view.get("exchange") or [] if isinstance(e, dict) and e.get("type") == "accepted"]
+    by = accepted[-1].get("by") if accepted else None
+    return (isinstance(by, dict) and by.get("kind") == "person" and bool(by.get("sub"))
+            and by.get("sub") == (view.get("to") or {}).get("sub") and by.get("device") == device)
+
+
+def channel(org: str, conv: str) -> str:
+    """A conversation's delivery channel: each segment the id with ``_`` written as ``-``."""
+    return f"/chat/{org.replace('_', '-')}/c/{conv.replace('_', '-')}"
+
+
+def person_channel(org: str, sub: str) -> str:
+    return f"/chat/{org.replace('_', '-')}/p/{sub.replace('_', '-')}"
+
+
+# -- the server's routes ---------------------------------------------------------------------------
+
+
+class ChatApi:
+    """One method per server contract (section 5.2). Each call is blocking: callers on the daemon's
+    event loop run it in a worker thread (section 5.1)."""
+
+    def __init__(self, org: str, *, session: Callable[[], tuple[Any, Any]] | None = None,
+                 device: Callable[[], str] = chat_cache.device_id) -> None:
+        self.org = org
+        self._session = session
+        self._device = device
+        self.pinned_sub: str | None = None      # the one subject this api may send for (set by its link)
+
+    def _only_pinned_account(self) -> None:
+        """Refuse to send with credentials of anyone but the pinned subject. The refusal is a 503, which
+        leaves an outbox row waiting for its owner's next sign-in instead of refusing it."""
+        from brindle.pro import analysis_docs
+
+        if self.pinned_sub is None:
+            return
+        try:
+            account = signed_in_account()
+        except analysis_docs.SignInBusy:
+            raise ChatError(503, "chat_connecting", "the sign-in could not be read") from None
+        if account != (self.org, self.pinned_sub):
+            raise ChatError(503, "account_changed", "the signed-in account is not the one this link is for")
+
+    def _record_is_pinned(self, client: Any) -> Callable[[dict], bool]:
+        """For ``auth.authed``: whether the stored record it is about to send with is the pinned subject's
+        (read from the very store it uses, so a cold store changed since the check above is caught)."""
+        def same(record: dict) -> bool:
+            from brindle.pro import license
+
+            try:
+                ent = license.verify(record.get("entitlement") or "", issuer=getattr(client, "base", None))
+            except Exception:  # noqa: BLE001 - a record whose owner can't be told is not the pinned one
+                return False
+            return (ent.org_id, ent.sub) == (self.org, self.pinned_sub)
+
+        return same
+
+    def library_pin(self) -> dict:
+        """The credentials for a Library call made for this link's person (``analysis_docs.api``'s
+        ``client``, ``store`` and ``expect``): the signed-in account is checked after they are taken, and
+        ``auth.authed`` sends only with a record that is the pinned subject's. Unpinned: nothing to add."""
+        from brindle.pro import analysis_docs
+
+        if self.pinned_sub is None:
+            return {}
+        client, store = (self._session or analysis_docs._session)()
+        self._only_pinned_account()
+        return {"client": client, "store": store, "expect": self._record_is_pinned(client)}
+
+    def bearer(self) -> tuple[str, str]:
+        """The base address and an access token for the delivery socket. Pinned, the token is the pinned
+        subject's or none: the sign-in is checked before the token is taken and again after it (warm), or
+        the record it is read from (and the one after a renewal) is, as ``_request`` does for a call."""
+        from brindle.pro import analysis_docs, auth
+
+        if self.pinned_sub is None:
+            return live_docs._bearer()
+        client, store = (self._session or analysis_docs._session)()
+        analysis_docs.require_entitlement(store)
+        self._only_pinned_account()
+        warm = auth.warm_access(client, store)
+        if warm is not None:
+            self._only_pinned_account()
+            return client.base, warm
+        same = self._record_is_pinned(client)
+        cur = store.load() or {}
+        if not same(cur):
+            raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for")
+        if not cur.get("refresh_token"):
+            raise ChatError(401, "not_logged_in", "not logged in to brindle Pro")
+        if float(cur.get("access_expires_at") or 0) <= time.time() + auth.ACCESS_SLACK:
+            auth.refresh(client, store, cur)
+            cur = store.load() or {}
+            if not same(cur):
+                raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for")
+        return client.base, cur.get("access_token") or ""
+
+    def _call(self, method: str, tail: str, body: dict | None = None) -> dict:
+        """``/orgs/<org>/chat<tail>`` as the signed-in account, with the device id."""
+        from brindle.pro import auth
+
+        return self._request(method, f"/orgs/{self.org}/chat{tail}", auth.JSONBody(body) if body is not None else None)
+
+    def _request(self, method: str, path: str, form: dict | None) -> dict:
+        """``path`` as the signed-in account, with the device id; a refusal raises ``ChatError``."""
+        from brindle.pro import analysis_docs, auth
+
+        client, store = (self._session or analysis_docs._session)()
+        self._only_pinned_account()      # after the credentials are taken: they are not newer than this check
+        extra = {} if self.pinned_sub is None else {"expect": self._record_is_pinned(client)}
+        try:
+            status, reply = auth.authed(client, store, method, path, form,
+                                        headers={"X-Brindle-Device-Id": self._device()}, **extra)
+        except auth.AuthError as e:
+            if e.code != "record_changed" or self.pinned_sub is None:
+                raise
+            raise ChatError(503, "account_changed", "the stored sign-in is not the one this link is for") from None
+        if status >= 400:
+            code = reply.get("error") if isinstance(reply.get("error"), str) else f"http_{status}"
+            raise ChatError(status, code, str(reply.get("error_description") or ""), reply)
+        return reply
+
+    # f3
+    def device_id(self) -> str:
+        return self._device()
+
+    def base(self) -> str:
+        """The server's base address (``https://host/api/brindle/v1``)."""
+        from brindle.pro import analysis_docs
+
+        client, _store = (self._session or analysis_docs._session)()
+        return client.base
+
+    def bootstrap(self) -> dict:
+        return self._call("GET", "")
+
+    def register_device(self) -> None:
+        """The device record's public key: the install's Ed25519 key, the one the device id is made from."""
+        import base64
+        import platform
+
+        from brindle.pro import audit_chain
+
+        public = audit_chain.public_key_hex()
+        if not public:
+            raise RuntimeError("this install has no signing key")
+        self._call("PUT", "/device", {"device_id": self._device(), "name": platform.node()[:64] or "brindle",
+                                      "public_key": base64.b64encode(bytes.fromhex(public)).decode("ascii")})
+
+    def person_events(self, after: int) -> dict:
+        return self._call("GET", f"/me/events?{urllib.parse.urlencode({'after': int(after)})}")
+
+    def events(self, conv: str, after: int, limit: int = PAGE) -> dict:
+        query = urllib.parse.urlencode({"after": int(after), "limit": int(limit)})
+        return self._call("GET", f"/conversations/{conv}/events?{query}")
+
+    def send(self, conv: str, send: dict) -> dict:
+        """Called only by the outbox (section 5.5); ``send`` carries its ``idempotency_key``."""
+        return self._call("POST", f"/conversations/{conv}/messages", send)
+
+    def outbox_send(self, conv: str, tail: str, body: dict) -> dict:
+        """One outbox row's server call, by its tail below the conversation (section 5.5). Each card
+        that writes a kind of row adds its tails here."""
+        if tail == "/messages":
+            return self.send(conv, body)
+        if tail.startswith("/messages/") and tail[len("/messages/"):].isdigit():
+            # c1: an edit ({"text", "root"?}) or a delete ({"delete": true, "root"?}) of the author's
+            # message. Neither route takes a key: a repeat of either changes nothing more.
+            seq, root = int(tail[len("/messages/"):]), body.get("root")
+            if body.get("delete"):
+                return self.delete_message(conv, seq, root)
+            return self.edit(conv, seq, str(body.get("text") or ""), root)
+        # s3: where the person passed a message ({"session", "tag", "as", "root"?}), for the channel to
+        # see. The route takes no key: a repeat replaces that session's entry.
+        if tail.startswith("/messages/") and tail.endswith("/passed"):
+            return self.passed(conv, int(tail[len("/messages/"):-len("/passed")]),
+                               {k: v for k, v in body.items() if k != "idempotency_key"})
+        # c2: a read marker ({"read_seq", "root"?}) and preferences ({"muted"?, "follow"?}); a repeat of
+        # either changes nothing more (the marker never moves back).
+        if tail == "/read":
+            return self.set_read(conv, int(body.get("read_seq") or 0), body.get("root"))
+        if tail == "/prefs":
+            # The route takes no key (it refuses fields it does not know).
+            return self.set_prefs(conv, {k: body[k] for k in ("muted", "follow") if k in body})
+        # a3: an act on a work request in the conversation ({"action", "expect", ...}).
+        if tail.startswith("/requests/") and tail.endswith("/act"):
+            return self.act(tail[len("/requests/"):-len("/act")], body)
+        # s2: a supervisor's work request (team_send_work_request), and its act on one (team_request_status,
+        # through card a3's ``act``), both sent as the session. The act route takes no key (it refuses fields
+        # it does not know) and its ``expect`` makes a repeat change nothing more.
+        if tail == "/requests":
+            return self.send_request(conv, body)
+        if tail.startswith("/act/") and tail[len("/act/"):]:
+            return self.act(tail[len("/act/"):], {k: v for k, v in body.items() if k != "idempotency_key"})
+        # l2: a file (kind "file"), sent before the message that names it, from the masked copy in the
+        # conversation's folder; and a decision shared to the Library (kind "decision", doc <org>/library).
+        if tail == "/files":
+            return self.send_file(conv, body)
+        if tail == "/library":
+            return self.share_decision(body)
+        raise ValueError(f"the chat outbox has no route for {tail!r}")
+
+    def passed(self, conv: str, seq: int, body: dict) -> dict:
+        return self._call("POST", f"/conversations/{conv}/messages/{int(seq)}/passed", body)
+
+    def send_file(self, conv: str, body: dict) -> dict:
+        """A ``file`` row's upload: ``{"id": the server's file id}``, which the row keeps and the message
+        that names it is sent with. The bytes stay in the folder, kept under that id for downloads."""
+        path = Path(str(body.get("path") or ""))
+        try:
+            data = path.read_bytes()
+        except OSError:     # the copy is gone: the row is refused (and so the message that names it)
+            raise ChatError(400, "file_missing", "the file's copy is no longer on this machine", {}) from None
+        made = self.upload_file(conv, str(body.get("name") or path.name), data,
+                                str(body.get("type") or "application/octet-stream"),
+                                body.get("idempotency_key")).get("file") or {}
+        file = made.get("id")
+        if not isinstance(file, str) or not file:
+            raise ChatError(502, "bad_reply", "the server did not answer with a file id", made)
+        db = DB()
+        try:
+            with cache_lock:
+                link = active()
+                if link is not None and link.api is self and not link.off:
+                    chat_cache.keep_file(db, self.org, conv, file, str(path), name=str(made.get("name") or ""),
+                                         type=str(made.get("type") or ""), size=len(data),
+                                         sha256=str(body.get("sha256") or ""))
+        finally:
+            db.conn.close()
+        return {"id": file}
+
+    # c1
+    def page(self, conv: str, before: int | None = None, limit: int = 50) -> dict:
+        query = {"limit": int(limit), **({"before": int(before)} if before is not None else {})}
+        return self._call("GET", f"/conversations/{conv}/messages?{urllib.parse.urlencode(query)}")
+
+    def around(self, conv: str, seq: int, n: int = 10) -> dict:
+        query = urllib.parse.urlencode({"around": int(n)})
+        return self._call("GET", f"/conversations/{conv}/messages/{int(seq)}?{query}")
+
+    def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
+        query = urllib.parse.urlencode({"after": int(after), "limit": int(limit)})
+        return self._call("GET", f"/conversations/{conv}/threads/{int(root)}?{query}")
+
+    def edit(self, conv: str, seq: int, text: str, root: int | None = None) -> dict:
+        body: dict = {"text": text, **({"root": int(root)} if root else {})}
+        return self._call("PATCH", f"/conversations/{conv}/messages/{int(seq)}", body)
+
+    def delete_message(self, conv: str, seq: int, root: int | None = None) -> dict:
+        query = f"?{urllib.parse.urlencode({'root': int(root)})}" if root else ""
+        return self._call("DELETE", f"/conversations/{conv}/messages/{int(seq)}{query}")
+
+    def create_conv(self, body: dict) -> dict:
+        return self._call("POST", "/conversations", body)
+
+    def conversation(self, conv: str) -> dict:
+        """``{"conversation": Conv, "members": n}``: the one read that gives a conversation's
+        ``version``, which a change to it must name (``if_version``)."""
+        return self._call("GET", f"/conversations/{conv}")
+
+    def patch_conv(self, conv: str, body: dict) -> dict:
+        return self._call("PATCH", f"/conversations/{conv}", body)
+
+    def members(self, conv: str) -> dict:
+        return self._call("GET", f"/conversations/{conv}/members")
+
+    def add_member(self, conv: str, add: list[dict], notify_seq: int | None = None) -> dict:
+        body: dict = {"add": add, **({"notify_seq": int(notify_seq)} if notify_seq else {})}
+        return self._call("POST", f"/conversations/{conv}/members", body)
+
+    def remove_member(self, conv: str, sub: str) -> dict:
+        return self._call("DELETE", f"/conversations/{conv}/members/{urllib.parse.quote(sub, safe='')}")
+
+    def set_links(self, conv: str, repos: list[str], if_version: int) -> dict:
+        """The conversation's repository links. The server must have seen each address from one of the
+        person's machines (server.md, "Settle 2"), so they are reported before the links are set."""
+        if repos:
+            self._call("POST", "/repos", {"repos": list(repos)})
+        return self._call("PUT", f"/conversations/{conv}/links", {"repos": list(repos), "if_version": int(if_version)})
+
+    def people(self, q: str, conv: str | None = None) -> dict:
+        query = {"q": q, **({"conv": conv} if conv else {})}
+        return self._call("GET", f"/people?{urllib.parse.urlencode(query)}")
+
+    def search(self, args: dict) -> dict:
+        return self._call("POST", "/search", args)
+
+    # c2
+    def set_read(self, conv: str, read_seq: int, root: int | None = None) -> dict:
+        """Move the read marker forward (never back): ``{"read_seq", "mentions"}``."""
+        body: dict = {"read_seq": int(read_seq), **({"root": int(root)} if root else {})}
+        return self._call("PUT", f"/conversations/{conv}/read", body)
+
+    def set_prefs(self, conv: str, body: dict) -> dict:
+        """Mute a conversation, or follow a thread in it: ``{"prefs": {"muted", "follow"?}}``."""
+        return self._call("PUT", f"/conversations/{conv}/prefs", body)
+
+    def set_me(self, body: dict) -> dict:
+        """The person's handle and notification settings: ``{"me": Me}``."""
+        return self._call("PUT", "/me", body)
+
+    # s2
+    def session_status(self, session: str, body: dict) -> dict:
+        """A session's status (``event`` start, state, milestone, renew or finish): ``{"tag", "expires_at",
+        "session_conv"}``; 409 ``tag_taken`` with ``suggest`` when another live session holds the tag."""
+        return self._call("PUT", f"/sessions/{urllib.parse.quote(session, safe='')}", body)
+
+    def rename_tag(self, session: str, tag: str) -> dict:
+        return self._call("PATCH", f"/sessions/{urllib.parse.quote(session, safe='')}/tag", {"tag": tag})
+
+    def work(self, conv: str) -> dict:
+        """A channel's Active work: ``{"people": [{"sub", "handle", "name", "sessions"}], "finished"}``."""
+        return self._call("GET", f"/conversations/{conv}/work")
+
+    def log_append(self, session: str, body: dict) -> dict:
+        """A batch of the session's masked events (``{"first", "events", "idempotency_key"}``): ``{"head"}``."""
+        return self._call("POST", f"/sessions/{urllib.parse.quote(session, safe='')}/log", body)
+
+    def log_read(self, owner: str, device: str, session: str, via: str, after: int = 0) -> dict:
+        """Another member's session log, read through channel ``via``: ``{"events", "head", "more"}``."""
+        path = "/".join(urllib.parse.quote(part, safe="") for part in (owner, device, session))
+        query = urllib.parse.urlencode({"via": via, "after": int(after), "limit": PAGE})
+        return self._call("GET", f"/sessions/{path}/log?{query}")
+
+    def log_delete(self, session: str) -> dict:
+        return self._call("DELETE", f"/sessions/{urllib.parse.quote(session, safe='')}/log")
+
+    def send_request(self, conv: str, body: dict) -> dict:
+        """A work request posted in a conversation (``{"to", "title", "text", "about"?, "as"?, ...}``)."""
+        return self._call("POST", f"/conversations/{conv}/requests", body)
+
+    # l2
+    def upload_file(self, conv: str, name: str, data: bytes, type: str, key: str | None = None) -> dict:
+        """The file's bytes (already masked), attached later by naming its id in a ``Send``:
+        ``{"file": {"id", "name", "size", "type"}}``. ``key``: the outbox row's, so an upload whose answer
+        was lost and is sent again is answered with the first file."""
+        import hashlib
+
+        from brindle.pro import auth
+
+        query = urllib.parse.urlencode({"name": name, "type": type, "sha256": hashlib.sha256(data).hexdigest(),
+                                        **({"idempotency_key": key} if key else {})})
+        return self._request("POST", f"/orgs/{self.org}/chat/conversations/{conv}/files?{query}",
+                             auth.RawBody(data, "application/octet-stream"))
+
+    def file(self, conv: str, file: str) -> bytes:
+        """A file's bytes; the server checks membership on every call."""
+        from brindle.pro import auth
+
+        reply = self._call("GET", f"/conversations/{conv}/files/{urllib.parse.quote(file, safe='')}")
+        data = reply.get(auth.BINARY_KEY)
+        if not isinstance(data, bytes):
+            raise ChatError(502, "bad_reply", "the server did not answer with the file's bytes", reply)
+        return data
+
+    def library_links(self, doc: str) -> dict:
+        """The messages that link a Library item, in conversations the person is in:
+        ``{"links": [{"conv", "name", "seq", "root", "at", "by"}]}``."""
+        return self._call("GET", f"/library/{urllib.parse.quote(doc, safe='')}/links")
+
+    def share_decision(self, body: dict) -> dict:
+        """A decision recorded on this machine, stored in the organization's Library (outbox kind
+        ``decision``) so a teammate's search finds it: ``{"id": doc id}``. The row's key goes as the
+        create's ``idempotency_key``, so a repeat whose answer was lost is answered with the first doc.
+        An outside agent's Library proposal a person accepted (UC-84) is created the same way, named by
+        its ``name`` (``document.md``, ``backlog_item.md``)."""
+        from brindle.pro import auth
+
+        name = str(body.get("name") or "decision.md")
+        made = self._request("POST", "/analysis-docs", auth.JSONBody({
+            "scope": {"kind": "org", "id": self.org}, "title": str(body.get("title") or "Decision")[:120],
+            "files": [{"name": name if re.fullmatch(r"[a-z_]{1,32}\.md", name) else "decision.md",
+                       "md": str(body.get("text") or body.get("title") or "")}],
+            "source": {"kind": "request", "ref": str(body.get("ref") or "decision")[:120]},
+            **({"idempotency_key": body["idempotency_key"]} if body.get("idempotency_key") else {})}))
+        return {"id": made.get("id") or made.get("doc_id")}
+
+    # r2
+    def settings(self) -> dict:
+        """The organization's chat switches: ``{"settings", "version", "available", "why_off"?}``."""
+        return self._call("GET", "/settings")
+
+    def put_settings(self, body: dict) -> dict:
+        """Change the chat switches (``if_version`` from :meth:`settings`): ``{"settings", "version"}``."""
+        return self._call("PUT", "/settings", body)
+
+    def order(self, conv: str) -> dict:
+        """A channel's board order: ``{"columns", "version", "changed_by", "changed_at"}``."""
+        return self._call("GET", f"/conversations/{conv}/order")
+
+    def put_order(self, conv: str, body: dict) -> dict:
+        """Save the board order whole (``{"columns", "if_version"}``); 409 ``conflict`` on a lost race."""
+        return self._call("PUT", f"/conversations/{conv}/order",
+                          {"columns": body.get("columns") or {}, "if_version": int(body.get("if_version") or 0)})
+
+    def push_index(self, body: dict) -> dict:
+        """A repository's read-only rules index (``{"repo", "hash", "rules"}``): ``{"stored"}`` or ``{"unchanged"}``."""
+        return self._call("PUT", "/repos/index", body)
+
+    def findings(self, repo: str) -> dict:
+        """The repository's pooled finding keys (``{"findings": [{"key", "summary"}]}``)."""
+        return self._call("GET", f"/findings?{urllib.parse.urlencode({'repo': repo})}")
+
+    def upload_findings(self, repo: str, findings: list[dict]) -> dict:
+        """A review's grouped findings (at most 50): ``{"counted", "suggested"}`` (section 5.17)."""
+        return self._call("POST", "/findings", {"repo": repo, "findings": list(findings)[:50]})
+
+    def decide(self, suggestion: str, body: dict) -> dict:
+        """A person's decision on a suggestion card: ``{"decided", "rule"?, "apply_in_repo"?}``."""
+        fields = ("action", "scope", "text", "conv")
+        return self._call("POST", f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide",
+                          {k: body[k] for k in fields if body.get(k) is not None})
+
+    # a3
+    def requests(self, role: str | None = None, open_only: bool = False, cursor: str | None = None) -> dict:
+        """``{"requests": [Request], "more", "cursor"?}``: the work requests sent to the person (role
+        "assignee", the default) or by them ("sender")."""
+        query = {**({"role": role} if role else {}), **({"open": "true"} if open_only else {}),
+                 **({"cursor": cursor} if cursor else {})}
+        return self._call("GET", "/requests" + (f"?{urllib.parse.urlencode(query)}" if query else ""))
+
+    def request(self, request: str) -> dict:
+        return self._call("GET", f"/requests/{urllib.parse.quote(request, safe='')}")
+
+    def act(self, request: str, body: dict) -> dict:
+        """Called by the outbox (kind "request"): accept, reject, cancel, ... with ``expect``, the state
+        the person saw; and, waited on, by a person's decision on an outside agent's proposal (r2's
+        decide route). The route takes no key (it refuses fields it does not know): a repeat answers
+        ``request_settled``, except for an accept this device already made: the daemon can stop after
+        the server commits it and before the outbox records the answer, and the resend must not read
+        as a refusal (see ``_accepted_here``)."""
+        fields = ("action", "expect", "reason", "text", "as", "summary")
+        try:
+            return self._call("POST", f"/requests/{urllib.parse.quote(request, safe='')}/act",
+                              {k: body[k] for k in fields if k in body})
+        except ChatError as e:
+            if body.get("action") == "accept" and e.status == 409 and e.code == "request_settled":
+                view = self.request(request).get("request") or {}
+                if accepted_here(view, request, self.device_id()):
+                    return {"request": view}
+            raise
+
+    def agents(self) -> dict:
+        return self._call("GET", "/agents")
+
+    def create_agent(self, body: dict) -> dict:
+        """``{"agent": Agent, "token"}``: the token is shown once."""
+        return self._call("POST", "/agents", body)
+
+    def patch_agent(self, agent: str, body: dict) -> dict:
+        return self._call("PATCH", f"/agents/{urllib.parse.quote(agent, safe='')}", body)
+
+    def rotate_agent(self, agent: str) -> dict:
+        return self._call("POST", f"/agents/{urllib.parse.quote(agent, safe='')}/rotate")
+
+    def revoke_agent(self, agent: str) -> dict:
+        return self._call("DELETE", f"/agents/{urllib.parse.quote(agent, safe='')}")
+
+    # b2 (server.md, "Settle 8"): the address to open in the person's browser, or the link state
+    def slack(self) -> dict:
+        """The organization's Slack connection: ``{"connected", "team", "connected_by", "connected_at",
+        "user_linked"}``."""
+        return self._call("GET", "/slack")
+
+    def slack_connect(self) -> dict:
+        """``{"url"}``: Slack's address for installing the app, opened in the person's browser."""
+        return self._call("POST", "/slack/connect", {})
+
+    def slack_disconnect(self) -> dict:
+        """``{"disconnected": true, ...}``: the connection and every channel link removed."""
+        return self._call("DELETE", "/slack")
+
+    def slack_link_channel(self, conv: str, slack_channel: str) -> dict:
+        """``{"conversation": Conv}``, the channel linked to the Slack channel ``slack_channel`` (its id)."""
+        return self._call("PUT", f"/conversations/{conv}/slack", {"slack_channel": slack_channel})
+
+    def slack_unlink_channel(self, conv: str) -> dict:
+        return self._call("DELETE", f"/conversations/{conv}/slack")
+
+    def slack_link_user(self) -> dict:
+        """``{"url"}``: "Sign in with Slack" for the person's own Slack user."""
+        return self._call("POST", "/slack/users/link", {})
+
+    def slack_unlink_user(self) -> dict:
+        return self._call("DELETE", "/slack/users/me")
+
+
+# -- the delivery socket -----------------------------------------------------------------------------
+
+
+class ChatTransport:
+    """Opens the address the bootstrap's ``delivery`` gives, presents the token in the first frame and
+    waits for ``connection_ack``. One code path for both delivery modes (section 5.3)."""
+
+    def __init__(self, bearer: Callable[[], tuple[str, str]] = live_docs._bearer) -> None:
+        self._bearer = bearer
+
+    async def connect(self, url: str) -> live_docs.Connection:
+        from brindle import airgap
+        from brindle.pro import auth
+
+        _base, token = await asyncio.to_thread(self._bearer)
+        auth.check_url(url.replace("ws://", "http://", 1).replace("wss://", "https://", 1))
+        airgap.guard(url, "Team chat")
+        parts = urllib.parse.urlsplit(url)
+        secure = parts.scheme in ("https", "wss")
+        context = None
+        if secure:
+            import ssl
+
+            context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+        reader, writer = await asyncio.open_connection(parts.hostname, parts.port or (443 if secure else 80),
+                                                       ssl=context)
+        conn = await live_docs.WsConnection.open(reader, writer, parts.netloc, parts.path, "")
+        await conn.send(json.dumps({"type": "auth", "token": token}))
+        said = json.loads(await conn.recv() or "{}")
+        if said.get("type") != "connection_ack":
+            await conn.close(live_docs.CLOSE_CLEAN)
+            raise ChatError(401, str(said.get("type") or "refused"), "the delivery socket refused the token")
+        return conn
+
+
+# -- the link ---------------------------------------------------------------------------------------
+
+
+OFF = ("chat_off", "entitlement_required")     # the bootstrap's answers that mean Team chat is off here
+REFUSED_CLOSE = (4429,)     # the delivery socket's close code for too many connections: not a drop
+RECHECK = 300.0             # seconds before a refused, switched-off or signed-out link checks again
+AT_ONCE = 4                 # conversations catching up at once (section 5.3)
+DAY = 86400.0               # the retention sweep runs at start and once a day
+UPLOAD_EVERY = 10.0         # seconds between the session uploader's passes (s2; renewals are every 60)
+_REMOVED = object()         # a fetched page says the person left the conversation
+
+
+class ChatLink:
+    """One per daemon and account (section 5.3), started by ``start_chat_link`` in
+    ``daemon/lifecycle.py`` beside the live docs manager.
+
+    Every cache read and write runs in order on one database thread of the link's own, so a fetched
+    page and a removal never interleave; every server call runs in a worker thread. A page asked for
+    before the conversation was removed (its epoch has moved on) is discarded, and an event at or
+    below ``have`` is skipped, so a late or repeated answer never overwrites newer state."""
+
+    def __init__(self, api: ChatApi, transport: Any, *, db_factory: Callable[[], DB] = DB,
+                 clock: Callable[[], float] = time.time,
+                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse, upload: bool = False,
+                 retain_wait: Callable[[float], Awaitable[None]] = live_docs._elapse) -> None:
+        self.api, self.transport = api, transport
+        self._retain_wait = retain_wait     # the daily retention sweep's own clock, apart from the reconnect backoff
+        self._upload = upload           # s2: run the session uploader (the daemon's link; a test's needn't)
+        self.org = api.org
+        self._expected_sub: str | None = None
+        self._db_factory, self._clock, self._wait = db_factory, clock, wait
+        self._cache: DB | None = None
+        self._directory: dict[tuple, tuple[float, Future]] = {}
+        self._directory_lock = threading.Lock()
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="brindle-chat-cache")
+        self._conn: live_docs.Connection | None = None
+        self._subs: dict[str, str] = {}             # subscription id -> conversation ("" for the person)
+        self._numbered = 0
+        self.subscribed: set[str] = set()           # conversations the socket confirmed
+        self._joining: set[str] = set()             # joined while connected: read once when the socket confirms
+        self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
+        self._gen = 0                               # moves on when the whole cache is deleted
+        self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
+        self._catching: dict[str, asyncio.Task] = {}
+        self._again: set[str] = set()                # conversations whose head rose during a catch-up
+        self._serials: dict[str, tuple[Any, asyncio.Lock]] = {}     # one page applied and reread at a time
+        self._gate: tuple[Any, asyncio.Semaphore] | None = None
+        self._person: asyncio.Task | None = None
+        self._retention: asyncio.Task | None = None
+        self._person_again = False
+        self._tasks: set[asyncio.Task] = set()
+        self._task: asyncio.Task | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None     # the loop ``run`` runs on, for ``wake``
+        self._stopping = False
+        self._retained_at: float | None = None
+        self._retained_days: Any = None             # the policy that sweep used
+        self._delivery: dict = {}
+        self.me: dict = {}
+        self.off: str | None = None                 # the bootstrap's code while Team chat is off
+        self.live = False                           # connected and subscribed
+        self._connected = False                     # connected since the last backoff
+        self._dropped = False                       # this link closed the connection: the backoff keeps growing
+        self.calls = 0                              # server calls in flight
+        self.stats = {"thin": 0, "fetches": 0, "applied": 0, "person": 0}
+        from brindle.pro import session_log
+
+        self.uploader = session_log.Uploader(db_factory)    # s2: the local sessions' status and log
+
+    @property
+    def expected_sub(self) -> str | None:
+        """The subject this link is for, pinned by AccountLink before the first bootstrap. The server
+        api is pinned to it too, so no call of this link goes out with another account's credentials."""
+        return self._expected_sub
+
+    @expected_sub.setter
+    def expected_sub(self, sub: str | None) -> None:
+        self._expected_sub = sub
+        if isinstance(self.api, ChatApi):
+            self.api.pinned_sub = sub
+
+    async def _db(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """``fn(db, *args, **kwargs)`` on the link's database thread."""
+        def call() -> Any:
+            if self._cache is None:
+                self._cache = self._db_factory()
+            return fn(self._cache, *args, **kwargs)
+
+        return await asyncio.get_running_loop().run_in_executor(self._pool, call)
+
+    async def _server(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """A blocking server call, in a worker thread under the client's own limit (section 5.1)."""
+        self.calls += 1
+        try:
+            return await asyncio.to_thread(fn, *args)
+        finally:
+            self.calls -= 1
+
+    def forget_directory(self) -> None:
+        with self._directory_lock:
+            self._directory.clear()
+
+    def directory(self, sub: str, conv: str | None, kind: str) -> dict:
+        """Share short-lived unfiltered directory reads across the open channel's screens."""
+        key = (sub, conv, kind)
+        with self._directory_lock:
+            now = time.monotonic()
+            self._directory = {k: entry for k, entry in self._directory.items()
+                               if not entry[1].done() or now - entry[0] < DIRECTORY_KEPT_SECONDS}
+            pending = self._directory.get(key)
+            if pending is None:
+                answer: Future = Future()
+                self._directory[key] = (now, answer)
+        if pending is not None:
+            return pending[1].result()
+        try:
+            got = self.api.members(conv) if kind == "members" else self.api.people("", conv)
+        except BaseException as e:
+            with self._directory_lock:
+                if self._directory.get(key) == (now, answer):
+                    del self._directory[key]
+                answer.set_exception(e)
+            raise
+        answer.set_result(got)
+        return got
+
+    def _publish(self, db: DB, what: str, **fields: Any) -> None:
+        """One thin ``chat.changed`` bus event (section 5.7): what changed, never its text."""
+        from brindle import bus
+
+        if what in ("state", "conv", "work"):
+            self.forget_directory()
+        bus.publish(db, "chat.changed", org=self.org, what=what, **{k: v for k, v in fields.items() if v is not None})
+
+    def _spawn(self, coro: Awaitable[Any]) -> None:
+        task = asyncio.get_running_loop().create_task(self._quietly(coro))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    @staticmethod
+    async def _quietly(coro: Awaitable[Any]) -> None:
+        try:
+            await coro
+        except Exception:  # noqa: BLE001 - the next connect reads everything again
+            log.debug("brindle: a chat link step failed", exc_info=True)
+
+    # f3: the reconnecting loop and what it reads after each connect
+    def start(self) -> None:
+        self._task = asyncio.get_running_loop().create_task(self.run())
+
+    def wake(self, conv: str) -> None:
+        """From any thread (a local route that just queued a row): send the conversation's waiting
+        outbox rows now, on the link's loop. Nothing happens while the link is not running; its next
+        connect sends them."""
+        loop = self._loop
+        if loop is None or self._stopping or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(lambda: self._spawn(self.deliver(conv)))
+        except RuntimeError:      # the loop closed meanwhile
+            pass
+
+    async def run(self) -> None:
+        """Connect, live, drop, wait, connect again. A refusal the server names is not a drop: the link
+        waits ``RECHECK`` and checks again, and never gives up until the daemon stops."""
+        self._loop = asyncio.get_running_loop()
+        # Not in ``_tasks``: a connection's end waits for those, and this one outlives every connection.
+        self._retention = self._loop.create_task(self._retain_daily())
+        failures = 0
+        while not self._stopping:
+            refused = False
+            try:
+                refused = await self.resume() in REFUSED_CLOSE
+            except ChatError as e:
+                if e.code in OFF:
+                    await self.switched_off(e.code)
+                    refused = True
+                elif e.status == 404:
+                    # A server that doesn't serve Team chat (yet): not available here, which is not off,
+                    # so nothing is deleted. It is checked again after RECHECK, not on the short backoff.
+                    log.debug("brindle: this server has no Team chat: %s", e)
+                    refused = True
+                else:
+                    log.debug("brindle: the chat server refused the link: %s", e)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - unknown is not off: nothing is deleted, the link tries again
+                log.debug("brindle: the chat link dropped", exc_info=True)
+            if self._stopping:
+                return
+            if refused or self.off is not None:     # switched off while it was live: as off at connect
+                failures = 0
+                await self._wait(RECHECK)
+                continue
+            if self._connected:     # it was live: the backoff starts again, unless the link closed it
+                if not self._dropped:
+                    failures = 0
+                self._connected = False
+            self._dropped = False
+            await self._wait(live_docs.BACKOFF[min(failures, len(live_docs.BACKOFF) - 1)])
+            failures += 1
+
+    async def resume(self) -> int | None:
+        """One connection's life: the bootstrap (removals first), the socket and its subscriptions, a
+        catch-up for each conversation behind its head, the person log and the outbox; then thin events
+        until the socket closes. Returns the socket's close code."""
+        await self.refresh()
+        conn = await self.transport.connect(self._address(self._delivery))
+        self._conn = conn
+        self._connected = True
+        try:
+            if self.me.get("sub"):
+                await self._subscribe("", person_channel(self.org, str(self.me["sub"])))
+            rows = await self._db(chat_cache.convs, self.org)
+            for row in rows:
+                if row["conv"] in self.members:
+                    # A message posted before the subscription is confirmed sends no thin event here, even
+                    # when ``have`` equals the bootstrap's head: the confirmation reads once from ``have``.
+                    self._joining.add(row["conv"])
+                    await self._subscribe(row["conv"], channel(self.org, row["conv"]))
+            self.live = True
+            await self._db(self._publish, "state")
+            for row in rows:        # the newest event first: the others wait their turn in that order
+                if row["conv"] in self.members and int(row["head"]) > int(row["have"]):
+                    self._kick(row["conv"])
+            await self.read_person_log()
+            await self.drain_outbox()
+            if self._upload:
+                self._spawn(self.upload_sessions())
+            while (text := await conn.recv()) is not None:
+                await self.handle(text)
+            return getattr(conn, "closed_code", None)
+        finally:
+            self._conn, self.live = None, False
+            self._subs.clear()
+            self.subscribed.clear()
+            self._joining.clear()
+            pending = [t for t in (*self._catching.values(), self._person, *self._tasks) if t and not t.done()]
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    async def refresh(self) -> None:
+        """Read the bootstrap: every conversation it no longer lists (or lists as ended) is deleted from
+        the cache before anything is fetched for it, the rest are saved, and when the socket is up the
+        new ones are subscribed to and caught up. Registers the device once per sign-in and key."""
+        # A removal applied while the bootstrap is in flight is newer than it: the save and the members
+        # below leave that conversation out.
+        read_at, versions = await self._db(chat_cache.bootstrap_base, self.org)
+        epochs = dict(self._epoch)
+        boot = await self._server(self.api.bootstrap)
+        me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
+        if self.expected_sub and me.get("sub") != self.expected_sub:
+            # Credentials changed before the account monitor could replace this link.
+            raise ChatError(403, "account_changed")
+        self.off = None
+        self.me = me
+        self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
+        gone, saved = await self._db(self._save, boot, read_at, versions)
+        members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
+        for conv in self.members - members:
+            self._moved_on(conv)
+        self.members = members
+        for conv in gone:
+            await self._unsubscribe(conv)
+        await self._register_device()
+        await self._retain()
+        if self._conn is not None:
+            for row in await self._db(chat_cache.convs, self.org):
+                if row["conv"] in self.members and row["conv"] not in self._subs.values():
+                    self._joining.add(row["conv"])
+                    await self._subscribe(row["conv"], channel(self.org, row["conv"]))
+                    if int(row["head"]) > int(row["have"]):
+                        self._kick(row["conv"])
+
+    def _save(self, db: DB, boot: dict, read_at: int,
+              versions: dict[str, int | None]) -> tuple[list[str], set[str]]:
+        gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
+        if chat_cache.person(db, self.org, "on_since") is None:
+            # s2: when chat came on here; a session started before it is private without a switch (5.11).
+            chat_cache.set_person(db, self.org, "on_since", self._clock())
+        if chat_cache.person(db, self.org, "cursor") is None:
+            # A first start reads the person log from now: the bootstrap already says where it stands.
+            chat_cache.set_person(db, self.org, "cursor", int(self.me.get("head") or 0))
+        for conv in gone:
+            self._publish(db, "conv", conv=conv)
+        self._publish(db, "state")
+        return gone, saved
+
+    async def switched_off(self, code: str) -> None:
+        """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15)."""
+        self.off = code
+        self.members.clear()
+        self._gen += 1
+
+        def forget(db: DB) -> None:
+            with cache_lock:
+                chat_cache.forget_org(db, self.org)
+            self._publish(db, "state")
+
+        await self._db(forget)
+
+    async def _register_device(self) -> None:
+        sub = self.me.get("sub")
+        if not sub:
+            return
+        try:
+            marker = f"{sub}:{await self._server(self.api.device_id)}"
+            if await self._db(chat_cache.person, self.org, "device_registered") == marker:
+                return
+            await self._server(self.api.register_device)
+            await self._db(chat_cache.set_person, self.org, "device_registered", marker)
+        except Exception:  # noqa: BLE001 - the next connect registers it
+            log.debug("brindle: the chat device isn't registered yet", exc_info=True)
+
+    async def _retain_daily(self) -> None:
+        """Retention from the cached setting at start and once a day, whatever the network does: an
+        offline restart or a quiet socket still sweeps what has expired (section 5.15)."""
+        while not self._stopping:
+            try:
+                await self._retain(due=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the next day's sweep tries again
+                log.debug("brindle: the chat retention sweep failed", exc_info=True)
+            await self._retain_wait(DAY)
+
+    async def _retain(self, *, due: bool = False) -> None:
+        """The organization's retention, with no server call. ``due`` (the daily timer) always sweeps; the
+        other callers sweep only if a day has passed or a bootstrap changed the policy the last sweep used."""
+        now = self._clock()
+        days = await self._db(chat_cache.person, self.org, "retention_days")
+        if (not due and self._retained_at is not None and now - self._retained_at < DAY
+                and days == self._retained_days):
+            return
+
+        def sweep(db: DB) -> None:
+            if chat_cache.apply_retention(db, self.org, days, now):
+                self._publish(db, "message")
+
+        await self._db(sweep)
+        self._retained_at, self._retained_days = now, days      # only a sweep that finished counts
+
+    def _address(self, delivery: dict) -> str:
+        """The delivery socket's address: the bootstrap's, made absolute on the server's own host."""
+        url = str(delivery.get("url") or "")
+        if "://" not in url:
+            parts = urllib.parse.urlsplit(self.api.base())
+            url = f"{parts.scheme}://{parts.netloc}{url}"
+        return url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+
+    async def _subscribe(self, conv: str, path: str) -> None:
+        if self._conn is None or conv in self._subs.values():
+            return
+        self._numbered += 1
+        sub = f"s{self._numbered}"
+        self._subs[sub] = conv
+        await self._conn.send(json.dumps({"type": "subscribe", "id": sub, "channel": path}))
+
+    async def _unsubscribe(self, conv: str) -> None:
+        self.subscribed.discard(conv)
+        for sub in [s for s, c in self._subs.items() if c == conv]:
+            del self._subs[sub]
+            if self._conn is not None:
+                try:
+                    await self._conn.send(json.dumps({"type": "unsubscribe", "id": sub}))
+                except OSError:
+                    pass
+
+    async def handle(self, text: str) -> None:
+        try:
+            frame = json.loads(text)
+        except ValueError:
+            return
+        if not isinstance(frame, dict):
+            return
+        kind, sub = frame.get("type"), frame.get("id")
+        if kind == "data" and isinstance(frame.get("event"), dict):
+            await self.on_thin_event(frame["event"])
+        elif kind == "subscribe_success" and sub in self._subs and self._subs[sub]:
+            conv = self._subs[sub]
+            self.subscribed.add(conv)
+            if conv in self._joining:
+                self._joining.discard(conv)
+                self._spawn(self._since_joined(conv))
+        elif kind == "subscribe_error" and sub in self._subs:
+            conv = self._subs.pop(sub)
+            self.subscribed.discard(conv)
+            self._spawn(self._subscription_ended(conv))
+
+    async def on_thin_event(self, event: dict) -> None:
+        """A thin event has no content and is never shown: it raises ``head`` and starts a catch-up,
+        at most one in flight per conversation. One for a sequence the cache has changes nothing."""
+        if event.get("org") != self.org or not isinstance(event.get("seq"), int):
+            return
+        if event.get("person") is not None:
+            if event["person"] == self.me.get("sub"):
+                self.stats["person"] += 1
+                self._kick_person()
+            return
+        conv = event.get("conv")
+        if not isinstance(conv, str) or conv not in self.members:
+            return
+        self.stats["thin"] += 1
+        head, have = await self._db(self._note, conv, event["seq"])
+        if head > have:
+            self._kick(conv)
+        await self._retain()
+
+    def _note(self, db: DB, conv: str, seq: int) -> tuple[int, int]:
+        head = chat_cache.note_head(db, self.org, conv, seq)
+        return head, int((chat_cache.conv_row(db, self.org, conv) or {}).get("have") or 0)
+
+    def _moved_on(self, conv: str) -> None:
+        self.members.discard(conv)
+        self._epoch[conv] = self._epoch.get(conv, 0) + 1
+        self._again.discard(conv)
+
+    def _epoch_of(self, conv: str) -> tuple[int, int]:
+        return self._gen, self._epoch.get(conv, 0)
+
+    def _kick(self, conv: str) -> None:
+        running = self._catching.get(conv)
+        if running is not None and not running.done():
+            self._again.add(conv)       # the running catch-up may have read the head before this one
+            return
+        self._catching[conv] = asyncio.get_running_loop().create_task(self._catch_up_in_turn(conv))
+
+    def _serial(self, conv: str) -> asyncio.Lock:
+        """Held while a page of ``conv`` is read, applied and its edits read again, by a catch-up and by
+        the read after a subscription is confirmed alike: a slow reread of an older edit then cannot
+        replace the newer text another one saved meanwhile."""
+        loop = asyncio.get_running_loop()
+        held = self._serials.get(conv)
+        if held is None or held[0] is not loop:
+            held = self._serials[conv] = (loop, asyncio.Lock())
+        return held[1]
+
+    def _turn(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._gate is None or self._gate[0] is not loop:
+            self._gate = (loop, asyncio.Semaphore(AT_ONCE))
+        return self._gate[1]
+
+    async def _catch_up_in_turn(self, conv: str) -> int:
+        async with self._turn():
+            try:
+                return await self.catch_up(conv)
+            except ChatError as e:      # a membership refusal was handled, against its epoch, by catch_up
+                log.debug("brindle: catching up %s was refused: %s", conv, e)
+            except Exception:  # noqa: BLE001 - unknown: nothing is deleted, the next connect catches up
+                log.debug("brindle: catching up %s failed", conv, exc_info=True)
+        return 0
+
+    async def _since_joined(self, conv: str) -> None:
+        """A conversation joined while connected: the bootstrap that listed it was read before its
+        subscription was confirmed, and a message posted in between reached no socket here. One read
+        from ``have`` learns the server's head; the usual catch-up takes any further pages."""
+        if conv not in self.members:
+            return
+        epoch = self._epoch_of(conv)
+        async with self._serial(conv):
+            have = int((await self._db(chat_cache.conv_row, self.org, conv) or {}).get("have") or 0)
+            try:
+                page = await self._server(self.api.events, conv, have, PAGE)
+            except Exception:  # noqa: BLE001 - its next thin event, or the next connect, catches up
+                log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
+                return
+            self.stats["fetches"] += 1
+            try:
+                await self.reread_pending(conv, epoch)      # owed from before a restart or a failed read
+                got = await self._take_page(conv, epoch, page, have)
+            except ChatError as e:
+                if e.code != "not_a_member" and e.status != 404:
+                    raise
+                got = _REMOVED
+        if got is _REMOVED:
+            # Removed, and maybe added back while this was pending: only the membership it read is dropped.
+            if self._epoch_of(conv) == epoch and conv in self.members:
+                await self.drop(conv)
+        elif got:
+            self._kick(conv)        # more than a page: the head the page gave is now cached
+
+    async def catch_up(self, conv: str) -> int:
+        """``events(after=have)`` while ``have < head``; each page applied in one transaction that moves
+        ``have``. Returns how many events were applied."""
+        applied, owed = 0, True
+        while conv in self.members:
+            epoch = self._epoch_of(conv)
+            try:
+                async with self._serial(conv):
+                    epoch = self._epoch_of(conv)        # the membership as it stands once the lock is held
+                    if owed:        # a read of an edit that failed before, or before a restart
+                        owed = False
+                        await self.reread_pending(conv, epoch)
+                    row = await self._db(chat_cache.conv_row, self.org, conv) or {}
+                    have, head = int(row.get("have") or 0), int(row.get("head") or 0)
+                    if have >= head:
+                        if conv in self._again:
+                            self._again.discard(conv)
+                            continue
+                        return applied
+                    page = await self._server(self.api.events, conv, have, PAGE)
+                    self.stats["fetches"] += 1
+                    got = await self._take_page(conv, epoch, page, have)
+            except ChatError as e:
+                if e.code != "not_a_member" and e.status != 404:
+                    raise
+                got = _REMOVED
+            if got is _REMOVED:
+                # Removed, and maybe added back while a read was pending: only the membership it read is dropped.
+                if self._epoch_of(conv) == epoch and conv in self.members:
+                    await self.drop(conv)
+                return applied
+            if not got:     # discarded (the conversation moved on), or a gap in the page
+                return applied
+            applied += got
+        return applied
+
+    async def _take_page(self, conv: str, epoch: tuple[int, int], page: dict, have: int) -> Any:
+        """A fetched page applied, then what its events leave to read again: the same for a catch-up and
+        for the read after a subscription is confirmed. ``have`` is what the cache had before the page.
+        How many events were applied, or ``_REMOVED``."""
+        got = await self._db(self._apply, conv, epoch, page)
+        if got is _REMOVED or not got:
+            return got
+        self.stats["applied"] += got
+        await self.reread_pending(conv, epoch)
+        # A conv event says what changed (a name, a Slack link: b2) and never the new value: the
+        # conversation is read again.
+        if any(isinstance(e, dict) and e.get("t") == "conv" and isinstance(e.get("seq"), int) and e["seq"] > have
+               for e in page.get("events") or []):
+            await self.reread_conv(conv, epoch)
+        return got
+
+    async def reread_pending(self, conv: str, epoch: tuple[int, int]) -> None:
+        """Every applied edit whose message is not read again yet (c1). An edit event names its message and
+        carries no text; ``have`` moves past it when the page is applied, so the read still owed is kept
+        in the cache with it and dropped once it succeeded: one that failed (or a restart before it) is
+        read at the next catch-up or connect instead of leaving the old text for good."""
+        for root, target in await self._db(chat_cache.pending_rereads, self.org, conv):
+            if root:
+                await self.reread_reply(conv, root, target, epoch)
+            else:
+                await self.reread(conv, target, epoch)
+
+    async def reread_conv(self, conv: str, epoch: tuple[int, int] | None = None) -> bool:
+        """The conversation read again from the server (after a ``conv`` event) and kept on the cached
+        row, unless it was removed meanwhile. As ``reread``: a refusal that says the person is no
+        longer a member goes to the caller, any other failure leaves the cached row as it was."""
+        epoch = self._epoch_of(conv) if epoch is None else epoch
+        try:
+            got = (await self._server(self.api.conversation, conv)).get("conversation") or {}
+        except ChatError as e:
+            if e.code == "not_a_member" or e.status == 404:
+                raise
+            log.debug("brindle: reading conversation %s again was refused: %s", conv, e)
+            return False
+        except Exception:  # noqa: BLE001 - the cached row stays; the next conv event reads it again
+            log.debug("brindle: reading conversation %s again failed", conv, exc_info=True)
+            return False
+
+        def put(db: DB) -> bool:
+            if self._epoch_of(conv) != epoch or conv not in self.members:
+                return False
+            if not chat_cache.keep_conv(db, self.org, conv, got):
+                return False
+            self._publish(db, "conv", conv=conv)
+            return True
+
+        return await self._db(put)
+
+    async def reread(self, conv: str, seq: int, epoch: tuple[int, int] | None = None) -> bool:
+        """Message ``seq`` of the conversation's own log read again from the server (after an ``edit``
+        event), and the cached copy replaced, unless the conversation was removed meanwhile. A refusal
+        that says the person is no longer a member goes to the caller; any other failure leaves the
+        cached text as it was. Whether the read is settled: the server answered (the pending read is
+        dropped), not that the cache changed."""
+        epoch = self._epoch_of(conv) if epoch is None else epoch
+        try:
+            page = await self._server(self.api.around, conv, seq, 0)
+        except ChatError as e:
+            if e.code == "not_a_member" or e.status == 404:
+                raise
+            log.debug("brindle: reading %s:%s again was refused: %s", conv, seq, e)
+            return False
+        except Exception:  # noqa: BLE001 - the cached text stays; the next edit reads it again
+            log.debug("brindle: reading %s:%s again failed", conv, seq, exc_info=True)
+            return False
+        found = [m for m in page.get("messages") or [] if isinstance(m, dict) and m.get("seq") == seq]
+
+        def put(db: DB) -> bool:
+            if self._epoch_of(conv) != epoch or conv not in self.members:
+                return False
+            if found:
+                if chat_cache.replace_message(db, self.org, conv, found[0]):
+                    self._publish(db, "message", conv=conv, seq=seq)
+            elif any(r["seq"] == seq for r in chat_cache.messages(db, self.org, conv, seq - 1, 1)):
+                return False        # an answer without the message the cache still holds: read again later
+            chat_cache.settle_reread(db, self.org, conv, 0, seq)
+            return True
+
+        return await self._db(put)
+
+    async def reread_reply(self, conv: str, root: int, seq: int, epoch: tuple[int, int] | None = None) -> bool:
+        """As ``reread``, for reply ``seq`` of thread ``root``. Only a reply the cache holds is read: one it
+        does not is read when its thread is opened, and keeping it alone would hide the older ones."""
+        epoch = self._epoch_of(conv) if epoch is None else epoch
+
+        def held(db: DB) -> bool:
+            return any(r["seq"] == seq for r in chat_cache.messages(db, self.org, conv, seq - 1, 1, thread=root))
+
+        if not await self._db(held):
+            def settle(db: DB) -> bool:
+                if self._epoch_of(conv) != epoch or conv not in self.members:
+                    return False
+                chat_cache.settle_reread(db, self.org, conv, root, seq)
+                return True
+
+            return await self._db(settle)
+        try:
+            page = await self._server(self.api.thread, conv, root, seq - 1, 1)
+        except ChatError as e:
+            if e.code == "not_a_member" or e.status == 404:
+                raise
+            log.debug("brindle: reading %s:%s/%s again was refused: %s", conv, root, seq, e)
+            return False
+        except Exception:  # noqa: BLE001 - the cached reply stays; the next edit reads it again
+            log.debug("brindle: reading %s:%s/%s again failed", conv, root, seq, exc_info=True)
+            return False
+        found = [r for r in page.get("replies") or [] if isinstance(r, dict) and r.get("seq") == seq]
+
+        def put(db: DB) -> bool:
+            if self._epoch_of(conv) != epoch or conv not in self.members:
+                return False
+            if found:
+                chat_cache.apply_thread(db, self.org, conv, root, {**page, "replies": found})
+                self._publish(db, "message", conv=conv, seq=seq, root=root)
+            else:
+                return False        # an answer without the reply the cache holds: read again later
+            chat_cache.settle_reread(db, self.org, conv, root, seq)
+            return True
+
+        return await self._db(put)
+
+    def _apply(self, db: DB, conv: str, epoch: tuple[int, int], page: dict) -> Any:
+        """A fetched page, unless the conversation was removed since it was asked for."""
+        if self._epoch_of(conv) != epoch or conv not in self.members:
+            return 0
+        events = [e for e in page.get("events") or [] if isinstance(e, dict) and isinstance(e.get("seq"), int)]
+        mine = [e for e in events if e.get("t") == "member" and e.get("sub") == self.me.get("sub")]
+        if mine and max(mine, key=lambda e: e["seq"]).get("change") != "added":
+            return _REMOVED
+        have = int((chat_cache.conv_row(db, self.org, conv) or {}).get("have") or 0)
+        got = chat_cache.apply_events(db, self.org, conv, events, head=int(page.get("head") or 0),
+                                      floor=int(page.get("floor") or 0))
+        if got:
+            row = chat_cache.conv_row(db, self.org, conv) or {}
+            new = [e for e in events if have < e["seq"] <= int(row.get("have") or 0)]
+            if any(e.get("t") in ("member", "conv", "session", "work", "status") for e in new):
+                self.forget_directory()
+            self._publish(db, "message", conv=conv, seq=row.get("have"))
+            # A request's card shows in its channel to everyone there, not only its two parties, whose
+            # person log names it too: the conversation's own event is what tells everyone else's open card.
+            for request in dict.fromkeys(e.get("request") for e in new if e.get("t") == "request"):
+                if isinstance(request, str):
+                    self._publish(db, "request", request=request, conv=conv)
+            self._mail(db, conv, new)
+        return got
+
+    def _mail(self, db: DB, conv: str, events: list[dict]) -> None:
+        """s2: newly applied messages that mention one of this person's sessions go to its lead (5.11), on a
+        thread of their own: delivering to an agent can wait on its pane, and the cache's thread never waits."""
+        from brindle.pro import session_log
+
+        me = self.me.get("sub")
+
+        def for_me(e: dict) -> bool:
+            if e.get("t") == "thread" and isinstance(e.get("root"), int):    # a reply: to a session's question?
+                return session_log.asks_in(db, self.org, conv, e["root"], str(me))
+            return e.get("t") == "message" and any(isinstance(m, dict) and m.get("sub") == me and m.get("session")
+                                                   for m in e.get("mentions") or [])
+
+        if not me or not any(for_me(e) for e in events):
+            return
+
+        def deliver() -> None:
+            mail_db = self._db_factory()
+
+            def fill(root: int) -> None:
+                # The channel's log holds only the reply's pointer: the thread is read for the question it
+                # answers. Unread (offline), the cached replies are all there is to go by.
+                try:
+                    page = self.api.thread(conv, root, chat_cache.thread_head(mail_db, self.org, conv, root), PAGE)
+                    with cache_lock:
+                        if not self._stopping and not self.off:
+                            chat_cache.apply_thread(mail_db, self.org, conv, root, page)
+                except Exception:  # noqa: BLE001 - the server could not be asked
+                    log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
+
+            try:
+                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill)
+            except Exception:  # noqa: BLE001 - a delivery that fails is never retried as the person's word
+                log.debug("brindle: couldn't deliver a teammate's message", exc_info=True)
+            finally:
+                if self._db_factory is DB:
+                    mail_db.conn.close()
+
+        threading.Thread(target=deliver, name="brindle-chat-mail", daemon=True).start()
+
+    async def drop(self, conv: str) -> None:
+        """The person left or was removed: nothing more is fetched for the conversation, and its cache
+        is deleted before anything else happens to it (section 5.15)."""
+        self._moved_on(conv)
+        await self._unsubscribe(conv)
+
+        def forget(db: DB) -> None:
+            chat_cache.forget_conv(db, self.org, conv)
+            self._publish(db, "conv", conv=conv)
+
+        await self._db(forget)
+
+    def _kick_person(self) -> None:
+        if self._person is not None and not self._person.done():
+            self._person_again = True
+            return
+        self._person = asyncio.get_running_loop().create_task(self._quietly(self.read_person_log()))
+
+    async def read_person_log(self) -> None:
+        """The person log from the stored cursor, each event applied in order and the cursor moved past
+        it; what arrived meanwhile is read before it returns."""
+        while True:
+            self._person_again = False
+            if self.off is not None:
+                # Off here: the cache, cursor included, is gone. The bootstrap says whether it came on.
+                await self.settings_changed()
+                if self.off is not None:
+                    return
+            cursor = int(await self._db(chat_cache.person, self.org, "cursor") or 0)
+            try:
+                page = await self._server(self.api.person_events, cursor)
+            except ChatError as e:
+                # A refusal that means off (a server that closes the person log with Team chat) is that
+                # word itself. Read once: a bootstrap that answers all the same waits for the next event.
+                if e.code not in OFF:
+                    raise
+                await self.settings_changed()
+                return
+            events = sorted((e for e in page.get("events") or []
+                             if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
+                            key=lambda e: e["seq"])
+            for event in events:
+                await self.on_person_event(event)
+                await self._db(chat_cache.set_person, self.org, "cursor", int(event["seq"]))
+            if not (page.get("more") and events) and not self._person_again:
+                return
+
+    def _read_inbox(self) -> None:
+        """inbox_team.poll, which publishes inbox.changed when the feed changed; when it read nothing
+        new (or couldn't read), inbox.changed all the same, so the app reads its Inbox again."""
+        from brindle import bus, inbox_team
+
+        db = self._db_factory()
+        try:
+            if not inbox_team.poll(db):
+                bus.publish(db, inbox_team.CHANGED)
+        finally:
+            db.conn.close()
+
+    async def on_person_event(self, event: dict) -> None:
+        """One event of the person log: a membership, another device's read marker, the Inbox, a work
+        request or the profile."""
+        kind, conv = event.get("t"), event.get("conv")
+        if kind == "member" and isinstance(conv, str):
+            if event.get("change") == "added":
+                await self.refresh()
+            else:
+                await self.drop(conv)
+        elif kind == "read" and isinstance(conv, str) and not event.get("thread"):
+            def read(db: DB) -> None:
+                if chat_cache.set_read(db, self.org, conv, int(event.get("read_seq") or 0),
+                                       int(event.get("mentions") or 0)):
+                    self._publish(db, "read", conv=conv)
+
+            await self._db(read)
+        elif kind == "inbox":
+            # A chat Inbox row (c2, spec.md 5.9): the feed is read now, not at the next poll, on a
+            # thread of its own so the cache's thread never waits on the server.
+            await asyncio.to_thread(self._read_inbox)
+        elif kind == "settings":
+            await self.settings_changed()
+        elif kind == "request" and conv not in self.members:
+            # A conversation held here tells its open cards from its own `request` event (_apply).
+            await self._db(self._publish, "request", request=event.get("request"), conv=conv)
+        elif kind == "profile":
+            # Another device changed the handle or the notification settings: GET /chat serves the cached
+            # `me`, so it is read again (the bootstrap saves it and publishes `state`) before the app hears.
+            await self.settings_changed()
+
+    async def settings_changed(self) -> None:
+        """An admin changed the organization's chat settings (a ``settings`` person event, or the person
+        log refusing with ``chat_off``): the bootstrap is read again, so the app's create form and sidebar
+        follow at once (UC-34, UC-92). Team chat switched off deletes the cache as the bootstrap's refusal
+        always does. The server keeps the person's own subscription open for `settings` events while chat
+        is off, so the event that switches it on reads the bootstrap again and brings chat back; if the
+        server ends that subscription, ``_subscription_ended`` closes the connection."""
+        try:
+            await self.refresh()
+        except ChatError as e:
+            if e.code not in OFF:
+                raise
+            for conv in {c for c in self._subs.values() if c}:
+                await self._unsubscribe(conv)
+            await self.switched_off(e.code)
+
+    async def _subscription_ended(self, conv: str) -> None:
+        """The server ended a subscription (``conv`` "" is the person's own): the bootstrap says whether
+        the person is still a member, or that Team chat is off here. Without the person's subscription
+        nothing here hears the person log, so the connection closes: ``run`` connects again on its growing
+        backoff (it is not subscribed again on this connection, which a server refusing it each time would
+        turn into a spin), or after ``RECHECK`` while chat is off."""
+        await self.settings_changed()
+        if conv or self._conn is None:
+            return
+        self._dropped = True
+        try:
+            await self._conn.close(live_docs.CLOSE_CLEAN)
+        except OSError:
+            pass
+
+    # the outbox (section 5.5)
+    async def drain_outbox(self) -> None:
+        """Every conversation with a waiting chat row, oldest first."""
+        from brindle import plan_outbox
+
+        owner = self.me.get("sub")
+        if not owner:
+            return
+        for doc in await self._db(plan_outbox.chat_docs_waiting, owner, f"{self.org}/"):
+            conv = doc.split("/", 1)[1]
+            if "/" not in conv:     # a session's rows (<org>/s/<root>) have their own sender
+                await self.deliver(conv)
+
+    async def deliver(self, conv: str, item: tuple[str, str, dict] | None = None, kind: str = "chat") -> list[dict]:
+        """``item`` (``client_id``, ``tail``, ``body``) written to the outbox, then the conversation's
+        waiting rows sent in order. On ``chat_busy`` it waits the time the server named and sends the
+        same row again. Returns the rows still to show the person."""
+        from brindle import plan_outbox
+
+        owner = self.me.get("sub") or (await self._db(chat_cache.person, self.org, "me") or {}).get("sub")
+        if not owner:
+            raise RuntimeError("Team chat has not read who is signed in yet")
+        doc = f"{self.org}/{conv}"
+
+        def send(item: Any) -> dict:
+            db = self._db_factory()
+            try:
+                result = plan_outbox.deliver_chat(db, owner, doc, lambda tail, body: self.api.outbox_send(conv, tail, body),
+                                                  item=item, kind=kind)
+                # Take request locks only after releasing the conversation's delivery lock.
+                for request in plan_outbox.confirmed_launches(db, owner, doc):
+                    from brindle.daemon.routes_chat import resume_accept
+
+                    try:
+                        resume_accept(db, self, owner, doc, request)
+                    except Exception:
+                        log.warning("brindle: could not resume accepted work request %s", request)
+                return result
+            finally:
+                db.conn.close()
+
+        while True:
+            result = await self._server(send, item)
+            item = None
+            await self._db(self._publish, "pending", conv=conv)
+            if result["busy"] is None or self._stopping:
+                return result["rows"]
+            await self._wait(result["busy"])
+
+    # s2: the local sessions (section 5.11)
+    async def upload_sessions(self) -> None:
+        """While the link is live: every ``UPLOAD_EVERY`` seconds one uploader pass (status, renewal, log,
+        settled permission requests), then every session's waiting rows and any chat row still waiting."""
+        from brindle.pro import session_log
+
+        session_log.on_queued = self.wake_session
+        self.uploader.org = self.org
+        while self.live and not self._stopping:
+            try:
+                await asyncio.to_thread(self.uploader.tick, self._clock())
+                await self.deliver_sessions()
+                await self.drain_outbox()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the next pass tries again
+                log.debug("brindle: a session upload pass failed", exc_info=True)
+            await self._wait(UPLOAD_EVERY)
+
+    def wake_session(self, root_id: str) -> None:
+        """From any thread: send a session's waiting rows now, on the link's loop (``session_log.on_queued``)."""
+        loop = self._loop
+        if loop is None or self._stopping or loop.is_closed() or not self.live:
+            return
+        try:
+            loop.call_soon_threadsafe(lambda: self._spawn(self.deliver_session(root_id)))
+        except RuntimeError:      # the loop closed meanwhile
+            pass
+
+    async def deliver_sessions(self) -> None:
+        from brindle import plan_outbox
+
+        owner = self.me.get("sub")
+        if not owner:
+            return
+        for doc in await self._db(plan_outbox.chat_docs_waiting, owner, f"{self.org}/s/"):
+            await self.deliver_session(doc.split("/s/", 1)[1])
+
+    async def deliver_session(self, root_id: str) -> None:
+        """A session's waiting rows (``<org>/s/<root>``), in order, through ``session_log.send_row``."""
+        from brindle import plan_outbox
+        from brindle.pro import session_log
+
+        owner = self.me.get("sub")
+        if not owner:
+            return
+        doc = session_log.doc(self.org, root_id)
+
+        def send() -> dict:
+            db = self._db_factory()
+            try:
+                owed = session_log.log_delete_state(db, root_id)
+                done = plan_outbox.deliver_chat(
+                    db, owner, doc, lambda tail, body: session_log.send_row(
+                        db, self.api, root_id, tail, body, account=(self.org, owner)),
+                    kind="session")
+                if session_log.log_delete_state(db, root_id) != owed:
+                    # The app shows what the delete owes (waiting, unconfirmed): it reads the session again.
+                    session_log.tell_session_changed(db, self.org, root_id)
+                return done
+            finally:
+                if self._db_factory is DB:
+                    db.conn.close()
+
+        while not self._stopping:
+            result = await self._server(send)
+            if result["busy"] is None:
+                return
+            await self._wait(result["busy"])
+
+    async def stop(self) -> None:
+        self._stopping = True
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                await conn.close(live_docs.CLOSE_CLEAN)
+            except OSError:
+                pass
+        tasks = [t for t in (self._task, self._person, self._retention, *self._catching.values(), *self._tasks)
+                 if t and not t.done()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+        def close() -> None:
+            if self._cache is not None:
+                self._cache.conn.close()
+                self._cache = None
+
+        await asyncio.get_running_loop().run_in_executor(self._pool, close)
+        self._pool.shutdown(wait=False)
+
+
+# -- the daemon's link, for whoever is signed in ----------------------------------------------------
+
+
+_active: ChatLink | None = None
+# Route workers can outlive their link. Serialize their final owner check and
+# local writes with cache removal, never with a network request or link shutdown.
+cache_lock = threading.Lock()
+
+
+def active() -> ChatLink | None:
+    """The daemon's running chat link, for the local chat routes (``daemon/routes_chat.py``): None
+    until an account is signed in, and outside the daemon."""
+    return _active
+
+
+def signed_in_account() -> tuple[str, str] | None:
+    """The signed-in organization and subject, or None if signed out, not entitled, or air-gapped. Raises
+    when the sign-in can't be read (the keychain is busy): who is signed in is unknown then, and
+    unknown is not signed out."""
+    from brindle.pro import analysis_docs as ad
+
+    try:
+        ent = ad.require_entitlement()
+        return (ent.org_id, ent.sub) if ent.org_id and ent.sub else None
+    except ad.NotEntitled:      # no account here: no chat link
+        return None
+
+
+def signed_in_org() -> str | None:
+    account = signed_in_account()
+    return account[0] if account else None
+
+
+_UNCHECKED = object()       # AccountLink hasn't yet read who is signed in
+
+
+class AccountLink:
+    """The daemon's chat link (``state.chat_link``): every ``RECHECK`` seconds it reads who is signed
+    in and runs one ``ChatLink`` for that person and organization. A sign-out or change of either
+    stops the link and deletes the old cache (section 5.15). A failed sign-in read leaves the link alone."""
+
+    def __init__(self, *, account: Callable[[], tuple[str, str] | None] = signed_in_account,
+                 make: Callable[[str], ChatLink] | None = None,
+                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse,
+                 db_factory: Callable[[], DB] = DB) -> None:
+        self._account = account
+        self._make = make or (lambda org: self._chat_link(org))
+        self._wait = wait
+        self._db_factory = db_factory
+        self.link: ChatLink | None = None
+        # ``_UNCHECKED`` until a check gives a definitive answer: None means checked and signed out, so
+        # the first answer, signed out or not, always cleans up what an earlier run left behind.
+        self._identity: tuple[str, str] | None | object = _UNCHECKED
+        self._task: asyncio.Task | None = None
+
+    @staticmethod
+    def _chat_link(org: str) -> ChatLink:
+        """The daemon's link for ``org``: its socket takes its token from the api, which is pinned."""
+        api = ChatApi(org)
+        return ChatLink(api, ChatTransport(api.bearer), upload=True)
+
+    def start(self) -> None:
+        self._task = asyncio.get_running_loop().create_task(self.run())
+
+    async def run(self) -> None:
+        while True:
+            try:
+                identity = await asyncio.to_thread(self._account)
+            except Exception:  # noqa: BLE001 - unknown is not signed out: the link stays as it is
+                log.debug("brindle: couldn't read who is signed in for Team chat", exc_info=True)
+            else:
+                if identity != self._identity:
+                    try:
+                        await self._switch(identity)
+                    except Exception:  # noqa: BLE001 - the next check switches again
+                        log.warning("brindle: the Team chat link couldn't follow the sign-in", exc_info=True)
+            await self._wait(RECHECK)
+
+    async def _switch(self, identity: tuple[str, str] | None) -> None:
+        """Retire the previous link and clear foreign caches before publishing the new link."""
+        global _active
+        old, link = self._identity, self.link
+        old_org = old[0] if isinstance(old, tuple) else None
+        if link is not None:
+            self.link, self._identity = None, _UNCHECKED    # unfinished: the next check switches again
+            if _active is link:
+                _active = None
+            await link.stop()
+        await asyncio.to_thread(self._forget, old_org, identity)
+        if identity:
+            org, sub = identity
+            link = self._make(org)
+            link.expected_sub = sub
+            # Checked only once the link is set up: a failed setup is tried again by the next check.
+            self.link, self._identity = link, identity
+            _active = link
+            link.start()
+        else:
+            self._identity = None       # checked, signed out, and cleaned up
+
+    def _forget(self, old: str | None, keep: tuple[str, str] | None) -> None:
+        """On startup too, reuse only a cache known to belong to the signed-in person."""
+        from brindle import bus
+
+        db = self._db_factory()
+        try:
+            for other in sorted({*chat_cache.orgs(db), *([old] if old else [])}):
+                if other != old and keep and other == keep[0]:
+                    cached = chat_cache.person(db, other, "me") or {}
+                    if cached.get("sub") == keep[1]:
+                        continue
+                with cache_lock:
+                    chat_cache.forget_org(db, other)
+                bus.publish(db, "chat.changed", org=other, what="state")
+        finally:
+            if self._db_factory is DB:
+                db.conn.close()
+
+    async def stop(self) -> None:
+        global _active
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+        if self.link is not None:
+            if _active is self.link:
+                _active = None
+            await self.link.stop()

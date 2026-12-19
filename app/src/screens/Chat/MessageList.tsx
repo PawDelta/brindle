@@ -1,0 +1,102 @@
+/* A conversation's messages, oldest at the top, with a line for each day, the messages still on their way
+   (pending) at the foot, and "Show older" while the cache holds more above (Team chat card c1;
+   docs/design/team-chat/spec.md, section 5.8). It stays at the foot while new rows arrive if the person was
+   there, and says when they reach the end (`onEnd`, which c2 turns into a read marker). */
+
+import { useLayoutEffect, useRef, type ReactElement, type ReactNode } from "react";
+import { quiet } from "../../components/ui";
+import type { ChatPendingDTO, ChatPostDTO } from "../../store/chat";
+
+export interface MessageListProps {
+  messages: ChatPostDTO[];
+  pending: ChatPendingDTO[];
+  more: boolean;
+  onOlder(): void;
+  renderRow(message: ChatPostDTO): ReactNode;
+  readSeq: number;
+  onEnd(seq: number): void;
+  /* The newest event (an edit or a delete as well as a message) read from the server's cache: the foot is read
+     through it, though the rows end at an earlier message. */
+  watermark?: number;
+  /* A pending row; plain text with its state when absent. */
+  renderPending?(pending: ChatPendingDTO): ReactNode;
+  /* A message to bring into view (ChannelView's `at`). Each explicit pick is a new object, so picking the
+     same message again scrolls to it again. */
+  at?: Chosen;
+  /* Shown when there are no messages yet. */
+  empty?: ReactNode;
+  label: string;
+}
+
+/* A message chosen to be shown (a search hit): its seq in this log. */
+export interface Chosen { seq: number }
+
+const dayOf =(at?: number) => (at ? new Date(at * 1000).toDateString() : "");
+
+function dayLabel(at: number): string {
+  const day = new Date(at * 1000);
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (day.toDateString() === today.toDateString()) return "Today";
+  if (day.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return day.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+}
+
+/* Within this many pixels of the foot counts as at the end. */
+const NEAR = 48;
+
+export function MessageList({ messages, pending, more, onOlder, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label }: MessageListProps): ReactElement {
+  const host = useRef<HTMLDivElement>(null);
+  const atFoot = useRef(true);
+  const newest = messages[messages.length - 1]?.seq ?? 0;
+  // What the foot has read through: the last message, or a later event the rows do not show.
+  const foot = Math.max(newest, watermark);
+  // Older rows prepended by a page change the oldest seq, and may bring `at` into the list.
+  const oldest = messages[0]?.seq ?? 0;
+  const shownAt = useRef<Chosen | undefined>(undefined);
+
+  const check = () => {
+    const el = host.current;
+    if (!el) return;
+    atFoot.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR;
+    if (atFoot.current && foot > readSeq) onEnd(foot);
+  };
+
+  useLayoutEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    if (at && shownAt.current !== at) {
+      const row = el.querySelector(`[data-seq="${at.seq}"]`);
+      if (row) {
+        shownAt.current = at;
+        row.scrollIntoView?.({ block: "center" });
+        // The message may be at the end, with nothing to scroll: that is read too (c2).
+        check();
+        return;
+      }
+    }
+    if (atFoot.current) el.scrollTop = el.scrollHeight;
+    check();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newest, foot, oldest, pending.length, at]);
+
+  let lastDay = "";
+  return (
+    <div ref={host} role="log" aria-label={label} data-testid="message-list" onScroll={check}
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2">
+      {more && <div className="flex justify-center py-2"><button type="button" className={`${quiet} text-xs`} onClick={onOlder}>Show older messages</button></div>}
+      {messages.length === 0 && pending.length === 0 && empty}
+      {messages.map((m) => {
+        const day = dayOf(m.at);
+        const divider = day && day !== lastDay ? <div className="flex items-center gap-3 px-4 pb-1 pt-3 text-[11.5px] font-medium text-ink-3" role="separator"><span className="h-px flex-1 bg-line" />{dayLabel(m.at!)}<span className="h-px flex-1 bg-line" /></div> : null;
+        if (day) lastDay = day;
+        return <div key={m.seq}>{divider}{renderRow(m)}</div>;
+      })}
+      {pending.map((p) => (
+        <div key={p.client_id} data-testid="pending-row" data-state={p.state ?? "waiting"}>
+          {renderPending ? renderPending(p) : <p className="px-4 py-2 text-[14px] text-ink-2">{p.text}</p>}
+        </div>
+      ))}
+    </div>
+  );
+}

@@ -1,0 +1,258 @@
+{
+ "method": "GET",
+ "path": "/chat/requests",
+ "route": "chatRequests",
+ "shape": {
+  "fields": {
+   "cursor": {
+    "optional": false,
+    "types": [
+     "null"
+    ]
+   },
+   "more": {
+    "optional": false,
+    "types": [
+     "boolean"
+    ]
+   },
+   "requests": {
+    "items": {
+     "fields": {
+      "about": {
+       "fields": {
+        "plan": {
+         "optional": true,
+         "types": [
+          "string"
+         ]
+        }
+       },
+       "optional": false,
+       "types": [
+        "object"
+       ]
+      },
+      "actions": {
+       "items": {
+        "types": [
+         "string"
+        ]
+       },
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
+      "allow": {
+       "fields": {
+        "write_files": {
+         "optional": false,
+         "types": [
+          "boolean"
+         ]
+        }
+       },
+       "optional": false,
+       "types": [
+        "object"
+       ]
+      },
+      "conv": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "created_at": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "exchange": {
+       "items": null,
+       "optional": false,
+       "types": [
+        "array"
+       ]
+      },
+      "from": {
+       "fields": {
+        "agent": {
+         "optional": false,
+         "types": [
+          "null",
+          "string"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "session": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "null",
+          "string"
+         ]
+        }
+       },
+       "optional": false,
+       "types": [
+        "object"
+       ]
+      },
+      "kind": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "mine": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "open_question": {
+       "optional": false,
+       "types": [
+        "boolean"
+       ]
+      },
+      "preset": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "request": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "seq": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "session": {
+       "optional": false,
+       "types": [
+        "null"
+       ]
+      },
+      "state": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "text": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "title": {
+       "optional": false,
+       "types": [
+        "string"
+       ]
+      },
+      "to": {
+       "fields": {
+        "agent": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "handle": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "kind": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        },
+        "name": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "session": {
+         "optional": false,
+         "types": [
+          "null"
+         ]
+        },
+        "sub": {
+         "optional": false,
+         "types": [
+          "string"
+         ]
+        }
+       },
+       "optional": false,
+       "types": [
+        "object"
+       ]
+      },
+      "version": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      },
+      "waited": {
+       "optional": false,
+       "types": [
+        "number"
+       ]
+      }
+     },
+     "types": [
+      "object"
+     ]
+    },
+    "optional": false,
+    "types": [
+     "array"
+    ]
+   }
+  },
+  "types": [
+   "object"
+  ]
+ },
+ "status": 200
+}

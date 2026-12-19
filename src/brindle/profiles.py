@@ -1066,7 +1066,33 @@ def load_rule_packs(profile: Profile, repo_root: str | None = None, *,
     if repo_root and LEARNED_PACK not in profile.rules and learned_pack_path(repo_root).is_file():
         packs.append(load_rule_pack(LEARNED_PACK, repo_root))
     packs.extend(_required_packs(required))
+    team = _team_rules_pack(repo_root)
+    if team is not None:
+        packs.append(team)
     return packs
+
+
+TEAM_RULES_PACK = "team-rules"
+
+
+def _team_rules_pack(repo_root: str | None) -> RulePack | None:
+    """The org's team rules that apply in this repository (Team chat, card r2), as one pack of
+    guidance: prompt text only, never a mechanical check, so a team rule cannot fail a branch."""
+    if not _org_entitled():
+        return None
+    try:
+        from brindle import chat_cache
+        from brindle.pro import org_profiles
+
+        rules = org_profiles.team_rules_for(chat_cache.repo_address(repo_root) if repo_root else None)
+    except Exception:  # noqa: BLE001 - the org tier is optional; never break local lookups
+        return None
+    if not rules:
+        return None
+    lines = "\n".join(f"- {' '.join(r.text.split())}" for r in rules)
+    return RulePack(name=TEAM_RULES_PACK, description="Your team's rules (guidance from the org library)",
+                    prompt=f"Your team agreed these rules; follow them as guidance:\n{lines}",
+                    source="org team rules")
 
 
 def required_rule_packs(repo_root: str | None) -> tuple[str, ...]:

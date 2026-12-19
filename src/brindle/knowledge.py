@@ -309,7 +309,69 @@ def record_decision(db: DB, repo_key: str, topic: str, body: str, rationale: str
                actor=session, session=session)
     bus.publish(db, "decision.recorded", root_id=session, repo_key=repo_key,
                 decision_id=decision_id, topic=topic, supersedes=old["id"] if old else None)
-    return get_decision(db, decision_id), None
+    made = get_decision(db, decision_id)
+    share_decision(db, made, session)
+    return made, None
+
+
+def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
+    """With Team chat on (brindle Pro): ``decision`` queued for the organization's Library (outbox kind
+    ``decision``, doc ``<org>/library``), so a teammate's ``team_search`` of the Library finds it from
+    their machine (Team chat card l2). Never for a private session's decision, and a repository is
+    named only by its address, never a local path. Whether it was queued."""
+    from brindle import chat_cache, plan_outbox
+    from brindle.pro import chat_link, session_log
+
+    link = chat_link.active()
+    if link is not None and link.off:
+        return False
+    if session and (session_log.row(db, session) or {}).get("private"):
+        return False
+    if link is not None:
+        org = link.org
+        sub = (link.me or {}).get("sub") or (chat_cache.person(db, org, "me") or {}).get("sub")
+    else:
+        # The MCP server records in its own process, where the daemon's link does not exist. The outbox
+        # is shared, and the daemon's link sends what is waiting for its account on its next pass, so
+        # queue for the account the sign-in names. Not signed in, or a sign-in that can't be read, is
+        # unknown, and nothing is queued; chat never on here (or switched off, which drops the cache)
+        # leaves no ``on_since`` mark, and nothing is queued either. That local mark is read first, so a
+        # machine without Team chat never reads the keychain for a decision.
+        on = chat_cache.chat_on_orgs(db)
+        if not on:
+            return False
+        try:
+            account = chat_link.signed_in_account()
+        except RuntimeError:
+            return False
+        if account is None:
+            return False
+        org, sub = account
+        if org not in on:
+            return False
+    if not sub:
+        return False
+    lines = [f"# {decision['topic']}", "", decision["body"], ""]
+    if decision.get("rationale"):
+        lines += [f"Why: {decision['rationale']}", ""]
+    if decision.get("scope"):
+        lines += [f"Applies to: {', '.join(decision['scope'])}", ""]
+    if not str(decision.get("repo_key") or "").startswith(("/", "\\")) and ":" not in str(decision.get("repo_key") or ""):
+        lines += [f"Repository: {decision['repo_key']}", ""]
+    item = (decision["id"], "/library", {
+        "title": f"Decision: {decision['topic']}", "text": "\n".join(lines),
+        "ref": f"decision {decision['id'][:8]}"})
+    with db.tx():
+        # The daemon can make the session private, or switch chat off and drop the cache, while the
+        # sign-in was read: what the checks above saw is stale, so they are read again with the write.
+        if session and (session_log.row(db, session) or {}).get("private"):
+            return False
+        if link is None and org not in chat_cache.chat_on_orgs(db):
+            return False
+        queued = plan_outbox.queue_chat(db, str(sub), f"{org}/library", item, kind="decision")
+    if link is not None:
+        link.wake("library")
+    return queued
 
 
 def propose_decision(db: DB, repo_key: str, topic: str, body: str, rationale: str = "",

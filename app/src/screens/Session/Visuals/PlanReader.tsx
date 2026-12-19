@@ -688,7 +688,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [unshared, setUnshared] = useState(0);
   // Stop sharing and build stopped sharing but built nothing: the personal doc reads differently.
   const [personalDiffers, setPersonalDiffers] = useState(false);
-  const link = useShareLink(shareLink, `${sharingOpen}:${!!receivedPlan.gate}:${unshared}:${scopeReads}`);
+  const link = useShareLink(shareLink, `${!!receivedPlan.gate}:${unshared}:${scopeReads}`, sharingOpen);
   const [briefOpen, setBriefOpen] = useState(false);
   const [stripHost, setStripHost] = useState<HTMLDivElement | null>(null);
   const [historical, setHistorical] = useState<{ comparison: DocRevisionComparison; close(): void; original?: boolean } | null>(null);
@@ -859,8 +859,18 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // Failing says nothing new: the gate shows what was last heard, and an approval asks again.
   useEffect(() => {
     const syncingInPanel = !wasShared.current && sharingOpen && !historical && sharePeople?.syncAccess;
+    const firstScopeSync = shared && !wasShared.current ? source.takeFirstScopeSync?.() : undefined;
     wasShared.current = shared;
-    if (shared && plan.state !== "approved" && !syncingInPanel) sharing?.syncPlan(plan.id).catch(() => {});
+    if (shared && plan.state !== "approved" && !syncingInPanel) {
+      let current = true;
+      const sync = () => { if (current) sharing?.syncPlan(plan.id).catch(() => {}); };
+      if (firstScopeSync) {
+        // A dismissed panel's write still syncs access. Older daemons omit access, and a
+        // quiet draft shared earlier can open its review gate later, requiring a new sync.
+        firstScopeSync.then(synced => { if (!synced) sync(); });
+      } else sync();
+      return () => { current = false; };
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per doc, when it is known to be shared
   }, [plan.id, shared]);
   const nameOf = (who: string) => {

@@ -108,11 +108,14 @@ from brindle import paths as pathkeys
 from brindle.config import CONFIG_DIR, config_root, brindle_home
 
 KINDS = ("read", "write", "edit", "bash", "fetch", "mcp", "other")
+# A supervisor's attachment in Team chat (spec.md 5.16): a request of kind "other" whose tool is
+# "chat/attach-file:<conv>:<name>", and the org grouping that covers every one of them.
+ATTACH_FILE = "chat/attach-file"
 PATH_KINDS = ("read", "write", "edit")
 DECISIONS = ("allow", "deny", "ask")
 MATCH_TYPES = ("exact", "prefix", "glob")
 BUILTIN_MATCHERS = ("tracked", "check", "git-readonly", "git-push", "git-force", "push", "worktree",
-                    "readonly-pipeline", "rm-destructive")
+                    "readonly-pipeline", "rm-destructive", "outside-own-worktree")
 SOURCES = ("preset", "repo", "user", "learned", "profile", "org")
 STORE_SOURCES = ("preset", "user", "learned")    # what the person's store holds
 # Every field a stored rule may have (Rule.to_dict, and the 0.4.7 editor's rows).
@@ -521,7 +524,376 @@ def autonomous(cfg) -> bool:
 
 
 def preset_unmatched(name: str) -> str:
-    return PRESETS[name][1]
+    return (PRESETS.get(name) or SESSION_PRESETS[name])[1]
+
+
+# -- session presets: the restricted session (docs/design/team-chat/spec.md 5.12) ------------------
+#
+# A session started from an accepted work request runs under a preset of its own, never one of
+# PRESETS: the Settings picker lists those, and choose_preset refuses any other name. Its one
+# record is the person's store (Store.session_presets[<root id>], written by
+# service.sessions.start before the session's first process starts), and decide looks it up by
+# the session every caller already passes. The answer is the stricter of the preset's own
+# (restricted_decision: the never list, then the preset's rules and groups, then ask; saved
+# actions ignored) and the caller's own deny and ask rules. An ask under it is the person's
+# alone and approvable only once (life "once"): no saved "Allow" settles it.
+
+RESTRICTED = "restricted"
+# A deploy (Decision 82): a command any of whose words is or contains one of these, each named
+# program with one of its subcommands (None: every command of it). Refused whatever is
+# answered; a deploy this list misses is unmatched, so it asks the owner once.
+DEPLOY_WORDS = re.compile(r"deploy|publish", re.IGNORECASE)
+DEPLOY_COMMANDS: dict[str, tuple[str, ...] | None] = {
+    "kubectl": ("apply", "create", "delete", "patch", "replace", "rollout", "scale"),
+    "helm": ("install", "upgrade", "uninstall", "rollback"),
+    "terraform": ("apply", "destroy", "import"), "tofu": ("apply", "destroy", "import"),
+    "pulumi": ("up", "destroy"), "cdk": ("deploy",), "docker": ("push",), "podman": ("push",),
+    "twine": ("upload",), "gh": ("release",), "aws": None, "gcloud": None, "az": None,
+}
+# Programs that reach another host (network fetches), and git's subcommands that do.
+NETWORK_PROGRAMS = ("curl", "wget", "http", "https", "xh", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "ftp",
+                    "telnet")
+GIT_NETWORK = ("fetch", "pull", "clone", "ls-remote")
+# brindle's own tools a restricted session may call: the read-only ones and the two it reports
+# through (the request's status, and a message in the request's own thread).
+RESTRICTED_MCP_TOOLS = ("team_search", "team_read", "team_list", "kb_search", "decisions", "read_messages",
+                        "team_request_status", "team_post_message")
+# The rule every ask under a session preset carries: the person's own, once at a time.
+RESTRICTED_ASK = Rule("other", "*", "glob", "ask", "preset", 0.0, "d-restricted-ask", limits={"life": "once"},
+                      person_only=True)
+
+
+def restricted_rules(write_files: bool = False) -> list[Rule]:
+    """The restricted preset's rules: reads of the worktree, the routine allows, local git (add
+    and commit, besides the read-only commands), writes in the worktree only with
+    ``write_files``, and the denies every preset has."""
+    if write_files:
+        writes = [_seed("d-r-write", "write", "a file in the worktree", "worktree", "allow"),
+                  _seed("d-r-edit", "edit", "a file in the worktree", "worktree", "allow")]
+    else:
+        writes = [_seed("d-r-write", "write", "*", "glob", "deny"), _seed("d-r-edit", "edit", "*", "glob", "deny")]
+    local_git = [rule for cmd in ("git add", "git commit")
+                 for rule in (_preset("bash", cmd, "exact", "allow"), _preset("bash", f"{cmd} ", "prefix", "allow"))]
+    # A shell command's file operands and expansions are reads too (readonly_pipeline checks each
+    # against the read denies), so the worktree boundary restricted_never puts on the path tools
+    # is a read deny here as well.
+    return [*ROUTINE_ALLOWS, _seed("d-r-read", "read", "a file in the worktree", "worktree", "allow"), *writes,
+            _seed("d-r-read-outside", "read", "a file outside its own worktree", "outside-own-worktree", "deny"),
+            *local_git, *CREDENTIAL_DENIES, *DESTRUCTIVE_DENIES,
+            _seed("d-r-push", "bash", "git push", "git-push", "deny"),
+            _seed("d-r-env-write", "write", "*/.env*", "glob", "deny"),
+            _seed("d-r-env-edit", "edit", "*/.env*", "glob", "deny")]
+
+
+# name -> (rules, unmatched, one-line description), as PRESETS.
+SESSION_PRESETS: dict[str, tuple] = {
+    RESTRICTED: (restricted_rules, "ask",
+                 "Work accepted from an outside agent: its own worktree, local git and tests; never a push, "
+                 "merge, deploy, install, secret or network fetch; anything else asks the owner once."),
+}
+
+
+PRESET_GONE = ("this session was started under a restricted preset that is no longer recorded, so it runs "
+               "nothing until its owner starts it again")
+# The preset one decision reads (decide's ``preset_required``): read once, so the answer for the
+# whole decision can't see the entry vanish between two reads.
+_pinned_preset: ContextVar[dict[str, tuple[str, bool]] | None] = ContextVar("brindle_pinned_preset", default=None)
+
+
+def session_preset(session: str | None) -> tuple[str, bool] | None:
+    """The preset the session (a root agent's id) runs under, and whether it may write files in
+    its worktree; None for a session with none (the person's own policy)."""
+    if not session:
+        return None
+    if session in (_pinned_preset.get() or {}):
+        return _pinned_preset.get()[session]
+    store = load_store()
+    name = store.session_presets.get(session)
+    if name is None:
+        return None
+    return (name if name in SESSION_PRESETS else RESTRICTED), session in store.session_writes
+
+
+def set_session_preset(root_id: str, name: str, *, write_files: bool = False) -> None:
+    """Record that session ``root_id`` runs under ``name`` (ValueError for one not in
+    SESSION_PRESETS). Raises when the store can't be written: then nothing may launch."""
+    if name not in SESSION_PRESETS:
+        raise ValueError(f"unknown session preset {name!r}: one of {', '.join(SESSION_PRESETS)}")
+    with editing() as store:
+        store.session_presets[root_id] = name
+        store.session_writes = [r for r in store.session_writes if r != root_id] + ([root_id] if write_files else [])
+
+
+def _own_worktree(req: Request) -> bool:
+    """Whether ``req``'s path is its own worktree or inside it (not under .git): the restricted
+    preset's files, never the owner's checkout or another of the session's."""
+    if not req.path or not req.worktree:
+        return False
+    real, root = _realpath(req.path), os.path.realpath(req.worktree)
+    if real == root:
+        return req.kind == "read"
+    rel = _inside(real, root)
+    return bool(rel) and ".git" not in Path(rel).parts
+
+
+# The shell commands a restricted session may use to read or list files, as a positive list. Each is
+# (flags that take nothing, options that take a value, whether its first operand is a pattern);
+# only these single letters are understood (no long options, no recursion, no following links) and
+# every file operand must be a literal name or a pattern whose every match is inside the worktree.
+# Anything else a file reader or lister is asked to do is refused (_shell_reads_outside).
+_SHELL_READERS: dict[str, tuple[str, str, bool]] = {
+    "cat": ("nbsAET", "", False), "tac": ("", "", False), "rev": ("", "", False), "nl": ("", "", False),
+    "head": ("qv", "nc", False), "tail": ("qv", "nc", False), "wc": ("lwcmL", "", False),
+    "ls": ("1aAlhdtrSFGp", "", False), "sort": ("nrufbdhV", "", False), "uniq": ("cdui", "", False),
+    "cut": ("s", "dfc", False), "grep": ("nilcwvoxFEHhsqLI", "emABC", True),
+    "egrep": ("nilcwvoxFHhsqLI", "emABC", True), "fgrep": ("nilcwvoxHhsqLI", "emABC", True),
+}
+# Programs that list names, not contents, besides those of NAME_ONLY that only handle text.
+_LISTERS = frozenset({"ls", "tree", "find", "du", "df", "stat", "realpath", "readlink", "fd", "fdfind"})
+# git add/commit: the long flags and the short letters a restricted session may give them (a message
+# with -m, paths); any other option, such as -F or --template, reads a file and is refused.
+_GIT_LOCAL_FLAGS = frozenset({"--all", "--amend", "--no-edit", "--no-verify", "--allow-empty", "--quiet",
+                              "--verbose", "--signoff", "--dry-run", "--update", "--"})
+_GIT_LOCAL_LETTERS = "aAsnqvu"
+_FIND_TESTS = ("-name", "-iname", "-type", "-maxdepth", "-mindepth")
+
+
+def _shell_reads_outside(req: Request) -> bool:
+    """Whether a shell command is not one a restricted session may run for reading or listing
+    files, by what the session may touch: the commands of _SHELL_READERS (and find with -name,
+    -iname, -type, -maxdepth, -mindepth; sed -n with a print script; git add and commit with a
+    message and paths) used only with the options they list and with file operands that are
+    literal names or patterns every match of which is inside its own worktree (_own_worktree,
+    through symlinks). Any other file reader or lister, option or operand that can't be read exactly
+    (a variable, a pattern with a POSIX class, one matching too much) is refused, as the Read
+    path tool refuses a file outside the worktree. A command none of this concerns passes."""
+    from brindle.native.permissions import _simple_commands
+
+    parsed = _simple_commands(req.command or "")
+    cwd = req.cwd or req.worktree
+
+    def inside(word: str) -> bool:
+        """``word`` is a literal name, or a pattern, whose every match is in the worktree."""
+        # A bare "-" is stdin to some programs and a file name to others (ls -): checked as a name.
+        if any(c in word for c in "$`") or any(m in word for m in ("[:", "[=", "[.")):
+            return False
+        names = _expanded(req, word)
+        if names is None or any(name.startswith("-") and name != "-" and not word.startswith("-") for name in names):
+            return False    # or a match the program would read as an option (-fscript), not a file
+        return all(
+            _own_worktree(replace(req, kind="read", command=None, path=os.path.join(cwd, name))) for name in names)
+
+    def operands(args: list[str], flags: str, values: str, pattern_first: bool) -> list[str] | None:
+        """The file operands of ``args`` read with the options given, or None for an unsupported form."""
+        found, i, patterned, ended = [], 0, False, False
+        while i < len(args):
+            arg = args[i]
+            i += 1
+            if ended or arg == "-" or not arg.startswith("-"):
+                found.append(arg)
+            elif arg == "--":
+                ended = True
+            elif arg.startswith("--"):
+                return None
+            elif re.fullmatch(r"-\d+", arg) and values:    # head -5
+                continue
+            else:
+                for n, letter in enumerate(arg[1:], 1):
+                    if letter in flags:
+                        continue
+                    if letter not in values:
+                        return None
+                    patterned = patterned or letter == "e"
+                    if n == len(arg) - 1:    # its value is the next word
+                        if i >= len(args):
+                            return None
+                        i += 1
+                    break
+        if pattern_first and not patterned:
+            if not found:
+                return None
+            found = found[1:]
+        return found
+
+    def git_paths(gargs: list[str]) -> list[str] | None:
+        """The paths of a git add or commit that uses only the supported options, else None."""
+        paths, i = [], 0
+        while i < len(gargs):
+            arg = gargs[i]
+            i += 1
+            if arg in _GIT_LOCAL_FLAGS:
+                continue
+            if arg.startswith("--message="):
+                continue
+            if arg == "--message" or re.fullmatch(r"-[%s]*m" % _GIT_LOCAL_LETTERS, arg):
+                if i >= len(gargs):
+                    return None
+                i += 1    # the message is the next word
+            elif re.fullmatch(r"-[%s]*(m.*)?" % _GIT_LOCAL_LETTERS, arg) and arg != "-":
+                continue    # flags, or flags then -m with its message attached
+            elif arg.startswith("-"):
+                return None
+            else:
+                paths.append(arg)
+        return paths
+
+    for words, _after in parsed or []:
+        program, args = os.path.basename(words[0]), words[1:]
+        if program == "git":
+            for sub, gargs in _git_calls(shlex.join(words)):
+                if sub in ("add", "commit"):
+                    paths = git_paths(gargs)
+                    if paths is None or not all(inside(p) for p in paths):
+                        return True
+            continue
+        if program == "find":
+            paths = list(itertools.takewhile(lambda a: not a.startswith("-"), args))
+            tests, j = args[len(paths):], 0
+            while j < len(tests):
+                if tests[j] == "-print":
+                    j += 1
+                elif tests[j] in _FIND_TESTS and j + 1 < len(tests):
+                    j += 2
+                else:
+                    return True    # any other test or action (-L, -newer, -exec, -follow ...) is unsupported
+            if not all(inside(p) for p in paths):
+                return True
+            continue
+        if program == "sed":
+            if args[:1] != ["-n"] or len(args) < 2 or not _sed_readonly(args[:2]) or "-e" in args[:2]:
+                return True
+            # GNU sed takes options after its operands too (-f/script): none is supported there.
+            if any(f.startswith("-") and f != "-" for f in args[2:]) or not all(inside(f) for f in args[2:]):
+                return True
+            continue
+        from_files = frozenset(READONLY_PROGRAMS) | _LISTERS | {"awk", "jq", "yq", "rg", "diff", "tree"}
+        if program not in from_files - (NAME_ONLY - _LISTERS) - {"tr"} and program not in _SHELL_READERS:
+            continue
+        supported = _SHELL_READERS.get(program)
+        files = operands(args, *supported) if supported else None
+        if files is None or not all(inside(f) for f in files):
+            return True
+    return False
+
+
+def restricted_never(req: Request, write_files: bool) -> Decision | None:
+    """The deny for what the restricted preset never allows, whatever is answered, or None:
+    files outside the worktree, writes it wasn't given, a push, a merge, a deploy (DEPLOY_WORDS,
+    DEPLOY_COMMANDS), an install, a network fetch and MCP tools other than RESTRICTED_MCP_TOOLS."""
+    def never(what: str) -> Decision:
+        return Decision("deny", f"the restricted preset never allows {what}",
+                        _seed("d-restricted-never", req.kind, what, "exact", "deny"))
+
+    if req.kind in PATH_KINDS:
+        if not _own_worktree(req):
+            return never("a file outside its worktree")
+        if req.kind != "read" and not write_files:
+            return never("writing files: the request did not ask to")
+        return None
+    if req.kind == "fetch":
+        return never("a network fetch")
+    if req.kind == "mcp":
+        return None if _restricted_tool(req.tool) else never("an MCP tool other than brindle's own read-only ones")
+    if req.kind != "bash" or not req.command:
+        return None
+    from brindle import permission_groups
+
+    command = req.command
+    if _shell_reads_outside(req):
+        return never("a file outside its worktree")
+    for sub, args in _git_calls(command, loose=True):
+        if sub == "push":
+            return never("a push")
+        if sub == "merge":
+            return never("a merge")
+        if sub in GIT_NETWORK or sub == "remote" and args[:1] == ["update"]:
+            return never("a network fetch")
+    if any(words[1:3] == ["pr", "merge"] for words in _program_invocations(command, "gh", loose=True)):
+        return never("a merge")
+    if DEPLOY_WORDS.search(command):
+        return never("a deploy")
+    for program, subs in DEPLOY_COMMANDS.items():
+        for words in _program_invocations(command, program, loose=True):
+            if subs is None or any(w in subs for w in words[1:3]):
+                return never("a deploy")
+    for program in (*permission_groups.INSTALLERS, "python", "python3"):
+        for words in _program_invocations(command, program, loose=True):
+            pip = program.startswith("python") and words[1:4] == ["-m", "pip", "install"]
+            if pip or permission_groups._installs(os.path.basename(words[0]), words):
+                return never("installing packages")
+    for program in NETWORK_PROGRAMS:
+        if _program_invocations(command, program, loose=True):
+            return never("a network fetch")
+    for words in _program_invocations(command, "rsync", loose=True):
+        if any(":" in w and not w.startswith("-") for w in words[1:]):
+            return never("a network fetch")
+    return None
+
+
+def _restricted_tool(tool: str) -> bool:
+    for prefix in ("mcp__brindle__", "mcp_brindle_"):
+        if tool.startswith(prefix):
+            return tool[len(prefix):] in RESTRICTED_MCP_TOOLS
+    return False
+
+
+def _strictest(*answers: Decision) -> Decision:
+    order = {"allow": 0, "ask": 1, "deny": 2}
+    return max(answers, key=lambda d: order[d.decision])
+
+
+def restricted_decision(req: Request, *, checks: list[str] | None, write_files: bool) -> Decision:
+    """The restricted preset's own answer: the never list, then its rules and capability
+    groups (permission_groups.preset_groups), then ask for what nothing covers. No saved action
+    is weighed."""
+    from brindle import permission_groups
+
+    denied = restricted_never(req, write_files)
+    if denied is not None:
+        return denied
+    if req.kind == "mcp":
+        return Decision("allow", "one of brindle's own read-only tools, which the restricted preset allows")
+    # A Team chat attachment (attach_file) is the one "other" request the restricted lead may ask the owner
+    # for, once: no capability group's deny applies to it, so the preset's unmatched ask does. Its rules
+    # (denies) and every other request keep the preset's groups.
+    groups = {} if _team_chat_attachment(req) else permission_groups.preset_groups(RESTRICTED)
+    return _decide(req, checks=checks, rules=restricted_rules(write_files), unmatched="ask", session=None,
+                   saved=[], spend=False, groups=groups)
+
+
+def _team_chat_attachment(req: Request) -> bool:
+    """Whether ``req`` is the request :func:`attach_file` builds (a supervisor's Team chat attachment)."""
+    return req.provider == "team-chat" and req.kind == "other" and req.tool.startswith(ATTACH_FILE + ":")
+
+
+def _once_only(answer: Decision) -> Decision:
+    """An ask under a session preset: the person's alone, and approvable only once."""
+    reason = answer.reason if answer.reason.endswith("asking the user") else answer.reason + "; asking the user"
+    return Decision("ask", reason + " (once only, under the restricted preset)", RESTRICTED_ASK,
+                    (RESTRICTED_ASK, *(r for r in answer.asks if r is not RESTRICTED_ASK)))
+
+
+def _decide_session_preset(req: Request, preset: tuple[str, bool], *, checks: list[str] | None,
+                           rules: list[Rule] | None, session: str, saved: list[SavedAction] | None,
+                           spend: bool) -> Decision:
+    """decide for a session under a session preset: the stricter of the preset's own answer and
+    the caller's own deny and ask rules (no allow from elsewhere applies). An ask is settled only
+    by the person's one-time approval of exactly this request (_once_approval)."""
+    _name, write_files = preset
+    own = restricted_decision(req, checks=checks, write_files=write_files)
+    if own.decision == "deny":
+        return own
+    rules = all_rules(req.repo_root or None) if rules is None else rules
+    kept = [r for r in rules if r.decision in ("deny", "ask")]
+    caller = _decide(req, checks=checks, rules=kept, unmatched="allow", session=None, saved=[], spend=False,
+                     groups={})
+    answer = _strictest(own, caller)
+    if answer.decision != "ask":
+        return answer
+    once = _once_approval(req, saved, session)
+    if once is not None and (not spend or spend_saved_use(once.id)):
+        return Decision("allow", "the person approved this exact request once", RESTRICTED_ASK, saved=once.id)
+    return _once_only(answer)
 
 
 # -- providers: Claude Code ------------------------------------------------------------------
@@ -535,6 +907,13 @@ CLAUDE_KINDS = {
 }
 # An MCP tool's name (mcp__<server>__<tool>), as a Claude Code hook matcher regex.
 MCP_TOOL_PATTERN = "mcp__.*"
+
+
+def attach_file(conv: str, name: str, path: str, worktree: str, repo_root: str, agent: str) -> Request:
+    """The request a supervisor's attachment asks (spec.md 5.16): kind ``other``, its tool the pattern
+    ``chat/attach-file:<conv>:<name>``, decided by :func:`decide` like every other request."""
+    return Request("team-chat", "other", f"{ATTACH_FILE}:{conv}:{name}", cwd=worktree, worktree=worktree,
+                   repo_root=repo_root, path=path, agent=agent)
 
 
 def from_claude(payload: dict, worktree: str = "", repo_root: str = "", agent: str = "") -> Request | None:
@@ -2720,6 +3099,8 @@ def _builtin_matches(rule: Rule, req: Request, checks: list[str]) -> bool:
         return req.kind == "read" and is_tracked(req.path, session_roots(req))
     if rule.match_type == "worktree":
         return req.kind in PATH_KINDS and _in_worktree(req)
+    if rule.match_type == "outside-own-worktree":
+        return req.kind == "read" and not _own_worktree(req)
     command = (req.command or "").strip()
     if not command:
         return False
@@ -4026,14 +4407,28 @@ def prints_credentials(req: Request, depth: int = 0, *, plain: bool = False) -> 
 def decide(req: Request | None, *, checks: list[str] | None = None,
            rules: list[Rule] | None = None, unmatched: str | None = None,
            session: str | None = None, saved: list[SavedAction] | None = None,
-           spend: bool = False, groups: dict[str, dict] | None = None) -> Decision:
+           spend: bool = False, groups: dict[str, dict] | None = None,
+           preset_required: bool = False) -> Decision:
     """The policy's answer for ``req`` (see _decide), under a Team org's
     controls (permission_grants.org_decision), which come first: an org
     Block is final, and an org Ask stands over every allow (a rule's, the
     preset's, a capability group's) unless the member's own policy denies,
-    settled only by a saved approval within the org's limits."""
+    settled only by a saved approval within the org's limits.
+    ``preset_required``: the session was started under a session preset (a work
+    request's); a deny when its entry is gone, and otherwise the one read of it
+    answers the whole decision."""
     if req is None or req.kind not in KINDS:
         return Decision("ask", "brindle couldn't read the request")
+    if preset_required:
+        found = session_preset(session)
+        if found is None:
+            return Decision("deny", PRESET_GONE)
+        token = _pinned_preset.set({**(_pinned_preset.get() or {}), str(session): found})
+        try:
+            return decide(req, checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved,
+                          spend=spend, groups=groups)
+        finally:
+            _pinned_preset.reset(token)
     context = dict(checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved, groups=groups)
     if req.tool == "PowerShell":
         return _decide_powershell(req, spend=spend, **context)
@@ -4156,6 +4551,9 @@ def _decide_written(req: Request, *, checks: list[str] | None, rules: list[Rule]
                   groups=groups)
     if own.decision == "deny":
         return own
+    if session_preset(session) is not None:
+        # Under a session preset no saved action settles the org's Ask either: once, by the person.
+        return own if own.decision == "ask" else _once_only(org)
     asks = tuple(dict.fromkeys([org.rule, *own.asks, *([own.rule] if own.decision == "ask" and own.rule else [])]))
     settled = permission_grants.settle(req, org.rule, load_store().saved if saved is None else saved,
                                        session=session, asks=asks, spend=spend)
@@ -4202,6 +4600,11 @@ def _decide(req: Request, *, checks: list[str] | None, rules: list[Rule], unmatc
     answer lets the call run, so a saved action with a use budget spends a use."""
     if req is None or req.kind not in KINDS:
         return Decision("ask", "brindle couldn't read the request")
+    preset = session_preset(session)
+    if preset is not None:
+        # A session under a session preset (a restricted session): every caller passes its session.
+        return _decide_session_preset(req, preset, checks=checks, rules=rules, session=session, saved=saved,
+                                      spend=spend)
     store = None
     if rules is None or unmatched is None or saved is None:
         store = load_store()
@@ -7029,6 +7432,11 @@ class Store:
     # The capability groups' baselines (brindle.permission_groups); none: ``unmatched`` for every group.
     groups: dict[str, dict] = field(default_factory=dict)
     unsupported_version: bool = False   # written by a newer engine: read fail-closed, never rewritten
+    # root agent id -> its session preset (SESSION_PRESETS): written only by the session start an
+    # accepted work request makes (service.sessions.start), before its first process starts.
+    session_presets: dict[str, str] = field(default_factory=dict)
+    # The sessions among those that may write files in their worktree (the request's allow.write_files).
+    session_writes: list[str] = field(default_factory=list)
 
     @property
     def blocking_rules(self) -> list[Rule]:
@@ -7056,7 +7464,8 @@ class Store:
             data["saved"] = [s.to_dict() for s in self.saved]
         if self.prompts:
             data["prompts"] = self.prompts
-        for name in ("groups", "agy_managed", "agy_created", "agy_repos", "codex_hook"):
+        for name in ("groups", "agy_managed", "agy_created", "agy_repos", "codex_hook", "session_presets",
+                     "session_writes"):
             if getattr(self, name):
                 data[name] = getattr(self, name)
         return json.dumps(data, indent=2) + "\n"
@@ -7106,7 +7515,7 @@ V2_PRESET = "autonomous"    # a 0.4.7 store whose editor chose no preset
 V2_PUSH_LEVELS = {"branch": ("destination", "general"), "remote": ("remote", "remote"),
                   "repo": ("repository", "repository"), "all": ("all", "all")}
 STORE_KEYS = ("version", "preset", "unmatched", "rules", "approvals", "saved", "prompts", "agy_managed",
-              "agy_created", "agy_repos", "codex_hook", "groups")
+              "agy_created", "agy_repos", "codex_hook", "groups", "session_presets", "session_writes")
 
 
 def _editor_preset(rules: list[Rule]) -> tuple[str | None, set[str]]:
@@ -7260,8 +7669,11 @@ def load_store() -> Store:
     from brindle import permission_groups
 
     groups = permission_groups.normalized(data["groups"], unmatched, preset) if data.get("groups") else {}
+    presets = data.get("session_presets") if isinstance(data.get("session_presets"), dict) else {}
     store = Store(rules, approvals, preset, unmatched, saved, prompts, managed, strings(data.get("agy_created")),
-                  repos, codex, unsupported, {k: v for k, v in data.items() if k not in STORE_KEYS}, groups)
+                  repos, codex, unsupported, {k: v for k, v in data.items() if k not in STORE_KEYS}, groups,
+                  session_presets={k: v for k, v in presets.items() if isinstance(k, str) and isinstance(v, str)},
+                  session_writes=strings(data.get("session_writes")))
     if legacy:
         _migrate(store, data)
         try:
