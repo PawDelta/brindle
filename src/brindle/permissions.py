@@ -674,8 +674,7 @@ def _shell_reads_outside(req: Request) -> bool:
 
     def inside(word: str) -> bool:
         """``word`` is a literal name, or a pattern, whose every match is in the worktree."""
-        if word == "-":
-            return True
+        # A bare "-" is stdin to some programs and a file name to others (ls -): checked as a name.
         if any(c in word for c in "$`") or any(m in word for m in ("[:", "[=", "[.")):
             return False
         names = _expanded(req, word)
@@ -761,7 +760,8 @@ def _shell_reads_outside(req: Request) -> bool:
         if program == "sed":
             if args[:1] != ["-n"] or len(args) < 2 or not _sed_readonly(args[:2]) or "-e" in args[:2]:
                 return True
-            if not all(inside(f) for f in args[2:]):
+            # GNU sed takes options after its operands too (-f/script): none is supported there.
+            if any(f.startswith("-") and f != "-" for f in args[2:]) or not all(inside(f) for f in args[2:]):
                 return True
             continue
         from_files = frozenset(READONLY_PROGRAMS) | _LISTERS | {"awk", "jq", "yq", "rg", "diff", "tree"}

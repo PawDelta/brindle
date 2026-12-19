@@ -549,6 +549,9 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
         "A leading find option before the starting path must not hide the path")),
     pytest.param("find . -newer {repo}/README.md", marks=pytest.mark.variant(
         "A find test compares with a file: the file is read for its time")),
+    pytest.param("ls -", marks=pytest.mark.variant("A bare dash is a file name to ls: here a link to the checkout")),
+    pytest.param("sed -n 1p -f{repo}/README.md", marks=pytest.mark.variant(
+        "GNU sed takes an option after its operands: the attached script file is read")),
     pytest.param("rg x README.md", marks=pytest.mark.variant(
         "A reader the restricted preset has no supported form for is refused, even on a local file")),
     pytest.param("find -L sub* -name x", marks=pytest.mark.variant(
@@ -561,6 +564,7 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     db, root, ws = _accepted(client, repo)
     (Path(repo) / "README.md").write_text("owner's readme\n")
     (Path(ws.path) / "outward").symlink_to(Path(repo) / "README.md")
+    (Path(ws.path) / "-").symlink_to(Path(repo), target_is_directory=True)
     (Path(ws.path) / "subdir").mkdir()
     (Path(ws.path) / "subdir" / "outdir").symlink_to(Path(repo), target_is_directory=True)
     rel = os.path.relpath(repo, ws.path)
