@@ -501,7 +501,11 @@ def pane_session(db: DB, tmp_path: Path, monkeypatch, provider: str, failing: li
     return tell, ran, link, api
 
 
-@pytest.mark.parametrize("cut", ["buffer", "pane moved"])
+@pytest.mark.parametrize("cut", [
+    pytest.param("buffer", marks=pytest.mark.variant(
+        "A failed buffer load must release the delivery claim before any pane write is attempted")),
+    "pane moved",
+])
 def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_once(db, tmp_path, monkeypatch, cut):
     """The paste stopped before anything was written into the pane: preparing it failed, or the pane changed
     while the attempt recorded that it was about to write (checked again after that record, so nothing goes
