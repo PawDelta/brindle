@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 from conftest import sh
-from brindle import autopilot, codemap, gates, spawn, workspaces
+from portable import py
+from brindle import autopilot, codemap, config, gates, spawn, workspaces
 from brindle.db import Agent
 
 
@@ -17,6 +18,37 @@ def _script(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("workspace_env", [
+    pytest.param({}, marks=pytest.mark.variant("a repo with two slots still shares CPUs with the whole host pool")),
+    pytest.param({"PYTEST_XDIST_AUTO_NUM_WORKERS": "9", "BRINDLE_CHECK_CPUS": "9", "VITEST_MAX_WORKERS": "9"},
+                 marks=pytest.mark.variant("workspace values cannot override the gate's worker caps")),
+])
+def test_check_cpu_share_uses_host_slots(db, repo, monkeypatch, workspace_env):
+    (repo / ".brindle").mkdir()
+    (repo / ".brindle" / "config.json").write_text(json.dumps({"check_concurrency": 2}))
+    ws = workspaces.adopt_root(db, str(repo))
+    monkeypatch.setattr(config.os, "cpu_count", lambda: 18)
+    monkeypatch.setattr(config, "_memory_gb", lambda: 32)
+    monkeypatch.setenv("VITEST_MAX_WORKERS", "18")
+    check = py("import os; print(*(os.getenv(k) for k in "
+               "('PYTEST_XDIST_AUTO_NUM_WORKERS', 'BRINDLE_CHECK_CPUS', 'VITEST_MAX_WORKERS')))")
+
+    ok, output = gates.run_checked(db, ws, check, workspace_env, 30, full=True)
+
+    assert ok and output.splitlines()[-1] == "3 3 3", output
+
+
+@pytest.mark.variant("an unlimited repo must still wait when the host's check slots are occupied")
+def test_check_cpu_share_caps_admission_when_repo_disables_its_limit(db, repo, monkeypatch):
+    (repo / ".brindle").mkdir()
+    (repo / ".brindle" / "config.json").write_text(json.dumps({"check_concurrency": 0}))
+    ws = workspaces.adopt_root(db, str(repo))
+    monkeypatch.setattr(config, "host_check_concurrency", lambda: 1)
+
+    with gates._check_slot(1), pytest.raises(gates.Abandoned, match="^slot$"):
+        gates.run_checked(db, ws, py("pass"), {}, 30, cancel=lambda: True, full=True)
 
 
 def test_pre_pr_on_a_tree_that_passed_in_full_runs_nothing_again(db, repo, monkeypatch):

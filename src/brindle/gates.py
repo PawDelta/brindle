@@ -408,10 +408,15 @@ def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
     """Run ``cmd`` once a slot is free (``timeout`` covers the run, not the
     wait). A run that goes far past the command's last passing duration in
     this repo is reported to the supervisor while it is still running."""
-    from brindle.config import check_xdist_workers
+    from brindle.config import check_xdist_workers, host_check_concurrency
 
-    slots = _concurrency(ws)
-    env = {"PYTEST_XDIST_AUTO_NUM_WORKERS": str(check_xdist_workers(slots)), **env}
+    host_slots = host_check_concurrency()
+    repo_slots = _concurrency(ws)
+    slots = min(repo_slots, host_slots) if repo_slots > 0 else host_slots
+    cpus = str(check_xdist_workers(host_slots))
+    # Every repo draws from the same slot pool. These caps also take precedence
+    # over inherited values, including for the Vitest run in check_new_tests.py.
+    env = {**env, "BRINDLE_CHECK_CPUS": cpus, "PYTEST_XDIST_AUTO_NUM_WORKERS": cpus, "VITEST_MAX_WORKERS": cpus}
     ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots)
     if not ok and autopilot.TIMED_OUT in out:
         # A timeout under load says nothing about the code: run once more when

@@ -82,11 +82,16 @@ def _skipped(paths: list[str]) -> bool:
     return False
 
 
+def _worker_limit(flag: str) -> list[str]:
+    cpus = os.environ.get("BRINDLE_CHECK_CPUS")
+    return [f"{flag}={cpus}"] if cpus else []
+
+
 def app_unit() -> int:
     if _skipped(["app"]):
         return 0
     return _steps(_app_deps,
-                  lambda: _run(["npx", "vitest", "run"], APP),
+                  lambda: _run(["npx", "vitest", "run", *_worker_limit("--maxWorkers")], APP),
                   lambda: _run(["npx", "tsc", "-b"], APP))
 
 
@@ -123,7 +128,8 @@ def app_e2e() -> int:
         return 0
     env = {**os.environ, "CI": "1"}
     return _steps(_app_deps, _app_browser,
-                  lambda: _run(["npx", "playwright", "test", "--project=chromium", "e2e/flows.e2e.ts"], APP, env=env))
+                  lambda: _run(["npx", "playwright", "test", "--project=chromium", "e2e/flows.e2e.ts",
+                                *_worker_limit("--workers")], APP, env=env))
 
 
 COMMANDS = {"app-unit": app_unit, "api-schema": api_schema, "app-e2e": app_e2e}
