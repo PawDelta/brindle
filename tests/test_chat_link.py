@@ -1332,3 +1332,41 @@ def test_f3_a_session_type_conversation_is_cached_with_no_schema_change():
     assert cached(db, "s_root1") == [1, 2, 3]
     assert chat_cache.conv_row(db, ORG, "s_root1")["type"] == "session"
     assert db.conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == schema
+
+
+class ProfileApi(FakeApi):
+    """A server whose person profile another device changes: the bootstrap's `me` is what it holds now."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.profile: dict = {"handle": "maya", "notify": {"paused": False}}
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        boot["me"] = {**boot["me"], **self.profile}
+        return boot
+
+
+def test_profile_refresh_another_devices_profile_change_reaches_the_cached_me():
+    # Device A holds the profile it read at bootstrap. Device B pauses notifications and changes the
+    # handle; the server's `profile` person event reaches A, whose `GET /chat` serves the cached `me`.
+    api = ProfileApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    states: list[str] = []
+    link._publish = lambda db, what, **fields: states.append(what)
+
+    async def scenario() -> None:
+        await link.refresh()
+        assert chat_cache.person(db, ORG, "me")["handle"] == "maya"
+        api.profile = {"handle": "maya2", "notify": {"paused": True}}      # device B's change
+        states.clear()
+        await link.on_person_event({"seq": 1, "t": "profile"})
+        await link.stop()
+
+    asyncio.run(scenario())
+
+    me = chat_cache.person(db, ORG, "me")
+    assert (me["handle"], me["notify"]) == ("maya2", {"paused": True})
+    assert (link.me["handle"], link.me["notify"]) == ("maya2", {"paused": True})
+    assert "state" in states
