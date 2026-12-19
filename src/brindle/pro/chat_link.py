@@ -1176,7 +1176,8 @@ class ChatLink:
         try:
             page = await self._server(self.api.around, conv, seq, 0)
         except ChatError as e:
-            if e.code == "not_a_member" or e.status == 404:
+            # A 404 can refer to the message alone. Keep the edit pending like an empty read.
+            if e.code == "not_a_member":
                 raise
             log.debug("brindle: reading %s:%s again was refused: %s", conv, seq, e)
             return False
@@ -1217,7 +1218,8 @@ class ChatLink:
         try:
             page = await self._server(self.api.thread, conv, root, seq - 1, 1)
         except ChatError as e:
-            if e.code == "not_a_member" or e.status == 404:
+            # A missing thread root also gives a generic 404.
+            if e.code == "not_a_member":
                 raise
             log.debug("brindle: reading %s:%s/%s again was refused: %s", conv, root, seq, e)
             return False
