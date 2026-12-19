@@ -87,10 +87,23 @@ it("shows a frozen revision and a reviewer's post-approval request in the websit
 
   expect(gate.state).toBe("changes_requested");
   expect(gate.reviewers?.find((r) => r.sub === "u_kai")?.status).toBe("changes_requested");
-  const site = server({ design: signedThenAsked });
+  const next = { ...signedThenAsked, rev: 3, revisions: [
+    ...signedThenAsked.revisions, { rev: 3, author: "u_sam", source: "freeze", at: 30 },
+  ] };
+  const reopened = sharedDesign(DOC, next, ME);
+  expect(reopened.gate).toMatchObject({ state: "waiting", signed: 0, waiting_on: ["u_kai"] });
+  expect(reopened.threads).toContainEqual(expect.objectContaining({ id: 7, rev: 2, status: "open" }));
+  const feedback = { id: 9, kind: "comment", status: "open", author: "u_kai", at: 40, anchor: { kind: "section", section: "lede" } };
+  const updated = { ...next, threads: [...next.threads, { ...feedback, rev: 3 }] };
+  expect(sharedDesign(DOC, updated, ME).gate?.state).toBe("changes_requested");
+  // Older Library views can omit the thread revision.
+  expect(sharedDesign(DOC, { ...next, threads: [feedback] }, ME).gate?.state).toBe("changes_requested");
+
+  const site = server({ design: next });
   const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: site.fetch }, DOC);
   const { events } = await client.sharedDesignHistory(DOC);
   expect(events.filter((e) => e.kind === "changes" || e.kind === "freeze")).toMatchObject([
+    { kind: "freeze", actor: "u_sam", at: 30, version: 3 },
     { kind: "changes", actor: "u_kai", at: 20, rev: 2 },
     { kind: "freeze", actor: "u_sam", at: 2, version: 2 },
   ]);
