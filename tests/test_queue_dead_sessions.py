@@ -134,3 +134,17 @@ def test_worker_stalling_after_its_hold_releases_the_task(db, sessions):
     assert start()
     assert db.get_task("new").state == "started"
     assert set(sessions.told) == {"a", "b"}
+
+
+def test_queued_task_of_a_removed_session_releases_the_task(db, sessions):
+    # The incident: b's automatic merge task was queued on the file, then b's
+    # supervisor record was removed while its workspace remained.
+    sessions.refs["refs/heads/session"] = "b-clean"
+    db.add_task(Task("bq", REPO, None, "b", "b", "developer", "merge origin/main", "assign", 1, None, None,
+                     tasks._dumps(["src/shared.py"]), None, "pending", 0))
+    start = sessions.pending()
+    assert not start()
+    assert tasks._loads(db.get_task("new").depends_on) == ["task:bq"]
+    db.delete_agent("b")
+    assert start()
+    assert db.get_task("new").state == "started"

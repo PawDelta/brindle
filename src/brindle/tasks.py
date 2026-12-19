@@ -552,7 +552,7 @@ def stalled_holder(db: DB, holder: str, repo_root: str, *, probe: bool = True) -
     """Why another session's ``holder`` in ``repo_root`` can't make progress,
     or None. The holder is a worker id or ``task:<id>`` (stalled when its own
     worker is paused, closed, locked to another sign-in or long idle with no
-    live process, or when its session is), or a session's ``workspace:<id>``
+    live process, or when its session is or its record is gone), or a session's ``workspace:<id>``
     or attached-repo branch (stalled when every session owning it is). A task
     is never held behind such work: it starts with a warning instead. Without
     ``probe`` the sign-in lock isn't asked (assign's reply reads only the
@@ -573,11 +573,12 @@ def stalled_holder(db: DB, holder: str, repo_root: str, *, probe: bool = True) -
     now = time.time()
     if worker is not None and worker.parent_id and (why := _agent_stalled(worker, probe, now)):
         return f"its worker {worker.id} {why}"
-    roots = [r for r in map(db.get_agent, dict.fromkeys(root_ids)) if r is not None]
-    whys = [_agent_stalled(r, probe, now) for r in roots]
+    # A session whose supervisor's record was removed lands nothing either.
+    roots = [(rid, db.get_agent(rid)) for rid in dict.fromkeys(root_ids)]
+    whys = [_agent_stalled(r, probe, now) if r else "is gone" for _, r in roots]
     if not whys or not all(whys):
         return None
-    return "; ".join(f"session {r.id} {why}" for r, why in zip(roots, whys))
+    return "; ".join(f"session {rid} {why}" for (rid, _), why in zip(roots, whys))
 
 
 def _unless_stalled(db: DB, clash: Clash, repo_root: str, *, probe: bool = True) -> Clash:
