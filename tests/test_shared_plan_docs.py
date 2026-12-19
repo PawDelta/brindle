@@ -1918,6 +1918,7 @@ def test_local_author_sees_an_optional_reviewers_request_on_its_imported_thread(
     assert plans.to_dto(db, plans.get(db, pid))["gate"]["change_request_threads"] == []
 
 
+@pytest.mark.variant("a teammate's request must never message the author's supervisor by itself")
 def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db, parts):
     pid, lib, net = parts
     sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
