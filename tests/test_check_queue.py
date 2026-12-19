@@ -254,6 +254,7 @@ class FakePytest:
         return session.exitstatus == 0, f"$ {cmd}\nexit {session.exitstatus}"
 
 
+@pytest.mark.variant("the conftest's selection of only the over-limit tests, which coverage does not measure")
 def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, monkeypatch):
     """The suite passed but one test ran past the limit under load: brindle
     runs that one test again, alone and without xdist, and passes it when it
@@ -284,7 +285,8 @@ def test_a_run_failed_only_on_durations_reruns_just_those_tests_alone(db, repo, 
     pytest.param({SLOW: ("passed", 21.0)}, {FAST: ("passed", 0.1)}, 0, 2,
                  id="a rerun that no longer finds the test is no pass"),
     pytest.param({SLOW: ("passed", 21.0)}, {SLOW: ("passed", 1.0)}, 1, 2,
-                 id="after a timeout's extra run there is no duration rerun"),
+                 id="after a timeout's extra run there is no duration rerun",
+                 marks=pytest.mark.variant("guards that reruns never multiply: a timeout's extra run is the last")),
 ])
 def test_a_duration_rerun_never_turns_a_real_failure_into_a_pass(db, repo, monkeypatch, first, again,
                                                                   timed_out, runs):
