@@ -346,17 +346,74 @@ def test_private_boundary_transcript_written_while_private_is_never_uploaded(tmp
 
 @pytest.mark.parametrize(("created_at", "offered"), [
     pytest.param(1, False, marks=pytest.mark.variant("A session older than Team chat stays private when only tagged")),
-    (200, True),
+    pytest.param(200, True, marks=pytest.mark.variant("A session newer than Team chat is still offered once tagged")),
 ])
 def test_private_boundary_a_tag_is_not_consent_to_share_an_older_session(tmp_path, monkeypatch, created_at, offered):
     db = DB()
     native_session(db, tmp_path, monkeypatch, created_at)
-    chat_cache.set_person(db, "org_1", "on_since", 100)
-    session_log.set_tag(db, "root_1", "mine")                     # before the uploader's first pass over it
+    session_log.set_tag(db, "root_1", "mine")                     # a tag-only row, before chat came on (or was
+    chat_cache.set_person(db, "org_1", "on_since", 100)           # switched off and on again, later)
     assert (session_log._context(db, "org_1", "root_1", {}) == CONV) is offered
     assert session_log.row(db, "root_1")["tag"] == "mine"
     session_log.set_private(db, "root_1", False)                  # the person's own choice shares it
     assert session_log._context(db, "org_1", "root_1", {}) == CONV
+
+
+def test_private_boundary_a_batch_read_before_privacy_is_not_saved_over_the_reopened_position(
+        tmp_path, monkeypatch):
+    from brindle.native import events as native_events
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    log_file.record("assistant", text="public")
+    read = native_events.Follower.events
+
+    def read_then_switch(self, limit=None):
+        events = read(self, limit)
+        monkeypatch.setattr(native_events.Follower, "events", read)     # only this one read is overtaken
+        session_log.set_private(db, "root_1", True)
+        log_file.record("assistant", text="secret")
+        session_log.set_private(db, "root_1", False)
+        session_log.note_offered(db, "root_1", "org_1", CONV)
+        return events
+
+    monkeypatch.setattr(native_events.Follower, "events", read_then_switch)
+    assert uploader.upload_log(db, "root_1") == 0       # the stale batch is discarded
+    log_file.record("assistant", text="after")
+    uploader.upload_log(db, "root_1")
+    assert logged_texts(db) == ["after"]
+
+
+def test_private_boundary_an_unreadable_transcript_keeps_the_session_private(tmp_path, monkeypatch):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    transcript = native_session(db, tmp_path, monkeypatch)
+    log_file = EventLog(transcript)
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {}, holds=object())
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    session_log.set_private(db, "root_1", True)
+    log_file.record("assistant", text="secret")
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        if self == transcript:
+            raise PermissionError("transient")
+        return real_stat(self, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "stat", stat)
+        with pytest.raises(OSError):
+            session_log.set_private(db, "root_1", False)
+    assert session_log.row(db, "root_1")["private"]
+    session_log.set_private(db, "root_1", False)                    # access is back: the boundary is the end
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    log_file.record("assistant", text="after")
+    uploader.upload_log(db, "root_1")
+    assert logged_texts(db) == ["after"]
 
 
 def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():

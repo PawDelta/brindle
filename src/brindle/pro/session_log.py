@@ -297,33 +297,19 @@ def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
         boundary = max(int((before or {}).get("log_seq") or 0), _transcript_end(db, root_id))
         with db.tx() as c:
             # Offered again at the uploader's next check, as a new start; the server keeps no old log.
-            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={}, status_at=None, session_conv=None,
-                  log_seq=boundary)
+            # ``shared``: the person's own choice, the one thing that offers a session older than chat.
+            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={"shared": True}, status_at=None,
+                  session_conv=None, log_seq=boundary)
         return {"private": False, "delete_log": False, "org": before["org"] if before else None}
 
 
-def _predates_chat(db: DB, root_id: str, orgs: Any) -> bool:
-    """Whether the session started before Team chat came on for any of ``orgs`` (``on_since``)."""
-    root = db.get_agent(root_id)
-    if root is None:
-        return False
-    for org in orgs:
-        on_since = chat_cache.person(db, org, "on_since")
-        if isinstance(on_since, (int, float)) and root.created_at < on_since:
-            return True
-    return False
-
-
-def set_tag(db: DB, root_id: str, tag: str, org: str | None = None) -> None:
-    """The tag the person typed, or the server's choice: later messages and statuses carry it. A tag is not
-    consent to share: where it makes the session's row, a session that started before chat came on (for
-    ``org``, else any organization) is private as the uploader would have made it, until the person's switch."""
+def set_tag(db: DB, root_id: str, tag: str) -> None:
+    """The tag the person typed, or the server's choice: later messages and statuses carry it. It is
+    metadata only: a row made by a tag is no consent to share (``_context`` decides at offer time)."""
     if not TAG.match(tag):
         raise ValueError("a tag is 1 to 16 lower-case letters, digits and dashes, starting with a letter or digit")
     with db.tx() as c:
-        fresh = c.execute("SELECT 1 FROM chat_sessions WHERE root_id=?", (root_id,)).fetchone() is None
-        orgs = [org] if org else sorted(chat_cache.chat_on_orgs(db))
-        _save(c, root_id, tag=tag, **({"private": 1} if fresh and _predates_chat(db, root_id, orgs) else {}))
+        _save(c, root_id, tag=tag)
 
 
 def forget(db: DB, root_id: str) -> None:
@@ -604,7 +590,9 @@ def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -
     if ws is None or scratch.is_scratch(ws.repo_root):
         return None
     on_since = chat_cache.person(db, org, "on_since")
-    if found is None and isinstance(on_since, (int, float)) and root.created_at < on_since:
+    # A row that was never offered and the person never shared is metadata only (a tag): no consent.
+    metadata_only = found is None or (not found["org"] and not found["sent"].get("shared"))
+    if metadata_only and isinstance(on_since, (int, float)) and root.created_at < on_since:
         with db.tx() as c:     # started while chat was off: private without a switch
             _save(c, root_id, private=1)
         return None
@@ -724,6 +712,13 @@ class Uploader:
         if not events and follower.seq == int(found.get("log_seq") or 0):
             return 0
         with _lock(root_id), db.tx() as c:
+            # The batch was read before this lock: the person may have gone private (and reopened, moving the
+            # saved position past what was written meanwhile) since. Such a batch is discarded, never saved
+            # over the newer position; the follower is read again from the saved one.
+            now = row(db, root_id) or {}
+            if not offered(db, root_id) or int(now.get("log_seq") or 0) != since:
+                self._followers.pop(root_id, None)
+                return 0
             queued = _queue_events(db, root_id, events)
             _save(c, root_id, log_seq=follower.seq)
         if queued:

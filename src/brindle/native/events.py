@@ -135,14 +135,18 @@ def _drop_cut_off_tail(f) -> None:
     f.truncate(0)
 
 
-def _last_seq(path: Path) -> int:
+def _last_seq(path: Path, strict: bool = False) -> int:
     """The highest ``seq`` in ``path`` (0 if none), read from its end. Only a
     record ended by its newline is written: anything after the last newline,
     whole JSON or not, is a write cut off, which the next record drops
     (_drop_cut_off_tail), so it never counts here either."""
     try:
         size = path.stat().st_size
+    except FileNotFoundError:
+        return 0
     except OSError:
+        if strict:
+            raise
         return 0
     window = 64 * 1024
     with path.open("rb") as f:
@@ -162,8 +166,9 @@ def _last_seq(path: Path) -> int:
 
 
 def last_seq(path: Path | str) -> int:
-    """The highest ``seq`` written to the transcript at ``path`` (0 if none)."""
-    return _last_seq(Path(path))
+    """The highest ``seq`` written to the transcript at ``path``: 0 when there is none (no file yet). Any
+    other failure to read it is raised, not read as "empty"."""
+    return _last_seq(Path(path), strict=True)
 
 
 def _seq_of(line: bytes) -> int | None:
