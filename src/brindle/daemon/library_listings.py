@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 from brindle.service.errors import ServiceError
@@ -12,6 +14,76 @@ if TYPE_CHECKING:
     from starlette.requests import Request
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _ListingIdentity:
+    """The session shared by all scope workers, and the owner allowed to receive their answers."""
+
+    client: Any
+    store: Any
+    sub: str
+    org: str
+    signin: str | None
+
+    @classmethod
+    def capture(cls, repo: str | None) -> _ListingIdentity:
+        from brindle import keystore
+        from brindle.daemon.routes_actions import _docs_entitlement, upstream_error
+        from brindle.pro import analysis_docs, auth, credentials
+
+        store = credentials.request_store() or credentials.default_store()
+        try:
+            pinned = auth.warm_pin(store)
+            # Cold keychain backends may briefly cache a read made before another process signed in.
+            signin = auth.signin_generation() if pinned is None else None
+            if pinned is not None:
+                store, _ = pinned
+            ent = _docs_entitlement(repo, store)
+            client, store = analysis_docs._session(store=store)
+        except (auth.AuthError, keystore.CredentialError, OSError) as e:
+            raise upstream_error(e) from e
+        return cls(client, store, ent.sub, ent.org_id, signin)
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.client.base, self.sub, self.org)
+
+    def owns(self, record: dict) -> bool:
+        from brindle.pro import analysis_docs, auth, license
+
+        try:
+            if auth.base_url(record.get("base_url")) != self.client.base:
+                return False
+            ent = license.verify(record.get("entitlement") or "", issuer=self.client.base)
+        except (auth.AuthError, license.LicenseError):
+            return False
+        return ((ent.sub, ent.org_id) == (self.sub, self.org)
+                and analysis_docs.FEATURE in ent.features and not ent.in_grace)
+
+    def check(self) -> None:
+        from brindle import keystore
+        from brindle.daemon.routes_actions import upstream_error
+        from brindle.pro import auth
+
+        try:
+            # Bypass request_load's memo. A warm store checks its pinned generation here.
+            if self.owns(self.store.load() or {}) and (self.signin is None or auth.signin_generation() == self.signin):
+                return
+        except (keystore.CredentialError, OSError) as e:
+            raise upstream_error(e) from e
+        raise ServiceError("account_changed", "The Library sign-in changed during this read.", 503)
+
+
+_identity: ContextVar[_ListingIdentity | ServiceError | None] = ContextVar("library_listing_identity", default=None)
+
+
+def _listing_identity() -> _ListingIdentity | None:
+    identity = _identity.get()
+    if isinstance(identity, ServiceError):
+        # A local-only listing must not start reading a newly signed-in person's server Library.
+        raise identity
+    return identity
 
 
 def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | None = None,
@@ -25,12 +97,14 @@ def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | No
     from brindle.daemon.routes_actions import _docs_entitlement, doc_scope, upstream_error
     from brindle.pro import analysis_docs, auth
 
-    ent = _docs_entitlement(repo)
+    identity = _listing_identity()
+    ent = identity or _docs_entitlement(repo)
     query = dict(query or {})
     if scope:
         query.update(zip(("scope_kind", "scope_id"), doc_scope(scope, ent.sub)))
     try:
-        return analysis_docs.api(method, path + (f"?{urlencode(query)}" if query else ""), body)
+        pin = dict(client=identity.client, store=identity.store, expect=identity.owns) if identity else {}
+        return analysis_docs.api(method, path + (f"?{urlencode(query)}" if query else ""), body, **pin)
     except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
         raise upstream_error(e) from e
 
@@ -39,8 +113,8 @@ def docs_api(method: str, path: str, body: dict | None = None, *, repo: str | No
 # (the designs, the folders, a scope picker) asks for them first, and each ask is one of the person's
 # 120 Library reads a minute, shared by all their devices. Who reads which team changes rarely.
 SCOPES_KEPT_SECONDS = 30.0
-_scopes_kept: dict[tuple[str, str], tuple[float, list[dict]]] = {}
-_scopes_asking: dict[tuple[str, str], threading.Lock] = {}
+_scopes_kept: dict[tuple[str, str, str], tuple[float, list[dict]]] = {}
+_scopes_asking: dict[tuple[str, str, str], threading.Lock] = {}
 _scopes_lock = threading.Lock()
 
 
@@ -55,21 +129,28 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
     (``{kind, id, name, can_share}``; their teams too, docs or not). Kept
     for SCOPES_KEPT_SECONDS per account and org; reads asked together are
     one server call."""
-    from brindle.daemon.routes_actions import DOC_SCOPES, _docs_entitlement, docs_api
+    from brindle.daemon.routes_actions import DOC_SCOPES, docs_api
 
-    ent = _docs_entitlement(repo)
-    key = (ent.sub, ent.org_id)
+    identity = _listing_identity() or _ListingIdentity.capture(repo)
+    key = identity.key
     with _scopes_lock:
         asking = _scopes_asking.setdefault(key, threading.Lock())
     with asking:
         with _scopes_lock:
             kept = _scopes_kept.get(key)
         if kept is None or time.monotonic() - kept[0] >= SCOPES_KEPT_SECONDS:
-            scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
+            token = _identity.set(identity)
+            try:
+                scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
+            finally:
+                _identity.reset(token)
             kept = (time.monotonic(), [s for s in scopes or [] if isinstance(s, dict)
                                        and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)])
+            identity.check()
             with _scopes_lock:
                 _scopes_kept[key] = kept
+        else:
+            identity.check()
     return [dict(s) for s in kept[1]]
 
 
@@ -90,29 +171,37 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
     """``read()``, kept under ``key``; when the server can't answer it for now, the last answer kept."""
     import copy
 
-    from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now
+    from brindle.daemon.routes_actions import refused_for_now
     from brindle.daemon.routes_read import _RefusedForNow, _repo
 
     try:
-        ent = _docs_entitlement(_repo(request))
-        key = (ent.sub, ent.org_id, *key)
-    except ServiceError:
+        identity = _ListingIdentity.capture(_repo(request))
+        key = (*identity.key, *key)
+        token = _identity.set(identity)
+    except ServiceError as e:
         # Not entitled or not signed in, or the lookup failed for now: no account to keep a last list
         # under or answer with, so the read below is the whole answer, its refusals translated as ever
-        # (and this Mac's plans stand in for it, in analysis_docs). The lookup is made once, before the
-        # read, so an account that changes while it runs never has its list kept under another's.
-        key = None
+        # (and this Mac's plans stand in for it, in analysis_docs).
+        identity = None
+        token = _identity.set(e)
     try:
         got = read()
     except (ServiceError, _RefusedForNow) as e:
         error = e.error if isinstance(e, _RefusedForNow) else e
-        with _listings_lock:
-            kept = _listings.get(key) if key else None
-        if kept is None or not refused_for_now(error):
+        if identity:
+            identity.check()
+        if not identity or not refused_for_now(error):
             raise error  # noqa: B904 - the refusal itself, as the server gave it
+        with _listings_lock:
+            kept = _listings.get(key)
+        if kept is None:
+            raise error  # noqa: B904
         log.info("library listing refused for now (%s): answered with the last one", error.code)
         return copy.deepcopy(kept)
-    if key:
+    finally:
+        _identity.reset(token)
+    if identity:
+        identity.check()
         with _listings_lock:
             _listings.pop(key, None)
             _listings[key] = copy.deepcopy(got)

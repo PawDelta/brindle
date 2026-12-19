@@ -660,6 +660,7 @@ def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -
     if metadata_only and isinstance(on_since, (int, float)) and root.created_at < on_since:
         with db.tx() as c:     # started while chat was off: private without a switch
             _save(c, root_id, private=1)
+        tell_session_changed(db, org, root_id)
         return None
     if ws.repo_root not in addresses:
         addresses[ws.repo_root] = chat_cache.repo_address(ws.repo_root)
