@@ -121,6 +121,9 @@ class VersionedApi(FakeApi):
         self.calls.append(("conversation", conv))
         return {"conversation": dict(self.conv), "members": 2}
 
+    def set_links(self, conv, addresses, version):
+        return self.patch_conv(conv, {"links": addresses, "if_version": version})
+
     def patch_conv(self, conv: str, body: dict) -> dict:
         self.calls.append(("patch", conv, body["if_version"]))
         if body["if_version"] != self.conv["version"]:
@@ -177,12 +180,28 @@ def test_bootstrap_concurrent_create(monkeypatch):
     assert not chat_cache.conv_row(DB(), api.org, "c_new")
 
 
-def test_bootstrap_channel_edit_keeps_rename_and_repo_link_while_refreshing_counts(monkeypatch):
-    class ChannelApi(VersionedApi):
-        def set_links(self, conv, addresses, version):
-            return self.patch_conv(conv, {"links": addresses, "if_version": version})
+def test_remote_links_survive_local_replacement_and_unlink(monkeypatch):
+    api = VersionedApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/links"
+    remote = "github.com/acme/remote"
+    local = {"/old": "github.com/acme/old", "/new": "github.com/acme/new"}
+    monkeypatch.setattr(DB, "repo_activity", lambda self: list(local))
+    monkeypatch.setattr(chat_cache, "repo_address", local.get)
+    api.conv["links"] = [remote, local["/old"]]
 
-    api = ChannelApi(convs={"c_general": []})
+    changed = client.put(path, json={"repos": ["/new"], "if_version": 3})
+    assert changed.status_code == 200
+    assert sorted(api.conv["links"]) == sorted([remote, local["/new"]])
+    assert client.put(path, json={"repos": [], "if_version": 3}).status_code == 409
+    assert local["/new"] in api.conv["links"]
+    assert client.put(path, json={"repos": []}).status_code == 200
+    assert api.conv["links"] == [remote]
+
+
+def test_bootstrap_channel_edit_keeps_rename_and_repo_link_while_refreshing_counts(monkeypatch):
+    api = VersionedApi(convs={"c_general": []})
     link = signed_in(monkeypatch, api)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     address = "github.com/acme/search"
