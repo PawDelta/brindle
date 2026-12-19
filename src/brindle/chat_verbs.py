@@ -175,6 +175,11 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
             raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
                             "repository isn't linked to a channel you are in, or Team chat is off")
         ctx = _Ctx(db, org, sub, link, root_id)
+        if _request_bound(ctx):
+            args = dict(args)       # _request_scope pins a post's channel to the request's own
+            waiting = _request_scope(ctx, verb, args)
+            if waiting is not None:
+                return waiting
         if verb not in ("team_search", "team_read", "team_list"):
             return _DAEMON[verb](ctx, args)
         with _cache_read(db, sub, link):        # rows read for this account are discarded if another took the cache
@@ -393,23 +398,151 @@ def _request_mark(ctx: _Ctx) -> dict | None:
     return made
 
 
+def _request_bound(ctx: _Ctx) -> bool:
+    """Whether the session was started for a work request (section 5.12): its mark names a preset, or the
+    person's store holds a preset entry for it. Unknown counts as bound."""
+    from brindle import agents, permissions
+
+    if agents.preset_required(ctx.db, ctx.root_id):      # a lookup that fails reads as yes
+        return True
+    try:
+        return permissions.session_preset(ctx.root_id) is not None
+    except Exception:  # noqa: BLE001 - an unreadable store is no evidence the session is free
+        return True
+
+
+# What a session started for a work request does in Team chat, checked here at the daemon's dispatch, so it
+# holds whichever tool, provider or process (a test the lead runs) reached the verb: its request's status and
+# acts (team_request_status, that request only), messages in its request's thread (team_post_message,
+# _restrict_to_request_thread), and reads of its request's card and thread. Any other read runs only once the
+# owner allows that exact read, once (_ask_owner_to_read); anything else is refused.
+REQUEST_SCOPE_VERBS = ("team_request_status", "team_post_message", "team_search", "team_read", "team_list")
+
+
+def _request_scope(ctx: _Ctx, verb: str, args: Args) -> str | None:
+    """None when ``verb`` may run for this request-bound session now; else the answer it gets instead (the
+    owner was asked). Raises for what is outside the request."""
+    if verb not in REQUEST_SCOPE_VERBS:
+        raise VerbError("this session was started for a work request: in Team chat it reports on that request "
+                        "(team_request_status, and team_post_message in its thread) and reads it, nothing else")
+    made = _request_mark(ctx)
+    if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):
+        raise VerbError("this session's accepted request isn't known here, so it can't use Team chat")
+    if verb == "team_post_message":
+        # Only the request's own conversation is looked at, by its id: any other channel named gets the same
+        # refusal whether or not the owner is in it (_post keeps it to the request's thread after this).
+        from brindle import chat_cache
+
+        want = str(args.get("channel") or "").strip().lstrip("#")
+        with _cache_read(ctx.db, ctx.sub, ctx.link):
+            row = chat_cache.conv_row(ctx.db, ctx.org, made["conv"]) or {}
+        try:
+            name = json.loads(row.get("row") or "{}").get("name") or ""
+        except ValueError:
+            name = ""
+        if not want or want not in (made["conv"], name):
+            raise VerbError(_thread_only(made))
+        args["channel"] = made["conv"]
+        return None
+    if verb == "team_request_status":
+        if str(args.get("id") or "").removeprefix("request:") != made["request"]:
+            raise VerbError(f"this session was started for work request request:{made['request']}: it reads and "
+                            "acts on that request only")
+        return None
+    if verb == "team_read" and _in_request_thread(args, made):
+        return None
+    return _ask_owner_to_read(ctx, verb, args, made)
+
+
+def _in_request_thread(args: Args, made: dict) -> bool:
+    """Whether a ``team_read`` names only the request's card or a reply in its thread (no lines around it)."""
+    if args.get("around"):
+        return False
+    try:
+        conv, seq, root = _parse(str(args.get("id") or ""))
+    except VerbError:
+        return False
+    return conv == made["conv"] and (root == made["seq"] or root is None and seq == made["seq"])
+
+
+def _ask_owner_to_read(ctx: _Ctx, verb: str, args: Args, made: dict) -> str | None:
+    """A read beyond the request: None (run it) when the owner allowed exactly this read once, which this
+    spends; else the owner is asked (permissions.chat_read, approvable once) and the answer says to call
+    again. A policy deny refuses."""
+    from brindle import agents, permissions
+    from brindle.config import load_repo_config
+
+    agent = ctx.db.get_agent(ctx.root_id)
+    ws = ctx.db.get_workspace(agent.workspace_id) if agent else None
+    if ws is None:
+        raise VerbError("this session's worktree isn't known, so it reads nothing beyond its request")
+    wanted = {k: args[k] for k in SCHEMAS[verb] if args.get(k) not in (None, "")}
+    req = permissions.chat_read(verb, wanted, ws.path, ws.repo_root, ctx.root_id)
+    cfg = load_repo_config(ws.repo_root)
+    required = agents.preset_required(ctx.db, ctx.root_id)
+    decision = permissions.decide(req, checks=cfg.checks, rules=permissions.all_rules(ws.repo_root),
+                                  session=ctx.root_id, spend=True, preset_required=required)
+    if decision.decision == "deny":
+        raise VerbError(f"this read is refused: {decision.reason}")
+    if decision.decision == "allow":
+        return None
+    approval = (ctx.root_id, ctx.org, ctx.sub, req.tool)
+    with _asking_lock:
+        # The owner's live allow of exactly this read, used once: the preset's ask and an org Ask alike (neither
+        # is settled by a saved approval under the preset), and only after decide found no deny just now.
+        if approval in _read_approvals:
+            _read_approvals.discard(approval)
+            return None
+    later =(f"Reading beyond work request request:{made['request']} needs your owner's allow, once for this exact "
+             f"read. Call {verb} again with the same arguments once they allow it.")
+    asked = (ctx.root_id, permissions.CHAT_READ, frozenset({req.tool}))
+    with _asking_lock:
+        if asked in _asking:
+            return "Still waiting for your owner. " + later
+        _asking[asked] = True
+    reason = (f"the session started for work request {made['request']} (sent from outside) wants to read "
+              f"Team chat beyond that request: {verb} {json.dumps(wanted, sort_keys=True)}")
+
+    def ask() -> None:
+        from brindle.db import DB
+
+        db = DB()
+        try:
+            held = db.get_agent(ctx.root_id)
+            answer = agents._hold_for_app(db, held, req, reason, None, keep=False, hold=cfg.permission_hold_seconds,
+                                          from_daemon=True) if held else None
+            # Under the preset an allow is once, whatever was picked; and only while the session, the account
+            # and the policy still allow it.
+            if answer in ALLOWED and _still_allowed(db, ctx, [req], required) is not None:
+                with _asking_lock:
+                    _read_approvals.add(approval)
+        finally:
+            with _asking_lock:
+                _asking.pop(asked, None)
+            db.conn.close()
+
+    _background(ask)
+    return "Your owner has been asked. " + later
+
+
 def _restrict_to_request_thread(ctx: _Ctx, conv: str, root: Any) -> None:
     """A session accepted under a preset (section 5.12) posts only in its request's thread: the channel
     and the root message recorded at acceptance. Checked before anything is staged or queued, and closed
     when the mark is missing or unreadable (the session's own preset entry still says it is bound), belongs
     to another account, or predates the recorded root."""
-    from brindle import permissions
-    from brindle.pro import session_log
-
-    raw = session_log.request_of(ctx.db, ctx.root_id)
-    if not (raw or {}).get("preset") and permissions.session_preset(ctx.root_id) is None:
+    if not _request_bound(ctx):
         return
     made = _request_mark(ctx)
     if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):
         raise VerbError("this session's accepted request isn't known here, so it can't post")
     if conv != made["conv"] or root != made["seq"]:
-        raise VerbError("this session was started for a work request: it posts only in that request's thread "
-                        f"(thread chat:{made['conv']}:{made['seq']})")
+        raise VerbError(_thread_only(made))
+
+
+def _thread_only(made: dict) -> str:
+    """The one refusal of a post outside the request's thread, whatever channel or thread it named."""
+    return ("this session was started for a work request: it posts only in that request's thread "
+            f"(thread chat:{made['conv']}:{made['seq']})")
 
 
 def _post(ctx: _Ctx, args: Args) -> str:
@@ -516,6 +649,9 @@ ALLOWED = ("allow_once", "allow_always")
 _PostIdentity = tuple[str, str, str | None, dict, list[tuple[Path, bytes]]]
 _asking: dict[tuple[str, str, frozenset[str]], _PostIdentity] = {}
 _asking_lock = threading.Lock()
+# The owner's allows of one exact read beyond a work request (_ask_owner_to_read), each used once, by session,
+# org, owner and the read's chat/read tool. Kept in the daemon only: after a restart the owner is asked again.
+_read_approvals: set[tuple[str, str, str, str]] = set()
 
 
 def _background(work: Any) -> None:
