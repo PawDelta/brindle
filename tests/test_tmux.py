@@ -308,6 +308,7 @@ def test_sidebar_hook_stays_silent_when_its_respawn_fails(tmp_path, monkeypatch)
     assert "no pane" in log.read_text() and "restarting it failed" in log.read_text()
 
 
+@pytest.mark.variant("launch tests run these lines but none reads the window name back; only this asserts the title")
 def test_window_title_follows_the_session_name_and_its_rename(tmp_path, db, repo):
     """The chat window reads `<id> · <name>` like its sidebar row; renaming or clearing retitles it."""
     from brindle import autopilot, sessions, workspaces
