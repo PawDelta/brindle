@@ -7612,6 +7612,31 @@ def _migrate(store: Store, data: dict) -> None:
     seed_preset(store, name)
 
 
+def _supported_store_version(data: dict) -> bool:
+    version = data.get("version", 1)
+    return type(version) is int and 1 <= version <= STORE_VERSION
+
+
+def _valid_session_presets(data: dict) -> bool:
+    presets = data.get("session_presets", {})
+    return isinstance(presets, dict) and all(isinstance(name, str) for name in presets.values())
+
+
+def session_preset_absent(session: str) -> bool:
+    """Only confirmed absence warrants stopping a session. Read the file without
+    seeding, migrating or substituting load_store's fallback for a failed read.
+    Authorization still requires a positive session_preset lookup."""
+    try:
+        data = json.loads(store_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or not _supported_store_version(data):
+        return False
+    return _valid_session_presets(data) and session not in data.get("session_presets", {})
+
+
 def load_store() -> Store:
     """The person's store. A new one is seeded from DEFAULT_PRESET; one from
     before presets is migrated (_migrate), keeping its user and learned
@@ -7631,8 +7656,7 @@ def load_store() -> Store:
         return Store()
     if not isinstance(data, dict):
         return Store()
-    version = data.get("version", 1)
-    if type(version) is not int or not 1 <= version <= STORE_VERSION:
+    if not _supported_store_version(data):
         return Store(unsupported_version=True, unmatched="deny")
     legacy = "preset" not in data
     rules, unsupported = [], []
@@ -7676,6 +7700,9 @@ def load_store() -> Store:
                   session_writes=strings(data.get("session_writes")))
     if legacy:
         _migrate(store, data)
+        # Don't turn an unreadable preset record into a confirmed deletion on disk.
+        if not _valid_session_presets(data):
+            return store
         try:
             _write_store(path, store)
         except OSError:

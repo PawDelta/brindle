@@ -844,7 +844,7 @@ def stop_without_preset(db: DB, root_id: str) -> bool:
     with agents.resume_lock(root_id):
         made, root = request_of(db, root_id), db.get_agent(root_id)
         if (not made or not made.get("preset") or made.get("stopped") or root is None
-                or root.status in ("done", "failed") or permissions.session_preset(root_id) is not None):
+                or root.status in ("done", "failed") or not permissions.session_preset_absent(root_id)):
             return False
         # The existing Stop (its work kept), then the root failed with the reason, which the Inbox shows.
         if root.status != "paused":
