@@ -403,6 +403,7 @@ def test_release_owner_switch_cannot_stop_retained_worker(db, session, library, 
 
 
 @pytest.mark.variant("retained builds still check local work and send progress and handover details")
+@pytest.mark.slow("three real worktrees, two merges and real pushes per row: ~1.7s alone, over 10s on the loaded check run")
 @pytest.mark.parametrize("action", ["release", "assign", "draft_claim", "retain_ref"])
 def test_board_can_give_up_a_retained_build(db, session, library, checkout, action):
     boss, _ = session
