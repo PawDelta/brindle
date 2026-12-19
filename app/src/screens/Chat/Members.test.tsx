@@ -10,7 +10,31 @@ afterEach(cleanup);
 
 describe("stale_members", () => {
   const row = { conv: "c", type: "channel", version: 1, head: 3 };
-  const account = (sub: string) => ({ on: true, org: "org", me: { sub, handle: sub }, conversations: [row] });
+  const account = (sub: string, conversation = row) => ({ on: true, org: "org", me: { sub, handle: sub }, conversations: [conversation] });
+
+  it("does not open the previous person's group after an account switch", async () => {
+    const store = createAppStore();
+    const dm = { ...row, type: "dm" };
+    store.dispatch({ type: "chat_state", state: account("a", dm) });
+    let resolve!: (value: ChatConvDTO) => void;
+    const pending = new Promise<ChatConvDTO>((done) => { resolve = done; });
+    const client = {
+      chatMembers: async () => ({ members: [{ sub: "a" }, { sub: "b" }] }),
+      chatPeople: async () => ({ people: [{ kind: "person", sub: "jon", name: "Jon" }] }),
+      chatCreate: () => pending,
+    } as unknown as DaemonClient;
+    render(<StoreContext.Provider value={store}>
+      <Members client={client} conv={dm} onClose={vi.fn()}
+        onGroup={(made) => store.dispatch({ type: "chat_conv", conv: made.conv, row: made })} />
+    </StoreContext.Provider>);
+    await screen.findByRole("option", { name: "Jon" });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "person:jon" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: /Start a group/ }));
+    act(() => store.dispatch({ type: "chat_state", state: account("b", dm) }));
+    await act(async () => { resolve({ conv: "group", type: "dm" }); });
+    expect(store.getState().chat.convs.group).toBeUndefined();
+  });
 
   async function saving() {
     const store = createAppStore();
