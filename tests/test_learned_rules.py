@@ -463,8 +463,10 @@ def test_r2_findings_upload_with_a_stable_key(db, tmp_path, pro, team):
         team.uploads.clear()
 
         def answer(ids):
-            # bare except on a, b and the private branch; the pooled problem on http; the typo left out
-            return bare_except(ids[:3]) + [{"key": pooled_key, "rule": "Set a timeout.", "findings": ids[3:4]}]
+            # bare except on a and b; the private branch's own problem; the pooled problem on http; the typo
+            # left out
+            return (bare_except(ids[:2]) + [{"title": "unpinned deps", "rule": "Pin.", "findings": ids[2:3]}]
+                    + [{"key": pooled_key, "rule": "Set a timeout.", "findings": ids[3:4]}])
 
         learned_rules.refresh(db, root, FakeModel(answer))
         [(repo, rows)] = team.uploads
@@ -501,7 +503,8 @@ def _private_session(db, root, branch):
     "supervisor"])
 def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_path, pro, team, gone):
     """The grouping failed while a private session was live; by the next refresh its workspace (or its lead) is
-    gone. Its finding has no known owner now and stays on this machine; a public one still goes up."""
+    gone. Its finding has no known owner now and stays on this machine; a public one filed in the same group
+    still goes up, in its own words, not the group's, which the private finding helped word."""
     from brindle.db import Agent, Workspace
 
     root = str(tmp_path)
@@ -510,7 +513,7 @@ def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_pa
     db.add_agent(Agent("lead-pub", "ws-feat/pub", "supervisor", "claude", None, "interactive", "idle", "",
                        None, 0))
     db.add_agent(Agent("r-pub", "ws-feat/pub", "reviewer", "claude", "lead-pub", "review", "done", "", None, 0))
-    review(db, root, "feat/p", "bare except", reviewer="r-p")
+    review(db, root, "feat/p", "bare except in secret-billing-svc", reviewer="r-p")
     review(db, root, "feat/pub", "bare except", reviewer="r-pub")
 
     def broken(ids):
@@ -522,31 +525,41 @@ def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_pa
     else:
         db.delete_agent("lead-p")                 # session retention drops the lead, keeping its workspace
     team.uploads.clear()
-    learned_rules.refresh(db, root, FakeModel(bare_except))
-    [(_repo, rows)] = team.uploads
-    assert [r["branch"] for r in rows] == ["feat/pub"]
+    learned_rules.refresh(db, root, FakeModel(lambda ids: bare_except(ids, title="bare except in secret-billing-svc")))
+    [(_repo, uploaded)] = team.uploads
+    assert [r["branch"] for r in uploaded] == ["feat/pub"]
+    assert "secret-billing-svc" not in uploaded[0]["summary"]
 
 
-def test_r2_private_cleanup_a_reused_branch_shares_only_its_public_finding(db, tmp_path, pro, team):
+def test_r2_private_cleanup_a_reused_branch_shares_only_its_public_finding(db, tmp_path, pro, team,
+                                                                           monkeypatch):
     """A private session's branch, removed, then started again by a public session: the new workspace has
     the old one's id and branch, but its owner says nothing about the review made before it existed."""
+    import time
+
     from brindle.db import Agent, Workspace
 
+    clock = [1000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
     root = str(tmp_path)
     _private_session(db, root, "feat/x")
-    review(db, root, "feat/x", "bare except", reviewer="r-p")
+    review(db, root, "feat/x", "unpinned deps", reviewer="r-p")
     db.delete_workspace("ws-feat/x")
-    [first] = rows(db, root)
-    later = first.ts + 1
-    db.add_workspace(Workspace("ws-feat/x", root, "p", "worktree", "feat/x", "main", root, None, "", later))
+    clock[0] = 2000.0                           # the public session starts after the private review
+    db.add_workspace(Workspace("ws-feat/x", root, "p", "worktree", "feat/x", "main", root, None, "", 2000.0))
     db.add_agent(Agent("lead-pub", "ws-feat/x", "supervisor", "claude", None, "interactive", "idle", "", None,
-                       later))
-    db.add_agent(Agent("r-pub", "ws-feat/x", "reviewer", "claude", "lead-pub", "review", "done", "", None, later))
-    review(db, root, "feat/x", "bare except again", reviewer="r-pub")
+                       2000.0))
+    db.add_agent(Agent("r-pub", "ws-feat/x", "reviewer", "claude", "lead-pub", "review", "done", "", None, 2000.0))
+    clock[0] = 3000.0
+    review(db, root, "feat/x", "bare except", reviewer="r-pub")
     team.uploads.clear()
-    learned_rules.refresh(db, root, FakeModel(bare_except))
+
+    def answer(ids):                            # the private review and the public one: two problems
+        return [{"title": "unpinned deps", "rule": "Pin.", "findings": ids[:1]},
+                {"title": "bare except", "rule": "Catch specific exceptions.", "findings": ids[1:2]}]
+    learned_rules.refresh(db, root, FakeModel(answer))
     [(_repo, uploaded)] = team.uploads
-    assert [r["branch"] for r in uploaded] == ["feat/x"]
+    assert [r["key"] for r in uploaded] == [learned_rules.finding_key(ADDRESS, "title:bare except")]
 
 
 def test_r2_a_rule_change_pushes_the_index(db, tmp_path, pro, team):

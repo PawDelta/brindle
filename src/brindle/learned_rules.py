@@ -748,25 +748,25 @@ def anchor_of(rule: LearnedRule) -> str:
     return f"title:{_norm(rule.title)}"
 
 
-_REVIEWED_IN = re.compile(r"^Review of \S+ \(workspace (?P<ws>\S+)\)")
+_REVIEWED_IN = re.compile(r"^Review of (?P<branch>\S+) \(workspace (?P<ws>\S+)\)")
 
 
-def _shareable(db: DB, findings: list[Finding]) -> set[int]:
-    """The ids of the findings known to come from a session that isn't private. Each is traced from its
-    own review: the reviewer that wrote it, else the agents of the workspace it names, as long as that
-    workspace (and agent) already existed when it was written. A workspace id and a branch name are
-    reused by later sessions, so a branch alone says nothing about a review's owner. A finding whose
-    owner can't be traced (its workspace removed since, a lead gone from the chain) is not shareable."""
-    if not findings:
+def _shareable(db: DB, ids: set[int]) -> set[int]:
+    """The ids, of the findings' history rows ``ids``, of those known to come from a session that isn't
+    private. Each is traced from its own review: the reviewer that wrote it, else the agents of the
+    workspace it names, as long as that workspace (and agent) already existed when it was written. A
+    workspace id and a branch name are reused by later sessions, so a branch alone says nothing about a
+    review's owner. A finding whose owner can't be traced (its workspace removed since, a lead gone from
+    the chain, its row pruned) is not shareable."""
+    if not ids:
         return set()
     agents = {r["id"]: r for r in db.conn.execute(
         "SELECT a.id, a.parent_id, a.workspace_id, a.created_at, COALESCE(s.private, 0) AS private "
         "FROM agents a LEFT JOIN chat_sessions s ON s.root_id = a.id")}
     workspaces = {r["id"]: r for r in db.conn.execute("SELECT id, branch, created_at FROM workspaces")}
-    ids = [f.id for f in findings]
-    marks = ",".join("?" * len(ids))
-    written = {r["id"]: r for r in db.conn.execute(
-        f"SELECT id, agent_id, ts, result FROM history WHERE id IN ({marks})", ids)}
+    written = db.conn.execute(
+        "SELECT id, agent_id, ts, branch, result FROM history WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(ids)),)).fetchall()
 
     def owner(agent_id: str) -> str:
         """``private``, ``public``, or ``unknown`` (an ancestor that is gone, or a loop)."""
@@ -784,19 +784,17 @@ def _shareable(db: DB, findings: list[Finding]) -> set[int]:
         return "unknown"
 
     out = set()
-    for f in findings:
-        row = written.get(f.id)
-        if row is None:
-            continue
+    for row in written:
         traced = [row["agent_id"]] if row["agent_id"] in agents else []
         m = _REVIEWED_IN.match(row["result"] or "")
         ws = workspaces.get(m.group("ws")) if m else None
-        if ws is not None and ws["branch"] == f.branch and ws["created_at"] <= row["ts"]:
+        branch = row["branch"] or (m.group("branch") if m else None)
+        if ws is not None and ws["branch"] == branch and ws["created_at"] <= row["ts"]:
             traced += [a["id"] for a in agents.values()
                        if a["workspace_id"] == ws["id"] and a["created_at"] <= row["ts"]]
         owners = {owner(a) for a in traced}
         if owners == {"public"}:
-            out.add(f.id)
+            out.add(row["id"])
     return out
 
 
@@ -821,13 +819,17 @@ class Team:
     def upload(self, filed: list[tuple[Finding, LearnedRule, str | None]]) -> int:
         """Upload the findings the grouping filed under a group, 50 a call: ``{key, branch, summary,
         seen_at}``, only those known to come from a session that isn't private. Returns how many were
-        sent."""
-        shareable = _shareable(self.db, [f for f, _rule, _matched in filed])
+        sent. The group's own title and rule were worded from all its findings: when any of them isn't
+        known to be shareable, a finding goes up with its own words instead."""
+        grouped = {f.id: {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id}
+                   for f, rule, _matched in filed}
+        shareable = _shareable(self.db, set().union(*grouped.values()) if grouped else set())
         rows = []
         for f, rule, matched in filed:
             if f.id not in shareable:
                 continue
-            summary = mask(_one_line(f"{rule.title}: {rule.rule}"))[:SUMMARY_CHARS]
+            words = f"{rule.title}: {rule.rule}" if grouped[f.id] <= shareable else f.text
+            summary = mask(_one_line(words))[:SUMMARY_CHARS]
             rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
                          "summary": summary, "seen_at": int(time.time())})
         for start in range(0, len(rows), FINDINGS_PER_CALL):
