@@ -331,14 +331,25 @@ def _row_values(message: dict) -> tuple:
 
 
 def _kept(c: sqlite3.Connection, org: str, conv: str, thread: int, message: dict) -> dict:
-    """A message read again from the server, with the idempotency key the cached copy had: the server
-    gives it to its sender only, and only where it kept it."""
-    if message.get("client_id"):
+    """Merge a reread with the current row. Edits and thread pointers advance independently."""
+    if message.get("deleted"):
         return message
     row = c.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq=?",
                     (org, conv, int(thread), int(message["seq"]))).fetchone()
-    old = json.loads(row[0]) if row and row[0] else {}
-    return {**message, "client_id": old["client_id"]} if old.get("client_id") else message
+    if not row or not row[0]:
+        return message
+    old = json.loads(row[0])
+    kept = dict(old if (old.get("edited_at") or 0) > (message.get("edited_at") or 0) else message)
+    # The server only echoes the idempotency key to the sender, and only where it kept it.
+    client_id = message.get("client_id") or old.get("client_id")
+    if client_id:
+        kept["client_id"] = client_id
+    if not thread:
+        for key in ("replies", "last_reply_at"):
+            latest = max(old.get(key) or 0, message.get(key) or 0)
+            if latest:
+                kept[key] = latest
+    return kept
 
 
 def replace_message(db: DB, org: str, conv: str, message: dict) -> bool:
@@ -369,8 +380,8 @@ def _tombstoned(c: sqlite3.Connection, org: str, conv: str, root: int, seq: int)
 
 def apply_thread(db: DB, org: str, conv: str, root: int, page: dict) -> int:
     """A thread read from the server (``{"root", "replies", ...}``): each reply kept under its root by
-    its thread sequence, read again ones replaced, and the cached root takes the server's copy (its
-    reply count). The page was read before this runs, so it is older than what the cache may have
+    its thread sequence, merging edits and reply counts with the cached copies.
+    The page was read before this runs, so it may be older than what the cache has
     applied since: a deleted message stays deleted (a reply whose ``delete`` event is applied is kept
     emptied even if never cached) and a root below the floor is not brought back. Returns how many
     replies were new to the cache."""

@@ -3,7 +3,7 @@
    Its messages come from the daemon's cache and update by event (useChat.ts): a message that arrives
    shows without a reload, once. A thread opens in the rail beside it (or under it, in a narrow window). */
 
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { quiet } from "../../components/ui";
@@ -46,7 +46,7 @@ function Channel({ client, conv, thread, at, work, navigate }: ChannelViewProps)
   const chat = useAppState((s) => s.chat.on);
   const whyOff = useAppState((s) => s.chat.whyOff);
   // Another person or organization signing in directly gets a fresh view: its windows were dropped by the store.
-  const account = useAppState((s) => chatDraftKey(s.chat, ""));
+  const account = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
   const { setHost, folded } = useRailWidth();
 
   if (!row) {
@@ -64,9 +64,26 @@ function Channel({ client, conv, thread, at, work, navigate }: ChannelViewProps)
   );
 }
 
+// Store changes can precede React's cleanup. Check both the originating account and the mounted view.
+function useCurrentConversation(conv: string) {
+  const store = useStore();
+  const gen = useAppState((s) => s.chat.gen);
+  const account = useAppState((s) => chatDraftKey(s.chat, conv));
+  const live = useRef(true);
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+  return () => {
+    const chat = store.getState().chat;
+    return live.current && chat.gen === gen && chatDraftKey(chat, conv) === account ? chat.convs[conv] : undefined;
+  };
+}
+
 function Open({ client, row, thread, at, work, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; work?: string; navigate(route: Route): void; folded: boolean }) {
   const store = useStore();
   const conv = row.conv;
+  const current = useCurrentConversation(conv);
   const me = useAppState((s) => s.chat.me?.sub ?? "");
   const hold = useChatWindow(client, conv);
   const w = hold.window;
@@ -74,7 +91,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   const [text, setText] = useDraftText(draftKey);
   const [linked, setLinked] = useState<AnalysisDoc | null>(null);   // l2: the Library document the next message links
   const post = useChatSend(client, conv, undefined, () => linked?.id ?? null);
-  const send = async (s: ComposerSend) => { await post(s); setLinked(null); };
+  const send = async (s: ComposerSend) => { await post(s); if (current()) setLinked(null); };
   const [members, setMembers] = useState(false);
   const [searching, setSearching] = useState(false);
   const [working, setWorking] = useState(!!work);   // s3: Active work open beside the messages
@@ -122,17 +139,26 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
     setReplyAt(undefined);
     navigate({ screen: "chat", conv });
   };
+  const applyRename = (next: ChatConvDTO) => {
+    const latest = current();
+    if (!latest || next.conv !== conv || (latest.version ?? 0) > (next.version ?? row.version ?? 0)) return false;
+    // The server can return a whole conversation. Keep fields changed locally while the request was out.
+    const merged = { ...latest };
+    const apply = <K extends keyof ChatConvDTO>(key: K) => {
+      if (key === "version" || latest[key] === row[key]) merged[key] = next[key];
+    };
+    (Object.keys(next) as (keyof ChatConvDTO)[]).forEach(apply);
+    store.dispatch({ type: "chat_conv", conv, row: merged });
+    return true;
+  };
   const rename = async (name: string) => {
     setConflict(null);
     try {
       const next = await client.chatPatch(conv, { name, ...(row.version != null ? { if_version: row.version } : {}) });
-      store.dispatch({ type: "chat_conv", conv, row: { ...row, ...next } });
+      applyRename(next);
     } catch (e) {
       const now = conflictOf(e);
-      if (now) {
-        setConflict({ was: row, now });
-        store.dispatch({ type: "chat_conv", conv, row: { ...row, ...now } });
-      }
+      if (now && applyRename(now)) setConflict({ was: row, now });
       throw e;
     }
   };
@@ -154,7 +180,8 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   const people = useMentionPeople(client, row);
   const mute = async (muted: boolean) => {
     const next = await client.chatPrefs(conv, { muted });
-    store.dispatch({ type: "chat_conv", conv, row: { ...row, ...next } });
+    const latest = current();
+    if (latest && next.muted != null) store.dispatch({ type: "chat_conv", conv, row: { ...latest, muted: next.muted } });
   };
   // A notice's Add (UC-22): the person (or the session's owner) joins and is told of that message.
   const addFromNotice = (seq: number) => (n: ChatNotice) => {
@@ -207,8 +234,10 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
       {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} at={replyAt} onClose={closeThread} folded={folded} navigate={navigate} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)}
         onGroup={(made) => {
+          if (!current()) return;
           setMembers(false);
-          store.dispatch({ type: "chat_conv", conv: made.conv, row: made });
+          const existing = store.getState().chat.convs[made.conv];
+          store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...existing } });
           navigate({ screen: "chat", conv: made.conv });
         }} />}
     </ChatPeopleProvider>
@@ -229,12 +258,13 @@ const inFront = () => typeof document === "undefined"
 export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv">, root?: number): (seq: number) => void {
   const store = useStore();
   const conv = row.conv;
+  const currentRow = useCurrentConversation(conv);
   const state = useRef({ want: 0, sent: 0, sentAt: 0, sending: false, later: undefined as ReturnType<typeof setTimeout> | undefined });
 
   const flush = () => {
     const s = state.current;
     s.later = undefined;
-    const current = store.getState().chat.convs[conv];
+    const current = currentRow();
     if (!current || s.sending || s.want <= (root ? s.sent : current.read_seq ?? 0) || !inFront()) return;
     const since = Date.now() - s.sentAt;
     if (since < READ_EVERY_MS) {
@@ -246,9 +276,17 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
     s.sending = true;
     s.sentAt = Date.now();
     client.chatRead(conv, seq, root).then((next) => {
+      const latest = currentRow();
+      if (!latest) return;
       // A thread's marker leaves the conversation's own mark as it was.
       if (root) s.sent = Math.max(s.sent, seq);
-      else store.dispatch({ type: "chat_read", conv, read_seq: Math.max(next.read_seq ?? seq, seq), mentions: next.mentions ?? 0 });
+      else {
+        const read_seq = Math.max(next.read_seq ?? seq, seq);
+        if (read_seq > (latest.read_seq ?? 0)) {
+          const mentions = latest.mentions !== current.mentions && (latest.head ?? 0) > read_seq ? latest.mentions : next.mentions;
+          store.dispatch({ type: "chat_read", conv, read_seq, mentions: mentions ?? 0 });
+        }
+      }
     }, () => {
       // Not taken now: the next look at the end asks again.
     }).finally(() => {

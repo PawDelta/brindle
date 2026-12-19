@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
@@ -18,7 +18,7 @@ import { clearChatDrafts } from "../Session/Chat/Composer";
 import { ReadOnlySurface } from "../Session/Native/NativeSurface";
 import { Prose } from "../Session/Native/Prose";
 import { ActiveWorkPanel } from "./ActiveWork";
-import { ChannelView } from "./ChannelView";
+import { ChannelView, READ_EVERY_MS, useReadMarker } from "./ChannelView";
 import { PendingRow } from "./Pending";
 import { MessageRow } from "./MessageRow";
 
@@ -116,6 +116,74 @@ describe("Chat draft_isolation", () => {
     const promise = new Promise<T>((r) => { done = r; });
     return { promise, done };
   };
+  it.each(["switch", "removed", "unmounted", "updated"])("stale_channel pending mute respects channel changes (%s)", async (change) => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    const conv = "c_general";
+    const before = store.getState().chat.convs[conv];
+    const prefs = deferred<ChatConvDTO>();
+    const { client } = fakeChat([]);
+    client.chatPrefs = () => prefs.promise;
+    const view = render(<StoreContext.Provider value={store}><ChannelView client={client} conv={conv} navigate={vi.fn()} /></StoreContext.Provider>);
+    fireEvent.click(screen.getByTestId("mute-toggle"));
+    if (change === "unmounted") view.unmount();
+    if (change === "switch") act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
+    if (change === "removed") act(() => store.dispatch({ type: "chat_conv", conv, row: null }));
+    if (change === "updated") act(() => store.dispatch({ type: "chat_conv", conv, row: { ...before, head: 9, name: "new" } }));
+    const latest = store.getState().chat.convs[conv];
+    await act(async () => prefs.done({ ...before, muted: true }));
+    expect(store.getState().chat.convs[conv]).toEqual(change === "updated" ? { ...latest, muted: true } : latest);
+  });
+
+  it("stale_channel starting a group cannot reopen a destination removed while the direct conversation stays open", async () => {
+    const store = createAppStore();
+    const direct = { conv: "d_maya", type: "dm", name: "Maya" };
+    const group = { conv: "d_group", type: "dm", name: "Maya and Jon" };
+    store.dispatch({ type: "chat_state", state: { ...as("u_me"), conversations: [direct, group] } });
+    const { client } = fakeChat([]);
+    client.chatMembers = async () => ({ members: [{ sub: "u_me" }, { sub: "u_maya" }] });
+    client.chatPeople = async () => ({ people: PEOPLE });
+    const create = deferred<ChatConvDTO>();
+    let started = false;
+    client.chatCreate = () => { started = true; return create.promise; };
+    const routes: Route[] = [];
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv={direct.conv} navigate={(route) => routes.push(route)} /></StoreContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "Members" }));
+    await choose(await screen.findByTestId("principal-picker"), "u_jon");
+    fireEvent.click(screen.getByRole("button", { name: "Start a group with them" }));
+    expect(started).toBe(true);
+    act(() => store.dispatch({ type: "chat_conv", conv: group.conv, row: null }));
+    await act(async () => create.done(group));
+    expect(store.getState().chat.convs).toEqual({ [direct.conv]: direct });
+    expect(routes).toEqual([]);
+  });
+
+  it("stale_channel an outstanding read neither marks the next account nor sends its queued followup", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const store = createAppStore();
+      store.dispatch({ type: "chat_state", state: as("usr_a") });
+      const { client } = fakeChat([]);
+      const read = deferred<{ conv: string; read_seq: number; mentions: number }>();
+      const reads: number[] = [];
+      client.chatRead = (_conv, seq) => { reads.push(seq); return read.promise; };
+      const { result } = renderHook(() => useReadMarker(client, { conv: "c_general" }), {
+        wrapper: ({ children }) => <StoreContext.Provider value={store}>{children}</StoreContext.Provider>,
+      });
+      result.current(1);
+      result.current(2);
+      act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
+      await act(async () => read.done({ conv: "c_general", read_seq: 1, mentions: 0 }));
+      await vi.advanceTimersByTimeAsync(READ_EVERY_MS);
+      expect(reads).toEqual([1]);
+      expect(store.getState().chat.convs.c_general.read_seq).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
   const pendingOf = (store: ReturnType<typeof createAppStore>) => store.getState().chat.open.c_general?.pending ?? [];
   const waiting: ChatPendingDTO = { client_id: "k1", conv: "c_general", root: null, text: "from a", state: "waiting" };
   const switchTo = (store: ReturnType<typeof createAppStore>, sub: string) => {
