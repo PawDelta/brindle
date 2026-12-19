@@ -633,6 +633,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     started_at REAL
 );
 CREATE INDEX IF NOT EXISTS tasks_repo_root ON tasks(repo_root);
+CREATE INDEX IF NOT EXISTS tasks_state_created ON tasks(state, created_at);
 -- Keep the chain when a replacement is itself cancelled. Requeueing either
 -- id must find the same latest attempt, even across process restarts.
 CREATE TABLE IF NOT EXISTS task_requeues (
@@ -2916,16 +2917,17 @@ class DB:
     def _enforce_permissions(self) -> None:
         if self.path == ":memory:":
             return
-        import os
+        import stat
 
         from brindle import private_file
         base = str(self.path)
         for target in (base, base + "-wal", base + "-shm"):
-            if os.path.exists(target):
-                try:
-                    private_file.restrict_file(target)     # 0600; on Windows an ACL for this user alone
-                except OSError:
-                    pass
+            try:
+                mode = os.stat(target).st_mode
+                if private_file.WINDOWS or stat.S_IMODE(mode) != 0o600:
+                    private_file.restrict_file(target)
+            except OSError:
+                pass
 
 
     @staticmethod
@@ -7271,14 +7273,17 @@ class DB:
         if repo_root:
             clauses.append(_same_path("repo_root"))
             args.append(_path_arg(repo_root))
-        if isinstance(state, tuple):
-            if not state:
-                return []
-            clauses.append(f"{_TASK_STATE} IN ({','.join('?' for _ in state)})")
-            args.extend(state)
-        elif state:
-            clauses.append(f"{_TASK_STATE}=?")
-            args.append(state)
+        if state == ():
+            return []
+        if state:
+            states = state if isinstance(state, tuple) else (state,)
+            # The queue is polled repeatedly. Seek by stored state first so
+            # finished tasks are never visited to check their interruption.
+            column = _TASK_STATE if "interrupted" in states else "t.state"
+            clauses.append(f"{column} IN ({','.join('?' for _ in states)})")
+            args.extend(states)
+            if "interrupted" not in states:
+                clauses.append("i.task_id IS NULL")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self.conn.execute(f"{_TASK_ROWS} {where} ORDER BY created_at", args)
         return [_load_task(r) for r in rows]
