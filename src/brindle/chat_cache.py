@@ -18,6 +18,7 @@ import json
 import re
 import shutil
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -86,12 +87,16 @@ def _unlink(paths: list[str]) -> None:
 
 
 def keep_file(db: DB, org: str, conv: str, file: str, path: str, *, seq: int = 0, name: str = "",
-              type: str = "", size: int = 0, sha256: str = "", thread: int | None = None) -> None:
-    """A file whose bytes are in the conversation's folder at ``path``, under its server id."""
-    db.conn.execute("INSERT INTO chat_files(org, conv, file, seq, name, type, size, sha256, path, thread) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(org, file) DO UPDATE SET path=excluded.path, "
+              type: str = "", size: int = 0, sha256: str = "", thread: int | None = None,
+              at: float | None = None) -> None:
+    """A file whose bytes are in the conversation's folder at ``path``, under its server id. ``at`` (default
+    now) is kept as when it was cached, so retention can expire it with no message or thread page naming it."""
+    db.conn.execute("INSERT INTO chat_files(org, conv, file, seq, name, type, size, sha256, path, thread, at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(org, file) DO UPDATE SET path=excluded.path, "
                     "thread=COALESCE(excluded.thread, thread), seq=CASE WHEN excluded.thread IS NULL THEN seq "
-                    "ELSE excluded.seq END", (org, conv, file, int(seq), name, type, int(size), sha256, path, thread))
+                    "ELSE excluded.seq END, at=CASE WHEN at>0 THEN at ELSE excluded.at END",
+                    (org, conv, file, int(seq), name, type, int(size), sha256, path, thread,
+                     int(time.time() if at is None else at)))
 
 
 def bind_uploads(db: DB, org: str, conv: str, thread: int, seq: int, files: list[str]) -> None:
@@ -624,6 +629,27 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     before = int(now - float(days) * DAY)
     with db.tx() as c:
         paths = _drop_files(c, org, "at>0 AND at<?", (before,))
+        # A file the message JSON never names (a sent upload whose thread was not fetched) expires by its own stamp.
+        paths.extend(r[0] for r in c.execute("DELETE FROM chat_files WHERE org=? AND at>0 AND at<? RETURNING path",
+                                             (org, before)))
+        # A row from before the stamp existed (at=0) is dated by the thread pointer its upload is bound to
+        # (read before the messages below go), else by its bytes' modification time.
+        for file, conv, thread, seq, path in c.execute(
+                "SELECT file, conv, thread, seq, path FROM chat_files WHERE org=? AND at=0 AND path!=''",
+                (org,)).fetchall():
+            stamp = None
+            if thread:
+                stamp = c.execute("SELECT MAX(at) FROM chat_messages WHERE org=? AND conv=? AND kind='thread' "
+                                  "AND thread=0 AND root=? AND thread_seq=? AND at>0",
+                                  (org, conv, thread, seq)).fetchone()[0]
+            if stamp is None:
+                try:
+                    stamp = Path(path).stat().st_mtime
+                except OSError:
+                    continue
+            if stamp < before:
+                c.execute("DELETE FROM chat_files WHERE org=? AND file=?", (org, file))
+                paths.append(path)
         gone = c.execute("DELETE FROM chat_messages WHERE org=? AND at>0 AND at<?", (org, before)).rowcount
     _unlink(paths)
     return gone

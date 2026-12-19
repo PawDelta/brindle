@@ -2094,6 +2094,7 @@ CREATE TABLE IF NOT EXISTS chat_files (
     size INTEGER NOT NULL DEFAULT 0,
     sha256 TEXT NOT NULL DEFAULT '',
     path TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (org, file)
 );
 -- team chat: s2
@@ -3245,6 +3246,12 @@ class DB:
             with self.tx() as c:
                 if not any(r["name"] == "thread" for r in c.execute("PRAGMA table_info(chat_files)")):
                     c.execute("ALTER TABLE chat_files ADD COLUMN thread INTEGER")
+        # When the file was cached (epoch seconds; 0 for rows from before it was kept): the offline retention
+        # sweep expires a sent upload by it, as the upload's thread pointer names no file.
+        if not any(r["name"] == "at" for r in self.conn.execute("PRAGMA table_info(chat_files)")):
+            with self.tx() as c:
+                if not any(r["name"] == "at" for r in c.execute("PRAGMA table_info(chat_files)")):
+                    c.execute("ALTER TABLE chat_files ADD COLUMN at INTEGER NOT NULL DEFAULT 0")
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_share_threads)")}
         if "delivered_at" not in share_cols:
             self.conn.execute("ALTER TABLE plan_share_threads ADD COLUMN delivered_at REAL")

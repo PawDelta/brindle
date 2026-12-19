@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -123,6 +125,38 @@ def test_deleted_reply_before_first_thread_fetch_evicts_sent_upload(db, monkeypa
     synced(db, CONV, [{"t": "delete", "seq": 4, "root": 1, "target": 1}])
     assert client.get(f"/v1/chat/files/{file}").status_code == 404
     assert not Path(path).exists()
+
+
+@pytest.mark.variant("a sent upload's thread pointer names no file, so only the file row's own stamp expires it")
+@pytest.mark.parametrize("mode", ["stamped", "legacy_undated", "legacy_dated_staged_early",
+                                  "legacy_dated_restored_late"])
+def test_sent_expiry_removes_a_sent_upload_offline_though_its_thread_was_never_opened(db, monkeypatch, mode):
+    now = time.time()
+    legacy, dated = mode != "stamped", mode.startswith("legacy_dated")
+    api = LibraryApi(convs={CONV: [{"t": "message", "seq": 1}]})
+    signed_in(monkeypatch, api)
+    synced(db, CONV, api.log[CONV])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    upload = client.post(f"/v1/chat/conversations/{CONV}/files",
+                         json={"name": "notes.txt", "data_base64": base64.b64encode(b"notes").decode()})
+    client.post(f"/v1/chat/conversations/{CONV}/messages",
+                json={"root": 1, "text": "notes", "client_id": "5" * 32, "files": [upload.json()["file"]]})
+    plan_outbox.deliver_chat(db, "usr_me", f"{ORG}/{CONV}", lambda tail, body: api.outbox_send(CONV, tail, body))
+    (file,) = api.sent[0]["files"]
+    path = Path(chat_cache.cached_file(db, ORG, file)["path"])
+    # The thread pointer carries no file list, and the thread is never fetched: only the file row knows it.
+    synced(db, CONV, [{"t": "thread", "seq": 2, "root": 1, "thread_seq": 1, **({"at": int(now)} if dated else {})}])
+    if legacy:      # a row cached before the stamp existed: its dated pointer, else its bytes' mtime, dates it
+        db.conn.execute("UPDATE chat_files SET at=0 WHERE file=?", (file,))
+    if dated:       # the file's own mtime disagrees with the pointer: copied in late, or staged long before
+        offset = 40 * chat_cache.DAY if mode.endswith("late") else -2 * chat_cache.DAY
+        os.utime(path, (now + offset, now + offset))
+    assert chat_cache.apply_retention(db, ORG, 30, now + 29 * chat_cache.DAY) == 0
+    assert path.is_file()                                           # inside the window it stays
+    assert chat_cache.apply_retention(db, ORG, 30, now + 31 * chat_cache.DAY) == int(dated)   # the dated pointer
+    assert not path.exists()
+    assert chat_cache.cached_file(db, ORG, file) is None
+    assert client.get(f"/v1/chat/files/{file}").status_code == 404
 
 
 def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_file_is_uploaded(monkeypatch):
