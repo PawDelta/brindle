@@ -10,6 +10,7 @@ import pytest
 
 from brindle import plans
 from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon import library_listings
 from brindle.db import Agent, Workspace
 from brindle.pro import analysis_docs, auth, local_library, shared_docs
 
@@ -28,7 +29,7 @@ class Library:
         self.down: Exception | None = None
         self.lookup_status = 200
 
-    def __call__(self, method, path, body=None, *, client=None, store=None):
+    def __call__(self, method, path, body=None, *, client=None, store=None, expect=None):
         if self.down is not None:
             raise self.down
         self.calls.append((method, path.split("?")[0]))
@@ -67,8 +68,11 @@ def library(monkeypatch):
         return fake.account
 
     monkeypatch.setattr(analysis_docs, "_call", fake)
-    monkeypatch.setattr(analysis_docs, "_session", lambda client=None, store=None: (None, None))
+    # One signed-in session, as the daemon pins it for a Library listing (library_listings._ListingIdentity).
+    signed_in = SimpleNamespace(base="https://library.test"), SimpleNamespace(load=lambda: {})
+    monkeypatch.setattr(analysis_docs, "_session", lambda client=None, store=None: signed_in)
     monkeypatch.setattr(analysis_docs, "require_entitlement", entitlement)
+    monkeypatch.setattr(library_listings._ListingIdentity, "owns", lambda self, record: fake.account is not None)
     monkeypatch.setattr(shared_docs, "library_location", lambda client=None, store=None: local_library.SERVER)
     return fake
 
