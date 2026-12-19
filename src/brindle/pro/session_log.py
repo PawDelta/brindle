@@ -205,19 +205,30 @@ def _queued(root_id: str) -> None:
 
 def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> bool:
     """Queue a status row for an offered session. Whether one was queued."""
-    found = row(db, root_id)
-    if found is None or not found["org"] or not found["conv"] or found["private"]:
-        return False
-    owner = _owner(db, found["org"])
-    if owner is None:
+    def offer() -> tuple[dict[str, Any], str] | None:
+        found = row(db, root_id)
+        if found is None or not found["org"] or not found["conv"] or found["private"]:
+            return None
+        owner = _owner(db, found["org"])
+        return (found, owner) if owner is not None else None
+
+    if offer() is None:
         return False
     body = status_body(db, root_id, event)
     sent = {"state": body["state"], "milestone": body.get("milestone"), "plan": body.get("plan"),
             "finished": event == "finish"}
-    with db.tx() as c:
-        _queue(db, found["org"], owner, root_id, "/status", body)
-        _save(c, root_id, sent=sent, status_at=now if now is not None else time.time(),
-              **({"conv": ""} if event == "finish" else {}))
+    with _lock(root_id):
+        # The body was built before this lock: the person may have gone private (purging what waited, and
+        # queuing the finish) or the session may have finished since. The offer is read again here, and a
+        # body built for an offer that is gone is dropped, never queued after the finish.
+        current = offer()
+        if current is None:
+            return False
+        found, owner = current
+        with db.tx() as c:
+            _queue(db, found["org"], owner, root_id, "/status", body)
+            _save(c, root_id, sent=sent, status_at=now if now is not None else time.time(),
+                  **({"conv": ""} if event == "finish" else {}))
     _queued(root_id)
     return True
 
@@ -513,7 +524,17 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
             return reply
     if tail == "/status":
         # The status route takes no key and refuses a field it does not know; a repeat of one is harmless.
+        key = body.get("idempotency_key")
         body = {k: v for k, v in body.items() if k != "idempotency_key"}
+        # deliver_chat snapshots waiting rows: the person's switch to private may have dropped this one since
+        # (its body would republish the goal and a blocked question). A finish it queued is a row of its own
+        # and is still there, so it is sent.
+        with _lock(root_id):
+            found = row(db, root_id)
+            if key is not None and (not found or not found["org"] or db.conn.execute(
+                    "SELECT 1 FROM plan_outbox WHERE doc=? AND client_id=? AND kind='session' "
+                    "AND tail='/status' AND state='waiting'", (doc(found["org"], root_id), key)).fetchone() is None):
+                return {}
         try:
             reply = api.session_status(root_id, body)
         except ChatError as e:

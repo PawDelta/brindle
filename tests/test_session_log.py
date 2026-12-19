@@ -85,6 +85,66 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     assert [json.loads(row[0]).get("event") for row in waiting] == ["finish"]   # what still waited is dropped
 
 
+def _offered_session(tmp_path, monkeypatch) -> DB:
+    db = DB()
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
+    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    return db
+
+
+def _waiting_status_events(db: DB) -> list[str]:
+    rows = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind='session' AND state='waiting' "
+                           "AND tail='/status' ORDER BY seq").fetchall()
+    return [json.loads(r[0])["event"] for r in rows]
+
+
+def test_status_privacy_a_body_built_before_the_switch_is_not_queued_after_it(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
+    assert session_log.queue_status(db, "root_1", "start")
+    build = session_log.status_body
+
+    def build_then_switch(db, root_id, event):
+        body = build(db, root_id, event)
+        if event == "renew":            # the person goes private while the renewal's body is being built
+            session_log.set_private(db, root_id, True)
+        return body
+
+    monkeypatch.setattr(session_log, "status_body", build_then_switch)
+    assert not session_log.queue_status(db, "root_1", "renew")
+    assert _waiting_status_events(db) == ["finish"]         # the finish stays; the old body is not queued after it
+
+
+def test_status_privacy_a_row_purged_by_the_switch_is_not_sent_but_the_finish_is(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
+    assert session_log.queue_status(db, "root_1", "start")
+    assert session_log.queue_status(db, "root_1", "state")
+
+    class SwitchAfterFirst(Server):
+        def log_delete(self, session):
+            return {}
+
+        def session_status(self, session, body):
+            reply = super().session_status(session, body)
+            if len(self.got) == 1:      # deliver_chat has already selected the second row
+                other = DB()
+                try:
+                    session_log.set_private(other, session, True)
+                finally:
+                    other.conn.close()
+            return reply
+
+    server = SwitchAfterFirst()
+    deliver(db, server)
+    assert [b["event"] for _, b in server.got] == ["start"]     # the purged "state" body never leaves
+    deliver(db, server)
+    assert [b["event"] for _, b in server.got] == ["start", "finish"]   # the intentional finish is still sent
+
+
 @pytest.mark.parametrize("reopen", [
     pytest.param(False, marks=pytest.mark.variant(
         "The sender must discard a selected log batch when the session stays private")),
