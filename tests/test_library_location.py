@@ -482,3 +482,39 @@ def test_listing_identity_switch_during_scope_fetch_cannot_fill_the_old_cache(re
 
     with pytest.raises(ServiceError):
         routes_read._kept_listing(request, ("all",), offline)
+
+
+def test_listing_revocation_invalidates_pending_and_cached_team_results(remote):
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_read
+    from brindle.service.errors import ServiceError
+
+    def read(fetch):
+        return routes_read._kept_listing(SimpleNamespace(query_params={}), ("team:team_1", ()), fetch)
+
+    def denied():
+        raise ServiceError("forbidden", "revoked", 403)
+
+    def unavailable():
+        raise ServiceError("unavailable", "offline", 503)
+
+    def pending():
+        # A second request finishes while this older success is still in flight.
+        with pytest.raises(ServiceError) as refused:
+            read(denied)
+        assert refused.value.http_status == 403
+        with pytest.raises(ServiceError) as offline:
+            read(unavailable)
+        assert offline.value.http_status == 503
+        return ["old"]
+
+    assert read(lambda: ["saved"]) == ["saved"]
+    with pytest.raises(ServiceError) as stale:
+        read(pending)
+    assert stale.value.http_status == 403
+    with pytest.raises(ServiceError) as offline:
+        read(unavailable)
+    assert offline.value.http_status == 503
+    assert read(lambda: ["fresh"]) == ["fresh"]
+    assert read(unavailable) == ["fresh"]
