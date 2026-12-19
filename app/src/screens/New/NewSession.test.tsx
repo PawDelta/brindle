@@ -210,13 +210,14 @@ describe("NewSession", () => {
     expect(started).toEqual(instead === "fail" ? [undefined, "codex", undefined] : [undefined, instead === "switch" ? "codex" : instead]);
   });
 
-  it("starts a session from the composer past a running one, and opens it", async () => {
+  it("private_choice starts a private session past a running one and opens it", async () => {
     const { daemon, onOpen } = setup();
     const prompt = await screen.findByLabelText("What should brindle work on?");
     fireEvent.change(prompt, { target: { value: "Add a cache" } });
-    // Branch, CLI and session name wait behind Options.
+    // Branch, privacy and session name wait behind Options.
     fireEvent.click(screen.getByRole("button", { name: /Options/ }));
     expect(screen.queryByLabelText("Autopilot")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: /private/i }));
     fireEvent.change(screen.getByLabelText("Branch"), { target: { value: "feat/cache" } });
     await startButton();
     // sup1 is running here: the chevron's other way pauses it and starts here, in this checkout, whatever Branch says.
@@ -224,8 +225,8 @@ describe("NewSession", () => {
     fireEvent.click(within(screen.getByRole("menu")).getAllByRole("menuitemradio", { checked: false })[0]);
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith("new1", REPO));
     expect(posts(daemon).map((r) => r.body)).toEqual([
-      { repo: REPO, autopilot: true, prompt: "Add a cache" },
-      { repo: REPO, autopilot: true, prompt: "Add a cache", choice: "p", session_id: "sup1" },
+      { repo: REPO, autopilot: true, chat_private: true, prompt: "Add a cache" },
+      { repo: REPO, autopilot: true, chat_private: true, prompt: "Add a cache", choice: "p", session_id: "sup1" },
     ]);
     expect(daemon.data.sessions.find((s) => s.id === "sup1")?.status).toBe("paused");
     expect(daemon.data.sessions.find((s) => s.id === "new1")?.workspace_id).toBe("proj");

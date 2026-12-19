@@ -99,6 +99,7 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
     const ask = (q: Query) => root ? client.chatThread(conv, root, q) : client.chatMessages(conv, q);
     try {
       let page: ChatPageDTO;
+      let covered: number | undefined;   // how far a read of the foot proved it reached
       if (query) {
         page = await ask(query);
       } else {
@@ -121,7 +122,10 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
           messages.push(...rows);
           const last = rows.at(-1)?.seq;
           through ??= Math.max(window.named, page.have ?? page.head ?? 0);
-          if (!last || last <= after || last >= through) break;
+          if (!last) { covered = page.have ?? page.head ?? after; break; }   // nothing past `after`: the foot
+          if (last <= after) { covered = after; break; }
+          // Stopped on a full page: only what was returned is read, however far `have` has grown since.
+          if (last >= through) { covered = last; break; }
           after = last;
         }
         page = { ...page, messages, more };
@@ -129,7 +133,10 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
       if (current()?.opened !== key) return;
       const asked = query?.before ? window.asked : window.named;
       // A second event can name the same seq (or no seq for a thread). Keep its refresh outstanding.
-      store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window });
+      // A read of the foot (not an older page) covers every event up to where it proved it reached, edits and
+      // deletes too, which `page.messages` does not show. Never the remote head or an event named but not read.
+      const through = query?.before ? undefined : covered ?? page.have ?? page.head ?? 0;
+      store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window, through });
       setFailedAt(null);
     } catch {
       if (current() === window) setFailedAt(window);

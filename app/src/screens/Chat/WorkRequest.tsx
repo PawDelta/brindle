@@ -3,13 +3,14 @@
    the sender's words, shown as they wrote them and never as the person's: accepting starts a session
    under the restricted preset, whose first message is brindle's own (spec.md 5.12). */
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { CHAT_CHANGED } from "../../api/events";
 import { ReasonForm } from "../../components/ReasonForm";
 import { main, quiet, field, alert, notice } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
+import { StoreContext } from "../../store/useStore";
 
 export interface WorkRequestProps {
   request: ChatRequestDTO;
@@ -53,10 +54,15 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
      starts no session, so there is no checkout to pick and no preset to explain. */
   const plan = typeof request.about?.plan === "string" ? request.about.plan : null;
 
+  /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
   const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
     setBusy(true);
     setError(null);
     client.chatAct(request.request, body).then((acted) => {
+      if (!mounted.current) return;
       setPending(!!acted.pending);
       if (acted.session && body.repo) onStarted?.(acted.session, body.repo);
       if (!acted.pending) onDone();
@@ -124,18 +130,51 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   );
 }
 
-/* The request read and kept fresh, with this machine's checkouts to start in. */
+const noSubscribe = () => () => undefined;
+
+/* Who the request is read for: null while chat is off (signed out, turned off) or has no person yet (the
+   daemon's connecting answer, which refuses reads), else the store's account generation with the person
+   and organization, so a person arriving through connecting is read for afresh. Outside the app's store
+   (a preview) nothing revokes it. */
+function useRequestAccess(): string | null {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store ? store.subscribe : noSubscribe, () => {
+    if (!store) return "open";
+    const { on, gen, org, me } = store.getState().chat;
+    return on && me?.sub ? `${gen}|${org ?? ""}|${me.sub}` : null;
+  });
+}
+
+/* Whether the person is still in the conversation the request was made in (false once the daemon's state
+   no longer lists it, with no request event to say so). A request with no conversation has no membership to lose. */
+function useInConversation(conv: string | undefined): boolean {
+  const store = useContext(StoreContext);
+  return useSyncExternalStore(store ? store.subscribe : noSubscribe, () => !store || !conv || store.getState().chat.convs[conv] !== undefined);
+}
+
+/* The request read and kept fresh, with this machine's checkouts to start in. What is read belongs to the
+   account it was read for: when access goes (the account changes, chat goes off) or a read is refused, the
+   request is dropped at once, and an answer to a read begun under an earlier account is never shown. */
 export function useWorkRequest(client: DaemonClient, request: string | null | undefined) {
-  const [got, setGot] = useState<ChatRequestDTO | null>(null);
+  const access = useRequestAccess();
+  const [read, setRead] = useState<{ key: string; dto: ChatRequestDTO } | null>(null);
   const [repos, setRepos] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [turn, setTurn] = useState(0);
+  const key = `${access ?? ""}|${request ?? ""}`;
   useEffect(() => {
-    if (!request) return;
+    if (!request || access === null) { setRead(null); setError(null); return; }
     let live = true;
-    client.chatRequest(request).then((r) => { if (live) { setGot(r); setError(null); } },(e: unknown) => { if (live) setError(e instanceof Error ? e.message : String(e)); });
+    client.chatRequest(request).then(
+      (r) => { if (live) { setRead({ key, dto: r }); setError(null); } },
+      (e: unknown) => { if (live) { setRead(null); setError(e instanceof Error ? e.message : String(e)); } },
+    );
     return () => { live = false; };
-  }, [client, request, turn]);
+  }, [client, request, turn, access, key]);
+  const member = useInConversation(read?.dto.conv);
+  // Out of the conversation: dropped, and an answer still in flight is dropped as it lands (the same check).
+  useEffect(() => { if (read && !member) setRead(null); }, [read, member]);
+  const got = read?.key === key && member ? read.dto : null;
   /* Read again when the daemon says this request changed (the server's `request` person event: its sender
      withdrew it, answered a question, ...), or the bus lost events. A newer read's answer wins: the one
      before it is dropped above. */
@@ -153,7 +192,7 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     client.repos().then((rs) => { if (live) setRepos(rs.map((r) => r.repo_root)); }, () => undefined);
     return () => { live = false; };
   }, [client]);
-  return { request: got, repos, error, reload: () => setTurn((t) => t + 1) };
+  return { request: got, repos, error: access === null ? null : error, reload: () => setTurn((t) => t + 1) };
 }
 
 /* The card in a message of kind `work_request` (MessageRow): read when shown; its title until then. */
