@@ -74,6 +74,38 @@ describe("chat_pages", () => {
   });
 });
 
+describe("retention_windows", () => {
+  afterEach(cleanup);
+
+  /* The daemon's offline sweep deletes aged rows and publishes chat.changed `message` with no conv. A
+     channel window and a thread window already open must lose the expired posts without navigating away. */
+  it("replaces open channel and thread windows on a retention sweep", async () => {
+    const daemon = daemonWithChat();
+    const chat = daemon.data.chat!;
+    chat.messages.c_general.push({ seq: 2, at: 2, by: ME, text: "recent" });
+    chat.threads["c_general:1"].push({ seq: 2, root: 1, at: 3, by: ME, text: "reply" });
+    const client = daemon.client();
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: await client.chatState() });
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(StoreContext.Provider, { value: store }, children);
+    const channel = renderHook(() => useChatWindow(client, "c_general"), { wrapper });
+    const thread = renderHook(() => useChatWindow(client, "c_general", 1), { wrapper });
+    await act(async () => {});
+    expect(channel.result.current.window?.messages.map((m) => m.seq)).toEqual([1, 2]);
+    expect(thread.result.current.window?.messages.map((m) => m.seq)).toEqual([1, 2]);
+
+    // The sweep: seq 1 (and the thread's first reply) expired; no floor moves.
+    chat.messages.c_general = chat.messages.c_general.filter((m) => m.seq !== 1);
+    chat.threads["c_general:1"] = chat.threads["c_general:1"].filter((m) => m.seq !== 1);
+    const event = daemon.publish("chat.changed", { payload: { org: "org_a", what: "message" } });
+    await act(async () => { store.dispatch({ type: "stream", message: event }); });
+
+    expect(channel.result.current.window?.messages.map((m) => m.seq)).toEqual([2]);
+    expect(thread.result.current.window?.messages.map((m) => m.seq)).toEqual([2]);
+    expect(channel.result.current.window?.stale).toBe(false);
+  });
+});
+
 describe("the chat slice", () => {
   it("c1 a message arriving by event lands in the open channel once, and an answer for a window since left or moved from is dropped", async () => {
     const daemon = daemonWithChat();
