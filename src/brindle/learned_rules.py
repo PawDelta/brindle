@@ -748,24 +748,53 @@ def anchor_of(rule: LearnedRule) -> str:
     return f"title:{_norm(rule.title)}"
 
 
-def _private_branches(db: DB, repo_root: str) -> set[str]:
-    """The branches of this repository's workspaces that belong to a private session."""
-    rows = db.conn.execute(
-        "SELECT a.id, a.parent_id, w.branch, w.repo_root, COALESCE(s.private, 0) AS private "
-        "FROM agents a JOIN workspaces w ON w.id = a.workspace_id "
-        "LEFT JOIN chat_sessions s ON s.root_id = a.id").fetchall()
-    parent = {r["id"]: r["parent_id"] for r in rows}
-    private = {r["id"] for r in rows if r["private"]}
-    out = set()
-    for r in rows:
-        node, seen = r["id"], set()
-        while node and node not in seen:
-            if node in private:
-                if r["repo_root"] == repo_root:
-                    out.add(r["branch"])
-                break
+_REVIEWED_IN = re.compile(r"^Review of (?P<branch>\S+) \(workspace (?P<ws>\S+)\)")
+
+
+def _shareable(db: DB, ids: set[int]) -> set[int]:
+    """The ids, of the findings' history rows ``ids``, of those known to come from a session that isn't
+    private. Each is traced from its own review: the reviewer that wrote it, else the agents of the
+    workspace it names, as long as that workspace (and agent) already existed when it was written. A
+    workspace id and a branch name are reused by later sessions, so a branch alone says nothing about a
+    review's owner. A finding whose owner can't be traced (its workspace removed since, a lead gone from
+    the chain, its row pruned) is not shareable."""
+    if not ids:
+        return set()
+    agents = {r["id"]: r for r in db.conn.execute(
+        "SELECT a.id, a.parent_id, a.workspace_id, a.created_at, COALESCE(s.private, 0) AS private "
+        "FROM agents a LEFT JOIN chat_sessions s ON s.root_id = a.id")}
+    workspaces = {r["id"]: r for r in db.conn.execute("SELECT id, branch, created_at FROM workspaces")}
+    written = db.conn.execute(
+        "SELECT id, agent_id, ts, branch, result FROM history WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(ids)),)).fetchall()
+
+    def owner(agent_id: str) -> str:
+        """``private``, ``public``, or ``unknown`` (an ancestor that is gone, or a loop)."""
+        node, seen = agent_id, set()
+        while node not in seen:
             seen.add(node)
-            node = parent.get(node)
+            a = agents.get(node)
+            if a is None:
+                return "unknown"
+            if a["private"]:
+                return "private"
+            if a["parent_id"] is None:
+                return "public"
+            node = a["parent_id"]
+        return "unknown"
+
+    out = set()
+    for row in written:
+        traced = [row["agent_id"]] if row["agent_id"] in agents else []
+        m = _REVIEWED_IN.match(row["result"] or "")
+        ws = workspaces.get(m.group("ws")) if m else None
+        branch = row["branch"] or (m.group("branch") if m else None)
+        if ws is not None and ws["branch"] == branch and ws["created_at"] <= row["ts"]:
+            traced += [a["id"] for a in agents.values()
+                       if a["workspace_id"] == ws["id"] and a["created_at"] <= row["ts"]]
+        owners = {owner(a) for a in traced}
+        if owners == {"public"}:
+            out.add(row["id"])
     return out
 
 
@@ -789,13 +818,33 @@ class Team:
 
     def upload(self, filed: list[tuple[Finding, LearnedRule, str | None]]) -> int:
         """Upload the findings the grouping filed under a group, 50 a call: ``{key, branch, summary,
-        seen_at}``. Returns how many were sent."""
-        hidden = _private_branches(self.db, self.repo_root)
+        seen_at}``, only those known to come from a session that isn't private. Returns how many were
+        sent. A group's title and rule were worded from findings beyond its own: the grouping copies one
+        wording to a group per profile, and a later match carries an existing group's wording to another
+        profile's. So the wording's sources are the findings of every group in the repository with the
+        same title, as titles are saved (masked); when any of them isn't known to be shareable, or the
+        group isn't saved to trace them by, a finding goes up in its own words."""
+        def as_saved(title: str) -> str:
+            return _norm(mask(title or ""))   # saved titles are masked: mask both sides so they compare alike
+
+        saved = {r.key: r for r in self.db.learned_rules(self.repo_root)}
+        worded: dict[str, set[int]] = {}
+        for r in saved.values():
+            worded.setdefault(as_saved(r.title), set()).update(i for i in _ids(r.findings) if isinstance(i, int))
+        grouped: dict[int, set[int] | None] = {}
+        for f, rule, _matched in filed:
+            own = saved.get(rule.key)
+            grouped[f.id] = None if own is None else (
+                worded.get(as_saved(own.title), set()) | worded.get(as_saved(rule.title), set())
+                | {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id})
+        shareable = _shareable(self.db, {f.id for f, _r, _m in filed}.union(*(g for g in grouped.values() if g)))
         rows = []
         for f, rule, matched in filed:
-            if f.branch in hidden:
+            if f.id not in shareable:
                 continue
-            summary = mask(_one_line(f"{rule.title}: {rule.rule}"))[:SUMMARY_CHARS]
+            sources = grouped[f.id]
+            words = f"{rule.title}: {rule.rule}" if sources is not None and sources <= shareable else f.text
+            summary = mask(_one_line(words))[:SUMMARY_CHARS]
             rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
                          "summary": summary, "seen_at": int(time.time())})
         for start in range(0, len(rows), FINDINGS_PER_CALL):
