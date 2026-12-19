@@ -151,13 +151,48 @@ class _Ctx:
 
 
 def allowed(db: Any, agent_id: str) -> str | None:
-    """The session root whose verbs ``agent_id`` may use: its lead, chat on, the session offered."""
+    """The session root whose verbs ``agent_id`` may use: its lead, chat on, and either the session offered
+    or the session started for a work request (:func:`_request_lead`), which ``run`` keeps to that request."""
     from brindle.pro import session_log
 
     agent = db.get_agent(agent_id) if agent_id else None
     if agent is None or agent.parent_id is not None or agent.mode != "interactive":
         return None
-    return agent.id if session_log.offered(db, agent.id) else None
+    return agent.id if session_log.offered(db, agent.id) or _request_lead(db, agent.id) else None
+
+
+def _request_lead(db: Any, root_id: str) -> bool:
+    """Whether a session that is not offered (its checkout is linked to no channel the person is in) may
+    still report on the request it was accepted for: it is request-bound, not private, its mark names the
+    request's channel, root message, organization and the owner who accepted it, that owner is the one
+    signed in to that organization here, and the person is still in that channel. Only the request's own
+    status and thread are reached this way (``run`` scopes every call; nothing is uploaded of the session).
+    Anything it cannot tell is no."""
+    from brindle import chat_cache
+    from brindle.pro import session_log
+
+    try:
+        made = session_log.request_of(db, root_id)
+        if (made is None or not made.get("org") or not made.get("conv") or not made.get("sub")
+                or not isinstance(made.get("seq"), int) or not _bound(db, root_id)):
+            return False
+        found = session_log.row(db, root_id)
+        if found is not None and found["private"]:
+            return False
+        if session_log._owner(db, made["org"]) != made["sub"]:
+            return False
+        conv = chat_cache.conv_row(db, made["org"], made["conv"])
+        return bool(conv and not conv.get("ended_at"))
+    except Exception:  # noqa: BLE001 - what can't be told is "not allowed"
+        return False
+
+
+def _request_only(ctx: _Ctx) -> bool:
+    """Whether ``ctx``'s calls are kept to its work request: it is request-bound, or it is not offered (so
+    only :func:`_request_lead` let it in). Unknown counts as kept."""
+    from brindle.pro import session_log
+
+    return _request_bound(ctx) or not session_log.offered(ctx.db, ctx.root_id)
 
 
 def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
@@ -172,10 +207,11 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
         with _cache_read(db, sub, link):
             root_id = allowed(db, agent_id)
         if root_id is None:
-            raise VerbError("Team chat verbs are for an offered session's lead: this session is private, its "
-                            "repository isn't linked to a channel you are in, or Team chat is off")
+            raise VerbError("Team chat verbs are for the lead of an offered session or of one started for a work "
+                            "request: this session is private, its repository isn't linked to a channel you are "
+                            "in, or Team chat is off")
         ctx = _Ctx(db, org, sub, link, root_id)
-        if _request_bound(ctx):
+        if _request_only(ctx):
             args = dict(args)       # _request_scope pins a post's channel to the request's own
             waiting = _request_scope(ctx, verb, args)
             if waiting is not None:
@@ -399,14 +435,18 @@ def _request_mark(ctx: _Ctx) -> dict | None:
 
 
 def _request_bound(ctx: _Ctx) -> bool:
+    return _bound(ctx.db, ctx.root_id)
+
+
+def _bound(db: Any, root_id: str) -> bool:
     """Whether the session was started for a work request (section 5.12): its mark names a preset, or the
     person's store holds a preset entry for it. Unknown counts as bound."""
     from brindle import agents, permissions
 
-    if agents.preset_required(ctx.db, ctx.root_id):      # a lookup that fails reads as yes
+    if agents.preset_required(db, root_id):      # a lookup that fails reads as yes
         return True
     try:
-        return permissions.session_preset(ctx.root_id) is not None
+        return permissions.session_preset(root_id) is not None
     except Exception:  # noqa: BLE001 - an unreadable store is no evidence the session is free
         return True
 
@@ -530,7 +570,7 @@ def _restrict_to_request_thread(ctx: _Ctx, conv: str, root: Any) -> None:
     and the root message recorded at acceptance. Checked before anything is staged or queued, and closed
     when the mark is missing or unreadable (the session's own preset entry still says it is bound), belongs
     to another account, or predates the recorded root."""
-    if not _request_bound(ctx):
+    if not _request_only(ctx):
         return
     made = _request_mark(ctx)
     if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):

@@ -809,6 +809,46 @@ def test_request_authority_an_accepted_lead_reports_through_to_completion(accept
     assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox").fetchone()[0] == queued
 
 
+def test_unlinked_request_a_lead_in_a_checkout_no_channel_links_still_reports_on_its_request(accepting, monkeypatch):
+    """Accepted in a checkout that no channel links (the uploader never offers the session): its lead still
+    sees and uses its request's status and thread, and nothing more; the session is not published, and a
+    private session, another account's mark or a channel the person left gives it no Team chat at all."""
+    from brindle import chat_verbs
+
+    api, _launched, client, repo = accepting
+    db, root, _ws = _accepted(client, repo)
+    assert not session_log.offered(db, root)
+    assert chat_verbs.allowed(db, root) == root     # what MCP's list_tools and the native Toolbox both ask
+    chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1", "action": "complete", "summary": "done"})
+    asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+    assert api.requests["req_1"]["state"] == "completed" and api.acts[-1][1]["summary"] == "done"
+    chat_verbs.run(db, root, "team_post_message", {"channel": CONV, "thread": f"chat:{CONV}:3", "text": "done",
+                                                   "kind": "update"})
+    assert [r["body"]["root"] for r in _message_rows(db, api)] == [3]
+
+    # Still the request's scope only, enforced at dispatch: no other channel or verb, and no session upload.
+    api.people = lambda name, conv: {"people": [{"handle": name, "sub": "usr_maya"}]}
+    for verb, args in (("team_post_message", {"channel": OTHER, "text": "x", "kind": "update"}),
+                       ("team_send_work_request", {"to": "maya", "channel": CONV, "title": "t", "text": "x"})):
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, root, verb, args)
+    assert len(_message_rows(db, api)) == 1
+    assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'session'").fetchone()[0] == 0
+
+    original = session_log.request_of(db, root)
+    db.set_mark(root, session_log.REQUEST_MARK, json.dumps({**original, "sub": "usr_other"}))
+    assert chat_verbs.allowed(db, root) is None                     # another account's acceptance
+    db.set_mark(root, session_log.REQUEST_MARK, json.dumps(original))
+    db.conn.execute("UPDATE chat_convs SET ended_at = 1 WHERE conv = ?", (CONV,))
+    assert chat_verbs.allowed(db, root) is None                     # the person is no longer in the channel
+    db.conn.execute("UPDATE chat_convs SET ended_at = NULL WHERE conv = ?", (CONV,))
+    assert chat_verbs.allowed(db, root) == root
+    session_log.set_private(db, root, True, api.org)
+    assert chat_verbs.allowed(db, root) is None                     # the person made it private
+    with pytest.raises(chat_verbs.VerbError):
+        chat_verbs.run(db, root, "team_request_status", {"id": "request:req_1"})
+
+
 SECRET = "the merger closes on Friday"      # what the person can read and the requester was never granted
 
 
