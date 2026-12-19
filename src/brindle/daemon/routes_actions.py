@@ -280,6 +280,14 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
     name = _session_name(_get(body, "name"))     # checked with the rest, before anything launches
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
+    chat_private = _get(body, "chat_private", bool, False)
+
+    def mark_private(agent):
+        # This runs before the pane exists, so no live-session scan can offer it first.
+        from brindle.pro import session_log
+
+        session_log.set_private(db, agent.id, True)
+
     fetched = None
     with svc.create_timing():
         with svc.create_step("checks_s"):
@@ -308,7 +316,8 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                             worktree=worktree, choice=_get(body, "choice"),
                             session_id=_get(body, "session_id"), fetched=fetched, defer=True,
                             # New session's "In brindle" pick (native.leads): what the lead runs on.
-                            model=_get(body, "model"), profile=_get(body, "profile"))
+                            model=_get(body, "model"), profile=_get(body, "profile"),
+                            **({"on_row": mark_private} if chat_private else {}))
     if isinstance(got, svc.Opened):
         return {"opened": SessionDTO.from_agent(got.root).to_json()}
     if isinstance(got, svc.Started):

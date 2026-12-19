@@ -52,9 +52,13 @@ function readerOf(chat: ChatState, via: string): string {
 /* The transcript is read only while the reader's access holds, and is keyed by that access: when it is lost
    what was read is dropped (not just hidden), a read still on its way is abandoned, and another reader
    starts from nothing and reads as themselves. */
-export function ReadOnlySurface(props: ReadOnlyProps) {
+export function useLogReader(via: string): string {
   const store = useContext(StoreContext);
-  const reader = useSyncExternalStore(store?.subscribe ?? noUnsubscribe, () => (store ? readerOf(store.getState().chat, props.via) : "open"));
+  return useSyncExternalStore(store?.subscribe ?? noUnsubscribe, () => (store ? readerOf(store.getState().chat, via) : "open"));
+}
+
+export function ReadOnlySurface(props: ReadOnlyProps) {
+  const reader = useLogReader(props.via);
   if (reader === "") return <ReadOnlyFrame title={props.title} state="withdrawn" events={[]} error={null} refresh={null} />;
   return <ReadOnlyTranscript key={reader} {...props} />;
 }
@@ -79,9 +83,15 @@ function ReadOnlyFrame({ title, state, events, error, refresh }: { title: string
   );
 }
 
-function ReadOnlyTranscript({ client, owner, device, session, via, title }: ReadOnlyProps) {
+export type LogState = "loading" | "loaded" | "failed" | "withdrawn";
+
+/* A session's log read in pages until it has no more, as one reader: use it under a component keyed by
+   `useLogReader`'s answer (and rendered only while that is not ""), so that losing access, or another
+   reader, drops what was read and abandons a page still on its way. A refusal part-way (401/403/404)
+   clears what was read so far and reads "withdrawn". */
+export function useSessionLog({ client, owner, device, session, via }: Omit<ReadOnlyProps, "title">) {
   const [events, setEvents] = useState<NativeEvent[]>([]);
-  const [state, setState] = useState<"loading" | "loaded" | "failed" | "withdrawn">("loading");
+  const [state, setState] = useState<LogState>("loading");
   const [error, setError] = useState<string | null>(null);
   const head = useRef(0);
   const reading = useRef(0);
@@ -123,7 +133,12 @@ function ReadOnlyTranscript({ client, owner, device, session, via, title }: Read
     // Leaving (access lost, another reader) abandons a read still on its way.
     return () => { reading.current++; };
   }, [read]);
-  return <ReadOnlyFrame title={title} state={state} events={events} error={error} refresh={() => void read()} />;
+  return { events, state, error, refresh: () => void read() };
+}
+
+function ReadOnlyTranscript({ title, ...at }: ReadOnlyProps) {
+  const { events, state, error, refresh } = useSessionLog(at);
+  return <ReadOnlyFrame title={title} state={state} events={events} error={error} refresh={refresh} />;
 }
 
 /* The statuses that say the reader may not read this, as against one that merely failed. */

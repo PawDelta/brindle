@@ -2072,6 +2072,17 @@ CREATE TABLE IF NOT EXISTS chat_person (
     value TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (org, name)
 );
+-- An applied `edit` event names its message and carries no text: the message is read again. The row is
+-- written in the transaction that moves `have` and deleted once the read succeeded, so a read that
+-- failed (or a restart before it) is still owed after `have` has moved past the event. root: 0 for a
+-- message of the conversation's own log, else the thread's root.
+CREATE TABLE IF NOT EXISTS chat_rereads (
+    org TEXT NOT NULL,
+    conv TEXT NOT NULL,
+    root INTEGER NOT NULL DEFAULT 0,
+    target INTEGER NOT NULL,
+    PRIMARY KEY (org, conv, root, target)
+);
 CREATE TABLE IF NOT EXISTS chat_files (
     org TEXT NOT NULL,
     conv TEXT NOT NULL,
