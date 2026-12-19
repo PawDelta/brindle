@@ -28,6 +28,7 @@ const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const KNOWN = new Set(["person", "team", "session"]);
 
 export function Members({ client, conv, onClose, onGroup }: MembersProps): ReactElement {
+  const store = useStore();
   const channel = conv.type === "channel";
   const [members, setMembers] = useState<ChatMemberDTO[] | null>(null);
   const [adding, setAdding] = useState<Who[]>([]);
@@ -57,7 +58,13 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
     const people = [...current.filter((m) => (m.kind ?? "person") === "person" && m.sub).map((m) => ({ kind: "person" as const, id: m.sub! })), ...adding];
     setBusy(true);
     setError(null);
-    client.chatCreate({ type: "dm", members: people }).then((made) => { setAdding([]); onGroup?.(made); }, (e: unknown) => setError(said(e)))
+    const before = store.getState().chat.convs;
+    client.chatCreate({ type: "dm", members: people }).then((made) => {
+      // A previously known group may have disappeared while the server looked it up.
+      if (before[made.conv] && !store.getState().chat.convs[made.conv]) return;
+      setAdding([]);
+      onGroup?.(made);
+    }, (e: unknown) => setError(said(e)))
       .finally(() => setBusy(false));
   };
   return (

@@ -171,6 +171,7 @@ class GapConnection(FakeConnection):
                 self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
 
 
+@pytest.mark.variant("subscription confirmation must fetch missed posts even for a new channel or one at bootstrap head")
 def test_f3_initial_subscription_fetches_a_message_posted_before_it_is_confirmed():
     """A new conversation, and one already joined and cached up to the bootstrap's head (so no catch-up
     starts for it): a message posted before the subscription is confirmed sends no thin event here."""
@@ -456,6 +457,7 @@ def test_hold659_a_bootstrap_read_before_a_removal_does_not_bring_the_conversati
     asyncio.run(scenario())
 
 
+@pytest.mark.variant("an empty cache must pick up the edit when the original and its edit arrive in the same page")
 def test_c1_an_edit_event_reads_its_message_again_and_the_cache_takes_the_new_text():
     # The server's edit event names the message and carries no text; the row changed in place there.
     edit = {"t": "edit", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_maya"}, "target": 1}
