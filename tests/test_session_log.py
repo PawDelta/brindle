@@ -105,9 +105,10 @@ def test_removed_link_revokes_the_offer_before_the_next_tick(tmp_path, monkeypat
     assert session_log.offered(db, "root_1")
     assert chat_verbs._linked(db, "org_1", "root_1") == CONV
     # The old channel stays active and the repository is still linked elsewhere.
+    other = "d" * 32
     chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
         {"conv": CONV, "type": "channel", "links": ["github.com/acme/other"]},
-        {"conv": "d" * 32, "type": "channel", "links": ["github.com/acme/search"]}]})
+        {"conv": other, "type": "channel", "links": ["github.com/acme/search"]}]})
     assert not session_log.offered(db, "root_1")
     assert not chat_verbs.verbs(db, "root_1")
     with pytest.raises(chat_verbs.VerbError):
@@ -115,6 +116,20 @@ def test_removed_link_revokes_the_offer_before_the_next_tick(tmp_path, monkeypat
     assert not session_log.queue_status(db, "root_1", "renew")
     session_log.record_request(db, "root_1", "wr_1", CONV, "org_1", "limited", seq=1, sub="usr_me")
     assert chat_verbs.verbs(db, "root_1") == chat_verbs.REQUEST_SCOPE_VERBS
+
+    # Once re-offered, only the new channel can deliver mentions or answers to earlier questions.
+    assert session_log.note_offered(db, "root_1", "org_1", other)
+    me = {"kind": "person", "sub": "usr_me", "session": "root_1"}
+    jon = {"kind": "person", "sub": "usr_jon", "handle": "jon"}
+    for conv, expected in ((CONV, 0), (other, 2)):
+        events = [
+            {"t": "message", "seq": 1, "id": f"{conv}:1", "by": me, "kind": "question", "text": "Ready?"},
+            {"t": "thread", "seq": 2, "root": 1, "thread_seq": 1, "by": jon},
+            {"t": "message", "seq": 3, "id": f"{conv}:3", "by": jon, "mentions": [me], "text": "Ready."},
+        ]
+        chat_cache.apply_events(db, "org_1", conv, events, head=3)
+        assert session_log.deliver_mail(db, "org_1", conv, events, "usr_me") == expected
+        assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='root_1'").fetchone()[0] == expected
 
 
 def test_shell_provider_cannot_keep_or_reopen_a_team_chat_offer(tmp_path, monkeypatch):

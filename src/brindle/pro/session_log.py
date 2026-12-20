@@ -575,7 +575,9 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
                      if isinstance(m, dict) and m.get("sub") == me and isinstance(m.get("session"), str)}
             roots.discard(by.get("session") if by.get("sub") == me else None)   # never a session's own words
             ref = f"chat:{e.get('id') or conv + ':' + str(e.get('seq'))}"
-            for root_id in sorted(r for r in roots if r and offered(db, r)):
+            for root_id in sorted(roots):
+                if not root_id or offered_channel(db, root_id) != (org, conv):
+                    continue
                 kind, handle, tag = _who(by)
                 gates.tell_remote(db, root_id, e["text"], kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
                 queued += 1
@@ -587,7 +589,8 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
             asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
             root_id = asker.get("session")
             if (asker.get("sub") == me and isinstance(root_id, str)
-                    and not (by.get("sub") == me and by.get("session") == root_id) and offered(db, root_id)):
+                    and not (by.get("sub") == me and by.get("session") == root_id)
+                    and offered_channel(db, root_id) == (org, conv)):
                 kind, handle, tag = _who(by)
                 gates.tell_remote(db, root_id, f"{handle} answered your question in its thread.", kind=kind,
                                   handle=handle, tag=tag, channel=name,
