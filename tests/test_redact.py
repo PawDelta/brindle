@@ -304,9 +304,13 @@ def test_l2_a_text_attachment_is_masked_before_upload(db, monkeypatch):
     signed_in(monkeypatch, api)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     binary = b"\x89PNG\0" + PAT.encode()
+    files = []
     for name, data in (("notes.txt", TEXT.encode()), ("shot.png", binary)):
         got = client.post(f"/v1/chat/conversations/{CONV}/files",
                           json={"name": name, "data_base64": base64.b64encode(data).decode()})
         assert got.status_code == 200 and got.json()["state"] == "queued"
+        files.append(got.json()["file"])
+    # A staged file leaves only with the message that names it.
+    plan_outbox.queue_chat(db, "usr_me", f"{ORG}/{CONV}", ("m1", "/messages", {"text": "files", "files": files}))
     plan_outbox.deliver_chat(db, "usr_me", f"{ORG}/{CONV}", lambda tail, body: api.outbox_send(CONV, tail, body))
     assert list(api.uploads.values()) == [MASKED.encode(), binary]
