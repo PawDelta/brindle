@@ -218,6 +218,12 @@ describe("board order", () => {
     expect(moveCard(order, "a", "drafting", "in_review", 0)).toBeNull();
   });
 
+  it("r2 a move on a filtered board keeps the cards the filter hides where they were", () => {
+    const order: ChatOrderDTO = { columns: { drafting: ["a", "h1", "b", "h2", "c"], in_review: ["d"], approved: [] }, version: 3 };
+    // The filter shows a, b and c; c moves to the top of what is drawn.
+    expect(moveCard(order, "c", "drafting", "drafting", 0, ["a", "b", "c"])?.columns?.drafting).toEqual(["c", "a", "h1", "b", "h2"]);
+  });
+
   it("r2 the board and Active work link both ways", () => {
     const work: ChatWorkDTO = { people: [{ sub: "u_jon", sessions: [
       { session: "s-idle", tag: "jon-docs" },

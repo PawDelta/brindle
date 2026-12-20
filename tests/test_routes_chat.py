@@ -74,6 +74,23 @@ def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
         assert got.value.code == code
 
 
+@pytest.mark.variant("A Team Rules route can bypass the expected-account check even when the helper passes")
+def test_rule_account_rejects_stale_reads_and_writes(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.pro import org_profiles
+    from brindle.service.errors import ServiceError
+
+    api = ThreadApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    monkeypatch.setattr(org_profiles, "fetch_library", lambda *args, **kwargs: None)
+    monkeypatch.setattr(routes_chat, "_push_rules", lambda *args: {})
+    params = {"expected_org": api.org, "expected_sub": "usr_previous", "name": "tests"}
+    for route in (routes_chat.chat_rules, routes_chat.chat_put_rule, routes_chat.chat_delete_rule):
+        with pytest.raises(ServiceError) as raised:
+            route(DB(), params, {"text": "run them", "scope": {"kind": "org"}})
+        assert raised.value.code == "account_changed"
+
+
 def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatch):
     api = ThreadApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
@@ -83,6 +100,36 @@ def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatc
         assert client.patch(path, json={"text": "edited"}).status_code == 400
         assert client.delete(path).status_code == 400
     assert not plan_outbox.chat_rows(DB(), api.sub, f"{api.org}/c_general")
+
+
+def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monkeypatch):
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
+    api = ThreadApi(convs={"c_general": [first]})
+    api.threads[("c_general", 1)] = [
+        {**first, "id": "c_general:1:1", "root": 1, "text": "reply"},
+        {**first, "id": "c_general:1:2", "root": 1, "seq": 2, "text": "second reply"},
+    ]
+    signed_in(monkeypatch, api)
+    db = DB()
+    synced(db, "c_general", [first])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    channel = "/v1/chat/conversations/c_general/messages"
+    thread = "/v1/chat/conversations/c_general/threads/1"
+    edit = client.patch(f"{channel}/1", json={"text": "revision"})
+    delete = client.delete(f"{channel}/2", params={"root": 1})
+    assert edit.status_code == delete.status_code == 202
+    assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
+
+    plan_outbox.refuse_chat(db.conn, f"{ORG}/c_general")
+    for page, response, operation, seq in ((channel, edit, "edit", 1), (thread, delete, "delete", 2)):
+        assert client.get(page).json()["pending"] == [
+            {**response.json(), "state": "refused", "code": "forbidden", "operation": operation, "seq": seq}
+        ]
+
+    resent = client.post(f"/v1/chat/outbox/{edit.json()['client_id']}/send", json={})
+    assert resent.status_code == 202 and resent.json() == edit.json()
+    assert client.delete(f"/v1/chat/outbox/{delete.json()['client_id']}").is_success
+    assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
 
 
 def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
@@ -530,6 +577,40 @@ def pane_session(db: DB, tmp_path: Path, monkeypatch, provider: str, failing: li
     tell = lambda seq: client.post("/v1/chat/sessions/boss/tell",  # noqa: E731
                                    json={"conv": "c_general", "seq": seq, "as": "instruction"})
     return tell, ran, link, api
+
+
+def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp_path, monkeypatch):
+    from brindle.daemon.routes_chat import chat_session_tell
+    from brindle.pro import session_log
+    from brindle.service.errors import ServiceError
+
+    _, _, _, api = pane_session(db, tmp_path, monkeypatch, "claude", failing=[])
+    mine = {"root": "boss", "expected_org": api.org, "expected_sub": api.sub}
+    body = {"conv": "c_general", "seq": 1, "as": "instruction"}
+    with pytest.raises(ServiceError) as stale:
+        chat_session_tell(db, {**mine, "expected_sub": "usr_other"}, body)
+    assert stale.value.code == "account_changed"
+
+    assert session_log.note_offered(db, "boss", "org_other", "c_general")
+    with pytest.raises(ServiceError):
+        chat_session_tell(db, mine, {**body, "as": "information"})
+
+    session_log.note_offered(db, "boss", api.org, "c_general")
+    window = chat_cache.window
+
+    def reassign(*args, **kwargs):
+        page = window(*args, **kwargs)
+        session_log.record_request(db, "boss", "req", "c_general", api.org, None, sub="usr_other")
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_cache, "window", reassign)
+        with pytest.raises(ServiceError):
+            chat_session_tell(db, mine, body)
+    assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id='boss'").fetchone()
+    session_log.record_request(db, "boss", "req", "c_general", api.org, None, sub=api.sub)
+    assert chat_session_tell(db, mine, body)["queued"]
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("cut", [
