@@ -538,6 +538,23 @@ def sweep_abandoned_files(conn, prefix, before):
     return removed
 
 
+def prune_sent(conn, prefix, before):
+    """Inside the caller's transaction: the sent rows under ``prefix`` (``<org>/``) delivered before
+    ``before`` that nothing reads again, so every delivery pass does not walk the doc's whole history.
+    These are automatic session updates (a fresh key each, nothing kept), chat rows whose receipt kept
+    nothing, and files that no waiting or refused message still names. Kept: a notice, a mute receipt, a
+    launch, a decision or request (their keys are fixed, so the row is their idempotency), a log delete
+    (the session's deletion confirmation) and anything not yet sent. How many rows were removed."""
+    return conn.execute(
+        "DELETE FROM plan_outbox AS o WHERE state='sent' AND launch IS NULL AND sent_at>0 AND sent_at<? "
+        f"AND substr(doc, 1, ?)=? AND (({_AUTOMATIC}) OR (kind='chat' AND payload='{{}}') "
+        "OR (kind='file' AND NOT EXISTS(SELECT 1 FROM plan_outbox m, "
+        "json_each(CASE WHEN json_valid(m.payload) THEN m.payload END, '$.files') f "
+        "WHERE m.owner=o.owner AND m.doc=o.doc AND m.kind NOT IN ('plan','file') "
+        "AND m.state IN ('waiting','refused') AND f.value=o.client_id)))",
+        (before, len(prefix), prefix)).rowcount
+
+
 def chat_docs_waiting(db, owner, prefix):
     """The docs under ``prefix`` (``<org>/``) with a waiting chat row, oldest first; a staged file
     that no waiting message names yet does not count."""
@@ -581,11 +598,16 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
         queue_chat(db, owner, doc, item, kind=kind)
     busy = None
     with _locks[hash((db.path, owner, doc)) % len(_locks)]:
+        waiting = conn.execute("SELECT * FROM plan_outbox o WHERE owner=? AND doc=? AND kind!='plan' "
+                               f"AND state='waiting' AND NOT {_STAGED} ORDER BY seq", (owner, doc)).fetchall()
+        # Only the files these rows name, read by key: not the doc's whole delivered history.
+        named_files = (json.loads(r["payload"]).get("files") for r in waiting)
+        wanted = sorted({str(f) for named in named_files if isinstance(named, list) for f in named})
         files = {r["client_id"]: (r["state"], json.loads(r["payload"]).get("id")) for r in conn.execute(
             "SELECT client_id,state,payload FROM plan_outbox WHERE owner=? AND doc=? AND kind='file' "
-            "AND state IN ('sent','refused')", (owner, doc))}
-        for row in conn.execute("SELECT * FROM plan_outbox o WHERE owner=? AND doc=? AND kind!='plan' "
-                                f"AND state='waiting' AND NOT {_STAGED} ORDER BY seq", (owner, doc)).fetchall():
+            "AND state IN ('sent','refused') AND client_id IN (SELECT value FROM json_each(?))",
+            (owner, doc, json.dumps(wanted)))} if wanted else {}
+        for row in waiting:
             if airgap.enabled():
                 break
             body = mask_data(json.loads(row["payload"]))
