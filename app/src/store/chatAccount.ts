@@ -27,8 +27,3 @@ export function chatAccountFresh(chat: AccountView, account: ChatAccount): boole
   const now = verifiedChatAccount(chat);
   return now !== null && now.org === account.org && now.sub === account.sub && now.gen === account.gen;
 }
-
-/* The query that names the account a daemon route must still be signed in as (no leading `?` or `&`). */
-export function expectedAccountQuery(account: Pick<ChatAccount, "org" | "sub">): string {
-  return `expected_org=${encodeURIComponent(account.org)}&expected_sub=${encodeURIComponent(account.sub)}`;
-}
