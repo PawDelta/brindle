@@ -1391,7 +1391,12 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
 
     from brindle.daemon.routes_actions import _docs_entitlement, refused_for_now
 
-    ent = _docs_entitlement(_repo(request))
+    try:
+        ent = _docs_entitlement(_repo(request))
+    except ServiceError:
+        # No Library account to keep a listing under (not entitled, signed out): the read answers as it
+        # always did, so this Mac's plans still stand in for the Library's.
+        return read()
     key = (ent.sub, ent.org_id, *key)
     try:
         got = read()
