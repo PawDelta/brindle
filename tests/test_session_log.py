@@ -205,6 +205,7 @@ def _waiting_status_events(db: DB) -> list[str]:
     return [json.loads(r[0])["event"] for r in rows]
 
 
+@pytest.mark.variant("a renewal built while shared must be dropped if the session goes private before enqueue")
 def test_status_privacy_a_body_built_before_the_switch_is_not_queued_after_it(tmp_path, monkeypatch):
     db = _offered_session(tmp_path, monkeypatch)
     assert session_log.queue_status(db, "root_1", "start")

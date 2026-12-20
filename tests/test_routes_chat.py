@@ -1012,8 +1012,10 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
         "An account switch during channel enumeration must discard the list even without a channel argument")),
     pytest.param("team_search", {"area": "chat", "query": "secret"}, "search", marks=pytest.mark.variant(
         "search must discard matches from the previous account even when both accounts share the channel")),
-    ("team_post_message", {"channel": "shared", "kind": "update", "text": "hi"}, "convs"),
-    ("team_list", {"area": "chat"}, "allowed"),                    # B took the cache just after A's offer was checked
+    pytest.param("team_post_message", {"channel": "shared", "kind": "update", "text": "hi"}, "convs",
+                 marks=pytest.mark.variant("switching accounts during channel lookup must prevent the outbound post")),
+    pytest.param("team_list", {"area": "chat"}, "allowed", marks=pytest.mark.variant(
+        "a switch immediately after checking the offer must invalidate permission to enumerate channels")),
 ])
 def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_took_the_cache(
         db, tmp_path, monkeypatch, verb, args, hook):
