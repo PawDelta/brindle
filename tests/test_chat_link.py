@@ -785,6 +785,202 @@ def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows
     asyncio.run(scenario())
 
 
+class GatedBootstrapApi(SettingsApi):
+    """Each bootstrap reads the settings as they stand; one the test gated (``gate``, in call order)
+    then waits inside the server call until the test lets it answer."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.gates: list[tuple[threading.Event, threading.Event]] = []
+        self.made: list[threading.Event] = []
+        self.head = 0                               # the person log's head, as the bootstrap's `me` gives it
+
+    def gate(self) -> tuple[threading.Event, threading.Event]:
+        """The next bootstrap's gate: (it has read the settings, let it answer)."""
+        gate = (threading.Event(), threading.Event())
+        self.gates.append(gate)
+        self.made.append(gate[1])
+        return gate
+
+    def open_all(self) -> None:
+        """Every gate let go, so a failed assertion leaves no server thread for the loop to wait on."""
+        for answer in self.made:
+            answer.set()
+
+    def bootstrap(self) -> dict:
+        gate = self.gates.pop(0) if self.gates else None
+        try:
+            boot = super().bootstrap()
+            return {**boot, "me": {**boot["me"], "head": self.head}}
+        finally:
+            if gate:
+                gate[0].set()
+                gate[1].wait()
+
+
+@pytest.mark.variant("a stale answer that switches chat off again drops a newer pending reactivation")
+def test_stale_bootstrap_read_before_chat_off_answers_while_a_newer_one_brings_chat_back():
+    api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def run() -> None:
+        try:
+            await scenario()
+        finally:
+            api.open_all()
+
+    async def scenario() -> None:
+        # A: a settings event's bootstrap reads Team chat on; its answer is late.
+        read_a, answer_a = api.gate()
+        stale = asyncio.create_task(link.settings_changed())
+        await asyncio.to_thread(read_a.wait)
+        # B: an admin switches Team chat off; that settings event's bootstrap is refused.
+        api.settings["team_chat"] = False
+        await link.settings_changed()
+        # C: switched on again; its bootstrap has read chat on and waits to answer.
+        api.settings["team_chat"] = True
+        read_c, answer_c = api.gate()
+        fresh = asyncio.create_task(link.settings_changed())
+        await asyncio.to_thread(read_c.wait)
+
+        # A answers now: older than B's switch, it brings nothing back, and it switches nothing off again.
+        answer_a.set()
+        await stale
+        assert link.off == "chat_off" and link.members == set()
+        assert chat_cache.conv_row(db, ORG, "c_general") is None
+
+        # C, read after the switch, is the newer word: chat comes back.
+        answer_c.set()
+        await fresh
+        assert link.off is None and link.members == {"c_general"}
+        assert chat_cache.conv_row(db, ORG, "c_general") is not None
+        await link.stop()
+
+    asyncio.run(run())
+
+
+def test_stale_bootstrap_under_a_person_log_page_moves_no_cursor_and_reactivation_reads_from_the_new_head():
+    api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def run() -> None:
+        try:
+            await scenario()
+        finally:
+            api.open_all()
+
+    async def scenario() -> None:
+        await link.refresh()
+        assert chat_cache.person(db, ORG, "cursor") == 0
+        # The person log's page: added to c_new (its refresh's bootstrap answers late), then a read marker.
+        api.log["c_new"], api.members["c_new"] = [message("c_new", 1, "new")], True
+        api.person = [{"seq": 1, "t": "member", "conv": "c_new", "change": "added"},
+                      {"seq": 2, "t": "read", "conv": "c_general", "read_seq": 1}]
+        read_a, answer_a = api.gate()
+        log_page = asyncio.create_task(link.read_person_log())
+        await asyncio.to_thread(read_a.wait)
+        # Team chat is switched off meanwhile; the switch deletes the cache, cursor included.
+        api.settings["team_chat"] = False
+        await link.settings_changed()
+
+        answer_a.set()
+        await log_page
+        assert chat_cache.person(db, ORG, "cursor") is None
+
+        # Switched on again later: the person log is read from the head the new bootstrap gives.
+        api.settings["team_chat"], api.head = True, 7
+        await link.settings_changed()
+        assert link.off is None and chat_cache.person(db, ORG, "cursor") == 7
+        await link.stop()
+
+    asyncio.run(run())
+
+
+def test_stale_bootstrap_under_a_person_log_page_keeps_the_chat_on_event_heard_meanwhile():
+    api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def run() -> None:
+        try:
+            await scenario()
+        finally:
+            api.open_all()
+
+    async def scenario() -> None:
+        await link.refresh()
+        # A person event wakes the person log: added to c_new, whose refresh's bootstrap answers late.
+        api.log["c_new"], api.members["c_new"] = [message("c_new", 1, "new")], True
+        api.person = [{"seq": 1, "t": "member", "conv": "c_new", "change": "added"}]
+        read_a, answer_a = api.gate()
+        await link.on_thin_event({"v": 1, "org": ORG, "person": "usr_me", "seq": 1, "t": "member"})
+        reader = link._person
+        await asyncio.to_thread(read_a.wait)
+        # Team chat is switched off meanwhile, then on again: that `settings` event reaches the reader
+        # still busy with the stale page.
+        api.settings["team_chat"] = False
+        await link.settings_changed()
+        api.head = 5
+        await link.on_thin_event(api.change(2, team_chat=True))
+
+        answer_a.set()
+        await reader
+        assert link.off is None and link.members == {"c_general", "c_new"}
+        assert chat_cache.person(db, ORG, "cursor") == 5
+        await link.stop()
+
+    asyncio.run(run())
+
+
+class HeldUnsubscribeConnection(FakeConnection):
+    """Live; an unsubscribe frame waits inside its send until the test lets it go."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.holding, self.release = asyncio.Event(), asyncio.Event()
+
+    async def send(self, text: str) -> None:
+        if json.loads(text).get("type") == "unsubscribe":
+            self.holding.set()
+            await self.release.wait()
+        await super().send(text)
+
+
+def test_stale_bootstrap_answering_while_chat_off_lets_go_of_subscriptions_joins_no_conversation():
+    api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    conn = HeldUnsubscribeConnection()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        link._conn = conn
+        await link.refresh()
+        assert set(link._subs.values()) == {"c_general"}
+
+        # A: the person is added to c_new; that refresh's bootstrap lists it, and answers late.
+        api.log["c_new"], api.members["c_new"] = [message("c_new", 1, "new")], True
+        read_a, answer_a = api.gate()
+        stale = asyncio.create_task(link.refresh())
+        await asyncio.to_thread(read_a.wait)
+        # Team chat is switched off; the switch's unsubscribe is held on the socket.
+        api.settings["team_chat"] = False
+        off = asyncio.create_task(link.settings_changed())
+        await conn.holding.wait()
+
+        answer_a.set()
+        await stale
+        conn.release.set()
+        await off
+        assert link.off == "chat_off"
+        assert [c for c in link._subs.values() if c] == []
+        assert not any(f.get("type") == "subscribe" and f["channel"] == channel(ORG, "c_new") for f in conn.sent)
+        link._conn = None
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
 class EndedConnection(FakeConnection):
     """Live until the test's last frame: the server, rechecking, ends the person's own subscription
     because Team chat was switched off meanwhile."""
