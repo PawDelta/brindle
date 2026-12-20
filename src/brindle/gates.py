@@ -473,21 +473,16 @@ def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
     """Run ``cmd`` once a slot is free (``timeout`` covers the run, not the
     wait). A run that goes far past the command's last passing duration in
     this repo is reported to the supervisor while it is still running."""
-    from brindle.config import check_xdist_workers, host_check_concurrency
+    from brindle.config import host_check_concurrency
 
     host_slots = host_check_concurrency()
     repo_slots = _concurrency(ws)
     slots = min(repo_slots, host_slots) if repo_slots > 0 else host_slots
-    width = check_xdist_workers(host_slots)
-    cpus = str(width)
-    # Every repo draws from the same slot pool. These caps also take precedence
-    # over inherited values, including for the Vitest run in check_new_tests.py.
-    env = {**env, "BRINDLE_CHECK_CPUS": cpus, "PYTEST_XDIST_AUTO_NUM_WORKERS": cpus, "VITEST_MAX_WORKERS": cpus}
-    ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots, width=width, kind=kind, session_id=session_id)
+    ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots, kind=kind, session_id=session_id)
     if not ok and autopilot.TIMED_OUT in out:
         # A timeout under load says nothing about the code: run once more when
         # there is room, and if it times out again report it as a timeout.
-        ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots, width=width, kind=kind,
+        ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots, kind=kind,
                             session_id=session_id, timeout_rerun=True)
         if not ok and autopilot.TIMED_OUT in out:
             out = f"{TIMEOUT_VERDICT} (the machine was too loaded to finish in time)\n{out}"
@@ -518,15 +513,57 @@ def _baseline(db: DB, ws: Workspace, cmd: str) -> tuple[float | None, float]:
 
 
 def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
-              cancel, slots: int, *, width: int | None = None, kind: check_share.CheckKind = "review",
+              cancel, slots: int, *, kind: check_share.CheckKind = "review",
               session_id: str | None = None, timeout_rerun: bool = False) -> tuple[bool, str]:
+    from brindle import spawn
+    from brindle.config import brindle_home, check_utilization
+
     waiting_since = time.monotonic()
     queue_wait = None
+    idle_budget_wait = 0.0
     try:
-        with ExitStack() as held:
-            held.enter_context(_check_slot(slots, cancel, width=width, kind=kind, session_id=session_id))
+        with ExitStack() as held, ExitStack() as budget_wait:
+            held.enter_context(_check_slot(slots, cancel, kind=kind, session_id=session_id))
             acquired = time.monotonic()
+            lock_dir = brindle_home() / "locks"
+            publish_width = held.enter_context(check_share.running_ticket(lock_dir, width=0, kind=kind,
+                                                                         session_id=session_id))
             held.enter_context(_room_for_check(ws, cancel))
+            cores = spawn._cores()
+            capacity = check_utilization() * cores
+            give_up = time.monotonic() + ROOM_WAIT_MAX
+            pause = threading.Event()
+            idle_since = None
+            marked_wait = False
+            while True:
+                measured = spawn._check_load()
+                if cancel is not None and cancel():
+                    raise Abandoned("room")
+                # Take the snapshot and reserve its width together so two slot
+                # holders cannot both claim the same free budget.
+                with filelock.locked(lock_dir / "check-budget.lock"):
+                    now = time.monotonic()
+                    if idle_since is not None:
+                        idle_budget_wait += now - idle_since
+                    tickets = check_share.running_tickets()
+                    running = sum(ticket.width > 0 for ticket in tickets)
+                    reserved = sum(ticket.width for ticket in tickets)
+                    awaiting_budget = max(1, len(tickets) - running)
+                    waiting = check_share.queued_count(lock_dir) + awaiting_budget
+                    free, width = check_share.worker_width(cores, capacity, measured, reserved, running, waiting)
+                    if width >= 1 or now >= give_up:
+                        width = max(1, width)
+                        publish_width(width)
+                        budget_wait.close()
+                        break
+                    idle_since = now if free > 0 else None
+                if not marked_wait:
+                    budget_wait.enter_context(marker("checks-room", ws.id))
+                    marked_wait = True
+                pause.wait(min(SLOT_POLL, max(0.0, give_up - time.monotonic())))
+            cpus = str(width)
+            env = {**env, "BRINDLE_CHECK_CPUS": cpus, "PYTEST_XDIST_AUTO_NUM_WORKERS": cpus,
+                   "VITEST_MAX_WORKERS": cpus}
             held.enter_context(marker("checks-running", ws.id))
             last, factor = _baseline(db, ws, cmd)
             watch = _watch_slow(db, ws, cmd, last, timeout, factor) if last is not None else None
@@ -544,7 +581,8 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
     finally:
         if queue_wait is not None:
             try:
-                db.increment_check_share(kind, timeout_rerun=timeout_rerun, queue_wait_seconds=queue_wait)
+                db.increment_check_share(kind, timeout_rerun=timeout_rerun, queue_wait_seconds=queue_wait,
+                                         idle_budget_wait_seconds=idle_budget_wait)
             except Exception:  # noqa: BLE001 - recording metrics must not break a check
                 pass
 

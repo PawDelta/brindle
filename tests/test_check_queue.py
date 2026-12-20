@@ -283,7 +283,7 @@ def test_a_waiter_reuses_the_holders_failure_instead_of_rerunning(db, repo, monk
     in_threads(3, run)
     assert calls == ["suite"]
     assert results == [(False, "boom (timed out)")] * 3
-    assert envs[0]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"   # 10 CPUs shared by 4 slots
+    assert envs[0]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "4"   # one run gets half the available CPU budget
     # a pass is cached by tree: another branch with the same tree (different head) doesn't rerun
     passing = True
     two = branch(db, repo, "one2")
