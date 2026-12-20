@@ -888,12 +888,25 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     from brindle import gates
     from brindle.pro import session_log
 
-    root_id = _session_root(db, params)
+    org, sub, link = _expected_account(db, params)
+
+    def destination() -> tuple[str, dict]:
+        root_id = _local_root(db, params)
+        row = session_log.row(db, root_id) or {}
+        request = session_log.request_of(db, root_id)
+        # Local sessions can be unoffered or have only a tag. A work request also binds
+        # the session to the person who accepted it, even without an offer.
+        if (row.get("org") and row["org"] != org) or (
+                request is not None and (request.get("org"), request.get("sub")) != (org, sub)):
+            raise ServiceError("not_found", "no session of yours on this machine has that id", 404)
+        return root_id, row
+
+    destination()
     tell = ChatTellDTO.model_validate(body)
-    org, sub, link = _account(db)
     with _cache_read(db, sub, link):
         cached = _conv(db, org, {"conv": tell.conv})
         found, _ = chat_cache.window(db, org, cached["conv"], thread=tell.root or 0, after=tell.seq - 1, limit=1)
+        root_id, session = destination()
     message = (found[0].get("message") or {}) if found and found[0]["seq"] == tell.seq else {}
     text = str(message.get("text") or "")
     if not text:
@@ -912,7 +925,7 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
         gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
     # The channel sees where it went and how (UC-23): recorded on the server, in order with the messages.
     _queue_quiet(db, org, sub, link, cached["conv"], f"/messages/{tell.seq}/passed",
-                 {"session": root_id, "tag": (session_log.row(db, root_id) or {}).get("tag"), "as": tell.as_,
+                 {"session": root_id, "tag": session.get("tag"), "as": tell.as_,
                   **({"root": tell.root} if tell.root else {})}, client_id=key)
     return {"queued": True}
 

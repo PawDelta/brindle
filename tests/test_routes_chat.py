@@ -532,6 +532,40 @@ def pane_session(db: DB, tmp_path: Path, monkeypatch, provider: str, failing: li
     return tell, ran, link, api
 
 
+def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp_path, monkeypatch):
+    from brindle.daemon.routes_chat import chat_session_tell
+    from brindle.pro import session_log
+    from brindle.service.errors import ServiceError
+
+    _, _, _, api = pane_session(db, tmp_path, monkeypatch, "claude", failing=[])
+    mine = {"root": "boss", "expected_org": api.org, "expected_sub": api.sub}
+    body = {"conv": "c_general", "seq": 1, "as": "instruction"}
+    with pytest.raises(ServiceError) as stale:
+        chat_session_tell(db, {**mine, "expected_sub": "usr_other"}, body)
+    assert stale.value.code == "account_changed"
+
+    assert session_log.note_offered(db, "boss", "org_other", "c_general")
+    with pytest.raises(ServiceError):
+        chat_session_tell(db, mine, {**body, "as": "information"})
+
+    session_log.note_offered(db, "boss", api.org, "c_general")
+    window = chat_cache.window
+
+    def reassign(*args, **kwargs):
+        page = window(*args, **kwargs)
+        session_log.record_request(db, "boss", "req", "c_general", api.org, None, sub="usr_other")
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_cache, "window", reassign)
+        with pytest.raises(ServiceError):
+            chat_session_tell(db, mine, body)
+    assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id='boss'").fetchone()
+    session_log.record_request(db, "boss", "req", "c_general", api.org, None, sub=api.sub)
+    assert chat_session_tell(db, mine, body)["queued"]
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0] == 1
+
+
 @pytest.mark.parametrize("cut", [
     pytest.param("buffer", marks=pytest.mark.variant(
         "A failed buffer load must release the delivery claim before any pane write is attempted")),
