@@ -1,13 +1,90 @@
 import json
 import os
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 
 import pytest
 
 from brindle import autopilot, check_share, config, gates, spawn, workspaces
 from brindle.db import Workspace
+
+
+@pytest.fixture
+def order_queue(brindle_home):
+    queue = brindle_home / "locks" / "check-queue"
+    queue.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as cleanup:
+        def enqueue(session, kind, arrival):
+            ticket = gates._enqueue(queue, arrival, 1, session_id=session, kind=kind)
+            cleanup.callback(gates._dequeue, ticket)
+            return ticket
+
+        yield queue, enqueue
+
+
+@pytest.mark.variant("when live counts tie, the session that started longest ago beats six earlier arrivals")
+def test_order_single_waiter_among_six(order_queue):
+    queue, enqueue = order_queue
+    with gates._check_slot(1, width=1, session_id="single"):
+        pass
+    # Give the first start a distinct timestamp even on a coarse filesystem.
+    os.utime(check_share.last_start_marker(queue.parent, "single"), (1, 1))
+    with gates._check_slot(1, width=1, session_id="busy"):
+        for arrival in range(1, 7):
+            enqueue("busy", "review", arrival)
+        single = enqueue("single", "review", 7)
+        assert gates._waiting_ahead(queue, single.name) == []
+    # Both sessions now have zero live runs. The earlier start wins the tie.
+    assert gates._waiting_ahead(queue, single.name) == []
+    with check_share.running_ticket(queue.parent, width=2, session_id="single", kind="review"):
+        assert gates._waiting_ahead(queue, single.name) == [1] * 6
+
+
+def test_order_kind_then_arrival_and_dead_waiter(order_queue):
+    queue, enqueue = order_queue
+    dead = enqueue("owner", "merge_gate", 1)
+    dead.file.close()  # process exit releases the lock and leaves the file
+    warm = enqueue("owner", "warm", 2)
+    later = enqueue("owner", "merge_gate", 4)
+    # Its next command re-enters later but retains the run's original place.
+    with gates.queue_place(3), gates._check_slot(1, lambda: True, session_id="owner", kind="merge_gate"):
+        assert gates._waiting_ahead(queue, later.name) == []
+        assert gates._waiting_ahead(queue, warm.name) == [1]
+    assert not dead.path.exists()
+
+
+@pytest.mark.variant("an older warm check must eventually outrank fresh gates in its session")
+def test_order_warm_ages_under_arriving_merge_gates(order_queue, monkeypatch):
+    queue, enqueue = order_queue
+    now = 0
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    warm = enqueue("owner", "warm", now)
+    for now in (59, 119, 179):
+        with gates._check_slot(1, lambda: True, session_id="owner", kind="merge_gate"):
+            pass
+    review = enqueue("owner", "review", now)
+    assert gates._waiting_ahead(queue, review.name) == [1]
+    now = 180
+    with pytest.raises(gates.Abandoned):
+        with gates._check_slot(1, lambda: True, session_id="owner", kind="merge_gate"):
+            pytest.fail("a later gate passed the fully aged warm check")
+    assert gates._waiting_ahead(queue, warm.name) == []
+
+
+@pytest.mark.variant("a session with a live run must eventually precede newly arriving idle sessions")
+def test_order_busy_session_ages_among_new_sessions(order_queue, monkeypatch):
+    queue, enqueue = order_queue
+    now = 0
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    with check_share.running_ticket(queue.parent, width=1, session_id="busy", kind="review"):
+        busy = enqueue("busy", "merge_gate", 1)
+        for now in (1, 20, 59):
+            with gates._check_slot(1, lambda: True, session_id=f"new-{now}", kind="warm"):
+                pass
+        now = 60
+        enqueue("another", "merge_gate", now)
+        assert gates._waiting_ahead(queue, busy.name) == []
 
 
 @pytest.fixture
