@@ -975,7 +975,7 @@ def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monk
 
 
 @pytest.mark.parametrize("case", [
-    "other_path",
+    pytest.param("other_path", marks=pytest.mark.variant("a file of that name at another path in the repository")),
     pytest.param("other_repo", marks=pytest.mark.variant("the same path in another repository")),
     pytest.param("name_rule", marks=pytest.mark.variant("an earlier Allow always spelled by channel and name")),
     pytest.param("name_deny", marks=pytest.mark.variant("a deny spelled by channel and name still refuses"))])
