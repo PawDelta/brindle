@@ -5,12 +5,14 @@
    browser that started it), so Connect opens that page; Test and Disconnect and the settings are the
    app's. brindle never holds a tracker token here: the Library seals it. */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChatSlackState, DaemonClient, TrackerIntegrations, TrackerName, TrackerSettings } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import { plain } from "../../api/wording";
 import { alert, button, card, danger, field, h2, label, notice, quiet } from "../../components/ui";
 import type { ChatConvDTO } from "../../store/chat";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { useAppState, useStore } from "../../store/useStore";
 
 export type SlackClient = Pick<DaemonClient, "chatState" | "chatSlack" | "chatSlackConnect" | "chatSlackDisconnect" | "chatSlackLink"
   | "chatSlackUnlink" | "chatSlackLinkUser" | "chatSlackUnlinkUser">;
@@ -66,7 +68,21 @@ function complete(s: Partial<TrackerSettings> | undefined, connected: TrackerNam
 const isOpenChannel = (c: ChatConvDTO) => c.type === "channel" && c.visibility !== "private" && !c.ended_at && c.state !== "archived";
 const slackName = (c: ChatConvDTO) => (c.slack_channel?.name ? ` #${c.slack_channel.name}` : c.slack_channel?.id ? ` ${c.slack_channel.id}` : "");
 
-export function SlackCard({ client, open = openExternal, admin }: { client: SlackClient; open?: OpenUrl; admin: boolean }) {
+type SlackProps = { client: SlackClient; open?: OpenUrl; admin: boolean };
+
+export function SlackCard(props: SlackProps) {
+  const chat = useAppState((s) => s.chat);
+  const account = verifiedChatAccount(chat);
+  if (!account) return !chat.on && props.admin ? <div className={card} data-testid="slack-card">
+    <strong>Slack</strong> Off for this organization: turn it on in Organization settings
+  </div> : null;
+  return <AccountSlack key={JSON.stringify(account)} {...props} account={account} />;
+}
+
+function AccountSlack({ client, open = openExternal, admin, account }: SlackProps & { account: ChatAccount }) {
+  const store = useStore();
+  const mounted = useRef(false);
+  const fresh = () => mounted.current && chatAccountFresh(store.getState().chat, account);
   const [on, setOn] = useState<boolean | null>(null);
   const [state, setState] = useState<ChatSlackState | null>(null);
   const [convs, setConvs] = useState<ChatConvDTO[]>([]);
@@ -78,23 +94,31 @@ export function SlackCard({ client, open = openExternal, admin }: { client: Slac
   const [pick, setPick] = useState("");
   const [slackChannel, setSlackChannel] = useState("");
 
-  const load = async (live: () => boolean = () => true) => {
+  const load = async (live = fresh) => {
+    if (!live()) return;
     const chat = await client.chatState();
-    const slackOn = chat.on && chat.settings?.slack === true;
+    if (!live()) return;
+    if (!chat.on || chat.org !== account.org || chat.me?.sub !== account.sub || chat.settings?.slack !== true) {
+      setOn(false);
+      setState(null);
+      setConvs([]);
+      return;
+    }
+    const got = await client.chatSlack(account);
     if (!live()) return;
     setConvs(chat.conversations ?? []);
-    setOn(slackOn);
-    if (slackOn) {
-      const got = await client.chatSlack();
-      if (live()) setState(got);
-    }
+    setState(got);
+    setOn(true);
   };
 
   useEffect(() => {
-    let live = true;
-    load(() => live).catch(() => live && setOn(false));
+    mounted.current = true;
+    let cancelled = false;
+    const live = () => !cancelled && fresh();
+    load(live).catch(() => live() && setOn(false));
     return () => {
-      live = false;
+      cancelled = true;
+      mounted.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per client
   }, [client]);
@@ -102,23 +126,28 @@ export function SlackCard({ client, open = openExternal, admin }: { client: Slac
   if (on === null || (!on && !admin)) return null;
 
   const run = async (what: () => Promise<string | null>) => {
+    if (!fresh() || busy) return;
     setBusy(true);
     setError(null);
     setSaid(null);
     try {
-      setSaid(await what());
+      const result = await what();
+      if (fresh()) setSaid(result);
     } catch (e) {
-      setError(message(e));
+      if (fresh()) setError(message(e));
     } finally {
-      setBusy(false);
-      setAsking(null);
+      if (fresh()) {
+        setBusy(false);
+        setAsking(null);
+      }
     }
   };
   const replace = (got: ChatConvDTO) => setConvs((cs) => cs.map((c) => (c.conv === got.conv ? { ...c, ...got } : c)));
   const signIn = (start: () => Promise<{ url: string }>, then: string) => run(async () => {
     const { url } = await start();
+    if (!fresh()) return null;
     await open(url);
-    setWaiting(true);
+    if (fresh()) setWaiting(true);
     return then;
   });
 
@@ -137,16 +166,16 @@ export function SlackCard({ client, open = openExternal, admin }: { client: Slac
           <span className="flex gap-1">
             {connected && <button type="button" className={button} disabled={busy} onClick={() => setAsking("disconnect")}>Disconnect</button>}
             <button type="button" className={button} disabled={busy}
-              onClick={() => void signIn(() => client.chatSlackConnect(), "Finish connecting Slack in your browser, then check again here.")}>{connected ? "Reconnect…" : "Connect Slack…"}</button>
+              onClick={() => void signIn(() => client.chatSlackConnect(account), "Finish connecting Slack in your browser, then check again here.")}>{connected ? "Reconnect…" : "Connect Slack…"}</button>
           </span>
         )}
       </div>
       {on && <span className="text-xs text-ink-3">Slack gets channel messages only; no transcripts, direct messages or approvals. Messages written in Slack appear in the channel tagged “via Slack”.</span>}
-      {asking === "disconnect" && (
+      {on && connected && admin && asking === "disconnect" && (
         <div role="group" aria-label="Disconnect Slack" className="flex flex-wrap items-center gap-1 text-xs">
           <span>Disconnect Slack? Every channel link is removed; nothing already posted is.</span>
           <button type="button" className={danger} disabled={busy} onClick={() => void run(async () => {
-            await client.chatSlackDisconnect();
+            await client.chatSlackDisconnect(account);
             await load();
             return "Slack is disconnected and no channel is linked.";
           })}>Disconnect Slack</button>
@@ -163,7 +192,8 @@ export function SlackCard({ client, open = openExternal, admin }: { client: Slac
                 <>
                   <span className="text-xs">{`Unlink # ${c.name || c.conv} from Slack? Messages stop flowing; nothing already posted is removed.`}</span>
                   <button type="button" className={danger} disabled={busy} onClick={() => void run(async () => {
-                    replace(await client.chatSlackUnlink(c.conv));
+                    const got = await client.chatSlackUnlink(c.conv, account);
+                    if (fresh()) replace(got);
                     return `# ${c.name || c.conv} is no longer linked to Slack.`;
                   })}>Unlink</button>
                   <button type="button" className={quiet} onClick={() => setAsking(null)}>Cancel</button>
@@ -177,7 +207,8 @@ export function SlackCard({ client, open = openExternal, admin }: { client: Slac
               const id = slackChannel.trim();
               if (!id || !chosen) return;
               void run(async () => {
-                const got = await client.chatSlackLink(chosen, id);
+                const got = await client.chatSlackLink(chosen, id, account);
+                if (!fresh()) return null;
                 replace(got);
                 setSlackChannel("");
                 return `# ${got.name || got.conv} is linked to Slack${slackName(got)}. Its header shows the Slack mark.`;
@@ -197,11 +228,11 @@ export function SlackCard({ client, open = openExternal, admin }: { client: Slac
         <div className="flex flex-wrap items-center gap-1 text-xs" data-testid="slack-me" data-linked={!!state?.user_linked}>
           <span>{state?.user_linked ? "Your Slack account is linked: what you write in Slack shows under your name." : "Link your Slack account so what you write in Slack shows under your name."}</span>
           {state?.user_linked
-            ? <button type="button" className={quiet} disabled={busy} onClick={() => void run(async () => { await client.chatSlackUnlinkUser(); await load(); return "Your Slack account is unlinked."; })}>Unlink my Slack account</button>
-            : <button type="button" className={quiet} disabled={busy} onClick={() => void signIn(() => client.chatSlackLinkUser(), "Finish signing in with Slack in your browser, then check again here.")}>Link my Slack account…</button>}
+            ? <button type="button" className={quiet} disabled={busy} onClick={() => void run(async () => { await client.chatSlackUnlinkUser(account); await load(); return "Your Slack account is unlinked."; })}>Unlink my Slack account</button>
+            : <button type="button" className={quiet} disabled={busy} onClick={() => void signIn(() => client.chatSlackLinkUser(account), "Finish signing in with Slack in your browser, then check again here.")}>Link my Slack account…</button>}
         </div>
       )}
-      {waiting && <div><button type="button" className={quiet} disabled={busy} onClick={() => void run(async () => { await load(); setWaiting(false); return null; })}>Check again</button></div>}
+      {waiting && <div><button type="button" className={quiet} disabled={busy} onClick={() => void run(async () => { await load(); if (fresh()) setWaiting(false); return null; })}>Check again</button></div>}
       {said && <p role="status" className={notice}>{said}</p>}
       {error && <p role="alert" className={alert}>{error}</p>}
     </div>
@@ -211,7 +242,19 @@ export function SlackCard({ client, open = openExternal, admin }: { client: Slac
 const hasSlack = (client: IntegrationsClient): client is IntegrationsClient & SlackClient =>
   typeof client.chatState === "function" && typeof client.chatSlack === "function";
 
-export function Integrations({ client, open = openExternal }: { client: IntegrationsClient; open?: OpenUrl }) {
+type IntegrationsProps = { client: IntegrationsClient; open?: OpenUrl };
+
+export function Integrations(props: IntegrationsProps) {
+  const chat = useAppState((s) => s.chat);
+  const signedIn = useAppState((s) => s.account);
+  const account = verifiedChatAccount(chat);
+  // An account reset also invalidates the role, drafts and any open confirmation.
+  const scope = account ?? [chat.gen, signedIn?.signed_in, signedIn?.org_id, signedIn?.subject];
+  return <AccountIntegrations key={JSON.stringify(scope)} {...props} account={account} />;
+}
+
+function AccountIntegrations({ client, open = openExternal, account }: IntegrationsProps & { account: ChatAccount | null }) {
+  const store = useStore();
   const [admin, setAdmin] = useState<boolean | null>(null);
   const [state, setState] = useState<TrackerIntegrations | null>(null);
   const [draft, setDraft] = useState<TrackerSettings | null>(null);
@@ -235,7 +278,9 @@ export function Integrations({ client, open = openExternal }: { client: Integrat
     let live = true;
     client.account().then(
       (a) => {
-        if (!live) return;
+        if (!live || !a.signed_in) return;
+        if (account && (!chatAccountFresh(store.getState().chat, account)
+          || a.org_id !== account.org || a.subject !== account.sub)) return;
         const isAdmin = a.role === "owner" || a.role === "admin";
         setAdmin(isAdmin);
         if (isAdmin) void load(() => live);
