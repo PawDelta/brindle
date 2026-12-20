@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from brindle.db import DB, Workspace
 
 CheckKind = Literal["merge_gate", "milestone", "review", "warm"]
+QUEUE_AGE_INTERVAL = 60.0
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,12 @@ class RunningTicket:
     started_at: float
     session_id: str | None
     kind: CheckKind
+
+
+def last_start_marker(lock_dir: Path, session_id: str | None) -> Path:
+    """The mtime records a session's last admission, including completed runs."""
+    key = hashlib.sha256(json.dumps(session_id).encode()).hexdigest()
+    return lock_dir / f"check-last-start-{key}"
 
 
 def owning_session(db: DB, ws: Workspace) -> str | None:

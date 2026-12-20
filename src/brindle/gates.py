@@ -248,11 +248,9 @@ def _check_slot(limit: int, cancel=None, *, width: int | None = None,
     and every run then takes hours. The slots are lock files under the brindle
     home, so every brindle process (the merge gate, ``_review-after-checks``,
     ``_warm-checks``, milestone checks) shares them, and a process that dies
-    gives its slot back. Waiters go first come, first served (see
-    ``queue_place``): a free slot is left to an earlier waiter that can use
-    it, so a run can't be passed over by later arrivals for as long as they
-    keep coming (#186: a review waited 30 min on a 3-second check). ``limit``
-    0 or less means no cap."""
+    gives its slot back. Rank sessions and check kinds under a shared
+    admission lock so the next decision sees the new holder. A waiter
+    reserves only slots within its own limit. Zero or less means no cap."""
     if limit <= 0:
         yield
         return
@@ -261,35 +259,39 @@ def _check_slot(limit: int, cancel=None, *, width: int | None = None,
     lock_dir = brindle_home() / "locks"
     queue = lock_dir / "check-queue"
     queue.mkdir(parents=True, exist_ok=True)
-    files = [open(lock_dir / f"check-slot-{i}.lock", "w") for i in range(limit)]
-    since = getattr(_place, "since", None) or time.time()
-    ticket = _enqueue(queue, since, limit)
+    since = getattr(_place, "since", None)
+    admission = lock_dir / "check-admission.lock"
+    resources = ExitStack()
     try:
+        files = [resources.enter_context(open(lock_dir / f"check-slot-{i}.lock", "w")) for i in range(limit)]
+        with filelock.locked(admission):
+            ticket = _enqueue(queue, time.time() if since is None else since, limit,
+                              session_id=session_id, kind=kind)
+            resources.callback(_dequeue, ticket)
         held = False
         while not held:
-            ahead = _waiting_ahead(queue, ticket.name)
-            for i, f in enumerate(files):
-                if any(i < other for other in ahead):
-                    continue   # an earlier waiter can take this one
-                try:
-                    filelock.acquire(f, blocking=False)
-                except BlockingIOError:
-                    continue
-                held = True
-                break
-            else:
+            with filelock.locked(admission):
+                ahead = _waiting_ahead(queue, ticket.name)
+                for f in files[max(ahead, default=0):]:
+                    try:
+                        filelock.acquire(f, blocking=False)
+                    except BlockingIOError:
+                        continue
+                    recording = (nullcontext() if width is None else check_share.running_ticket(
+                        lock_dir, width=width, kind=kind, session_id=session_id))
+                    resources.enter_context(recording)
+                    check_share.last_start_marker(lock_dir, session_id).touch()
+                    _dequeue(ticket)
+                    held = True
+                    break
+            if not held:
                 if cancel is not None and cancel():
                     raise Abandoned("slot")
                 time.sleep(SLOT_POLL)
-        _dequeue(ticket)
-        recording = (nullcontext() if width is None else
-                     check_share.running_ticket(lock_dir, width=width, kind=kind, session_id=session_id))
-        with recording:
-            yield
+        yield
     finally:
-        _dequeue(ticket)
-        for f in files:
-            f.close()   # closing releases the slot
+        with filelock.locked(admission):
+            resources.close()
 
 
 class _Ticket:
@@ -301,12 +303,15 @@ class _Ticket:
         self.path, self.name, self.file = path, path.name, f
 
 
-def _enqueue(queue, since: float, limit: int) -> _Ticket:
+def _enqueue(queue, since: float, limit: int, *, session_id: str | None = None,
+             kind: check_share.CheckKind = "review") -> _Ticket:
     name = f"{int(since * 1_000_000):020d}-{limit}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     # Windows can't rename an open file, so the ticket is made under its own name
     # there: until it is locked, being open is what keeps it from being cleared.
     staged = queue / (name if sys.platform == "win32" else "." + name)
     f = open(staged, "w")
+    json.dump([session_id, kind, time.monotonic()], f)
+    f.flush()
     filelock.acquire(f)
     if staged.name != name:
         os.replace(staged, queue / name)   # in the queue only once locked, so never taken for dead
@@ -329,12 +334,12 @@ def _dequeue(ticket: _Ticket) -> None:
 
 
 def _waiting_ahead(queue, mine: str) -> list[int]:
-    """The slot limits of the live waiters queued before ``mine``; a dead
-    waiter's ticket is cleared on the way."""
-    ahead = []
+    """Rank live waiters, returning the slot limits reserved ahead of mine."""
+    waiters = []
+    first = {}
+    oldest = {}
+    legacy_queue = False
     for name in sorted(os.listdir(queue)):
-        if name >= mine:
-            break
         if name.startswith("."):
             continue
         try:
@@ -342,7 +347,18 @@ def _waiting_ahead(queue, mine: str) -> list[int]:
                 try:
                     filelock.acquire(f, blocking=False)
                 except BlockingIOError:
-                    ahead.append(int(name.split("-")[1]))
+                    limit = int(name.split("-")[1])
+                    metadata = f.read()
+                    if metadata:
+                        session, kind, queued = json.loads(metadata)
+                    else:
+                        # Older processes wait for FCFS predecessors. Use their
+                        # order while one is queued to avoid a circular wait.
+                        legacy_queue = True
+                        session, kind, queued = None, "review", 0.0
+                    first.setdefault(session, name)
+                    oldest[session] = min(oldest.get(session, queued), queued)
+                    waiters.append((name, limit, session, kind, queued))
                     continue
                 if sys.platform == "win32":
                     f.close()   # an open file can't be unlinked there
@@ -352,6 +368,42 @@ def _waiting_ahead(queue, mine: str) -> list[int]:
         except PermissionError:
             if sys.platform != "win32":
                 raise   # on Windows: its waiter (or another look) has it open
+    if len(waiters) < 2:
+        return []
+    if legacy_queue:
+        return [limit for name, limit, *_ in waiters if name < mine]
+
+    counts = {}
+    for ticket in check_share.running_tickets():
+        counts[ticket.session_id] = counts.get(ticket.session_id, 0) + 1
+    sessions = {}
+    now = time.monotonic()
+
+    def age(queued):
+        return int((now - queued) // check_share.QUEUE_AGE_INTERVAL)
+
+    for session, arrival in first.items():
+        try:
+            started = check_share.last_start_marker(queue.parent, session).stat().st_mtime_ns
+        except FileNotFoundError:
+            started = 0
+        # Under sustained arrivals even the least-loaded session rule can
+        # starve a waiter. Gradually discount its session's running count.
+        levels = age(oldest[session])
+        count = max(0, counts.get(session, 0) - levels)
+        sessions[session] = (count, not levels, oldest[session] if levels else started, arrival)
+
+    kinds = ("merge_gate", "milestone", "review", "warm")
+
+    def rank(waiter):
+        name, _, session, kind, queued = waiter
+        return sessions[session], max(0, kinds.index(kind) - age(queued)), name
+
+    ahead = []
+    for name, limit, *_ in sorted(waiters, key=rank):
+        if name == mine:
+            break
+        ahead.append(limit)
     return ahead
 
 
