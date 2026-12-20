@@ -677,6 +677,59 @@ def test_b2_a_conv_event_reads_the_conversation_again_and_the_cache_takes_its_sl
     assert [c for c in api.calls if c[0] == "conversation"] == [("conversation", "c_general")]
 
 
+class LinksApi(FakeApi):
+    """A server whose bootstrap rows carry each channel's links, and whose conversation read can be down."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.down = False
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        boot["conversations"] = [{**row, **self.convs.get(row["conv"], {})} for row in boot["conversations"]]
+        return boot
+
+    def conversation(self, conv: str) -> dict:
+        if self.down:
+            raise OSError("unreachable")
+        return super().conversation(conv)
+
+
+def test_failed_link_refresh_after_an_unlink_stops_sharing_across_a_restart_until_the_conversation_is_read():
+    """A conv event moves ``have`` past it before the conversation is read again: a read that failed left
+    the unlinked repository's link in the cache, and the repository went on sharing with the org."""
+    repo = "github.com/acme/app"
+    api = LinksApi(convs={"c_general": [message("c_general", 1, "hello")]})
+    api.convs["c_general"] = {"name": "general", "links": [repo], "version": 1}
+    db = DB()
+    asyncio.run(ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock()).resume())
+    assert chat_cache.repo_linked(db, ORG, repo)
+
+    # The repository is unlinked on the server; the conv event arrives while the conversation can't be read.
+    api.convs["c_general"] = {"name": "general", "links": [], "version": 2}
+    api.log["c_general"].append({"t": "conv", "seq": 2, "at": 1765238402,
+                                 "by": {"kind": "person", "sub": "usr_admin"}, "changed": ["links"]})
+    api.down = True
+    chat_cache.apply_events(db, ORG, "c_general", [], head=2)
+    first = ChatLink(api, FakeTransport(), clock=FakeClock())
+    first.members.add("c_general")
+    asyncio.run(first.catch_up("c_general"))
+    assert chat_cache.conv_row(db, ORG, "c_general")["have"] == 2
+    assert not chat_cache.repo_linked(db, ORG, repo)            # the cached link is unknown now
+
+    again = ChatLink(api, FakeTransport(), clock=FakeClock())    # a restart, the server still unreachable
+    again.members.add("c_general")
+    asyncio.run(again.catch_up("c_general"))
+    assert not chat_cache.repo_linked(DB(), ORG, repo)
+
+    api.down = False
+    last = ChatLink(api, FakeTransport(), clock=FakeClock())
+    last.members.add("c_general")
+    asyncio.run(last.catch_up("c_general"))
+    assert json.loads(chat_cache.conv_row(db, ORG, "c_general")["row"])["links"] == []
+    assert chat_cache.pending_rereads(db, ORG, "c_general") == []
+
+
 def test_uc41_a_request_event_in_the_conversation_tells_an_open_card_of_a_request_this_person_is_no_party_to():
     # The owner completes planner-bot's request to them: the member, in the channel but neither its sender nor
     # its assignee, has no person event for it, only the conversation's `request` event.

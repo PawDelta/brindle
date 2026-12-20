@@ -28,6 +28,7 @@ DAY = 86400.0
 # A repository address the server accepts (server.md, "Settle 2"): host/owner/name, lower case.
 ADDRESS = re.compile(r"^[a-z0-9.-]+(/[a-z0-9._-]+){2,4}$")
 ADDRESS_MAX = 200
+CONV_REREAD = -1        # a ``chat_rereads`` root: the conversation itself is owed a read (a ``conv`` event)
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")      # an org or conversation id, as a folder name
 
 
@@ -261,6 +262,11 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
             elif event.get("t") == "edit" and isinstance(event.get("target"), int):
                 c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
                           (org, conv, event["root"] if isinstance(event.get("root"), int) else 0, event["target"]))
+            elif event.get("t") == "conv":
+                # The conversation itself changed (its links among what may have): read again, and until
+                # then its cached fields are unknown (``CONV_REREAD``).
+                c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
+                          (org, conv, CONV_REREAD, seq))
             have, applied = seq, applied + 1
         c.execute("UPDATE chat_convs SET have=?, head=MAX(head, ?, ?) WHERE org=? AND conv=?",
                   (have, have, int(head or 0), org, conv))
@@ -270,9 +276,17 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
 
 def pending_rereads(db: DB, org: str, conv: str) -> list[tuple[int, int]]:
     """The ``(root, target)`` of each applied edit whose message has not been read again yet; root 0 is a
-    message of the conversation's own log."""
+    message of the conversation's own log. Root ``CONV_REREAD`` is a ``conv`` event (target: its seq)
+    whose conversation has not been read again yet."""
     return [(int(r[0]), int(r[1])) for r in db.conn.execute(
         "SELECT root, target FROM chat_rereads WHERE org=? AND conv=? ORDER BY root, target", (org, conv))]
+
+
+def settle_conv_rereads(c: sqlite3.Connection, org: str, conv: str, targets: list[int]) -> None:
+    """Drop the owed reads of the conversation itself (``conv`` events at ``targets``), in the caller's
+    write: the conversation was read again after they were applied."""
+    c.executemany("DELETE FROM chat_rereads WHERE org=? AND conv=? AND root=? AND target=?",
+                  [(org, conv, CONV_REREAD, int(t)) for t in targets])
 
 
 def settle_reread(db: DB, org: str, conv: str, root: int, target: int, *, unless_held: bool = False) -> bool:
@@ -606,12 +620,16 @@ def active_channel(conv: dict[str, Any] | None) -> bool:
 
 def linked_channels(db: DB, org: str, address: str | None) -> list[str]:
     """The active channels of ``org`` the person is in (:func:`active_channel`), as cached here, whose links
-    name the repository at ``address`` (sorted). Empty for no address, or one that isn't a repository address."""
+    name the repository at ``address`` (sorted). Empty for no address, or one that isn't a repository address.
+    A channel owed a read since a ``conv`` event (``CONV_REREAD``) is left out: its links may have changed
+    and the cached ones are unknown until the read succeeds, a restart included."""
     if not address or not ADDRESS.match(address):
         return []
+    owed = {r[0] for r in db.conn.execute("SELECT DISTINCT conv FROM chat_rereads WHERE org=? AND root=?",
+                                          (org, CONV_REREAD))}
     found = []
     for conv in convs(db, org):
-        if not active_channel(conv):
+        if not active_channel(conv) or conv["conv"] in owed:
             continue
         try:
             links = json.loads(conv.get("row") or "{}").get("links") or []
