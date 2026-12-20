@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { DaemonClient } from "../api/client";
 import type { GoalDTO, InboxItemDTO, SessionDTO } from "../api/schema";
 import type { AppUpdates } from "../api/tauri";
-import type { Route } from "../routes";
+import { settingsTab, type Route } from "../routes";
 import { SessionsProvider } from "../store/sessions";
 import { UsageProvider } from "../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN, freshProviders, type DaemonData } from "../test/fakeDaemon";
@@ -122,11 +122,16 @@ describe("Sidebar", () => {
     expect(within(screen.getByTestId("sidebar-foot-row")).getByTestId("profile-pill")).toBeTruthy();
     expect(screen.getByTestId("usage-warning-dot")).toBeTruthy();
   });
-  it("sidebar foot has a Settings gear that opens Settings on Notifications", () => {
-    const { navigate } = mount({});
+  it("sidebar foot Settings gear opens General unless Team chat is on", () => {
+    const { navigate, store } = mount({});
     const foot = screen.getByTestId("sidebar-foot");
-    fireEvent.click(within(foot).getByRole("button", { name: "Settings" }));
-    expect(navigate).toHaveBeenLastCalledWith({ screen: "settings", tab: "notifications" });
+    const openSettings = () => {
+      fireEvent.click(within(foot).getByRole("button", { name: "Settings" }));
+      return settingsTab(navigate.mock.lastCall![0]);
+    };
+    expect(openSettings()).toBe("general");
+    act(() => store.dispatch({ type: "chat_state", state: { on: true } }));
+    expect(openSettings()).toBe("notifications");
   });
   it("sidebar foot shows a Paused marker beside the name while notifications are paused", () => {
     const { store } = mount({});

@@ -146,8 +146,29 @@ def schema(verb: str) -> dict:
 
 
 class _Ctx:
-    def __init__(self, db: Any, org: str, sub: str, link: Any, root_id: str) -> None:
+    def __init__(self, db: Any, org: str, sub: str, link: Any, root_id: str, linked: str | None = None) -> None:
         self.db, self.org, self.sub, self.link, self.root_id = db, org, sub, link, root_id
+        # An ordinary offered session's linked channel: the one channel its chat reads, searches, lists, posts
+        # and attachments reach (never a DM or another channel). None for a session kept to its work request,
+        # which _request_scope keeps narrower still.
+        self.linked = linked
+
+
+LINKED_ONLY = "this session's Team chat is its repository's linked channel only"
+
+
+def _linked(db: Any, org: str, root_id: str) -> str:
+    """The channel ``root_id`` is offered in, for ``org``: a live channel (never a DM) the person is in.
+    Raises when it can't be told."""
+    from brindle import chat_cache
+    from brindle.pro import session_log
+
+    found = session_log.row(db, root_id) or {}
+    conv = found.get("conv")
+    row = chat_cache.conv_row(db, org, conv) if conv and found.get("org") == org else None
+    if not row or row.get("ended_at") or row.get("type") != "channel":
+        raise VerbError(LINKED_ONLY + ", and it isn't known here")
+    return conv
 
 
 def allowed(db: Any, agent_id: str) -> str | None:
@@ -230,6 +251,9 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
             waiting = _request_scope(ctx, verb, args)
             if waiting is not None:
                 return waiting
+        else:
+            with _cache_read(db, sub, link):
+                ctx.linked = _linked(db, org, root_id)
         if verb not in ("team_search", "team_read", "team_list"):
             return _DAEMON[verb](ctx, args)
         with _cache_read(db, sub, link):        # rows read for this account are discarded if another took the cache
@@ -271,7 +295,11 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
         except ValueError:
             title = ""
         if want in (row["conv"], title):
+            if ctx.linked is not None and row["conv"] != ctx.linked:
+                break           # the same refusal as a channel the person isn't in: nothing told of it
             return {**row, "name": title}
+    if ctx.linked is not None:
+        raise VerbError(f"{LINKED_ONLY}: not {name!r}")
     raise VerbError(f"you are in no channel {name!r}; team_list with area chat lists yours")
 
 
@@ -329,7 +357,7 @@ def _search(ctx: _Ctx, args: Args) -> str:
         return _data([f"{h.get('id')}: {h.get('snippet')}" for h in hits.get("hits") or [] if isinstance(h, dict)])
     if args.get("cursor"):
         raise VerbError("chat search has no pages: narrow it with channel, sender, after, before or thread")
-    conv = _channel(ctx, args["channel"])["conv"] if args.get("channel") else None
+    conv = _channel(ctx, args["channel"])["conv"] if args.get("channel") else ctx.linked
     limit = max(1, min(int(args.get("limit") or 10), 20))
     thread = str(args.get("thread") or "").strip() or None
     if thread is not None and thread not in chat_cache.SEARCH_THREAD:
@@ -361,6 +389,8 @@ def _read(ctx: _Ctx, args: Args) -> str:
         files = doc.get("files") if isinstance(doc.get("files"), list) else []
         return _data([str(f.get("md") or "") for f in files if isinstance(f, dict)] or [json.dumps(doc)[:20000]])
     conv, seq, root = _parse(ident)
+    if ctx.linked is not None and conv != ctx.linked:
+        raise VerbError(LINKED_ONLY)
     row = chat_cache.conv_row(ctx.db, ctx.org, conv)
     if row is None or row.get("ended_at"):
         raise VerbError("you are not in that conversation")
@@ -387,7 +417,8 @@ def _list(ctx: _Ctx, args: Args) -> str:
     if (args.get("area") or "chat") != "chat":
         raise VerbError("this machine lists area chat; the Library board comes with card r2")
     if not args.get("channel"):
-        rows = [r for r in chat_cache.convs(ctx.db, ctx.org) if not r.get("ended_at")]
+        rows = [r for r in chat_cache.convs(ctx.db, ctx.org) if not r.get("ended_at")
+                and (ctx.linked is None or r["conv"] == ctx.linked)]
         return _data([f"{r['conv']} {r.get('type') or ''} #{json.loads(r.get('row') or '{}').get('name') or ''}"
                       for r in rows] or ["(no channels)"])
     row = _channel(ctx, args["channel"])
@@ -650,6 +681,8 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         raise VerbError("id is the request's id (request:wr_…)")
     req = _server(ctx, ctx.link.api.request, ident)
     req = req.get("request") if isinstance(req.get("request"), dict) else req
+    if ctx.linked is not None and req.get("conv") != ctx.linked:
+        raise VerbError(LINKED_ONLY + ": that request is not in it")   # a missing channel is not this one
     action = args.get("action")
     if not action:
         lines = [f"request:{ident} {req.get('kind') or ''} {req.get('state') or ''}: {req.get('title') or ''}"]
@@ -768,10 +801,21 @@ def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[tuple[Any, bytes]]]
     return ws, found
 
 
+def _bound_attach(req: Any, path: Path, ws: Any) -> Any:
+    """``req`` (``chat/attach-file:<conv>:<name>``) bound to the file's repository and its path there:
+    its tool gains ``:{"path": <path in the worktree>, "repo": <the repository's real path>}``, so the exact
+    rule an "Allow always" writes covers that channel, repository and path, and no other file of the name."""
+    from dataclasses import replace
+
+    where = {"repo": os.path.realpath(ws.repo_root), "path": path.relative_to(Path(ws.path).resolve()).as_posix()}
+    return replace(req, tool=f"{req.tool}:{json.dumps(where, sort_keys=True)}")
+
+
 def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any) -> str:
     """The ``files`` of ``team_post_message`` (section 5.16): each file asked for through the one
-    permission decision (kind ``other``, ``chat/attach-file:<conv>:<name>``). A deny refuses at once; a
-    saved Allow posts now; otherwise the owner is asked on the existing permission card, and nothing is
+    permission decision (kind ``other``, ``chat/attach-file:<conv>:<name>`` bound to its repository and
+    path by :func:`_bound_attach`). A deny, by name or for the file, refuses at once; a saved Allow of that
+    exact file posts now; otherwise the owner is asked on the existing permission card, and nothing is
     uploaded or queued until they allow every file. Only an identical post joins an open ask."""
     from brindle import agents, permissions
     from brindle.config import load_repo_config
@@ -780,23 +824,46 @@ def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any)
     paths = [p for p, _ in found]
     conv = row["conv"]
     cfg = load_repo_config(ws.repo_root)
-    reqs = [permissions.attach_file(conv, p.name, str(p), ws.path, ws.repo_root, ctx.root_id) for p in paths]
+    # Each file is asked as its exact channel, repository and path (what an Allow always keeps); the request
+    # by channel and name alone is still decided, so a deny or ask rule spelled that way holds.
+    named = [permissions.attach_file(conv, p.name, str(p), ws.path, ws.repo_root, ctx.root_id) for p in paths]
+    reqs = [_bound_attach(r, p, ws) for r, p in zip(named, paths, strict=True)]
     rules = permissions.all_rules(ws.repo_root)
     # The session's own policy rules the request: a restricted session (a work request's) asks about every
     # attachment, once, whatever the person's saved Allows say.
     required = agents.preset_required(ctx.db, ctx.root_id)
-    decisions = [permissions.decide(r, checks=cfg.checks, rules=rules, session=ctx.root_id, preset_required=required)
-                 for r in reqs]
-    for p, d in zip(paths, decisions, strict=True):
-        if d.decision == "deny":
-            raise VerbError(f"{p.name} is not attached: {d.reason}")
+
+    def decide(r, with_rules, saved):
+        return permissions.decide(r, checks=cfg.checks, rules=with_rules, session=ctx.root_id, saved=saved,
+                                  preset_required=required)
+    # Saved actions likewise: every saved deny weighs, but a saved allow counts only when its pattern is this
+    # very file's request; one covering the channel (chat/attach-file:<conv>:*) or the name settles nothing.
+    actions = permissions.load_store().saved
+    saved_denies = [a for a in actions if a.decision != "allow"]
+
+    def kept(d, r) -> bool:     # a saved action, or the exact rule an "Allow always" wrote for this very file
+        return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.decision == "allow"
+                                 and d.rule.match_type == "exact" and d.rule.match == r.tool)
+    # An Allow spelled by channel and name (an earlier "Allow always", or a broader rule) covers any file of
+    # that name in any repository: it never counts. The file's own Allow stands in for it in the decision by
+    # name, so every deny and ask rule there still weighs against it.
+    by_name = [r for r in rules if not (r.kind == "other" and r.decision == "allow"
+                                        and r.match.startswith(permissions.ATTACH_FILE + ":"))]
+    decisions = []
+    for p, n, r in zip(paths, named, reqs, strict=True):
+        exact = decide(r, rules, saved_denies + [a for a in actions if a.decision == "allow" and a.kind == r.kind
+                                                 and a.pattern == r.tool])
+        grant = exact.decision == "allow" and kept(exact, r)
+        d = decide(n, by_name + [permissions.make_rule("other", n.tool, "allow")] if grant else by_name,
+                   saved_denies)
+        for refused in (d, exact):
+            if refused.decision == "deny":
+                raise VerbError(f"{p.name} is not attached: {refused.reason}")
+        decisions.append((d, grant and d.decision == "allow" and kept(d, n)))
     restricted = required or permissions.session_preset(ctx.root_id) is not None
     names = ", ".join(p.name for p in paths)
-    def saved(d) -> bool:       # a saved action, or the exact rule an earlier "Allow always" wrote
-        return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.match_type == "exact"
-                                 and d.rule.match.startswith(permissions.ATTACH_FILE + ":"))
     # Only a saved Allow settles it unasked, and never under a session preset (its approval is once, by the person).
-    approved = not restricted and all(d.decision == "allow" and saved(d) for d in decisions)
+    approved = not restricted and all(ok for _, ok in decisions)
     asked = (ctx.root_id, conv, frozenset(str(p) for p in paths))
     # Compare the ordered snapshots too. A file can change under the same name during the hold.
     identity = (ctx.org, ctx.sub, key, payload, found)
@@ -812,7 +879,7 @@ def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any)
     if approved:
         return _attach(ctx, row, post_key, payload, found)
     reasons = [d.reason if d.rule is not None else "a supervisor's file leaves this machine in a Team chat message"
-               for d in decisions]
+               for d, _ in decisions]
 
     def ask() -> None:
         from brindle import agents
@@ -836,7 +903,7 @@ def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any)
                 permissions.add_rule(*permissions.learnable_pattern(req), "allow")
             # The owner's answer can come long after the call: the session, the account and the policy
             # must still allow it before anything is queued.
-            fresh = _still_allowed(db, ctx, reqs, required)
+            fresh = _still_allowed(db, ctx, named + reqs, required)
             if fresh is None:
                 failure = "the session, account or file permissions could no longer be verified"
                 return
@@ -885,15 +952,19 @@ def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) 
         org, sub, link = _account(db)
         if (org, sub) != (ctx.org, ctx.sub):
             return None
+        if ctx.linked is not None:      # still offered in the same linked channel
+            with _cache_read(db, sub, link):
+                if _linked(db, org, ctx.root_id) != ctx.linked:
+                    return None
         repo_root = reqs[0].repo_root if reqs else None
         cfg = load_repo_config(repo_root)
         rules = permissions.all_rules(repo_root)
         if any(permissions.decide(r, checks=cfg.checks, rules=rules, session=ctx.root_id,
                                   preset_required=required).decision == "deny" for r in reqs):
             return None
-    except (ServiceError, OSError, ValueError):
+    except (ServiceError, VerbError, OSError, ValueError):
         return None
-    return _Ctx(db, org, sub, link, ctx.root_id)
+    return _Ctx(db, org, sub, link, ctx.root_id, ctx.linked)
 
 
 def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, found: list[tuple[Any, bytes]]) -> str:

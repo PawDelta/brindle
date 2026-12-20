@@ -343,10 +343,11 @@ def items(kind: str) -> dict:
     return lib.of(kind) if lib is not None else {}
 
 
-def team_rules_for(address: str | None) -> list[TeamRule]:
+def team_rules_for(address: str | None, lib: Library | None = None) -> list[TeamRule]:
     """The org's team rules that apply in a repository at ``address`` (every org-wide rule, and those
-    naming it), by name; empty without a usable library."""
-    lib = library()
+    naming it), by name; empty without a usable library. ``lib``: the library already read (default:
+    read it now)."""
+    lib = lib if lib is not None else library()
     rules = lib.team_rules.values() if lib is not None else ()
     return sorted((r for r in rules if r.applies_to(address)), key=lambda r: r.name)
 

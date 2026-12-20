@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import threading
 import time
@@ -53,6 +54,12 @@ class LibraryApi(FakeApi):
     def send(self, conv: str, send: dict) -> dict:
         self.sent.append(send)
         return {"seq": len(self.sent)}
+
+
+def _attach_tool(worktree: Path, path: str) -> str:
+    """The permission request a supervisor's attachment of ``path`` makes: channel, name, repository, path."""
+    where = json.dumps({"path": path, "repo": os.path.realpath(worktree)}, sort_keys=True)
+    return f"chat/attach-file:{CONV}:{Path(path).name}:{where}"
 
 
 def _refused(method, path, body=None, **kw):
@@ -216,8 +223,60 @@ def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_a
     chat_verbs.run(db, "boss", "team_post_message",
                    {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]})
     started[0]()
-    assert [(c.tool, c.terminal_prompt_visible) for c in cards] == [(f"chat/attach-file:{CONV}:plan.md", False)]
+    assert [(c.tool, c.terminal_prompt_visible) for c in cards] == [(_attach_tool(worktree, "plan.md"), False)]
     assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["file", "chat"]
+
+
+def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_only_in_its_linked_channel(
+        db, tmp_path, monkeypatch):
+    other, dm = "d" * 32, "e" * 32
+
+    def said(conv: str) -> dict:
+        return {"t": "message", "seq": 1, "id": f"{conv}:1", "at": 1, "by": ME, "text": f"billing in {conv[:4]}"}
+
+    api = LibraryApi(convs={conv: [said(conv)] for conv in (CONV, other, dm)})
+    api.types[dm] = "dm"
+    signed_in(monkeypatch, api)
+    for conv in (CONV, other, dm):
+        synced(db, conv, [said(conv)])
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / "plan.md").write_text("the plan\n")
+    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    started = []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+
+    found = chat_verbs.run(db, "boss", "team_search", {"query": "billing"})
+    assert f"chat:{CONV}:1" in found and other not in found and dm not in found
+    listed = chat_verbs.run(db, "boss", "team_list", {})
+    assert CONV in listed and other not in listed and dm not in listed
+    assert "billing" in chat_verbs.run(db, "boss", "team_read", {"id": f"chat:{CONV}:1"})
+    for conv in (other, dm):
+        for verb, args in (("team_search", {"query": "billing", "channel": conv}),
+                           ("team_read", {"id": f"chat:{conv}:1"}),
+                           ("team_list", {"channel": conv}),
+                           ("team_post_message", {"channel": conv, "kind": "update", "text": "hi"}),
+                           ("team_post_message", {"channel": conv, "kind": "update", "text": "hi",
+                                                  "files": ["plan.md"]})):
+            with pytest.raises(chat_verbs.VerbError):
+                chat_verbs.run(db, "boss", verb, args)
+    # A request of another channel, though it names this session: neither read nor acted on.
+    requests = {"wr_here": CONV, "wr_there": other, "wr_nowhere": None}
+    monkeypatch.setattr(api, "request", lambda ident: {"request": {
+        "request": ident, "kind": "task", "state": "accepted", "title": "secret", "session": "boss",
+        **({"conv": requests[ident]} if requests[ident] else {})}}, raising=False)
+    for ident in ("wr_there", "wr_nowhere"):
+        for args in ({"id": f"request:{ident}"}, {"id": f"request:{ident}", "action": "complete", "summary": "x"}):
+            with pytest.raises(chat_verbs.VerbError):
+                chat_verbs.run(db, "boss", "team_request_status", args)
+    assert "secret" in chat_verbs.run(db, "boss", "team_request_status", {"id": "request:wr_here"})
+    assert started == [] and plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{other}") == []
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
+    chat_verbs.run(db, "boss", "team_post_message", {"channel": CONV, "kind": "update", "text": "hi"})
+    assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["chat"]
 
 
 def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_attachment_waits_for_its_owner_or_the_policy(
@@ -266,7 +325,7 @@ def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_a
     assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []      # not uploaded, not queued
     started[0]()                                                 # the owner allows it once
     assert db.pending_count("boss") == 1
-    assert [(r.kind, r.tool) for r in asked] == [("other", f"chat/attach-file:{CONV}:plan.md")]
+    assert [(r.kind, r.tool) for r in asked] == [("other", _attach_tool(worktree, "plan.md"))]
     rows = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
     assert [r["kind"] for r in rows] == ["file", "chat"]          # the file before the message that names it
     assert rows[1]["body"]["files"] == [rows[0]["client_id"]]

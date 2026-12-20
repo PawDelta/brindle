@@ -93,6 +93,7 @@ def built_here(db, boss, split=SCHEMA) -> str:
 
 
 def test_kept_plan_other_account_refused(db, session, monkeypatch):
+    from brindle.daemon.routes_visuals import plan_share
     from brindle.pro import doc_questions
 
     boss, _ = session
@@ -145,6 +146,11 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
         assert all(response.json()["error"]["code"] == "not_found" for response in replies.values())
         assert db.conn.execute("SELECT status FROM plan_threads WHERE id=?", (thread_id,)).fetchone()[0] == "open"
         assert app.get("/v1/kept-visuals").json() == []
+        scope = {"kind": "group", "id": "core"}
+        for body in ({"scope": scope, "access": "comment", "only_if_exists": True}, {"scope": scope}):
+            with pytest.raises(ServiceError) as denied:
+                plan_share(db, {"id": pid}, body)
+            assert denied.value.code == "not_found"
         with pytest.raises(ServiceError) as refused:
             doc_questions.ask_plan(db, pid, thread_id)
         assert refused.value.code == "not_found"

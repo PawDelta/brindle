@@ -78,7 +78,7 @@ function display(state: OrgSettings, id: OrgSettingName) {
   return fixed(state, id) ? value : `Starts ${value.toLowerCase()}`;
 }
 
-export function Organization({ client }: { client: Pick<DaemonClient, "orgSettings" | "setOrgSetting"> }) {
+export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient, "orgSettings" | "setOrgSetting">; adminOrgId?: string }) {
   const [state, setState] = useState<OrgSettings | null>(null);
   const [editing, setEditing] = useState<OrgSettingName | null>(null);
   const [selected, setSelected] = useState("off");
@@ -110,6 +110,10 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
   const canEdit = (id: OrgSettingName) => !!state && (isChatSetting(id) ? !scope && !!state.chat : scope
     ? state.can_edit_groups && !(state.can_edit_org && state.policy.switches[id as keyof typeof state.policy.switches]?.startsWith("enforced_"))
     : state.can_edit_org);
+  // SettingsScreen admits owners and admins on both Team and Enterprise. Chat settings
+  // remain readable when chat is off, but the daemon's agent routes require live chat.
+  const chatAvailable = state?.chat?.available === true && state.chat.settings.team_chat === true;
+  const canControl = !!adminOrgId && adminOrgId === state?.org_id && !scope;
 
   const open = (id: OrgSettingName) => {
     if (!view || !canEdit(id) || saving.current) return;
@@ -123,17 +127,36 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
     if (!state || !editing || saving.current) return;
     const current = generation.current;
     const id = editing;
+    const sameAccount = (next: OrgSettings) => next.org_id === state.org_id && next.actor_sub === state.actor_sub;
+    const applySettings = (next: OrgSettings) => {
+      if (generation.current !== current) return;
+      setEditing(null);
+      if (!sameAccount(next)) {
+        setScope("");
+        setState(null);
+        setError("Your active account changed. Reload these settings.");
+        return;
+      }
+      setState(next);
+      if (scope && !next.policy.groups[scope]) setScope("");
+    };
     const value = id === "provider_cli_updates" ? { mode: selected as ProviderUpdateMode, locked: !membersChoose }
       : id === "share_links" || isChatSetting(id) ? selected : membersChoose ? selected === "on" ? "default_on" : "off" : `enforced_${selected}`;
     saving.current = true;
     setBusy(true);
     setError(null);
     try {
-      const got = await client.setOrgSetting(state, id, value, scope || undefined);
-      if (generation.current === current) {
-        setState(got);
-        setEditing(null);
+      let got = await client.setOrgSetting(state, id, value, scope || undefined);
+      if (generation.current !== current) return;
+      // Policy saves omit chat. Read its current availability before replacing the panel.
+      if (sameAccount(got) && !isChatSetting(id) && !got.chat) {
+        try {
+          got = await client.orgSettings();
+        } catch (readError) {
+          if (generation.current === current) setError(plainError(readError));
+        }
       }
+      applySettings(got);
     } catch (e) {
       if (generation.current === current) {
         if (e instanceof DaemonError && e.status === 409) {
@@ -141,9 +164,8 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
           try {
             const fresh = await client.orgSettings();
             if (generation.current === current) {
-              setState(fresh);
-              if (scope && !fresh.policy.groups[scope]) setScope("");
               setError("These settings changed. The current values are shown; open the row to make your change again.");
+              applySettings(fresh);
             }
           } catch (readError) {
             if (generation.current === current) setError(plainError(readError));
@@ -175,6 +197,6 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
     </div>)}
     {error && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={() => setReload(n => n + 1)}>Reload</button></div>}
     <p className="px-s2 text-xs text-ink-3">Every change is recorded with who made it and when.</p>
-    {state && "chatAgents" in client && <OutsideAgents client={client as DaemonClient} channels={[]} canControl={!!state} />}
+    {chatAvailable && canControl && "chatAgents" in client && <OutsideAgents client={client as DaemonClient} channels={[]} canControl={canControl} />}
   </section>;
 }

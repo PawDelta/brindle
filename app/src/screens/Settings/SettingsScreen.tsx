@@ -102,7 +102,7 @@ import { Permissions } from "./Permissions";
 import { ReleaseBuildUpdate } from "./ReleaseBuildUpdate";
 import { NO_REPO, RepoSelect, useRepo } from "../../components/RepoSelect";
 import { openExternal, type OpenUrl } from "../../api/open";
-import { type SettingsTab } from "../../routes";
+import { visibleSettingsTab, type SettingsTab } from "../../routes";
 import { AccountPanel, UsagePanel } from "../Account";
 import { RepoSettings } from "./ProjectSettingsScreen";
 import { LoadingButton } from "../../components/LoadingButton";
@@ -1194,13 +1194,15 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
   const repo = pick.repo ?? routed ?? current ?? null;
   /* The tab a route asks for (or the one its section lives on); the person's clicks after that. */
   const wanted: SettingsTab = routedTab ?? section ?? (routed ? "project" : "general");
-  const [tab, setTab] = useState<SettingsTab>(wanted);
+  const chat = useAppState((s) => s.chat.on);
+  const [requested, setTab] = useState<SettingsTab>(wanted);
+  const tab = visibleSettingsTab(requested, chat);
   // Every navigation here (a new `visit`) opens its tab again, even one to the same route.
   useEffect(() => {
     setTab(wanted);
   }, [wanted, ask, visit]);
   /* The tabs opened so far: their panels stay mounted (Pane). */
-  const [seen, setSeen] = useState<ReadonlySet<SettingsTab>>(() => new Set([wanted]));
+  const [seen, setSeen] = useState<ReadonlySet<SettingsTab>>(() => new Set([tab]));
   if (!seen.has(tab)) setSeen(new Set(seen).add(tab));
   const panes = { tab, seen };
   /* Start on the repo the route names, else the current session's. */
@@ -1434,9 +1436,11 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
           </button>
         </div>
       )}
-      <Pane id="notifications" {...panes}>
-        <Notifications client={client} />
-      </Pane>
+      {chat && (
+        <Pane id="notifications" {...panes}>
+          <Notifications client={client} />
+        </Pane>
+      )}
       <Pane id="account" {...panes}>
         <AccountPanel client={client} openUrl={openUrl} orgLink={org ? { org, ask: ask ?? 0 } : undefined} onNavigate={(to) => (to === "settings" ? (onTab ? onTab("general") : setTab("general")) : onNavigate?.(to))} />
       </Pane>
@@ -1664,7 +1668,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       </Pane>
 
       <Pane id="organization" {...panes}>
-        {orgAdmin ? <Organization key={`${account.org_id}:${account.email}`} client={client} /> : <p className="text-sm text-ink-3">Only organization owners and admins can open these settings.</p>}
+        {orgAdmin ? <Organization key={`${account.org_id}:${account.email}`} client={client} adminOrgId={account.org_id} /> : <p className="text-sm text-ink-3">Only organization owners and admins can open these settings.</p>}
       </Pane>
       <Pane id="storage" {...panes}>
         <Storage client={client} />
