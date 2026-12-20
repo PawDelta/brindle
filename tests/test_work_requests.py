@@ -640,6 +640,7 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     assert decide("Bash", {"command": "cd subdir"}) != "deny"    # on its own, into the worktree's own folder
 
 
+@pytest.mark.variant("A write-enabled session: its write allow, not the read-only deny, used to decide the redirection")
 def test_preset_enforcement_shell_boundary_redirection_with_writes_on(accepting):
     """With writes on, an allowed commit's output redirection used to write the owner's checkout."""
     _api, _launched, client, repo = accepting
