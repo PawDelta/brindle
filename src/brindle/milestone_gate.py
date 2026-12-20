@@ -371,7 +371,7 @@ class LandingIntent:
                 key = self.intent_id or f"{ws.id}:{self.parent}:{self.worker}"
                 c.executemany("INSERT OR IGNORE INTO landing_docs(repo_root, intent_id, part, document) "
                               "VALUES(?,?,?,?)", ((ws.repo_root, key, i, json.dumps(doc.landing_snapshot()))
-                                                  for i, doc in enumerate(queue_docs)))
+                                                  for i, doc in enumerate(queue_docs) if doc.owner))
                 self.docs = []
             c.execute("UPDATE agent_marks SET value=json_set(value, '$.docs', json(?), '$.drafts_published', json(?)) "
                       "WHERE agent_id=? AND kind='landing_intent'",

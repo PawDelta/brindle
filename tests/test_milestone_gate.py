@@ -17,6 +17,9 @@ from typer.testing import CliRunner
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
 from portable import append, py
+from pro_fixtures import backend, claims, pro_env, sign, signing_key  # noqa: F401
+from test_analysis_docs import remote as library_remote, uploader  # noqa: F401
+from test_pro_remote_learning import login_as
 from brindle import autopilot, ci_client, cli, gates, git, mcp_server, pipeline, repos, tasks, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Task
@@ -503,32 +506,32 @@ def test_after_push_squash_trailer(db, landing_ci, monkeypatch):
     assert parts[0][1] == landed
 
 
-def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch):
+@pytest.mark.parametrize("enabled_at_merge", [True, pytest.param(False, marks=pytest.mark.variant(
+    "Documents collected without upload permission must stay local even after sign-in changes"))])
+def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch, tmp_path, library_remote, pro_env,
+                                                 enabled_at_merge):
     import queue
 
     from brindle.pro import analysis_docs
+    from brindle.pro.analysis_brief import docs_dir
 
     boss, _, part, _ = landing_ci
     ws = part("worker", {"a": "a"}, "CI")
-    doc = analysis_docs.Doc([{"name": "a.md", "md": "report"}], {"ref": ws.branch})
-    uploaded, published = [], []
-    monkeypatch.setattr(pipeline, "_deliverables", lambda *args: [doc])
+    local = docs_dir(ws.repo_root, ws.branch) / "a.md"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    local.write_bytes(b"report")
+    published = []
     monkeypatch.setattr(analysis_docs, "publish_drafts", lambda db, ws: published.append(ws.branch))
 
     def paused_sender():
-        sender = analysis_docs.AnalysisDocs(ws.repo_root, start_thread=False)
+        sender, store = uploader(tmp_path, library_remote, [])
+        sender.repo_root = ws.repo_root
         monkeypatch.setitem(analysis_docs._instances, ws.repo_root, sender)
-        monkeypatch.setattr(sender, "entitlement", lambda: True)
-        monkeypatch.setattr(sender, "_store_on", lambda: True)
+        return sender, store
 
-        def upload(doc, **kwargs):
-            uploaded.append(doc)
-            return "stored"
-
-        monkeypatch.setattr(sender, "upload", upload)
-        return sender
-
-    first = paused_sender()
+    first, store = paused_sender()
+    login_as(library_remote, store, features=("analysis_docs",) if enabled_at_merge else ())
+    original = store.load()
 
     def interrupt(*args):
         raise InterruptedError()
@@ -537,15 +540,20 @@ def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch):
         patch.setattr(pipeline, "_upload_deliverables", interrupt)
         with pytest.raises(InterruptedError):
             pipeline.merge(db, boss, ws)
-    monkeypatch.setattr(pipeline, "_deliverables", lambda *args: [])
+    monkeypatch.setattr(pipeline, "_deliverables", lambda *args, **kwargs: [])
+    login_as(library_remote, store, features=("analysis_docs",))
+    other = sign(library_remote.key, claims(sub="other", features=["analysis_docs"]))
+    store.save({**store.load(), "entitlement": other})
     with monkeypatch.context() as patch:
         patch.setattr(analysis_docs, "publish_drafts", interrupt)
         with pytest.raises(InterruptedError):
             pipeline.merge(db, boss, ws)
-    assert not first.queue.empty() and not uploaded
-    restarted = paused_sender()  # process restart discards the queued submission
+    if enabled_at_merge:
+        assert not first.queue.empty()
+    assert not library_remote.docs
+    restarted, store = paused_sender()  # process restart discards the queued submission
     restarted.queue = queue.Queue(maxsize=1)
-    restarted.queue.put_nowait(doc)  # unrelated work occupies the last slot
+    restarted.queue.put_nowait(object())  # unrelated work occupies the last slot
     pipeline.merge(db, boss, ws)
     pipeline.merge(db, boss, ws)
     assert db.mark(ws.id, "landing_intent") is None
@@ -553,7 +561,13 @@ def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch):
     restarted.queue.task_done()
     analysis_docs.on_turn(db, boss)
     restarted.flush()
-    assert (uploaded, published) == ([doc], [ws.branch])
+    assert not library_remote.docs and local.read_bytes() == b"report"
+    store.save(original)
+    analysis_docs.on_turn(db, boss, now=time.time() + analysis_docs.CHECK_EVERY + 1)
+    restarted.flush()
+    assert [upload["scope"]["id"] for upload in library_remote.docs] == (["user_1"] if enabled_at_merge else [])
+    assert local.exists() != enabled_at_merge
+    assert published == [ws.branch]
 
 
 @pytest.mark.variant("Handover moves the intent after the claim and before Git returns the landing")

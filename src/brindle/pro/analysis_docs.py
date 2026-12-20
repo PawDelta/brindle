@@ -76,15 +76,16 @@ class Doc:
     source: dict                                         # {kind, ref}
     paths: list[tuple[Path, bytes]] = field(default_factory=list)   # each local copy and what was sent
     plan: bool = False      # an approved plan: kept in the library on this Mac when it isn't uploaded
+    owner: dict[str, str] | None = None  # authorized recipient of a deferred landing upload
 
     def landing_snapshot(self) -> dict:
         return dict(files=self.files, source=self.source, paths=[str(path) for path, _ in self.paths],
-                    plan=self.plan)
+                    plan=self.plan, owner=self.owner)
 
     @classmethod
     def from_landing_snapshot(cls, saved: dict) -> Doc:
         paths = [(Path(path), file["md"].encode("utf-8")) for path, file in zip(saved["paths"], saved["files"])]
-        return cls(saved["files"], saved["source"], paths, saved["plan"])
+        return cls(saved["files"], saved["source"], paths, saved["plan"], saved.get("owner"))
 
 
 def _read(path: Path) -> bytes | None:
@@ -98,7 +99,7 @@ def _read(path: Path) -> bytes | None:
     return data if len(data) <= MAX_FILE else None
 
 
-def collect(repo_root: str, branch: str, source: dict) -> list[Doc]:
+def collect(repo_root: str, branch: str, source: dict, *, landing: bool = False) -> list[Doc]:
     """The doc written for ``branch``: every document in its docs folder (as
     a Knowledge folder source would read them) small enough to upload whole.
     A larger file is left out, and so never deleted."""
@@ -110,6 +111,12 @@ def collect(repo_root: str, branch: str, source: dict) -> list[Doc]:
     try:
         if folder.is_symlink() or not folder.is_dir():
             return []
+        owner = None
+        if landing:
+            sender = _uploader(repo_root)._landing_sender()
+            if sender is None or not sender._store_on():
+                return []  # keep the files local
+            owner = sender._store.owner
         for name, p in kb._folder_paths(folder):
             data = _read(p)
             if data is not None and len(files) < MAX_FILES:
@@ -118,7 +125,7 @@ def collect(repo_root: str, branch: str, source: dict) -> list[Doc]:
     except OSError:
         log.info("analysis doc for %s unreadable; skipped", branch)
         return []
-    return [Doc(files=files, source=source, paths=paths)] if files else []
+    return [Doc(files=files, source=source, paths=paths, owner=owner)] if files else []
 
 
 def _delete_local(doc: Doc) -> None:
@@ -145,6 +152,41 @@ class _PendingLandings:
     db_path: str
 
 
+def _upload_owner(record: dict) -> dict[str, str] | None:
+    from brindle import airgap
+    from brindle.pro import auth, license
+
+    if airgap.enabled() or not record.get("refresh_token"):
+        return None
+    base = auth.base_url(record.get("base_url"))
+    ent = license.verify(record.get("entitlement") or "", issuer=base)
+    if FEATURE in ent.features and not ent.in_grace and ent.sub and ent.org_id:
+        return {"backend": base, "subject": ent.sub, "org": ent.org_id}
+    return None
+
+
+class _LandingStore:
+    """Auth reads this for every token, including reads under the refresh lock."""
+
+    def __init__(self, store, owner: dict[str, str]):
+        self.store = store
+        self.owner = owner
+
+    def load(self):
+        from brindle.pro import auth
+
+        record = self.store.load() or {}
+        if _upload_owner(record) != self.owner:
+            raise auth.AuthError("the landing belongs to another sign-in", code="record_changed")
+        return record
+
+    def save(self, record):
+        self.store.save(record)
+
+    def delete(self):
+        self.store.delete()
+
+
 class AnalysisDocs:
     def __init__(self, repo_root: str, *, client=None, store=None, key_store=None,
                  identity: Callable[[], str | None] | None = None,
@@ -152,6 +194,7 @@ class AnalysisDocs:
                  start_thread: bool = True) -> None:
         self.repo_root = repo_root
         self._client, self._store = client, store
+        self._key_store = key_store
         self.keys = OrgKeys(store=store, client=client, key_store=key_store)
         self._identity = identity or (lambda: repo_identity(repo_root))
         self._notice = notice or _say
@@ -229,9 +272,11 @@ class AnalysisDocs:
         except Exception:  # noqa: BLE001 - never raises into an approval
             log.info("plan not kept in the local library", exc_info=True)
 
-    def _send_one(self, doc: Doc) -> bool:
+    def _send_one(self, doc: Doc, *, deferred: bool = False) -> bool:
         try:
             if not self._store_on():
+                if deferred:
+                    return False
                 if doc.plan:
                     self._keep_local(doc)
                 return True
@@ -256,15 +301,33 @@ class AnalysisDocs:
                                        "ORDER BY rowid", (paths.sql_arg(self.repo_root),)).fetchall()
                 for (row_id,) in rows:
                     saved, = db.conn.execute("SELECT document FROM landing_docs WHERE rowid=?", (row_id,)).fetchone()
-                    doc = Doc.from_landing_snapshot(json.loads(saved))
-                    if self.entitlement() is None:
-                        if doc.plan:
-                            self._keep_local(doc)
-                    elif not self._send_one(doc):
+                    snapshot = json.loads(saved)
+                    owner = snapshot.get("owner")
+                    if not owner:  # older snapshots have no evidence of an authorized recipient
+                        continue
+                    sender = self._landing_sender(owner)
+                    if sender is None or not sender._send_one(Doc.from_landing_snapshot(snapshot), deferred=True):
                         continue
                     db.conn.execute("DELETE FROM landing_docs WHERE rowid=?", (row_id,))
         finally:
             db.conn.close()
+
+    def _landing_sender(self, owner: dict[str, str] | None = None) -> AnalysisDocs | None:
+        """Use the same authorized sign-in for settings, org keys and the document POST."""
+        from brindle.pro import auth, credentials
+
+        store = self._store or credentials.default_store()
+        try:
+            current = _upload_owner(store.load() or {})
+            if not current or (owner is not None and current != owner):
+                return None
+            pinned = _LandingStore(store, current)
+            transport = self._client.transport if self._client else _library_transport()
+            return AnalysisDocs(self.repo_root, client=auth.Client(current["backend"], transport), store=pinned,
+                                key_store=self._key_store, identity=self._identity, notice=self._notice,
+                                start_thread=False)
+        except Exception:  # An unreadable or unverifiable sign-in cannot own a delivery.
+            return None
 
     def _deliver(self, item: Doc | _PendingLandings) -> None:
         if isinstance(item, _PendingLandings):

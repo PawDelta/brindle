@@ -2273,7 +2273,7 @@ def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
     return text
 
 
-def _deliverables(db: DB, ws: Workspace) -> list:
+def _deliverables(db: DB, ws: Workspace, landing: bool = False) -> list:
     """The analysis doc written for the branch, read before the merge
     (brindle Pro's doc library); empty on any failure."""
     try:
@@ -2282,7 +2282,7 @@ def _deliverables(db: DB, ws: Workspace) -> list:
         workspace = db.get_workspace(ws.id)
         session = (workspace.session_root if workspace else None) or ws.session_root
         source = {"kind": "task", "ref": ws.branch, **({"session": session} if session else {})}
-        return analysis_docs.collect(ws.repo_root, ws.branch, source)
+        return analysis_docs.collect(ws.repo_root, ws.branch, source, landing=landing)
     except Exception:  # noqa: BLE001 - the library is a side effect of merging
         return []
 
@@ -2390,7 +2390,7 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
                 if review and (problem := gates.review_problem(db, ws, report.sha)):
                     return _settled(db, ws) or f"Not merged. {problem}"
                 report.passed.append(f"milestone {gate.milestone.position} `{gate.milestone.check_cmd}` passed")
-            deliverables = _deliverables(db, ws)
+            deliverables = _deliverables(db, ws, landing=gate is not None)
             old_target = None
             if gate is not None or home is not None:
                 try:
