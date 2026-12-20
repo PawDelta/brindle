@@ -1135,13 +1135,11 @@ def default(
     # home that is gone: it never makes it again.
     name = ctx.invoked_subcommand or ""
     person = _person_command(name)
-    # Offline database maintenance must reach its lock check before opening the database.
-    if (name != "db"
-            and any(os.environ.get(var) for var in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING", "BRINDLE_AIRGAP"))
+    if (any(os.environ.get(var) for var in ("DO_NOT_TRACK", "BRINDLE_NO_ACTIVE_PING", "BRINDLE_AIRGAP"))
             and (not name.startswith("_") or _brindle_home_exists())):
         from brindle.active_ping import note_environment_opt_out
 
-        note_environment_opt_out()
+        note_environment_opt_out(queue_only=name == "db")
     if person and (show_version or (
             name not in _TRIGGERS_ITSELF and not isinstance(ctx.command.get_command(ctx, name), _WorkCommand))):
         bare_start = not name and not show_version
