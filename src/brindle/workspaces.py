@@ -1515,9 +1515,11 @@ def delete_branches_on_merge(repo_root: str) -> bool:
     return proc.returncode == 0
 
 
-def merge_back(db: DB, ws: Workspace, squash: bool = False) -> str:
+def merge_back(db: DB, ws: Workspace, squash: bool = False, *,
+               expected: tuple[str, str] | None = None) -> str | tuple[str, str | None]:
     """Merge the workspace branch into its base, in whichever checkout has the
-    base branch checked out (usually the main one)."""
+    base branch checked out (usually the main one). A caller supplying the
+    expected parent and worker also receives the landing read under the lock."""
     base = require_base(ws)
     target = git.worktree_for_branch(ws.repo_root, base)
     if not target:
@@ -1529,13 +1531,9 @@ def merge_back(db: DB, ws: Workspace, squash: bool = False) -> str:
     # already approved this tree.
     if git.dirty_files(ws.path, tracked_only=True):
         raise WorkspaceError(f"{ws.name} has uncommitted changes; commit them first")
-    git.merge_into(ws.repo_root, target, ws.branch, squash)
+    landed = git.merge_into(ws.repo_root, target, ws.branch, squash, base=base, expected=expected)
     from brindle import plan_ownership
 
-    try:
-        landed = git.head(target)
-    except git.GitError:
-        landed = None
     if landed:      # where a plan worker's merge landed, kept past its workspace (never raises)
         plan_ownership.keep_work(db, ws, landed)
-    return target
+    return (target, landed) if expected else target

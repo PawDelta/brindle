@@ -302,6 +302,7 @@ class LandingIntent:
     branch: str
     squash: bool
     followers: list[tuple[int, str | None, str, str | None]]
+    recorded: bool = False
 
     @classmethod
     def capture(cls, db: DB, gate: Gate, ws: Workspace, parent: str, worker: str, squash: bool) -> LandingIntent:
@@ -316,64 +317,66 @@ class LandingIntent:
 
     def save(self, db: DB, ws: Workspace) -> str:
         saved = json.dumps(asdict(self))
-        db.set_mark(ws.id, "landing_intent", saved)
+        with db.tx() as c:
+            c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?, 'landing_intent', ?)",
+                      (ws.id, saved))
+            for m, _ in self._pending_followers(db, ws):
+                autopilot._push_pending(db, m, "waiting for landing")
         return saved
 
     def base_head(self, ws: Workspace) -> str:
         return git.out(["rev-parse", f"refs/heads/{self.branch}"], ws.repo_root)
 
+    def _pending_followers(self, db: DB, ws: Workspace) -> list[tuple[Milestone, str]]:
+        # Goal edits can replace milestone rows while the probe or Git merge runs.
+        followers = push_milestones(db, self.root_id, self.source, ws)
+        ap = db.get_autopilot(self.root_id)
+        if followers and ap and ap.state in ("done", "auditing"):
+            db.update_autopilot(self.root_id, state="running")
+        return followers
+
     def record(self, db: DB, ws: Workspace, landed: str | None) -> list[tuple[Milestone, str]]:
         baselines = {(repo, target): baseline for _, repo, target, baseline in self.followers}
         with db.tx() as c:
             db.set_merged(ws.id, self.worker)
-            # Goal edits can replace milestone rows while the probe or Git merge runs.
-            followers = push_milestones(db, self.root_id, self.source, ws)
+            followers = self._pending_followers(db, ws)
             for m, target in followers:
                 autopilot.wait_for_push(db, m, target, landed or self.worker, baselines.get((m.repo, target)),
                                         parent=self.parent, source=self.source,
-                                        unresolved_ref=None if landed else self.branch)
-            ap = db.get_autopilot(self.root_id)
-            if followers and ap and ap.state in ("done", "auditing"):
-                db.update_autopilot(self.root_id, state="running")
-            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='landing_intent'", (ws.id,))
+                                        unresolved_ref=None if landed else self.branch, squash=self.squash)
+            self.recorded = True
+            c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind='landing_intent'",
+                      (json.dumps(asdict(self)), ws.id))
         return followers
+
+
+def landing_pending(db: DB, m: Milestone) -> bool:
+    rows = db.conn.execute("SELECT agent_id, value FROM agent_marks WHERE kind='landing_intent' "
+                           "AND json_extract(value, '$.root_id')=?", (m.root_id,))
+    for workspace_id, saved in rows:
+        intent = LandingIntent(**json.loads(saved))
+        if not intent.recorded and (ws := db.get_workspace(workspace_id)):
+            if any(row.id == m.id for row, _ in push_milestones(db, m.root_id, intent.source, ws)):
+                return True
+    return False
+
+
+def finish_landing_task(db: DB, ws: Workspace, intent: LandingIntent) -> None:
+    from brindle import tasks
+
+    tasks.on_merged(db, ws)
+    db.clear_mark_if(ws.id, "landing_intent", json.dumps(asdict(intent)))
 
 
 def recover_landing(db: DB, ws: Workspace, saved: str) -> None:
     intent = LandingIntent(**json.loads(saved))
-    base = intent.base_head(ws)
-    if base == intent.parent:
-        db.clear_mark_if(ws.id, "landing_intent", saved)
-        return
-    if not intent.squash:
-        contains = git.run(["merge-base", "--is-ancestor", intent.worker, base], ws.repo_root, check=False)
-        if contains.returncode == 1:  # a different merge moved the base before this one ran
+    if not intent.recorded:
+        landed = git.identify_landing(ws.repo_root, intent.parent, intent.worker, intent.base_head(ws), intent.squash)
+        if not landed:
             db.clear_mark_if(ws.id, "landing_intent", saved)
             return
-        if contains.returncode:
-            raise git.GitError(contains.stderr.strip())
-    history = git.out_once(["rev-list", "--first-parent", "--parents", f"{intent.parent}..{base}"], ws.repo_root)
-    landed = next((row[0] for line in history.splitlines()
-                   if (row := line.split())[1:2] == [intent.parent]), None)
-    if not landed:
-        raise git.GitError(f"cannot identify the landing of {intent.worker} on {intent.branch}")
-    landed_tree = git.out_once(["rev-parse", f"{landed}^{{tree}}"], ws.repo_root)
-    worker_tree = git.out_once(["rev-parse", f"{intent.worker}^{{tree}}"], ws.repo_root)
-    if landed_tree != worker_tree:
-        if not intent.squash:
-            raise git.GitError(f"cannot identify the landing of {intent.worker} on {intent.branch}")
-        # A commit hook can stage other files during a squash. Compare the
-        # entries the worker changed, including deletions and both sides of renames.
-        names = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=none"]
-        worker_paths = set(git.paths([*names, intent.parent, intent.worker], ws.repo_root))
-        landed_paths = git.paths([*names, intent.parent, landed], ws.repo_root)
-        if worker_paths and worker_paths.isdisjoint(landed_paths):
-            db.clear_mark_if(ws.id, "landing_intent", saved)
-            return
-        differences = git.paths([*names, intent.worker, landed], ws.repo_root)
-        if not worker_paths or not worker_paths.isdisjoint(differences):
-            raise git.GitError(f"cannot identify the landing of {intent.worker} on {intent.branch}")
-    intent.record(db, ws, landed)
+        intent.record(db, ws, landed)
+    finish_landing_task(db, ws, intent)
 
 
 def observe_push(db: DB, m: Milestone, target: str) -> str:

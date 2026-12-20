@@ -2398,7 +2398,9 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
         # git.merge_into serializes merges into one checkout (checkout_lock).
         if intent:
             saved_intent = intent.save(db, ws)
-        target = workspaces.merge_back(db, ws, squash=squash)
+            target, landed = workspaces.merge_back(db, ws, squash=squash, expected=(intent.parent, intent.worker))
+        else:
+            target = workspaces.merge_back(db, ws, squash=squash)
     except (git.GitError, workspaces.WorkspaceError) as e:
         if saved_intent:
             try:
@@ -2409,10 +2411,6 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
         return _settled(db, ws) or f"Not merged: {e}"
     followers = []
     if intent:
-        try:
-            landed = git.head(target)
-        except git.GitError:
-            landed = None
         followers = intent.record(db, ws, landed)
     else:
         db.set_merged(ws.id, report.sha)
@@ -2435,7 +2433,10 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
         task=f"merge {ws.branch} into {ws.base_branch}", result=text,
     )
     _note(db, ws, merged=True, checks_passed=True, actor=caller)
-    tasks.on_merged(db, ws)
+    if intent:
+        milestone_gate.finish_landing_task(db, ws, intent)
+    else:
+        tasks.on_merged(db, ws)
     if gate is not None and gate.waiting:   # after on_merged: this part now counts as merged
         text += milestone_gate.reconcile(db, gate)
     for m, push_target in followers:

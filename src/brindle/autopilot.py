@@ -2222,11 +2222,14 @@ def _ordered_push_parts(parts: Iterable[list]) -> list:
 
 
 def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | None, *,
-                  parent: str | None = None, unresolved_ref: str | None = None, source: str | None = None) -> str:
+                  parent: str | None = None, unresolved_ref: str | None = None, source: str | None = None,
+                  squash: bool | None = None) -> str:
     key = f"push_snapshot:{m.id}"
     with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         parts, _ = _push_snapshot(db.mark(m.root_id, key))
         end = {"branch": unresolved_ref, "worker": sha} if unresolved_ref else sha
+        if unresolved_ref and squash is not None:
+            end["squash"] = squash
         part = [parent or f"{sha}^1", end, source or m.title]
         if not any(old[:3] == part for old in parts):
             # Allocate across all rows under the goal transaction so distinct
@@ -2262,14 +2265,9 @@ def _resolve_push_parts(path: str, parts: list) -> list | None:
     try:
         for parent, end, *source in parts:
             if isinstance(end, dict):
-                history = git.out_once(["rev-list", "--first-parent", "--parents",
-                                        f"{parent}..refs/heads/{end['branch']}"], path)
-                landed = next((row[0] for line in history.splitlines()
-                               if (row := line.split())[1:2] == [parent]), None)
+                base = git.out(["rev-parse", f"refs/heads/{end['branch']}"], path)
+                landed = git.identify_landing(path, parent, end["worker"], base, end.get("squash"))
                 if not landed:
-                    return None
-                trees = git.out_once(["rev-parse", f"{landed}^{{tree}}", f"{end['worker']}^{{tree}}"], path).splitlines()
-                if len(trees) != 2 or trees[0] != trees[1]:
                     return None
                 end = landed
             resolved.append([parent, end, *source])
@@ -2315,10 +2313,20 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
 def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
                  target: str) -> tuple[bool, bool]:
     """Return (new pass, new regression). An inconclusive observation leaves the row pending."""
-    from brindle import ci_client, workspaces
+    from brindle import ci_client, milestone_gate, workspaces
 
     key = f"push_snapshot:{m.id}"
-    snapshot = db.mark(m.root_id, key)
+
+    def landing_pending() -> bool:
+        if milestone_gate.landing_pending(db, m):
+            _push_pending(db, m, "waiting for landing")
+            return True
+        return False
+
+    with db.tx():
+        if landing_pending():
+            return False, False
+        snapshot = db.mark(m.root_id, key)
     parts, baseline = _push_snapshot(snapshot)
     resolved = _resolve_push_parts(checkout.path, parts)
     if resolved is None:
@@ -2352,7 +2360,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
 
     ready = gh_env is not None and ci_matches_push()
     with db.tx():
-        if db.mark(m.root_id, key) != snapshot:
+        if landing_pending() or db.mark(m.root_id, key) != snapshot:
             return False, False
         if waiting:
             _push_pending(db, m, "waiting for push")
@@ -2377,7 +2385,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
     out = prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
-        if db.mark(m.root_id, key) != snapshot:
+        if landing_pending() or db.mark(m.root_id, key) != snapshot:
             return False, False
         if not confirmed:
             _push_pending(db, m, f"waiting for CI on {pushed}" if completed else out)

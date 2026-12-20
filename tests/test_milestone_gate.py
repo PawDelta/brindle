@@ -8,6 +8,7 @@ import json
 import os
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -419,6 +420,131 @@ def test_after_push_refused_squash_can_merge_after_base_commit(db, session, monk
     ci = milestone(db, "CI")
     parts, _ = json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))
     assert [part[:4] for part in parts] == [[parent, git.head(home.path), "CI", "old"]]
+
+
+@pytest.fixture
+def landing_ci(db, session, monkeypatch):
+    _, part, _ = session
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    pushed = [git.head(home.path)]
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed[-1])
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed[-1])
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
+    return boss, home, part, pushed
+
+
+def test_after_push_intent_blocks_verdict(db, landing_ci, monkeypatch):
+    boss, home, part, pushed = landing_ci
+    first = part("first", {"first": "one"}, "CI")
+    pipeline.merge(db, boss, first)
+    pushed.append(git.head(home.path))
+    cfg = RepoConfig(goal_audit=False)
+    autopilot.check_milestones(db, "boss", home, cfg=cfg)
+    assert milestone(db, "CI").checked_sha == pushed[-1]
+    second = part("second", {"second": "two"}, "CI")
+    merge_back = workspaces.merge_back
+
+    def interrupt(*args, **kwargs):
+        merge_back(*args, **kwargs)
+        raise InterruptedError()
+
+    def merge_during_ci(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(workspaces, "merge_back", interrupt)
+            with pytest.raises(InterruptedError):
+                pipeline.merge(db, boss, second)
+        return True, "green", True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(autopilot, "run_check", merge_during_ci)
+        autopilot.check_milestones(db, "boss", home, cfg=cfg)
+    assert milestone(db, "CI").status == "pending"
+    autopilot.check_milestones(db, "boss", home, cfg=cfg)
+    assert milestone(db, "CI").checked_sha is None
+
+
+@pytest.mark.variant("The checkout switches back to the parent immediately after the merge lock is released")
+def test_after_push_landing_pinned(db, landing_ci, monkeypatch):
+    boss, home, part, pushed = landing_ci
+    ws = part("worker", {"a": "a"}, "CI")
+    merge_back = workspaces.merge_back
+
+    def switch_checkout(*args, **kwargs):
+        result = merge_back(*args, **kwargs)
+        git.run(["checkout", "--detach", pushed[0]], home.path)
+        return result
+
+    monkeypatch.setattr(workspaces, "merge_back", switch_checkout)
+    pipeline.merge(db, boss, ws)
+    ci = milestone(db, "CI")
+    parts, _ = json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))
+    assert parts[0][:2] == [pushed[0], git.out(["rev-parse", ws.base_branch], home.path)]
+
+
+@pytest.mark.variant("A recovered landing must release a queued dependent before reporting the branch merged")
+def test_after_push_recovery_finishes_task(db, landing_ci, monkeypatch):
+    boss, home, part, _ = landing_ci
+    ws = part("worker", {"a": "a"}, "CI")
+    upstream = db.get_task("t-worker")
+    dependent = replace(upstream, id="dependent", branch="downstream", agent_id=None, state="pending",
+                        depends_on=json.dumps(["task:t-worker"]))
+    db.add_task(dependent)
+    merge_back = workspaces.merge_back
+
+    def interrupt(*args, **kwargs):
+        merge_back(*args, **kwargs)
+        raise InterruptedError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workspaces, "merge_back", interrupt)
+        with pytest.raises(InterruptedError):
+            pipeline.merge(db, boss, ws)
+    def launch(*args, **kwargs):
+        add(db, home, "downstream-worker", "assign", parent=boss.id)
+        return db.get_agent("downstream-worker"), home
+
+    monkeypatch.setattr(tasks.agents, "delegate", launch)
+    pipeline.merge(db, boss, ws)
+    assert db.get_task(upstream.id).state == "merged"
+    assert db.get_task(dependent.id).state == "started"
+    pipeline.merge(db, boss, ws)
+    assert db.get_task(dependent.id).agent_id == "downstream-worker"
+
+
+def test_after_push_squash_head_read_fails(db, landing_ci, monkeypatch):
+    boss, home, part, pushed = landing_ci
+    ws = part("worker", {"a": "a"}, "CI")
+    git.install_attribution_hook(home.path)
+    hook = Path(home.path) / git.out(["config", "--get", "core.hooksPath"], home.path) / "pre-commit"
+    hook.write_text("#!/bin/sh\necho generated > generated.txt\ngit add generated.txt\n", newline="\n")
+    hook.chmod(0o755)
+    read_head = git.head
+
+    def missing_head(path):
+        if Path(path) == Path(home.path):
+            raise git.GitError("cannot read landing")
+        return read_head(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git, "head", missing_head)
+        read_ref = git.out
+
+        def missing_base(args, path, *extra, **kwargs):
+            if args == ["rev-parse", f"refs/heads/{ws.base_branch}"] and (Path(home.path) / "generated.txt").exists():
+                raise git.GitError("cannot read landing")
+            return read_ref(args, path, *extra, **kwargs)
+
+        patch.setattr(git, "out", missing_base)
+        pipeline.merge(db, boss, ws, squash=True)
+    pushed.append(git.head(home.path))
+    assert (Path(home.path) / "generated.txt").exists()
+    autopilot.check_milestones(db, "boss", home, cfg=RepoConfig(goal_audit=False))
+    assert milestone(db, "CI").checked_sha == pushed[-1]
 
 
 def test_after_push_merge_record_recovers_after_interruption(db, session, monkeypatch):
