@@ -696,6 +696,17 @@ def _channel(db: DB, org: str, address: str, prefer: str | None) -> str | None:
     return found[0] if found else None
 
 
+def started_before_chat(found: dict[str, Any] | None, org: str, on_since: Any, created_at: float) -> bool:
+    """Whether a session root made at ``created_at`` started while Team chat was off for ``org`` (before
+    its activation ``on_since``) and was neither offered nor shared by the person for that activation since:
+    such a session is private without a switch. ``found``: the session's row, as ``row`` reads it."""
+    # A row that was never offered and the person never shared is metadata only (a tag): no consent.
+    consent = (found or {}).get("sent", {}).get("shared")
+    consented = isinstance(consent, dict) and consent == {"org": org, "on_since": on_since}
+    metadata_only = found is None or (not found["org"] and not consented)
+    return metadata_only and isinstance(on_since, (int, float)) and created_at < on_since
+
+
 def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -> str | None:
     """The full check: the channel a live session is offered in, or None (private, scratch, no address,
     no linked channel, started while chat was off, or anything unknown)."""
@@ -708,12 +719,7 @@ def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -
     ws = db.get_workspace(root.workspace_id)
     if ws is None or scratch.is_scratch(ws.repo_root):
         return None
-    on_since = chat_cache.person(db, org, "on_since")
-    # A row that was never offered and the person never shared is metadata only (a tag): no consent.
-    consent = (found or {}).get("sent", {}).get("shared")
-    consented = isinstance(consent, dict) and consent == {"org": org, "on_since": on_since}
-    metadata_only = found is None or (not found["org"] and not consented)
-    if metadata_only and isinstance(on_since, (int, float)) and root.created_at < on_since:
+    if started_before_chat(found, org, chat_cache.person(db, org, "on_since"), root.created_at):
         with db.tx() as c:     # started while chat was off: private without a switch
             _save(c, root_id, private=1)
         tell_session_changed(db, org, root_id)
