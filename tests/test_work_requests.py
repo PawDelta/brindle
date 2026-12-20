@@ -517,6 +517,10 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
 
 
 @pytest.mark.parametrize("command", [
+    pytest.param("cat .?/README.md", id="dot_pattern", marks=pytest.mark.variant(
+        "A shell can expand a dot pattern to the parent that scandir never enumerates")),
+    pytest.param("git tag -F .GiT v1", id="metadata_alias_git", marks=pytest.mark.variant(
+        "Git file options use a separate path check that must also exclude metadata on folding filesystems")),
     pytest.param("cat {repo}/README.md", marks=pytest.mark.variant("The main checkout's file, named absolutely")),
     pytest.param("cat {rel}/README.md", marks=pytest.mark.variant("The same file reached with ../ out of the worktree")),
     pytest.param("cat {repo}/READ*", marks=pytest.mark.variant("A pattern the shell expands to the main checkout's file")),
@@ -643,6 +647,20 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
                       "git add README.md >/dev/null 2>&1"):
         assert decide("Bash", {"command": supported}) == "allow", supported
     assert decide("Bash", {"command": "cd subdir"}) != "deny"    # on its own, into the worktree's own folder
+
+
+@pytest.mark.parametrize("name", [
+    pytest.param(".GiT", marks=pytest.mark.variant("Case-insensitive volumes resolve mixed case to the gitfile")),
+    pytest.param(".git.", marks=pytest.mark.variant("Win32 trims trailing dots when opening a file")),
+    pytest.param("GIT~1", marks=pytest.mark.variant("The short name of the worktree gitfile is metadata too")),
+])
+def test_preset_enforcement_write_refuses_metadata_alias(accepting, name):
+    _api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    permissions.set_session_preset(root, permissions.RESTRICTED, write_files=True)
+    payload = {"tool_name": "Write", "tool_input": {"file_path": str(Path(ws.path) / name), "content": "text"},
+               "cwd": ws.path, "permission_mode": "default"}
+    assert agents.pre_tool_decision(db, db.get_agent(root), payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.variant("A write-enabled session: its write allow, not the read-only deny, used to decide the redirection")
