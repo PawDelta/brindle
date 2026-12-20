@@ -127,17 +127,35 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
     if (!state || !editing || saving.current) return;
     const current = generation.current;
     const id = editing;
+    const sameAccount = (next: OrgSettings) => next.org_id === state.org_id && next.actor_sub === state.actor_sub;
+    const applySettings = (next: OrgSettings) => {
+      if (generation.current !== current) return;
+      setEditing(null);
+      if (!sameAccount(next)) {
+        setState(null);
+        setError("Your active account changed. Reload these settings.");
+        return;
+      }
+      setState(next);
+      if (scope && !next.policy.groups[scope]) setScope("");
+    };
     const value = id === "provider_cli_updates" ? { mode: selected as ProviderUpdateMode, locked: !membersChoose }
       : id === "share_links" || isChatSetting(id) ? selected : membersChoose ? selected === "on" ? "default_on" : "off" : `enforced_${selected}`;
     saving.current = true;
     setBusy(true);
     setError(null);
     try {
-      const got = await client.setOrgSetting(state, id, value, scope || undefined);
-      if (generation.current === current) {
-        setState(got);
-        setEditing(null);
+      let got = await client.setOrgSetting(state, id, value, scope || undefined);
+      if (generation.current !== current) return;
+      // Policy saves omit chat. Read its current availability before replacing the panel.
+      if (sameAccount(got) && !isChatSetting(id) && !got.chat) {
+        try {
+          got = await client.orgSettings();
+        } catch (readError) {
+          if (generation.current === current) setError(plainError(readError));
+        }
       }
+      applySettings(got);
     } catch (e) {
       if (generation.current === current) {
         if (e instanceof DaemonError && e.status === 409) {
@@ -145,9 +163,8 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
           try {
             const fresh = await client.orgSettings();
             if (generation.current === current) {
-              setState(fresh);
-              if (scope && !fresh.policy.groups[scope]) setScope("");
               setError("These settings changed. The current values are shown; open the row to make your change again.");
+              applySettings(fresh);
             }
           } catch (readError) {
             if (generation.current === current) setError(plainError(readError));

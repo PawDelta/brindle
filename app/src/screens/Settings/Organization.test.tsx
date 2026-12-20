@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonClient, type OrgSettings } from "../../api/client";
+import { DaemonClient, isChatSetting, type OrgSettings } from "../../api/client";
 import { Organization } from "./Organization";
 import { SettingsRail } from "../../components/SettingsRail";
 import { createAppStore } from "../../store/store";
@@ -64,21 +64,30 @@ it("reads the admin rows, edits one at a time and saves an enforced value", asyn
 it("keeps Team organization rows read-only while allowing group settings", async () => {
   const state: OrgSettings & { plan: string } = { org_id: "org_team", actor_sub: "u_admin", can_edit_org: false, can_edit_groups: true, plan: "team",
     policy: { switches: {}, groups: { engineering: { switches: { assist: "default_on" } } }, share_links: "org" } };
-  const client = { orgSettings: vi.fn().mockResolvedValue(state), setOrgSetting: vi.fn(async (_state, name, value, group) => {
-    state.policy.groups[group].switches[name as "assist"] = value;
-    return state;
-  }) };
-  render(<Organization client={client} />);
+  const chat = { available: true, settings: { team_chat: true, outside_agents: true }, version: 1 };
+  const client = {
+    orgSettings: async () => ({ ...state, chat }),
+    chatAgents: async () => ({ agents: [] }), chatState: async () => ({ conversations: [] }),
+    setOrgSetting: vi.fn(async (_state, name, value, group) => {
+      state.policy.groups[group].switches[name as "assist"] = value;
+      return state;
+    }),
+  };
+  render(<Organization client={client} adminOrgId={state.org_id} />);
   await screen.findByTestId("org-setting-share");
   expect(within(screen.getByTestId("org-setting-store")).getByText(/brindle servers/i, { selector: "span" })).toBeTruthy();
   expect(within(screen.getByTestId("org-setting-share")).getByText(/people, teams/i, { selector: "span" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /^Change / })).toBeNull();
+  for (const row of screen.getAllByTestId(/^org-setting-/)) {
+    if (!isChatSetting(row.dataset.testid!.slice("org-setting-".length))) expect(within(row).queryByRole("button")).toBeNull();
+  }
   fireEvent.change(screen.getByRole("combobox", { name: "Settings for" }), { target: { value: "engineering" } });
   fireEvent.click(screen.getByRole("button", { name: "Change Briefs" }));
   fireEvent.click(screen.getByRole("radio", { name: /^Off/ }));
   fireEvent.click(screen.getByRole("button", { name: "Save for group" }));
   await waitFor(() => expect(screen.getByTestId("org-setting-assist").getAttribute("data-state")).toBe("reading"));
   expect(state.policy.groups.engineering.switches.assist).toBe("off");
+  fireEvent.change(screen.getByRole("combobox", { name: "Settings for" }), { target: { value: "" } });
+  expect(within(screen.getByTestId("outside-agents")).getByRole("button")).toBeTruthy();
 });
 
 it("loads outside agents only when chat is available at organization scope", async () => {
