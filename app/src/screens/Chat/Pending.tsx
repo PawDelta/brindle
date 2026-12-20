@@ -84,9 +84,10 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
     work().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
   };
   return (
-    <div className={`flex gap-3 px-4 py-2 ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined}>
+    <div className={`flex gap-3 px-4 py-2 ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined} data-operation={operation}>
       <span className="size-6 flex-none" aria-hidden />
       <div className="min-w-0 flex-1">
+        {operation === "request" && <p className="text-[12.5px] font-medium text-ink-2">Work request</p>}
         {action && <p className="text-[12.5px] font-medium text-ink-2">
           {action} {root ? "reply" : "message"}{seq != null && ` #${seq}`}
         </p>}
@@ -98,7 +99,8 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
               const stale = begin();
               const again = await client.chatSendAgain(pending.client_id);
               if (stale()) return;
-              store.dispatch({ type: "chat_pending", pending: { ...pending, ...again } });
+              store.dispatch({ type: "chat_pending", pending: { ...pending, ...again,
+                ...(operation === "request" ? { operation, text: pending.text } : {}) } });
             })}>Send again</button>
             <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
               const stale = begin();
