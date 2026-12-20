@@ -717,7 +717,8 @@ def test_r2_private_cleanup_a_reused_branch_shares_only_its_public_finding(db, t
     pytest.param(False, marks=pytest.mark.variant(
         "the reported leak: a session that finished before chat's activation has no chat row, and the base "
         "shares its finding and words a public finding's row with it")),
-    True])
+    pytest.param(True, marks=pytest.mark.variant(
+        "the person shared the old session for this activation: a fix that ignores that consent keeps it back"))])
 def test_r2_a_session_older_than_activation_shares_only_with_consent(db, tmp_path, pro, team, shared):
     """A session that finished before Team chat came on here was never offered and has no chat row: the
     person never shared it, so its finding stays on this machine, and a public finding the grouping put with
