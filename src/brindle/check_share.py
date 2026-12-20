@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -13,7 +14,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from brindle import filelock, private_file, procs
+from brindle import filelock, private_file
 from brindle.config import brindle_home
 
 if TYPE_CHECKING:
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 
 CheckKind = Literal["merge_gate", "milestone", "review", "warm"]
 QUEUE_AGE_INTERVAL = 60.0
+# Seconds after a run is sized before its workers' CPU shows in a measurement.
+LOAD_RAMP_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,7 @@ class RunningTicket:
     started_at: float
     session_id: str | None
     kind: CheckKind
+    sized_at: float = 0.0    # when ``width`` was set; 0 for a width-0 holder awaiting budget
 
 
 def last_start_marker(lock_dir: Path, session_id: str | None) -> Path:
@@ -66,14 +70,18 @@ def running_ticket(lock_dir: Path, *, width: int, session_id: str | None, kind: 
         filelock.acquire(held, blocking=False)
 
         def publish_width(width: int) -> None:
-            private_file.write_text(path, json.dumps(asdict(replace(ticket, width=width))))
+            sized = replace(ticket, width=width, sized_at=time.time() if width > 0 else 0.0)
+            private_file.write_text(path, json.dumps(asdict(sized)))
 
         try:
             publish_width(width)
             yield publish_width
         finally:
             path.unlink(missing_ok=True)
-    alive.unlink(missing_ok=True)   # after closing: Windows can't delete an open file
+    # After closing: Windows can't delete an open file, and a reader probing the
+    # lock at this moment still has it open; a leftover lock file is harmless.
+    with contextlib.suppress(PermissionError):
+        alive.unlink(missing_ok=True)
 
 
 def running_tickets() -> list[RunningTicket]:
@@ -109,7 +117,8 @@ def _holder_alive(path: Path) -> bool:
         return False
     except OSError:
         return True      # can't tell: count it, never drop a live holder's reservation
-    alive.unlink(missing_ok=True)
+    with contextlib.suppress(PermissionError):   # Windows: another reader has it open
+        alive.unlink(missing_ok=True)
     return False
 
 
@@ -129,10 +138,21 @@ def queued_count(lock_dir: Path) -> int:
     return count
 
 
+def loaded_width(tickets: list[RunningTicket], now: float) -> int:
+    """The widths whose load the CPU measurement already shows: a run sized
+    less than ``LOAD_RAMP_SECONDS`` ago may not have started its workers yet,
+    so its reservation isn't taken off the measured load (it still counts
+    against the free budget in full)."""
+    return sum(t.width for t in tickets if t.width > 0 and now - t.sized_at >= LOAD_RAMP_SECONDS)
+
+
 def worker_width(cores: int, capacity: float, measured: float | None, reserved: int,
-                 running: int, waiting: int) -> tuple[float, int]:
-    """Return the unreserved CPU budget and this run's fair width."""
-    non_check_load = max(2, cores // 8) if measured is None else max(0.0, measured - reserved)
+                 running: int, waiting: int, loaded: int | None = None) -> tuple[float, int]:
+    """Return the unreserved CPU budget and this run's fair width. ``loaded``
+    is the part of ``reserved`` the measurement already includes (all of it
+    when None)."""
+    loaded = reserved if loaded is None else loaded
+    non_check_load = max(2, cores // 8) if measured is None else max(0.0, measured - loaded)
     budget = capacity - non_check_load
     free = budget - reserved
     width = math.floor(min(budget / max(2, running + waiting), free / waiting))

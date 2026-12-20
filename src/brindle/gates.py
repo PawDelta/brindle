@@ -556,7 +556,9 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
                     reserved = sum(ticket.width for ticket in tickets)
                     awaiting_budget = max(1, len(tickets) - running)
                     waiting = check_share.queued_count(lock_dir) + awaiting_budget
-                    free, width = check_share.worker_width(cores, capacity, measured, reserved, running, waiting)
+                    loaded = check_share.loaded_width(tickets, time.time())
+                    free, width = check_share.worker_width(cores, capacity, measured, reserved, running, waiting,
+                                                           loaded)
                     if width >= 1 or now >= give_up:
                         width = max(1, width)
                         publish_width(width)

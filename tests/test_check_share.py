@@ -137,7 +137,6 @@ def test_check_width(db, check_workspace, brindle_home, monkeypatch, utilization
     queue = locks / "check-queue"
     queue.mkdir(parents=True)
     dead_pid = os.getpid() + 1
-    monkeypatch.setattr(check_share.procs, "alive", lambda pid: pid == os.getpid())
     config_keys = ("BRINDLE_CHECK_CPUS", "PYTEST_XDIST_AUTO_NUM_WORKERS", "VITEST_MAX_WORKERS")
     holders = []
 
@@ -272,6 +271,23 @@ def test_counter_write_failure_preserves_check_result(db, check_workspace, monke
     monkeypatch.setattr(autopilot, "run_check", lambda *args: (False, "failed"))
 
     assert gates._run_queued(db, check_workspace, "suite", {}, 30) == (False, "failed")
+
+
+@pytest.mark.variant("a run sized moments ago must not cancel its own reservation against load it hasn't made yet")
+def test_width_keeps_a_just_sized_run_reserved_before_its_load_shows():
+    def ticket(sized_at):
+        return check_share.RunningTicket(1, 6, 0.0, "s", "review", sized_at)
+
+    now = 1000.0
+    # 4 cores of other load measured; a run sized at 6 a moment ago hasn't loaded yet.
+    fresh = [ticket(now - 1)]
+    loaded = check_share.loaded_width(fresh, now)
+    assert loaded == 0
+    assert check_share.worker_width(12, 12.0, 4.0, 6, 1, 1, loaded) == (2.0, 2)
+    # Once its workers show in the measurement, its reservation comes off the load.
+    settled = [ticket(now - check_share.LOAD_RAMP_SECONDS)]
+    assert check_share.loaded_width(settled, now) == 6
+    assert check_share.worker_width(12, 12.0, 10.0, 6, 1, 1, 6) == (2.0, 2)
 
 
 @pytest.mark.variant("two sessions' runs through the real slot, budget and order code get the planned widths and order")
