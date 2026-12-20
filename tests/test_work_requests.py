@@ -596,6 +596,22 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
         "An exported assignment reaches the next command")),
     pytest.param("env GIT_EDITOR=id git commit --allow-empty", marks=pytest.mark.variant(
         "env sets the variable for the command it runs")),
+    # Shell the operand check can't read used to fall through to the preset's own allows (P1 shell grammar).
+    pytest.param('git commit -m "$(ls {repo})"', id="shell_boundary_substitution_in_an_allowed_commit",
+                 marks=pytest.mark.variant("A command substitution in an allowed commit's message lists the checkout")),
+    pytest.param('git commit -m "`cd {repo}; cat README.md`"', id="shell_boundary_backticks_in_an_allowed_commit",
+                 marks=pytest.mark.variant("A backtick substitution runs a cd the refusal never saw")),
+    pytest.param("for f in a; do git -C {repo} add -A; done", id="shell_boundary_compound_reserved_words",
+                 marks=pytest.mark.variant("A reserved word hid git behind 'do' from the git option check")),
+    pytest.param("printf -v PATH %s {repo}; git status", id="shell_boundary_printf_assigns",
+                 marks=pytest.mark.variant("printf -v assigns a variable without an assignment word")),
+    pytest.param("printf '%s%n' x PATH; git status", id="shell_boundary_printf_format_assigns",
+                 marks=pytest.mark.variant("A %n conversion in printf's format assigns a variable with no option")),
+    pytest.param("cat < README.md", id="shell_boundary_input_redirection",
+                 marks=pytest.mark.variant(
+                     "Input from a file, which the parser drops as harmless, is refused like any file redirection")),
+    pytest.param("builtin export GIT_EDITOR=id; git commit --allow-empty", id="shell_boundary_unlisted_builtin",
+                 marks=pytest.mark.variant("A builtin the setter list missed runs export for it")),
 ])
 def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_worktree(accepting, command):
     """The Read tool is denied a file of the main checkout; the shell must be too (a plain `cat` used to
@@ -623,9 +639,21 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     assert decide("Bash", {"command": "grep /api README.md"}) != "deny"
     # The supported forms with explicit local operands, whatever links the worktree holds.
     for supported in ("grep -n x README.md", "head -n 3 README.md", "find . -name x -type f", "sed -n 1p README.md",
-                      "git add README.md", "git commit -m 'costs {a,b} in /tmp'", "git diff HEAD~1 -- README.md"):
+                      "git add README.md", "git commit -m 'costs {a,b} in /tmp'", "git diff HEAD~1 -- README.md",
+                      "git add README.md >/dev/null 2>&1"):
         assert decide("Bash", {"command": supported}) == "allow", supported
     assert decide("Bash", {"command": "cd subdir"}) != "deny"    # on its own, into the worktree's own folder
+
+
+@pytest.mark.variant("A write-enabled session: its write allow, not the read-only deny, used to decide the redirection")
+def test_preset_enforcement_shell_boundary_redirection_with_writes_on(accepting):
+    """With writes on, an allowed commit's output redirection used to write the owner's checkout."""
+    _api, _launched, client, repo = accepting
+    db, root, ws = _accepted(client, repo)
+    permissions.set_session_preset(root, permissions.RESTRICTED, write_files=True)
+    payload = {"tool_name": "Bash", "tool_input": {"command": f"git commit -m x > {repo}/README.md"}, "cwd": ws.path,
+               "permission_mode": "default"}
+    assert agents.pre_tool_decision(db, db.get_agent(root), payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.usefixtures("existing_checkout")
