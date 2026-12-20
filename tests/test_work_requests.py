@@ -488,6 +488,23 @@ def test_preset_enforcement_native_lead_with_the_repo_policy_off_is_still_restri
     assert runner.permission_decision(db, "plain", ws, "Bash", {"command": "git status"}) is None
 
 
+def test_preset_enforcement_writable_checks_need_approval_even_when_configured(accepting, monkeypatch):
+    from brindle.config import set_local
+    from brindle.native import runner
+
+    _api, _launched, client, repo = accepting
+    monkeypatch.setattr(sessions, "usable_providers", lambda repo_root: ["native"])
+    db, root, ws = _accepted(client, repo)
+    command = "python -m pytest -q"
+    set_local(ws.repo_root, "checks", [command])
+    args = {"command": command}
+    assert runner.permission_decision(db, root, ws, "Bash", args) is None
+    permissions.set_session_preset(root, permissions.RESTRICTED, write_files=True)
+    assert runner.permission_decision(db, root, ws, "Bash", args) == "ask"
+    payload = {"tool_name": "Bash", "tool_input": args, "cwd": ws.path, "permission_mode": "default"}
+    assert agents.pre_tool_decision(db, db.get_agent(root), payload)["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
 def _without_preset(db, root):
     with permissions.editing() as store:
         del store.session_presets[root]

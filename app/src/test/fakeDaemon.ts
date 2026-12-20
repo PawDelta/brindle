@@ -3547,6 +3547,12 @@ export class FakeDaemon {
     const convs = chat.state.conversations ?? (chat.state.conversations = []);
     const me = chat.state.me?.sub;
     const org = chat.state.org ?? "";
+    if (query.expected_org !== undefined || query.expected_sub !== undefined) {
+      if (!query.expected_org || !query.expected_sub) return error("invalid", "Incomplete Team chat account", 400);
+      if (query.expected_org !== org || query.expected_sub !== me) {
+        return error("account_changed", "The Team chat account changed", 409);
+      }
+    }
     const now = () => Date.now() / 1000;
     const page = (rows: ChatPostDTO[], conv: string, root: number | null, head: number) => {
       const before = Number(query.before) || Infinity;
