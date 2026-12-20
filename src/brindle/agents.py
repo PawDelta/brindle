@@ -4204,10 +4204,22 @@ def _receipted(db: DB, receipt: Callable[[str], None] | None):
         receipt("sent")
 
 
+class RemoteShellDelivery(AgentError):
+    """A teammate's text must never become shell input, even through fallback delivery."""
+
+
+def _remote_to_shell(agent: Agent, sender_id: str | None) -> bool:
+    from brindle import wake
+
+    return agent.provider == "shell" and wake.remote_name(sender_id) is not None
+
+
 def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
                   condensed: bool = False, notice: bool = False, person: bool = False,
                   fold_visuals: bool = True, reported_at: float | None = None,
                   receipt: Callable[[str], None] | None = None) -> str:
+    if _remote_to_shell(agent, sender_id):
+        raise RemoteShellDelivery("Team chat cannot deliver messages to a shell.")
     _ensure_message_recipient(agent)
     provider = get_provider(agent.provider)
     text = _message_text(db, agent, body, sender_id, condensed=condensed, notice=notice)
@@ -4705,6 +4717,9 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
     if row is None:
         db.set_mark(agent.id, "pane-delivery", None)
         return False
+    if state["stage"] != "submitted" and _remote_to_shell(agent, row["sender_id"]):
+        db.retain_unresolved(row["id"], agent.id)
+        return False
     identity_lock.ensure(agent)
     if (agent.tmux_window != state["pane"] or server_of(agent) != state["server"]
             or agent.provider != state["provider"] or row["body"] != state["body"]
@@ -5013,6 +5028,11 @@ def _flush_pane(db: DB, agent_id: str, stranded_before: float | None = None) -> 
     else:
         msg = db.pop_pending(agent_id, pane_mark=lambda m: _pane_mark(db, agent, m))
     if not msg:
+        db.unclaim_idle(agent_id, claim)
+        return False
+    if _remote_to_shell(agent, msg.sender_id):
+        # Older builds could leave remote text queued for a shell. Keep it for inspection only.
+        db.retain_unresolved(msg.id, agent_id)
         db.unclaim_idle(agent_id, claim)
         return False
     from brindle import antigravity
