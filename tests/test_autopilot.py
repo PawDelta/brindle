@@ -754,9 +754,23 @@ def scoped_push(db, root, monkeypatch):
 
     def verify(row):
         autopilot._verify_push(db, row, ws, RepoConfig(), "678")
-        return db.milestones("boss")[0].status
+        return next(m.status for m in db.milestones("boss") if m.id == row.id)
 
     return edit, verify, pushed
+
+
+@pytest.mark.variant("An unchanged overlapping row keeps its pass when another row recorded the same landing first")
+def test_after_push_unchanged_overlapping_rows(db, scoped_push):
+    edit, verify, pushed = scoped_push
+    scopes = (["A"], ["A", "B"])
+    rows = edit(*scopes)
+    for row in rows:
+        autopilot.wait_for_push(db, row, "678", "A", "old", source="A")
+    pushed.append("A")
+    for row in rows:
+        assert verify(row) == "passed"
+    for row in edit(*scopes):
+        assert row.status == "passed" and row.passed_sha == "A" and row.ever_passed
 
 
 @pytest.mark.parametrize("other_scopes,recover_one", [

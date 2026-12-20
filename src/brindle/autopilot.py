@@ -1060,13 +1060,19 @@ def set_goal(db: DB, root_id: str, goal: str,
                 kept = _ordered_push_parts(part for part in evidence if follows is None or part[2] is None
                                            or part[2] == m.title or part[2] in follows)
                 parts, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}") if prev else None)
-                if not prev or kept != parts or not _same_push_scope(follows, push_follows(db, prev)):
+                if kept != parts:
                     if kept:
                         c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                                   (root_id, f"push_snapshot:{m.id}", json.dumps([kept, kept[-1][3]])))
+                    # Copies of a landing can have different sequence numbers.
+                    # Only the evidence and its relative order affect the verdict.
+                    if [part[:4] for part in kept] != [part[:4] for part in parts]:
+                        continue
+                elif prev:
+                    c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
+                              (f"push_snapshot:{m.id}", root_id, f"push_snapshot:{prev.id}"))
+                if not prev or not _same_push_scope(follows, push_follows(db, prev)):
                     continue  # Recheck the edited scope before restoring a verdict.
-                c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
-                          (f"push_snapshot:{m.id}", root_id, f"push_snapshot:{prev.id}"))
             if prev and m.check_cmd != prev.check_cmd:
                 continue  # The merge evidence still applies, but the verdict belongs to the old command.
             if target and prev:
