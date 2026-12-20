@@ -348,10 +348,15 @@ def existing_checkout(repo, monkeypatch):
         "A gate opened and used before the stop: a live CLI is kept, and opening again changes nothing")),
     pytest.param("running", marks=pytest.mark.variant(
         "A pane whose launch finished is the CLI: recovery resumes its root and starts no second one")),
+    "released_origin_changed",
 ])
 def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accepting, monkeypatch, pane):
     api, launched, _, repo = accepting
     db = DB()
+    addresses = {repo: "github.com/acme/widgets"}
+    if pane == "released_origin_changed":     # a request about a repository, whose checkout is that one for now
+        api.requests["req_1"]["about"] = {"repo": "github.com/acme/widgets"}
+        monkeypatch.setattr(chat_cache, "repo_address", lambda root: addresses.get(root))
     _queue_accept(db, api, repo)
     panes: list[tmux.AgentPane] = []
     gate = TmuxGate()
@@ -378,10 +383,22 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     if pane != "none":      # the window exists and is recorded; only the gated one never started its CLI
         db.update_agent(reserved, tmux_window="%9")
         panes.append(tmux.AgentPane("%9", reserved, True, pane == "running", "a" * 12))
-    if pane in ("released", "released_and_used"):   # the launch recorded the release, then was cut off
+    if pane in ("released", "released_and_used", "released_origin_changed"):   # release recorded, then cut off
         db.set_mark(reserved, agents.GATE_RELEASING, f"{'a' * 12}:chan-1")
         if pane == "released_and_used":     # after its gate opened and the shell started the CLI
             gate.open()
+    if pane == "released_origin_changed":
+        # The checkout's origin now names another repository: its pane is neither let through nor closed,
+        # it is given no work, and the request is failed.
+        addresses[repo] = "github.com/acme/other"
+        link = signed_in(monkeypatch, api)
+        asyncio.run(link.drain_outbox())
+        asyncio.run(link.drain_outbox())
+        assert not gate.passes() and gate.opened == 0 and panes and not launched
+        assert db.get_agent(reserved).status == "starting"
+        assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id=?", (reserved,)).fetchone()
+        assert session_log.session_for_request(db, "req_1") is None and api.requests["req_1"]["state"] == "failed"
+        return
     if pane == "gated_then_cut":
         settle = agents.settle_panes
 

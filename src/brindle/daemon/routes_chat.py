@@ -1710,6 +1710,11 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
     branch = _branch_for(view)
     root = launch.get("root")
     where = (sub, f"{org}/{view['conv']}", f"act-accept-{view['request']}")
+    # The checkout was recorded when the person accepted, maybe long before this drain: it must still
+    # be of the request's repository before anything starts, is let through or is given the request.
+    # A mismatch fails the request and leaves a reserved session's panes as they are, neither released
+    # nor closed.
+    _check_repo(launch["repo"], _about_repo(view))
     if root and _never_started(db, root):
         # A stop landed between the reservation and the CLI's start: that session never ran, so it
         # is retired (failed, its panes closed) and a fresh one takes its place. A started session is
@@ -1733,9 +1738,6 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
                 # (now that attempt's) is neither cleared nor failed here.
                 raise _LeaveForRetry("request_settled", "the accepted launch is no longer pending", 409)
 
-        # The checkout was recorded when the person accepted, maybe long before this drain: it must
-        # still be of the request's repository, or nothing starts there (and the request is failed).
-        _check_repo(launch["repo"], _about_repo(view))
         started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
                                  preset=preset, before_launch=check_account, on_row=reserve,
                                  write_files=bool((view.get("allow") or {}).get("write_files")))
