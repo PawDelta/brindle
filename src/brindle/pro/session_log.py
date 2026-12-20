@@ -127,13 +127,62 @@ def tell_session_changed(db: DB, org: str, root_id: str) -> None:
 
 def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
     """The uploader's check found the session offered in channel ``conv`` of ``org``. Whether it was not
-    offered before (a ``start`` is due). A private session stays private."""
-    with db.tx() as c:
-        before = c.execute("SELECT org, conv, private FROM chat_sessions WHERE root_id=?", (root_id,)).fetchone()
-        if before is not None and before["private"]:
-            return False
-        _save(c, root_id, org=org, conv=conv)
-        return before is None or not before["conv"] or before["org"] != org
+    offered there before (a ``start`` is due: the first offer, offered again, or in another organization or
+    channel). A private session stays private.
+
+    A new start shares the transcript only from its end now: nothing written before the offer is uploaded to
+    its new audience. When that end can't be read, the error is raised and nothing is saved, so the session
+    stays unoffered until the uploader's next check can read it. A failed move away from a standing offer
+    finishes that offer first, so a return to it is a new start too, never a resumption over the gap."""
+    with _lock(root_id):
+        with db.tx() as c:
+            before = c.execute("SELECT org, conv, private, log_seq FROM chat_sessions WHERE root_id=?",
+                               (root_id,)).fetchone()
+            if before is not None and before["private"]:
+                return False
+            standing = bool(before is not None and before["conv"])
+            start = not standing or before["org"] != org or before["conv"] != conv
+            fields: dict[str, Any] = {"org": org, "conv": conv}
+            failed: OSError | None = None
+            if start:
+                try:
+                    end = _transcript_end(db, root_id)
+                except OSError as e:
+                    failed = e
+                else:
+                    fields["log_seq"] = max(int((before["log_seq"] if before else 0) or 0), end)
+            if failed is None:
+                _save(c, root_id, **fields)
+                return start
+            old_org = before["org"] if standing else None
+            finish = _finish_body(db, root_id, old_org) if standing else None
+            if standing:
+                # Committed on its own, before the optional finish: the old offer is closed whatever happens
+                # to that write, so a return to it is a new start.
+                _save(c, root_id, conv="")
+        if finish is not None:
+            # Still under the lock, so no switch or new offer lands between the clear and this write.
+            try:
+                with db.tx():
+                    _queue(db, old_org, finish[0], root_id, "/status", finish[1])
+            except sqlite3.Error:
+                log.debug("brindle: couldn't queue a session's finish", exc_info=True)
+                finish = None
+    if finish is not None:
+        _queued(root_id)
+    raise failed
+
+
+def _finish_body(db: DB, root_id: str, org: str) -> tuple[str, dict[str, Any]] | None:
+    """The owner and ``finish`` body of the offer the session stands in now, or None when either can't be
+    had (no account, no repository address)."""
+    owner = _owner(db, org)
+    if owner is None:
+        return None
+    try:
+        return owner, status_body(db, root_id, "finish")
+    except ValueError:
+        return None
 
 
 # -- what the session is doing ----------------------------------------------------------------------
@@ -625,19 +674,10 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
 def _channel(db: DB, org: str, address: str, prefer: str | None) -> str | None:
     """The channel of ``org`` the person is in whose links name ``address`` (the one the session already
     shows in, if it still does)."""
-    found = []
-    for conv in chat_cache.convs(db, org):
-        if conv.get("ended_at") or conv.get("type") != "channel":
-            continue
-        try:
-            links = json.loads(conv.get("row") or "{}").get("links") or []
-        except (ValueError, AttributeError):
-            continue
-        if isinstance(links, list) and address in links:
-            found.append(conv["conv"])
+    found = chat_cache.linked_channels(db, org, address)
     if prefer in found:
         return prefer
-    return sorted(found)[0] if found else None
+    return found[0] if found else None
 
 
 def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -> str | None:
