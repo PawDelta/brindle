@@ -261,12 +261,19 @@ def _post(row: dict, sub: str) -> dict:
 
 
 def _pending(db: DB, org: str, sub: str, conv: str, root: int | None) -> list[dict]:
-    """The outbox's message rows for this window (the conversation, or one thread) that are not in the
-    cache yet: a row's message, once it arrives carrying the row's key, shows once."""
+    """Posts not yet in the cache and refused edits or deletes for this conversation or thread."""
     rows = [r for r in plan_outbox.chat_rows(db, sub, f"{org}/{conv}")
-            if r["kind"] == "chat" and r["tail"] == "/messages" and (r["body"].get("root") or None) == root]
-    arrived = chat_cache.mine(db, org, conv, sub, [r["client_id"] for r in rows])
-    return [_pending_dto(conv, r) for r in rows if r["client_id"] not in arrived]
+            if r["kind"] == "chat" and (r["body"].get("root") or None) == root]
+    arrived = chat_cache.mine(db, org, conv, sub, [r["client_id"] for r in rows if r["tail"] == "/messages"])
+    pending = []
+    for row in rows:
+        if row["tail"] == "/messages":
+            if row["client_id"] not in arrived:
+                pending.append(_pending_dto(conv, row))
+        elif row["state"] == "refused" and (target := re.fullmatch(r"/messages/([1-9][0-9]*)", row["tail"])):
+            operation = "delete" if row["body"].get("delete") else "edit"
+            pending.append({**_pending_dto(conv, row), "operation": operation, "seq": int(target[1])})
+    return pending
 
 
 def _pending_dto(conv: str, row: dict) -> dict:

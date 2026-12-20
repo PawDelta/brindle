@@ -85,6 +85,36 @@ def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatc
     assert not plan_outbox.chat_rows(DB(), api.sub, f"{api.org}/c_general")
 
 
+def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monkeypatch):
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
+    api = ThreadApi(convs={"c_general": [first]})
+    api.threads[("c_general", 1)] = [
+        {**first, "id": "c_general:1:1", "root": 1, "text": "reply"},
+        {**first, "id": "c_general:1:2", "root": 1, "seq": 2, "text": "second reply"},
+    ]
+    signed_in(monkeypatch, api)
+    db = DB()
+    synced(db, "c_general", [first])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    channel = "/v1/chat/conversations/c_general/messages"
+    thread = "/v1/chat/conversations/c_general/threads/1"
+    edit = client.patch(f"{channel}/1", json={"text": "revision"})
+    delete = client.delete(f"{channel}/2", params={"root": 1})
+    assert edit.status_code == delete.status_code == 202
+    assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
+
+    plan_outbox.refuse_chat(db.conn, f"{ORG}/c_general")
+    for page, response, operation, seq in ((channel, edit, "edit", 1), (thread, delete, "delete", 2)):
+        assert client.get(page).json()["pending"] == [
+            {**response.json(), "state": "refused", "code": "forbidden", "operation": operation, "seq": seq}
+        ]
+
+    resent = client.post(f"/v1/chat/outbox/{edit.json()['client_id']}/send", json={})
+    assert resent.status_code == 202 and resent.json() == edit.json()
+    assert client.delete(f"/v1/chat/outbox/{delete.json()['client_id']}").is_success
+    assert client.get(channel).json()["pending"] == client.get(thread).json()["pending"] == []
+
+
 def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "the cache is warm",
              "client_id": K1}      # the server echoes the key to the message's sender
