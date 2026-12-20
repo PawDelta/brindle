@@ -7,6 +7,7 @@ import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { button, main } from "../../components/ui";
 import type { ChatProposalDTO } from "../../store/chat";
+import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
 
 const WHAT: Record<string, string> = { document: "Document", decision: "Decision", backlog_item: "Backlog item" };
 
@@ -17,14 +18,21 @@ export interface ProposalCardProps {
   client: Pick<DaemonClient, "chatDecide">;
 }
 
-export function ProposalCard({ proposal, client }: ProposalCardProps): ReactElement {
+export function ProposalCard(props: ProposalCardProps): ReactElement | null {
+  const chat = useLibraryChat();
+  if (!chat) return null;
+  return <Decision key={JSON.stringify([chat.account, props.proposal.conv, props.proposal.proposal])} {...props} chat={chat} />;
+}
+
+function Decision({ proposal, client, chat }: ProposalCardProps & { chat: LibraryChat }): ReactElement {
   const [state, setState] = useState<State>({ kind: "open" });
   const agent = proposal.proposed_by || "an outside agent";
   const decide = (action: "add" | "not_now") => {
+    if (state.kind === "busy" || !chat.fresh()) return;
     setState({ kind: "busy" });
-    client.chatDecide(proposal.proposal, { action, conv: proposal.conv }).then(
-      (got) => setState(action === "add" ? { kind: "approved", title: got.library } : { kind: "rejected" }),
-      (e: unknown) => setState({ kind: "failed", error: e instanceof Error ? e.message : String(e) }),
+    client.chatDecide(proposal.proposal, { action, conv: proposal.conv }, chat.account).then(
+      (got) => chat.fresh() && setState(action === "add" ? { kind: "approved", title: got.library } : { kind: "rejected" }),
+      (e: unknown) => chat.fresh() && setState({ kind: "failed", error: e instanceof Error ? e.message : String(e) }),
     );
   };
   const busy = state.kind === "busy";

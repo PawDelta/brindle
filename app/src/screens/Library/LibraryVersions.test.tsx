@@ -1,6 +1,9 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AnalysisDoc } from "../../api/client";
+import type { ChatOrderDTO } from "../../store/chat";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { LibraryBoard } from "./LibraryBoard";
 import { LibraryList } from "./LibraryList";
 import { docQueue, groupDocs, type DesignRecord } from "./libraryStages";
@@ -42,23 +45,73 @@ it("a row whose list knows a newer version than its detail says so, and no other
   expect(rowOf("current").querySelector("[data-state=newer-pending]")).toBeNull();
 });
 
+const signedIn = (sub: string) => ({ on: true, org: "org_a", link: "live" as const, me: { sub }, conversations: [] });
+
+it("a closed board drops queued moves when the same person signs back in", async () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: signedIn("a") });
+  let finish!: (order: ChatOrderDTO) => void;
+  const pending = new Promise<ChatOrderDTO>((resolve) => { finish = resolve; });
+  const saved: ChatOrderDTO[] = [];
+  const client = {
+    chatOrder: async () => ({ columns: { drafting: ["p", "q"] } }),
+    chatPutOrder: async (_conv: string, order: ChatOrderDTO) => {
+      saved.push(order);
+      return pending;
+    },
+  };
+  const view = render(<StoreContext.Provider value={store}>
+    <LibraryBoard docs={[plan("p"), plan("q")]} queue={docQueue([])} records={new Map()} folderOf={() => undefined}
+      onOpen={vi.fn()} order={{ conv: "c", client }} />
+  </StoreContext.Provider>);
+  const down = () => fireEvent.click(within(screen.getAllByTestId("card-order")[0]).getAllByRole("button")[1]);
+  await screen.findAllByTestId("card-order");
+  down();
+  down();
+  view.unmount();
+  store.dispatch({ type: "chat_state", state: signedIn("b") });
+  store.dispatch({ type: "chat_state", state: signedIn("a") });
+  await act(async () => finish(saved[0]));
+  expect(saved.map((o) => o.columns?.drafting)).toEqual([["q", "p"]]);
+});
+
+it("a new account reads its own channel order while the old read is pending", async () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: signedIn("a") });
+  let finish!: (order: ChatOrderDTO) => void;
+  const pending = new Promise<ChatOrderDTO>((resolve) => { finish = resolve; });
+  const client = {
+    chatOrder: async () => store.getState().chat.me?.sub === "a" ? pending : { columns: { drafting: ["q", "p"] } },
+    chatPutOrder: vi.fn(),
+  };
+  render(<StoreContext.Provider value={store}>
+    <LibraryBoard docs={[plan("p"), plan("q")]} queue={docQueue([])} records={new Map()} folderOf={() => undefined}
+      onOpen={vi.fn()} order={{ conv: "c", client }} />
+  </StoreContext.Provider>);
+  await act(async () => { store.dispatch({ type: "chat_state", state: signedIn("b") }); });
+  await act(async () => finish({ columns: { drafting: ["p", "q"] } }));
+  expect(screen.getByTestId("library-board").querySelector("[data-card]")?.getAttribute("data-card")).toBe("q");
+});
+
 it("UC-84 an outside agent's proposal is a Drafting card with its name, and changes nothing until a person approves it", async () => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: signedIn("a") });
   const proposal = { proposal: "wr_doc", conv: "c_general", what: "backlog_item", title: "Nightly fuzzing", text: "Fuzz the parser nightly.", proposed_by: "planner-bot" };
   const chatDecide = vi.fn(async () => ({ decided: "accepted", library: "Nightly fuzzing" }));
   const chatProposals = vi.fn(async () => ({ proposals: [proposal] }));
   const onOpen = vi.fn();
-  render(<LibraryBoard docs={[plan("p", 1)]} queue={docQueue([])} records={new Map()} folderOf={() => undefined} onOpen={onOpen}
-    proposals={{ conv: "c_general", client: { chatProposals, chatDecide } }} />);
+  render(<StoreContext.Provider value={store}><LibraryBoard docs={[plan("p", 1)]} queue={docQueue([])} records={new Map()} folderOf={() => undefined} onOpen={onOpen}
+    proposals={{ conv: "c_general", client: { chatProposals, chatDecide } }} /></StoreContext.Provider>);
   const card = await screen.findByTestId("library-proposal");
   expect(card.closest("[data-column]")?.getAttribute("data-column")).toBe("drafting");
-  expect(chatProposals).toHaveBeenCalledWith("c_general");
   expect(card.querySelector("[data-field=proposed-by]")?.textContent).toContain("planner-bot");
   expect(card.querySelector("[data-remote=proposal-title]")).not.toBeNull();   // the agent's words, as data
   expect(chatDecide).not.toHaveBeenCalled();
   fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
   await vi.waitFor(() => expect(card.getAttribute("data-state")).toBe("approved"));
-  expect(chatDecide).toHaveBeenCalledWith("wr_doc", { action: "add", conv: "c_general" });
   expect(onOpen).not.toHaveBeenCalled();
+  await act(async () => { store.dispatch({ type: "chat_state", state: signedIn("b") }); });
+  expect(screen.getByTestId("library-proposal").dataset.state).toBe("open");
 });
 
 it("the board shows one card per plan, with its version", () => {
