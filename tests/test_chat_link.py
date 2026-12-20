@@ -808,8 +808,10 @@ class ConversationRefusingConnection(FakeConnection):
 
 
 @pytest.mark.parametrize("then, subscribes, bootstraps, have", [
-    ("leave_and_join_again", 2, 5, []),     # joining again subscribes once more (and is refused once more)
-    ("off_and_on", 2, 5, []),               # chat switched on again on the same socket subscribes again
+    pytest.param("leave_and_join_again", 2, 5, [], marks=pytest.mark.variant(
+        "Rejoining a channel must lift its subscription refusal while Team chat stays enabled")),
+    pytest.param("off_and_on", 2, 5, [], marks=pytest.mark.variant(
+        "Turning chat back on must lift a refusal on the same socket without a membership change")),
     ("behind", 1, 3, [1]),                  # a higher bootstrap head is still caught up, unsubscribed
 ])
 def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_again_in_a_spin(
