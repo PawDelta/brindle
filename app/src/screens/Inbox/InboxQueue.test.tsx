@@ -581,19 +581,39 @@ describe("the Inbox queue", () => {
     expect(row(review.kind)).toBeNull();
   });
 
-  it("UC-23 a teammate's note to your session can be passed on from its card, as information or as an instruction (F-inbox-supervisors-2)", async () => {
+  function mountPassOn() {
     const told: InboxItemDTO = { kind: "chat_told", reason: "Told your session", inbox_group: "from_team", item_key: "chat:c_general:7", read: false,
       excerpt: "keep the old doc ids", chat: { key: "chat:c_general:7", org: "o_acme", conv: "c_general", conv_name: "general", seq: 7,
         sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" } };
     const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations: [
       { conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 7, read_seq: 7, mentions: 0, version: 1, links: [] }] };
     const mine = (session: string, tag: string) => ({ session, tag, mine: true, root_id: session, goal: "Lay out the page" });
-    const { daemon, client } = mount([told], { chat: { state, threads: {}, pending: [], members: {}, people: [],
+    const mounted = mount([told], { sessions: [session, { ...session, id: "sup2" }], chat: { state, threads: {}, pending: [], members: {}, people: [],
       messages: { c_general: [{ seq: 7, text: "keep the old doc ids" }] },
       work: { c_general: { people: [{ sub: "u_me", handle: "me", sessions: [mine("sup1", "index"), mine("sup2", "migrate")] }], finished: [] } } } });
+    act(() => mounted.store.dispatch({ type: "chat_state", state }));
     let release!: () => void;
-    const tell = client.chatSessionTell.bind(client);
-    vi.spyOn(client, "chatSessionTell").mockImplementation((...args) => new Promise((resolve) => { release = () => resolve(tell(...args)); }));
+    const tell = mounted.client.chatSessionTell.bind(mounted.client);
+    vi.spyOn(mounted.client, "chatSessionTell").mockImplementationOnce((...args) => new Promise((resolve) => { release = () => resolve(tell(...args)); }));
+    return { ...mounted, state, release: () => release() };
+  }
+
+  it("stops passing to remaining sessions when the account resets during the first delivery", async () => {
+    const { daemon, store, state, release } = mountPassOn();
+    fireEvent.click(await screen.findByTestId("chat-row-show"));
+    fireEvent.click(await screen.findByRole("button", { name: "Both" }));
+    await act(async () => {
+      store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "u_other" } } });
+      store.dispatch({ type: "chat_state", state });
+      release();
+    });
+    expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1"]);
+    expect(screen.getByTestId("pass-on").dataset.state).toBe("offer");
+    expect(await screen.findByRole("button", { name: "index" })).toBeTruthy();
+  });
+
+  it("UC-23 a teammate's note to your session can be passed on from its card, as information or as an instruction (F-inbox-supervisors-2)", async () => {
+    const { daemon, release } = mountPassOn();
     await waitFor(() => expect(screen.getByTestId("chat-row")).toBeTruthy());
     fireEvent.click(screen.getByTestId("chat-row-show"));
     let card = await screen.findByTestId("pass-on");
@@ -609,6 +629,7 @@ describe("the Inbox queue", () => {
     await act(async () => release());
     await waitFor(() => expect(card.dataset.state).toBe("passed"));
     expect(daemon.chatTells).toEqual([{ root: "sup1", conv: "c_general", seq: 7, as: "instruction" }]);
+    expect(posts(daemon, "/chat/sessions/sup1/tell")[0].query).toMatchObject({ expected_org: "o_acme", expected_sub: "u_me" });
   });
 
   it("a request set aside with Later that leaves the inbox does not set aside the next one under its key (UC-24)", async () => {
