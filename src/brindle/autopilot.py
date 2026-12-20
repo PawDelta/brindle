@@ -865,25 +865,36 @@ def _previous_milestones(db: DB, previous: list[Milestone], current: list[Milest
         target = push_target(db, row)
         follows = push_follows(db, row) if target else None
         key = row.title, target, row.repo if target else None
-        groups.setdefault(key, []).append((row, follows))
+        sources = set()
+        if target:
+            parts, _ = _push_snapshot(db.mark(row.root_id, f"push_snapshot:{row.id}"))
+            sources = {part[2] for part in parts if len(part) > 2}
+            if follows and any(len(part) == 2 for part in parts):
+                sources.update(follows)  # Legacy ranges have only the old scope to identify them.
+        groups.setdefault(key, []).append((row, follows, sources))
 
-    matches = {}
-    # Reserve unedited rows first, then prefer the same scope for a changed command.
-    for same_scope, same_check in ((True, True), (True, False), (False, True), (False, False)):
-        for row, item in zip(current, items):
-            target = item[6] if len(item) > 6 else None
-            if row.id in matches or (not target and not (same_scope and same_check)):
+    candidates = []
+    for row, item in zip(current, items):
+        target = item[6] if len(item) > 6 else None
+        follows = item[7] if len(item) > 7 else None
+        for old, old_follows, sources in groups.get((row.title, target, row.repo if target else None), []):
+            same_check = row.check_cmd == old.check_cmd
+            if not target and not same_check:
                 continue
-            follows = item[7] if len(item) > 7 else None
-            candidates = groups.get((row.title, target, row.repo if target else None), [])
-            for index, (old, old_follows) in enumerate(candidates):
-                if same_scope and not _same_push_scope(follows, old_follows):
-                    continue
-                if same_check and row.check_cmd != old.check_cmd:
-                    continue
-                matches[row.id] = old
-                candidates.pop(index)
-                break
+            retained = sources if follows is None else sources.intersection([row.title, *follows])
+            same_scope = _same_push_scope(follows, old_follows)
+            # Reserve exact scopes first. For edited scopes prefer the pairing that
+            # preserves the most landed sources before assigning any unmatched rows.
+            rank = (same_scope, 0 if same_scope else len(retained), same_check)
+            candidates.append((rank, row.id, old))
+
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    matches = {}
+    used = set()
+    for _, row_id, old in candidates:
+        if row_id not in matches and old.id not in used:
+            matches[row_id] = old
+            used.add(old.id)
     return matches
 
 

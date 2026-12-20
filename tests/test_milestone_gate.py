@@ -221,7 +221,12 @@ def test_after_push_arms_from_local_milestone_merge(db, session, monkeypatch):
     assert runs(log) == 2 and milestone(db, "Local").status == "passed"
 
 
-def test_after_push_follows_expansion(db, repo, session, monkeypatch):
+@pytest.mark.parametrize("initial,expanded,last", [
+    ([["A"]], [["A", "B"]], "B"),
+    pytest.param([["A"], ["B"]], [["B", "C"], ["A", "C"]], "C", id="reordered",
+                 marks=pytest.mark.variant("Reordered duplicate CI rows retain their own landings")),
+])
+def test_after_push_follows_expansion(db, repo, session, monkeypatch, initial, expanded, last):
     _, part, _ = session
     boss = db.get_agent("boss")
     home = db.get_workspace(boss.workspace_id)
@@ -232,20 +237,24 @@ def test_after_push_follows_expansion(db, repo, session, monkeypatch):
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    for title, follows in (("A", ["A"]), ("B", ["A", "B"])):
-        autopilot.set_goal(db, "boss", "Publish", [
-            ("A", "pytest", None), ("B", "pytest", None),
-            ("CI", "gh pr checks 678", None, None, None, None, "678", follows)])
-        ws = part(f"feature-{title}", {title: title}, title)
-        assert pipeline.merge(db, boss, ws).startswith("Merged")
+    before_edit = [scope[0] for scope in initial]
+    local = [(title, "pytest", None) for title in [*before_edit, last]]
+    for scopes, landings in ((initial, before_edit), (expanded, [last])):
+        autopilot.set_goal(db, "boss", "Publish", local + [
+            ("CI", "gh pr checks 678", None, None, None, None, "678", scope) for scope in scopes])
+        for title in landings:
+            ws = part(f"feature-{title}", {title: title}, title)
+            assert pipeline.merge(db, boss, ws).startswith("Merged")
     git.run(["checkout", "-qb", "pr", base], repo)
-    (repo / "B").write_text("B")
-    git.run(["add", "B"], repo)
-    git.run(["commit", "-qm", "B only"], repo)
+    (repo / last).write_text(last)
+    git.run(["add", last], repo)
+    git.run(["commit", "-qm", f"{last} only"], repo)
     pushed = git.head(repo)
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
-    autopilot._verify_push(db, milestone(db, "CI"), home, RepoConfig(), "678")
-    assert milestone(db, "CI").status == "pending"
+    for row in db.milestones("boss"):
+        if row.title == "CI":
+            autopilot._verify_push(db, row, home, RepoConfig(), "678")
+    assert [row.status for row in db.milestones("boss") if row.title == "CI"] == ["pending"] * len(expanded)
 
 
 def test_after_push_scoped_to_repo(db, session, tmp_path, monkeypatch):
