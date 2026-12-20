@@ -216,18 +216,25 @@ class ChatApi:
         that writes a kind of row adds its tails here."""
         if tail == "/messages":
             return self.send(conv, body)
-        if tail.startswith("/messages/") and tail[len("/messages/"):].isdigit():
+        if tail.startswith("/messages/"):
+            # Older daemons queued nonpositive sequences. Refuse just that row so delivery continues.
+            target = tail[len("/messages/"):]
+            digits = target.removesuffix("/passed")
+            try:
+                seq = int(digits) if digits.isdecimal() else 0
+            except ValueError:
+                seq = 0
+            if seq < 1:
+                raise ChatError(400, "invalid", "invalid message sequence")
+            if target.endswith("/passed"):
+                # s3: a repeat replaces that session's entry. The route takes no key.
+                return self.passed(conv, seq, {k: v for k, v in body.items() if k != "idempotency_key"})
             # c1: an edit ({"text", "root"?}) or a delete ({"delete": true, "root"?}) of the author's
             # message. Neither route takes a key: a repeat of either changes nothing more.
-            seq, root = int(tail[len("/messages/"):]), body.get("root")
+            root = body.get("root")
             if body.get("delete"):
                 return self.delete_message(conv, seq, root)
             return self.edit(conv, seq, str(body.get("text") or ""), root)
-        # s3: where the person passed a message ({"session", "tag", "as", "root"?}), for the channel to
-        # see. The route takes no key: a repeat replaces that session's entry.
-        if tail.startswith("/messages/") and tail.endswith("/passed"):
-            return self.passed(conv, int(tail[len("/messages/"):-len("/passed")]),
-                               {k: v for k, v in body.items() if k != "idempotency_key"})
         # c2: a read marker ({"read_seq", "root"?}) and preferences ({"muted"?, "follow"?}); a repeat of
         # either changes nothing more (the marker never moves back).
         if tail == "/read":
@@ -1655,13 +1662,16 @@ def active() -> ChatLink | None:
 
 def signed_in_account() -> tuple[str, str] | None:
     """The signed-in organization and subject, or None if signed out, not entitled, or air-gapped. Raises
-    when the sign-in can't be read (the keychain is busy): who is signed in is unknown then, and
-    unknown is not signed out."""
+    ``SignInBusy`` when the sign-in can't be read (the keychain is busy) or its entitlement can't be
+    confirmed (in its offline grace, or past it and not yet renewed): who may use chat is unknown then,
+    unknown is not signed out, and nothing is served or sent until it is known."""
     from brindle.pro import analysis_docs as ad
 
     try:
         ent = ad.require_entitlement()
         return (ent.org_id, ent.sub) if ent.org_id and ent.sub else None
+    except ad.SignInUnconfirmed as e:   # the cache and queue stay for the renewal
+        raise ad.SignInBusy(str(e)) from e
     except ad.NotEntitled:      # no account here: no chat link
         return None
 
@@ -1677,7 +1687,8 @@ _UNCHECKED = object()       # AccountLink hasn't yet read who is signed in
 class AccountLink:
     """The daemon's chat link (``state.chat_link``): every ``RECHECK`` seconds it reads who is signed
     in and runs one ``ChatLink`` for that person and organization. A sign-out or change of either
-    stops the link and deletes the old cache (section 5.15). A failed sign-in read leaves the link alone."""
+    stops the link and deletes the old cache (section 5.15). A failed sign-in read, or an entitlement in its
+    grace or awaiting renewal, leaves the link and the cache alone (its requests are refused meanwhile)."""
 
     def __init__(self, *, account: Callable[[], tuple[str, str] | None] = signed_in_account,
                  make: Callable[[str], ChatLink] | None = None,

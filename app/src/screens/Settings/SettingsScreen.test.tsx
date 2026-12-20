@@ -89,6 +89,13 @@ const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method ===
 const doctorCalls = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.path === "/doctor");
 
 describe("settings screen", () => {
+  it("keeps the selected tab and panel in sync for a Notifications route with chat off", () => {
+    setup({}, { tab: "notifications" });
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.id).toBe("settings-panel-general");
+    expect(screen.getByRole("tab", { selected: true }).id).toBe(panel.getAttribute("aria-labelledby"));
+  });
+
   it("is one place in tabs: each tab shows its own sections and only those", async () => {
     setup();
     // Each tab and what it alone shows: the account's plan and usage live here too, as does the repo's own Project.
