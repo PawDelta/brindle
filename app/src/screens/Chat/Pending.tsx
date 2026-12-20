@@ -5,8 +5,8 @@
 import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { button, quiet } from "../../components/ui";
-import type { ChatPendingDTO } from "../../store/chat";
-import { useStore } from "../../store/useStore";
+import { chatWindow, type ChatPendingDTO } from "../../store/chat";
+import { useAppState, useStore } from "../../store/useStore";
 import type { ComposerSend } from "../Session/Chat/Composer";
 
 /* A send's idempotency key: the daemon's outbox sends it once, and its message carries it back. */
@@ -68,6 +68,14 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refused = pending.state === "refused";
+  const { operation, seq, conv, root } = pending;
+  const action = operation === "edit" ? "Edit" : operation === "delete" ? "Delete" : null;
+  const original = useAppState((s) => {
+    if (!action || !conv || seq == null || pending.text) return;
+    const target = chatWindow(s.chat, conv, root ?? undefined)?.messages.find((m) => m.seq === seq);
+    return target?.deleted ? undefined : target?.text;
+  });
+  const content = pending.text || original;
   const act = (work: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -77,7 +85,10 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
     <div className={`flex gap-3 px-4 py-2 ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined}>
       <span className="size-6 flex-none" aria-hidden />
       <div className="min-w-0 flex-1">
-        <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink">{pending.text}</p>
+        {action && <p className="text-[12.5px] font-medium text-ink-2">
+          {action} {root ? "reply" : "message"}{seq != null && ` #${seq}`}
+        </p>}
+        {content && <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink">{content}</p>}
         {refused ? (
           <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-sap">
             <span>Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
