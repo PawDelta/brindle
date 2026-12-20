@@ -818,8 +818,11 @@ class GatedBootstrapApi(SettingsApi):
                 gate[1].wait()
 
 
-@pytest.mark.variant("a stale answer that switches chat off again drops a newer pending reactivation")
-def test_stale_bootstrap_read_before_chat_off_answers_while_a_newer_one_brings_chat_back():
+@pytest.mark.parametrize("initially_on", [
+    pytest.param(True, marks=pytest.mark.variant("a late successful bootstrap must not restore the deleted cache")),
+    False,
+])
+def test_stale_bootstrap_read_before_chat_off_answers_while_a_newer_one_brings_chat_back(initially_on):
     api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
     db = DB()
     link = ChatLink(api, FakeTransport(), clock=FakeClock())
@@ -831,7 +834,8 @@ def test_stale_bootstrap_read_before_chat_off_answers_while_a_newer_one_brings_c
             api.open_all()
 
     async def scenario() -> None:
-        # A: a settings event's bootstrap reads Team chat on; its answer is late.
+        # A reads either a successful bootstrap or a refusal before B completes shutdown.
+        api.settings["team_chat"] = initially_on
         read_a, answer_a = api.gate()
         stale = asyncio.create_task(link.settings_changed())
         await asyncio.to_thread(read_a.wait)
@@ -950,6 +954,40 @@ class HeldUnsubscribeConnection(FakeConnection):
         await super().send(text)
 
 
+@pytest.mark.parametrize("already_off", [False, True])
+def test_person_reader_reactivates_after_a_wake_during_shutdown(already_off):
+    api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    conn = HeldUnsubscribeConnection()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        if not already_off:
+            link._conn = conn
+        await link.refresh()
+        if already_off:
+            await link.switched_off("chat_off")
+            read, _ = api.gate()
+        try:
+            await link.on_thin_event(api.change(1, team_chat=False))
+            reader = link._person
+            if already_off:
+                await asyncio.to_thread(read.wait)
+            else:
+                await conn.holding.wait()
+            api.head = 2
+            await link.on_thin_event(api.change(2, team_chat=True))
+        finally:
+            conn.release.set()
+            api.open_all()
+        await reader
+        assert link.off is None and link.members == {"c_general"}
+        link._conn = None
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.variant("a late bootstrap must not subscribe a new conversation while shutdown is sending unsubscribe")
 def test_stale_bootstrap_answering_while_chat_off_lets_go_of_subscriptions_joins_no_conversation():
     api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
     conn = HeldUnsubscribeConnection()

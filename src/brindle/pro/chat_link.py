@@ -935,7 +935,13 @@ class ChatLink:
         gen = self._gen
         read_at, versions = await self._db(chat_cache.bootstrap_base, self.org)
         epochs = dict(self._epoch)
-        boot = await self._server(self.api.bootstrap)
+        try:
+            boot = await self._server(self.api.bootstrap)
+        except ChatError as e:
+            # Repeating a shutdown for an old refusal would invalidate a newer reactivation.
+            if self._gen != gen and e.code in OFF:
+                return
+            raise
         me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
         if self.expected_sub and me.get("sub") != self.expected_sub:
             # Credentials changed before the account monitor could replace this link.
@@ -1510,6 +1516,8 @@ class ChatLink:
                 # Off here: the cache, cursor included, is gone. The bootstrap says whether it came on.
                 await self.settings_changed()
                 if self.off is not None:
+                    if self._person_again:
+                        continue
                     return
             # A page read before a switch-off is dropped where the switch finds it: its cursor would go
             # into the cache the switch deleted, and a bootstrap that brings chat back reads from its head.
@@ -1523,6 +1531,8 @@ class ChatLink:
                 if e.code not in OFF:
                     raise
                 await self.settings_changed()
+                if self._person_again:
+                    continue
                 return
             events = sorted((e for e in page.get("events") or []
                              if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
