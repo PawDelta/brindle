@@ -261,12 +261,19 @@ def _post(row: dict, sub: str) -> dict:
 
 
 def _pending(db: DB, org: str, sub: str, conv: str, root: int | None) -> list[dict]:
-    """The outbox's message rows for this window (the conversation, or one thread) that are not in the
-    cache yet: a row's message, once it arrives carrying the row's key, shows once."""
+    """Posts not yet in the cache and refused edits or deletes for this conversation or thread."""
     rows = [r for r in plan_outbox.chat_rows(db, sub, f"{org}/{conv}")
-            if r["kind"] == "chat" and r["tail"] == "/messages" and (r["body"].get("root") or None) == root]
-    arrived = chat_cache.mine(db, org, conv, sub, [r["client_id"] for r in rows])
-    return [_pending_dto(conv, r) for r in rows if r["client_id"] not in arrived]
+            if r["kind"] == "chat" and (r["body"].get("root") or None) == root]
+    arrived = chat_cache.mine(db, org, conv, sub, [r["client_id"] for r in rows if r["tail"] == "/messages"])
+    pending = []
+    for row in rows:
+        if row["tail"] == "/messages":
+            if row["client_id"] not in arrived:
+                pending.append(_pending_dto(conv, row))
+        elif row["state"] == "refused" and (target := re.fullmatch(r"/messages/([1-9][0-9]*)", row["tail"])):
+            operation = "delete" if row["body"].get("delete") else "edit"
+            pending.append({**_pending_dto(conv, row), "operation": operation, "seq": int(target[1])})
+    return pending
 
 
 def _pending_dto(conv: str, row: dict) -> dict:
@@ -888,12 +895,25 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     from brindle import gates
     from brindle.pro import session_log
 
-    root_id = _session_root(db, params)
+    org, sub, link = _expected_account(db, params)
+
+    def destination() -> tuple[str, dict]:
+        root_id = _local_root(db, params)
+        row = session_log.row(db, root_id) or {}
+        request = session_log.request_of(db, root_id)
+        # Local sessions can be unoffered or have only a tag. A work request also binds
+        # the session to the person who accepted it, even without an offer.
+        if (row.get("org") and row["org"] != org) or (
+                request is not None and (request.get("org"), request.get("sub")) != (org, sub)):
+            raise ServiceError("not_found", "no session of yours on this machine has that id", 404)
+        return root_id, row
+
+    destination()
     tell = ChatTellDTO.model_validate(body)
-    org, sub, link = _account(db)
     with _cache_read(db, sub, link):
         cached = _conv(db, org, {"conv": tell.conv})
         found, _ = chat_cache.window(db, org, cached["conv"], thread=tell.root or 0, after=tell.seq - 1, limit=1)
+        root_id, session = destination()
     message = (found[0].get("message") or {}) if found and found[0]["seq"] == tell.seq else {}
     text = str(message.get("text") or "")
     if not text:
@@ -912,7 +932,7 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
         gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
     # The channel sees where it went and how (UC-23): recorded on the server, in order with the messages.
     _queue_quiet(db, org, sub, link, cached["conv"], f"/messages/{tell.seq}/passed",
-                 {"session": root_id, "tag": (session_log.row(db, root_id) or {}).get("tag"), "as": tell.as_,
+                 {"session": root_id, "tag": session.get("tag"), "as": tell.as_,
                   **({"root": tell.root} if tell.root else {})}, client_id=key)
     return {"queued": True}
 
