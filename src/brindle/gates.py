@@ -29,7 +29,7 @@ from contextlib import ExitStack, contextmanager
 import shutil
 from dataclasses import dataclass, field
 
-from brindle import autopilot, check_scope, filelock, git, workspaces
+from brindle import autopilot, build_caches, check_scope, filelock, git, workspaces
 from brindle.config import RepoConfig
 from brindle.db import DB, Workspace
 
@@ -447,7 +447,8 @@ def _baseline(db: DB, ws: Workspace, cmd: str) -> tuple[float | None, float]:
 
 def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
               cancel, slots: int) -> tuple[bool, str]:
-    with _check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id):
+    with (_check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id),
+          build_caches.in_use({**os.environ, **env})):
         last, factor = _baseline(db, ws, cmd)
         watch = _watch_slow(db, ws, cmd, last, timeout, factor) if last is not None else None
         started = time.monotonic()

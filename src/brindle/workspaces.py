@@ -111,15 +111,16 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
             bases.insert(0, found)
     env = workspace_env(ws, cfg)
     log: list[str] = []
-    for cmd in cfg.setup:
-        cloned = build_caches.clone_node_modules(cmd, ws.path, bases)
-        if cloned:
-            log.append(cloned)
-            continue
-        result = run_commands([cmd], ws.path, env)
-        log.append(result.log)
-        if not result.ok:
-            return SetupResult(False, "\n".join(log).strip())
+    with build_caches.in_use({**os.environ, **env}):   # a later step may run what an earlier one built
+        for cmd in cfg.setup:
+            cloned = build_caches.clone_node_modules(cmd, ws.path, bases)
+            if cloned:
+                log.append(cloned)
+                continue
+            result = run_commands([cmd], ws.path, env)
+            log.append(result.log)
+            if not result.ok:
+                return SetupResult(False, "\n".join(log).strip())
     return SetupResult(True, "\n".join(log).strip())
 
 
@@ -295,16 +296,17 @@ def _copy_local_files(
 def run_commands(commands: list[str], cwd: str, env: dict[str, str]) -> SetupResult:
     log: list[str] = []
     full_env = {**os.environ, **env}
-    for cmd in commands:
-        log.append(f"$ {cmd}")
-        proc = spawn.action(spawn.shell_line(cmd), cwd=cwd, env=full_env)
-        if proc.stdout:
-            log.append(proc.stdout.rstrip())
-        if proc.stderr:
-            log.append(proc.stderr.rstrip())
-        if proc.returncode != 0:
-            log.append(f"(exit {proc.returncode})")
-            return SetupResult(False, "\n".join(log))
+    with build_caches.in_use(full_env):
+        for cmd in commands:
+            log.append(f"$ {cmd}")
+            proc = spawn.action(spawn.shell_line(cmd), cwd=cwd, env=full_env)
+            if proc.stdout:
+                log.append(proc.stdout.rstrip())
+            if proc.stderr:
+                log.append(proc.stderr.rstrip())
+            if proc.returncode != 0:
+                log.append(f"(exit {proc.returncode})")
+                return SetupResult(False, "\n".join(log))
     return SetupResult(True, "\n".join(log))
 
 

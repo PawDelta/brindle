@@ -56,7 +56,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from brindle import config, filelock, git, paths, private_file
+from brindle import build_caches, config, filelock, git, paths, private_file
 
 log = logging.getLogger(__name__)
 
@@ -1117,6 +1117,9 @@ def _cargo_locks(cache: Path):
     with ExitStack() as held:
         try:
             held.cargo_root, held.cargo_locks, held.cargo_ids = cache, _lock_files(cache), {}
+            # Setup and checks hold the cache's lease for their whole run, across
+            # the gaps where Cargo's own locks are free.
+            held.enter_context(filelock.locked(paths.extended(cache / build_caches.IN_USE), blocking=False))
             for lock in held.cargo_locks:
                 if lock.resolve() != lock:
                     raise OSError(f"unexpected link at {lock}")

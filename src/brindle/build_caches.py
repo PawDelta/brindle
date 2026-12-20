@@ -28,6 +28,8 @@ import re
 import shlex
 import shutil
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from brindle import spawn
@@ -74,6 +76,40 @@ def repo_cache_dir(repo_root: str | Path) -> Path:
 
 def cargo_target_dir(repo_root: str | Path) -> Path:
     return repo_cache_dir(repo_root) / "cargo-target"
+
+
+IN_USE = ".in-use"   # a managed cache's lease: shared while used, exclusive to the cache sweep
+
+
+def managed_cache(target: str | None) -> Path | None:
+    """The managed cache (``~/.brindle/cache/<repo>-<hash>``) a Cargo target
+    directory is in, wherever it came from (brindle's own, or an override
+    that points into one); None outside them."""
+    from brindle.config import brindle_home
+
+    if not target:
+        return None
+    top = (brindle_home() / CACHE_DIR).resolve()
+    where = Path(target).expanduser().resolve()
+    if where == top or not where.is_relative_to(top):
+        return None
+    return top / where.relative_to(top).parts[0]
+
+
+@contextmanager
+def in_use(env: dict[str, str]) -> Iterator[None]:
+    """Hold a shared lease on the managed cache ``env``'s CARGO_TARGET_DIR is
+    in while a setup command or check runs. Cargo releases its own lock while
+    tests run, and between one command and the next; the cache sweep takes
+    the lease exclusively before it removes anything."""
+    from brindle import filelock
+
+    cache = managed_cache(env.get("CARGO_TARGET_DIR"))
+    if cache is None:
+        yield
+        return
+    with filelock.locked(cache / IN_USE, shared=True):
+        yield
 
 
 def uv_cache_dir() -> str:

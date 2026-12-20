@@ -1953,6 +1953,8 @@ def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch
     pytest.param("an idle supervisor doesn't keep it", "idle", False,
                  marks=pytest.mark.variant("an idle agent must not block the cap wipe forever")),
     pytest.param("CARGO_TARGET_DIR sends another repo's work to it", None, True),
+    # Set up in another process, perhaps under an override the sweep doesn't share.
+    pytest.param("setup or a check holds its lease between commands", None, True),
     pytest.param("a background job runs in its repo", "idle", True,
                  marks=pytest.mark.variant("the cap wipe, not just the copy sweep, must wait for a running job")),
     pytest.param("a profile is replaced and rebuilt while it is sized", None, True,
@@ -2045,7 +2047,9 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
 
         monkeypatch.setattr(disk, "size_of", sized)
     held = guard.removeprefix("a build holds ") if guard and guard.startswith("a build holds ") else ".cargo-lock"
-    with open(old / "x86_64-pc-windows-msvc" / "debug" / held, "rb") as build:
+    lease = (build_caches.in_use({"CARGO_TARGET_DIR": str(old)}) if guard and guard.startswith("setup")
+             else contextlib.nullcontext())
+    with open(old / "x86_64-pc-windows-msvc" / "debug" / held, "rb") as build, lease:
         if guard and guard.startswith("a build holds "):
             fcntl.flock(build, fcntl.LOCK_EX | fcntl.LOCK_NB)
         disk.trim_caches(db)
