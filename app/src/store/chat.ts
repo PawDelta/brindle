@@ -374,7 +374,15 @@ export interface ChatWindow {
   watermark: number;                         // the newest event (a message, an edit, a delete) a read of the foot covered
   opened: number;                           // which opening this is (ChatState.opened when chat_open made it)
   unconfirmed: boolean;                      // a thread the server could not be asked about (ChatPageDTO.stale)
-  pinned: number;                            // the oldest row an older page the person asked for brought in (0: none)
+  /* Rows up to this seq are history the person asked for (an older page, a search, a fill of the gap): kept
+     however many rows arrive after them. The rows after it, the live tail, are held to a bound. 0: none. */
+  kept: number;
+  gap: boolean;                              // rows between `kept` and the live tail are not loaded (gapAfter)
+}
+
+/** The live tail's first row: the oldest past the history the person asked for. */
+export function tailOldest(w: ChatWindow): number | undefined {
+  return w.messages.find((m) => m.seq > w.kept)?.seq;
 }
 
 export interface ChatState {
@@ -404,9 +412,11 @@ export type ChatAction =
       /* The newest event the daemon had cached when it answered a read that reached the foot of the log (not
          an older page): events are not all rows, so this can be past the window's newest message. */
       through?: number;
-      /* The page is the log's newest rows, read in place of a gap too long to load: it replaces the window's rows. */
+      /* The page is the log's newest rows, read in place of a gap too long to load: they replace the live tail. */
       replace?: boolean;
-      /* A read of the foot keeps at most this many rows, the newest, and any an older page brought in. */
+      /* The page is read after `kept`, into the gap the person asked to see. */
+      fill?: boolean;
+      /* A read of the foot keeps at most this many rows of the live tail, the newest. */
       keep?: number }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; gone?: boolean }
@@ -469,7 +479,7 @@ function sidebarOrder(rows: ChatConvDTO[]): string[] {
 // -- the reducer -----------------------------------------------------------------------------------
 
 const EMPTY: Omit<ChatWindow, "opened"> = {
-  messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, watermark: 0, unconfirmed: false, pinned: 0,
+  messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, watermark: 0, unconfirmed: false, kept: 0, gap: false,
 };
 
 /* Every window marked stale, or only those of `conv`. `seq` (a conversation's sequence) is noted on
@@ -515,29 +525,42 @@ function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "
 
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
    the daemon's pending rows less any whose key a message now carries, and `more` from the read that
-   reached the window's oldest row. A read of the foot keeps the newest `keep` rows and every row from the
-   oldest one an older page brought in (`pinned`), so rows that arrive on their own never grow the window
-   without bound. A `replace` page starts the window again from the log's newest rows. */
-function merge(w: ChatWindow, { page, asked, root, changed, through, replace, keep }: Extract<ChatAction, { type: "chat_page" }>,
+   reached the window's oldest row. A read of the foot holds the live tail (the rows past `kept`) to its
+   newest `keep` rows, so rows that arrive on their own never grow the window, or its rereads, without bound:
+   with no history the rows dropped above it are `more`, past history they open a gap. An older page makes
+   every row shown history; a fill extends it, and closes the gap once it reaches the tail. A `replace` page
+   starts the tail again from the log's newest rows, past the history. */
+function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fill, keep }: Extract<ChatAction, { type: "chat_page" }>,
   knownFloor = 0): ChatWindow {
-  const shown = replace ? [] : w.messages;
+  const shown = replace ? w.messages.filter((m) => m.seq <= w.kept) : w.messages;
+  const rows = page.messages ?? [];
   const bySeq = new Map(shown.map((m) => [m.seq, m]));
-  for (const m of page.messages ?? []) bySeq.set(m.seq, m);
+  for (const m of rows) bySeq.set(m.seq, m);
   // A thread's floor applies to its root, not the reply sequence.
   const floor = Math.max(knownFloor, page.floor ?? 0);
   let messages = [...bySeq.values()].filter((m) => (root ?? m.seq) >= floor).sort((a, b) => a.seq - b.seq);
   const carried = new Set(messages.map((m) => m.client_id).filter((k): k is string => !!k));
   const pending = (page.pending ?? []).filter((p) => !carried.has(p.client_id));
-  const reachedOldest = shown.length === 0 || (page.messages ?? []).some((m) => m.seq === messages[0]?.seq);
-  // An older page (no `through`) that brought rows pins them, and everything after them, in the window.
-  const pinned = replace ? 0 : through === undefined && page.messages?.length ? messages[0].seq : w.pinned;
+  const reachedOldest = shown.length === 0 || rows.some((m) => m.seq === messages[0]?.seq);
+  let kept = w.kept;
+  let gap = replace ? kept > 0 : w.gap;
+  if (fill) {
+    const tail = tailOldest(w);
+    const last = rows[rows.length - 1]?.seq ?? kept;
+    kept = Math.max(kept, last);
+    if (tail === undefined || !rows.length || last >= tail) gap = false;
+  } else if (through === undefined && rows.length && !kept) {
+    kept = w.newest || messages[messages.length - 1].seq;
+  }
   let trimmed = false;
-  if (through !== undefined && keep !== undefined && messages.length > keep) {
-    let cut = messages.length - keep;
-    const kept = pinned ? messages.findIndex((m) => m.seq >= pinned) : -1;
-    if (kept >= 0) cut = Math.min(cut, kept);
-    trimmed = cut > 0;
-    messages = messages.slice(cut);
+  if (through !== undefined && keep !== undefined) {
+    const from = messages.findIndex((m) => m.seq > kept);
+    const tail = from < 0 ? 0 : messages.length - from;
+    if (tail > keep) {
+      messages = [...messages.slice(0, from), ...messages.slice(from + tail - keep)];
+      if (kept) gap = true;
+      else trimmed = true;
+    }
   }
   const oldest = messages[0]?.seq ?? 0;
   const newest = messages[messages.length - 1]?.seq ?? 0;
@@ -545,7 +568,7 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, ke
   const more = trimmed || (oldest > (root ? 0 : floor) && (reachedOldest ? !!page.more : w.more));
   // Only a read that reached the foot says how far the window is read; an older page says nothing of it.
   const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
-  return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, pinned,
+  return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, kept, gap,
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
 

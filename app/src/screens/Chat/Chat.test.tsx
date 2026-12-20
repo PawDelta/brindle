@@ -518,18 +518,39 @@ describe("Chat bounded_window", () => {
     expect(served).toBeLessThan(WINDOW);
     expect(result.current.window!.watermark).toBe(head);
 
-    // A page the person asks for stays, however many rows arrive after it.
+    // After paging back, what the person was shown stays, and batch after batch only the live tail is held:
+    // rows and rereads stay within what they asked for and a window of new rows.
+    const shown = () => result.current.window!.messages.map((m) => m.seq);
     const before = result.current.window!.oldest;
     await act(async () => { result.current.older(); });
     await waitFor(() => expect(result.current.window!.oldest).toBeLessThan(before));
-    const asked = result.current.window!.oldest;
-    await arrive(300);
-    expect(result.current.window!.oldest).toBe(asked);
+    const asked = result.current.window!.messages.length;
+    const kept = result.current.window!.newest;
+    for (let i = 0; i < 4; i++) {
+      await arrive(300, true);
+      expect(served).toBeLessThanOrEqual(asked + WINDOW + 300);
+      expect(result.current.window!.messages.length).toBeLessThanOrEqual(asked + WINDOW);
+      expect(shown().filter((s) => s <= kept)).toHaveLength(asked);
+    }
+    // The rows between stay a click away.
+    expect(shown()).not.toContain(kept + 1);
+    await act(async () => { result.current.newer(); });
+    await waitFor(() => expect(shown()).toContain(kept + 1));
 
-    // An edit to a row shown on that page still reaches the window.
-    rows[rows.findIndex((m) => m.seq === asked)] = message(asked, "edited");
+    // A search target read in from far back survives a gap longer than a window, named or quiet, and still
+    // takes an edit.
+    const target = result.current.window!.oldest - 200;
+    await act(async () => { await result.current.through(target); });
+    expect(shown()).toContain(target);
+    const history = shown().filter((s) => s <= result.current.window!.kept).length;
+    head = await arrive(3000);
+    expect(served).toBeLessThan(history + WINDOW);
+    head = await arrive(1000, true);
+    expect(shown()).toContain(target);
+    expect(shown()).toContain(head);
+    rows[rows.findIndex((m) => m.seq === target)] = message(target, "edited");
     await notify();
-    await waitFor(() => expect(result.current.window!.messages[0].text).toBe("edited"));
+    await waitFor(() => expect(result.current.window!.messages.find((m) => m.seq === target)?.text).toBe("edited"));
   });
 });
 

@@ -12,6 +12,9 @@ export interface MessageListProps {
   pending: ChatPendingDTO[];
   more: boolean;
   onOlder(): void;
+  /* The rows after this seq, up to the newest ones, are not loaded (the window's gap): "Show newer" there reads on. */
+  gapAfter?: number;
+  onNewer?(): void;
   renderRow(message: ChatPostDTO): ReactNode;
   readSeq: number;
   onEnd(seq: number): void;
@@ -45,7 +48,7 @@ function dayLabel(at: number): string {
 /* Within this many pixels of the foot counts as at the end. */
 const NEAR = 48;
 
-export function MessageList({ messages, pending, more, onOlder, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label }: MessageListProps): ReactElement {
+export function MessageList({ messages, pending, more, onOlder, gapAfter, onNewer, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label }: MessageListProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   const atFoot = useRef(true);
   const newest = messages[messages.length - 1]?.seq ?? 0;
@@ -81,6 +84,7 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
   }, [newest, foot, oldest, pending.length, at]);
 
   let lastDay = "";
+  let gapShown = gapAfter === undefined;
   return (
     <div ref={host} role="log" aria-label={label} data-testid="message-list" onScroll={check}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2">
@@ -90,7 +94,12 @@ export function MessageList({ messages, pending, more, onOlder, renderRow, readS
         const day = dayOf(m.at);
         const divider = day && day !== lastDay ? <div className="flex items-center gap-3 px-4 pb-1 pt-3 text-[11.5px] font-medium text-ink-3" role="separator"><span className="h-px flex-1 bg-line" />{dayLabel(m.at!)}<span className="h-px flex-1 bg-line" /></div> : null;
         if (day) lastDay = day;
-        return <div key={m.seq}>{divider}{renderRow(m)}</div>;
+        const gap = !gapShown && m.seq > gapAfter!;
+        if (gap) gapShown = true;
+        return <div key={m.seq}>
+          {gap && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={onNewer}>Show newer messages</button></div>}
+          {divider}{renderRow(m)}
+        </div>;
       })}
       {pending.map((p) => (
         <div key={p.client_id} data-testid="pending-row" data-state={p.state ?? "waiting"}>
