@@ -1484,7 +1484,7 @@ describe("App", () => {
       return n;
     };
     fireEvent.click(await within(screen.getByTestId("sidebar-foot-row")).findByRole("button", { name: /^Library/ }));
-    await waitFor(() => expect(screen.getByTestId("library-board").querySelectorAll("[data-card]")).toHaveLength(2));
+    await waitFor(() => expect(screen.getByTestId("docs").querySelectorAll("li[data-doc]")).toHaveLength(2));
     await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 }));
     expect(reads()).toMatchObject({ "/analysis-docs": 1, "/library/folders": 1, "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 });
     // A plan changed, in one burst of events: both read the list again, once between them and once for the
