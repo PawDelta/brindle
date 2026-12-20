@@ -140,9 +140,20 @@ def test_knowledge_scenarios(scenario, db, repo, monkeypatch):
     scenario(db, repo, monkeypatch)
 
 
+def _link_channel(db, org, links, conv="c_search"):
+    """Team chat on for ``org`` here, signed in, with a live channel the person is in whose links are
+    ``links``."""
+    from brindle import chat_cache
+
+    chat_cache.set_person(db, org, "me", {"sub": "usr_me"})
+    chat_cache.set_person(db, org, "on_since", 1.0)
+    chat_cache.keep_created(db, org, {"conv": conv, "type": "channel", "links": list(links)})
+
+
 def test_l2_a_recorded_decision_is_queued_for_the_library(db, monkeypatch):
     """With Team chat on, a recorded decision goes to the organization's Library through the outbox
-    (kind ``decision``), so a teammate's search finds it; a private session's decision does not leave."""
+    (kind ``decision``), so a teammate's search finds it, only for a repository a live channel of the org
+    links; a private session's decision does not leave, and every decision is kept here."""
     from test_chat_link import ORG, FakeApi
     from test_routes_chat import signed_in
 
@@ -150,8 +161,16 @@ def test_l2_a_recorded_decision_is_queued_for_the_library(db, monkeypatch):
     from brindle.pro import session_log
 
     signed_in(monkeypatch, FakeApi(convs={"c" * 32: []}))
+    # unlinked_repo: a channel links another repository, so the decision stays on this machine
+    _link_channel(db, ORG, ["github.com/acme/billing"], conv="c_billing")
+    kept, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Memcached",
+                                        session="lead")
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/library") == []
+    assert knowledge.get_decision(db, kept["id"])["body"] == "Use Memcached"
+
+    _link_channel(db, ORG, ["github.com/acme/search"])
     made, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis for the cache",
-                                        "it is already deployed", session="lead")
+                                        "it is already deployed", supersedes=kept["id"], session="lead")
     (row,) = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/library")
     assert (row["kind"], row["client_id"], row["tail"]) == ("decision", made["id"], "/library")
     assert "Use Redis for the cache" in row["body"]["text"] and "github.com/acme/search" in row["body"]["text"]
@@ -159,6 +178,34 @@ def test_l2_a_recorded_decision_is_queued_for_the_library(db, monkeypatch):
     session_log.set_private(db, "quiet", True)
     knowledge.record_decision(db, "github.com/acme/search", "queue", "Use SQS", session="quiet")
     assert len(plan_outbox.chat_rows(db, "usr_me", f"{ORG}/library")) == 1
+
+
+def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_is_gone(db, monkeypatch):
+    """The outbox sends later: a decision whose repository no live channel links by then, or a row that
+    names no repository, is refused (``unlinked_repo``) without a server call. An accepted proposal is
+    not a repository's decision and still goes."""
+    from brindle import chat_cache, plan_outbox
+    from brindle.pro import chat_link
+
+    _mcp_process(monkeypatch, ("org_a", "usr_me"))
+    _link_channel(db, "org_a", ["github.com/acme/search"])
+    made, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis", session="lead")
+    plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("legacy", "/library", {"title": "Decision: old",
+                                                                               "text": "# old"}), kind="decision")
+    plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("proposal-r1", "/library", {
+        "title": "Backlog", "text": "# Backlog", "name": "backlog_item.md"}), kind="decision")
+    chat_cache.forget_conv(db, "org_a", "c_search")
+
+    api = chat_link.ChatApi("org_a")
+    sent = []
+    monkeypatch.setattr(api, "_request", lambda method, path, form: sent.append(path) or {"id": "doc_1"})
+    plan_outbox.deliver_chat(db, "usr_me", "org_a/library", lambda tail, body: api.outbox_send("library", tail, body))
+
+    states = {r["client_id"]: (r["state"], r["code"]) for r in db.conn.execute(
+        "SELECT client_id, state, code FROM plan_outbox WHERE doc='org_a/library'")}
+    assert states == {made["id"]: ("refused", "unlinked_repo"), "legacy": ("refused", "unlinked_repo"),
+                      "proposal-r1": ("sent", None)}
+    assert sent == ["/analysis-docs"]
 
 
 def _mcp_process(monkeypatch, account):
@@ -178,6 +225,8 @@ def _mcp_process(monkeypatch, account):
 
 @pytest.mark.parametrize("account, cached, private, queued", [
     (("org_a", "usr_me"), True, False, True),                    # on here, a public session: queued for the daemon
+    pytest.param(("org_a", "usr_me"), "unlinked_repo", False, False, id="unlinked_repo", marks=pytest.mark.variant(
+        "the no-link path must also require a live channel of the org linking the repository")),
     pytest.param(("org_a", "usr_me"), True, True, False, id="private", marks=pytest.mark.variant(
         "a private session's decision must not leave through the no-link path either")),
     pytest.param(("org_a", "usr_me"), False, False, False, id="chat-off", marks=pytest.mark.variant(
@@ -189,12 +238,12 @@ def _mcp_process(monkeypatch, account):
 def test_mcp_decisions_are_queued_for_the_daemon_without_a_link(db, monkeypatch, account, cached, private, queued):
     """The MCP server records in its own process, where the daemon's chat link does not exist: the
     decision still reaches the Library through the shared outbox, for the verified signed-in owner."""
-    from brindle import chat_cache, plan_outbox
+    from brindle import plan_outbox
     from brindle.pro import analysis_docs, session_log
 
     _mcp_process(monkeypatch, analysis_docs.SignInBusy("busy") if account == "busy" else account)
     if cached:
-        chat_cache.set_person(db, "org_a", "on_since", 1)
+        _link_channel(db, "org_a", ["github.com/acme/billing" if cached == "unlinked_repo" else "github.com/acme/search"])
     if private:
         session_log.set_private(db, "quiet", True)
     made, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis for the cache",

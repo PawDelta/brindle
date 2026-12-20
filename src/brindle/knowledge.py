@@ -314,14 +314,28 @@ def record_decision(db: DB, repo_key: str, topic: str, body: str, rationale: str
     return made, None
 
 
+def _decision_address(decision: dict) -> str | None:
+    """The repository address (``host/owner/name``, lower case) a decision's repo key names, or None for
+    a key that is a local path or no address the chat server would accept: such a decision never leaves."""
+    from brindle import chat_cache
+
+    key = str(decision.get("repo_key") or "").lower()
+    return key if len(key) <= chat_cache.ADDRESS_MAX and chat_cache.ADDRESS.match(key) else None
+
+
 def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
     """With Team chat on (brindle Pro): ``decision`` queued for the organization's Library (outbox kind
     ``decision``, doc ``<org>/library``), so a teammate's ``team_search`` of the Library finds it from
-    their machine (Team chat card l2). Never for a private session's decision, and a repository is
-    named only by its address, never a local path. Whether it was queued."""
+    their machine (Team chat card l2). Never for a private session's decision, and only for a repository
+    a live channel of the org links (``chat_cache.repo_linked``), named by its address, never a local
+    path: any other decision stays on this machine alone. The chat link checks the link again when it
+    sends the row. Whether it was queued."""
     from brindle import chat_cache, plan_outbox
     from brindle.pro import chat_link, session_log
 
+    address = _decision_address(decision)
+    if address is None:
+        return False
     link = chat_link.active()
     if link is not None and link.off:
         return False
@@ -349,24 +363,26 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
         org, sub = account
         if org not in on:
             return False
-    if not sub:
+    if not sub or not chat_cache.repo_linked(db, org, address):
         return False
     lines = [f"# {decision['topic']}", "", decision["body"], ""]
     if decision.get("rationale"):
         lines += [f"Why: {decision['rationale']}", ""]
     if decision.get("scope"):
         lines += [f"Applies to: {', '.join(decision['scope'])}", ""]
-    if not str(decision.get("repo_key") or "").startswith(("/", "\\")) and ":" not in str(decision.get("repo_key") or ""):
-        lines += [f"Repository: {decision['repo_key']}", ""]
+    lines += [f"Repository: {address}", ""]
     item = (decision["id"], "/library", {
         "title": f"Decision: {decision['topic']}", "text": "\n".join(lines),
-        "ref": f"decision {decision['id'][:8]}"})
+        "ref": f"decision {decision['id'][:8]}", "repo": address})
     with db.tx():
-        # The daemon can make the session private, or switch chat off and drop the cache, while the
-        # sign-in was read: what the checks above saw is stale, so they are read again with the write.
+        # The daemon can make the session private, switch chat off and drop the cache, or drop the
+        # channel that links the repository, while the sign-in was read: what the checks above saw is
+        # stale, so they are read again with the write.
         if session and (session_log.row(db, session) or {}).get("private"):
             return False
         if link is None and org not in chat_cache.chat_on_orgs(db):
+            return False
+        if not chat_cache.repo_linked(db, org, address):
             return False
         queued = plan_outbox.queue_chat(db, str(sub), f"{org}/library", item, kind="decision")
     if link is not None:
