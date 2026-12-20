@@ -200,7 +200,9 @@ def _predicate_inside(words: list[str], patterns: list[bool], cwd: str, root: st
     name only what is inside (_names_inside covers every match); otherwise only the files the
     operators name (_predicate_files)."""
     if any(patterns[1:]):
-        return all(_names_inside(word, cwd, root) for word in words[1:] if word != "]")
+        # Only the [ form's closing ] is no operand: elsewhere ] is a file name like any other.
+        args = words[1:-1] if words[0] == "[" and words[-1] == "]" else words[1:]
+        return all(_names_inside(word, cwd, root) for word in args)
     return all(_names_inside(word, cwd, root) for word in _predicate_files(words))
 
 

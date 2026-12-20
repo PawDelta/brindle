@@ -723,6 +723,8 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
                  marks=pytest.mark.variant("The [ form of test probes a file through a relative path out")),
     pytest.param("test -? /brindle-fake/owner/secret.txt", id="shell_boundary_test_operator_from_a_pattern",
                  marks=pytest.mark.variant("A local pattern expands to the worktree's file -e, an operator")),
+    pytest.param("test ] -nt README.m?", id="shell_boundary_test_bracket_named_link",
+                 marks=pytest.mark.variant("To test, ] is a file name: here the worktree's link out of it")),
     pytest.param("locate secret.txt", id="shell_boundary_locate",
                  marks=pytest.mark.variant("locate searches names across the whole disk, never just the worktree")),
 ])
@@ -737,6 +739,7 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     (Path(ws.path) / "-").symlink_to(Path(repo), target_is_directory=True)
     (Path(ws.path) / "-foutward").write_text("")
     (Path(ws.path) / "-e").write_text("")
+    (Path(ws.path) / "]").symlink_to(Path(repo) / "README.md")
     (Path(ws.path) / "subdir").mkdir()
     (Path(ws.path) / "subdir" / "outdir").symlink_to(Path(repo), target_is_directory=True)
     rel = os.path.relpath(repo, ws.path)
