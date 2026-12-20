@@ -13,6 +13,8 @@ import type { ChatConvDTO, Who } from "../../store/chat";
 
 export interface CreateChannelProps {
   client: DaemonClient;
+  account: { org: string; sub: string };
+  currentAccount(): boolean;
   onCreated(conv: ChatConvDTO): void;
   onClose(): void;
   canPrivate: boolean;
@@ -25,7 +27,7 @@ const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /* A channel name as the server keeps it: lower case, words joined by dashes. */
 export const channelName = (text: string) => text.trim().toLowerCase().replace(/^#/, "").replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
 
-export function CreateChannel({ client, onCreated, onClose, canPrivate, suggested, direct = false }: CreateChannelProps): ReactElement {
+export function CreateChannel({ client, account, currentAccount, onCreated, onClose, canPrivate, suggested, direct = false }: CreateChannelProps): ReactElement {
   const [name, setName] = useState(suggested?.name ?? "");
   const [visibility, setVisibility] = useState<"open" | "private">("open");
   const [members, setMembers] = useState<Who[]>([]);
@@ -36,23 +38,24 @@ export function CreateChannel({ client, onCreated, onClose, canPrivate, suggeste
   const ready = direct ? members.length > 0 : clean.length > 0;
 
   const create = async () => {
-    if (!ready || busy) return;
+    if (!ready || busy || !currentAccount()) return;
     setBusy(true);
     setError(null);
     try {
-      let conv = await client.chatCreate(direct ? { type: "dm", members } : { type: "channel", name: clean, visibility, members });
+      let conv = await client.chatCreate(direct ? { type: "dm", members } : { type: "channel", name: clean, visibility, members }, account);
+      if (!currentAccount()) return;
       if (suggested) {
         try {
-          conv = { ...conv, ...await client.chatLinks(conv.conv, [suggested.repo], conv.version ?? undefined) };
+          conv = { ...conv, ...await client.chatLinks(conv.conv, [suggested.repo], conv.version ?? undefined, account) };
         } catch {
           // The channel exists; its project can be linked from Members.
         }
       }
-      onCreated(conv);
+      if (currentAccount()) onCreated(conv);
     } catch (e) {
-      setError(said(e));
+      if (currentAccount()) setError(said(e));
     } finally {
-      setBusy(false);
+      if (currentAccount()) setBusy(false);
     }
   };
 

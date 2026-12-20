@@ -963,7 +963,7 @@ class ChatLink:
         # Team chat switched off while it is in flight is newer than it too: its answer is dropped
         # whole, so a late "on" never brings back the cache the switch deleted.
         gen = self._gen
-        read_at, versions = await self._db(chat_cache.bootstrap_base, self.org)
+        read_at, versions, receipts = await self._db(chat_cache.bootstrap_base, self.org)
         epochs = dict(self._epoch)
         try:
             boot = await self._server(self.api.bootstrap)
@@ -985,7 +985,7 @@ class ChatLink:
         self.off = None
         self.me = me
         self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
-        got = await self._db(self._save, boot, read_at, versions, gen)
+        got = await self._db(self._save, boot, read_at, versions, receipts, gen)
         if got is None or self._gen != gen:
             return
         gone, saved = got
@@ -1014,12 +1014,13 @@ class ChatLink:
                     self._kick(row["conv"])
 
     def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int | None],
-              gen: int) -> tuple[list[str], set[str]] | None:
+              receipts: dict[tuple[str, str], int], gen: int) -> tuple[list[str], set[str]] | None:
         if self._gen != gen:
             # Switched off after it was read: ``switched_off`` moves the generation before it queues the
             # deletion on this thread, so a save that sees it unmoved is deleted by that deletion after it.
             return None
-        gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
+        gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions,
+                                               receipts=receipts)
         if chat_cache.person(db, self.org, "on_since") is None:
             # s2: when chat came on here; a session started before it is private without a switch (5.11).
             chat_cache.set_person(db, self.org, "on_since", self._clock())
@@ -1338,30 +1339,38 @@ class ChatLink:
         if not got:
             return got
         self.stats["applied"] += got
+        # A conv event says what changed (a name, a Slack link: b2) and never the new value: the page
+        # left the conversation owed a read, made here with the edits'.
         await self.reread_pending(conv, epoch)
-        # A conv event says what changed (a name, a Slack link: b2) and never the new value: the
-        # conversation is read again.
-        if any(isinstance(e, dict) and e.get("t") == "conv" and isinstance(e.get("seq"), int) and e["seq"] > have
-               for e in page.get("events") or []):
-            await self.reread_conv(conv, epoch)
         return got
 
     async def reread_pending(self, conv: str, epoch: tuple[int, int]) -> None:
         """Every applied edit whose message is not read again yet (c1). An edit event names its message and
         carries no text; ``have`` moves past it when the page is applied, so the read still owed is kept
         in the cache with it and dropped once it succeeded: one that failed (or a restart before it) is
-        read at the next catch-up or connect instead of leaving the old text for good."""
-        for root, target in await self._db(chat_cache.pending_rereads, self.org, conv):
+        read at the next catch-up or connect instead of leaving the old text for good. A ``conv`` event's
+        read of the conversation itself is owed the same way, once for all of them."""
+        owed = await self._db(chat_cache.pending_rereads, self.org, conv)
+        for root, target in owed:
+            if root == chat_cache.CONV_REREAD:
+                continue
             if root:
                 await self.reread_reply(conv, root, target, epoch)
             else:
                 await self.reread(conv, target, epoch)
+        if any(root == chat_cache.CONV_REREAD for root, _ in owed):
+            await self.reread_conv(conv, epoch)
 
     async def reread_conv(self, conv: str, epoch: tuple[int, int] | None = None) -> bool:
         """The conversation read again from the server (after a ``conv`` event) and kept on the cached
         row, unless it was removed meanwhile. As ``reread``: a refusal that says the person is no
-        longer a member goes to the caller, any other failure leaves the cached row as it was."""
+        longer a member goes to the caller, any other failure leaves the cached row as it was, and
+        the read still owed (its links unknown, ``chat_cache.linked_channels``). An answer whose links were
+        kept settles the reads owed by the conv events applied before it was asked for; one without
+        links, or older than the cached row, settles nothing."""
         epoch = self._epoch_of(conv) if epoch is None else epoch
+        settles = [target for root, target in await self._db(chat_cache.pending_rereads, self.org, conv)
+                   if root == chat_cache.CONV_REREAD]
         try:
             got = (await self._server(self.api.conversation, conv)).get("conversation") or {}
         except ChatError as e:
@@ -1377,7 +1386,11 @@ class ChatLink:
             if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
             if not chat_cache.keep_conv(db, self.org, conv, got):
-                return False
+                return False        # an older answer than the cached row's: still owed
+            # Settled only once the answer's links were kept: one without them leaves the cached links unknown.
+            if "links" in got:
+                with db.tx() as c:
+                    chat_cache.settle_conv_rereads(c, self.org, conv, settles)
             self._publish(db, "conv", conv=conv)
             return True
 
