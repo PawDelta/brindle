@@ -21,7 +21,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 
 from brindle import paths
-from brindle.db import DB
+from brindle.db import DB, DECISION_COUNTS_SCHEMA
 
 log = logging.getLogger("brindle.permission_asks")
 
@@ -146,8 +146,29 @@ def _cause(reason: str) -> str:
     return reason.removesuffix(ASK_SUFFIX) or "(no policy: left to the CLI)"
 
 
+def _has_chunks(c) -> bool:
+    return any(r[1] == "chunk" for r in c.execute("PRAGMA table_info(permission_decision_counts)"))
+
+
+def _add_chunks(db: DB) -> None:
+    """Rebuild a counts table made before rows were chunked, keeping its counts.
+    An old row becomes chunk 0; a full one sends new decisions to chunk 1."""
+    if _has_chunks(db.conn):
+        return
+    with db.tx() as c:
+        if _has_chunks(c):
+            return
+        c.execute("ALTER TABLE permission_decision_counts RENAME TO permission_decision_counts_old")
+        c.execute(DECISION_COUNTS_SCHEMA)
+        c.execute("INSERT INTO permission_decision_counts (day, repo_root, kind, cause, outcome, chunk, count, "
+                  "timestamps) SELECT day, repo_root, kind, cause, outcome, 0, count, timestamps "
+                  "FROM permission_decision_counts_old")
+        c.execute("DROP TABLE permission_decision_counts_old")
+
+
 def migrate_decisions(db: DB) -> None:
     """Fold policy rows in one transaction, leaving individual asks untouched."""
+    _add_chunks(db)
     if db.conn.execute("SELECT 1 FROM permission_asks INDEXED BY permission_asks_policy "
                        "WHERE asked = 0 LIMIT 1").fetchone() is None:
         return

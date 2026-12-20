@@ -234,3 +234,24 @@ def test_policy_decisions_roll_up_without_changing_reports(db, clock, monkeypatc
            (1, repo, "bash", "rule", "deny", 0, 1), (2, repo, "bash", "rule", "allow", 0, 1)]
     migrated.conn.close()
 
+
+def test_a_counts_table_without_chunks_is_rebuilt(db, clock, monkeypatch):
+    monkeypatch.setattr(permission_asks, "CHUNK_DECISIONS", 2)
+    repo, day = paths.native("/r"), int(clock.now // 86400)
+    stamps = permission_asks._TIMESTAMP.pack(clock.now) * 2
+    db.conn.executescript(
+        "DROP TABLE permission_decision_counts;"
+        "CREATE TABLE permission_decision_counts (day INTEGER NOT NULL, repo_root TEXT NOT NULL, "
+        "kind TEXT NOT NULL, cause TEXT NOT NULL, outcome TEXT NOT NULL, count INTEGER NOT NULL, "
+        "timestamps BLOB NOT NULL, PRIMARY KEY (day, repo_root, kind, cause, outcome)) WITHOUT ROWID;")
+    db.conn.execute("INSERT INTO permission_decision_counts VALUES (?, ?, 'bash', 'rule', 'allow', 2, ?)",
+                    (day, repo, stamps))
+    db.conn.execute("INSERT INTO permission_asks (ts, repo_root, agent_id, kind, summary, reason, asked, outcome) "
+                    "VALUES (?, ?, 'w1', 'bash', 'command', 'rule', 0, 'allow')", (clock.now, repo))
+    db.conn.close()
+    reopened = DB(db.path)
+    permission_asks.record_decision(reopened, "w1", repo, "bash", "command", "allow", "rule")
+    assert [tuple(r) for r in reopened.conn.execute(
+        "SELECT chunk, count FROM permission_decision_counts ORDER BY chunk")] == [(0, 2), (1, 2)]
+    reopened.conn.close()
+

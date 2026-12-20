@@ -838,17 +838,6 @@ CREATE TABLE IF NOT EXISTS permission_asks (
     wait_seconds REAL               -- NULL when the end of the person's wait wasn't seen
 );
 CREATE INDEX IF NOT EXISTS permission_asks_ts ON permission_asks(ts);
-CREATE TABLE IF NOT EXISTS permission_decision_counts (
-    day INTEGER NOT NULL,           -- UTC days since the Unix epoch
-    repo_root TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    cause TEXT NOT NULL,
-    outcome TEXT NOT NULL,
-    chunk INTEGER NOT NULL,         -- 0, 1, ...: the bucket's timestamps, a bounded number per row
-    count INTEGER NOT NULL,
-    timestamps BLOB NOT NULL,       -- packed doubles for exact partial-day windows
-    PRIMARY KEY (day, repo_root, kind, cause, outcome, chunk)
-) WITHOUT ROWID;
 -- Finds policy rows an older hook wrote, for permission_asks.migrate_decisions.
 CREATE INDEX IF NOT EXISTS permission_asks_policy ON permission_asks(ts) WHERE asked = 0;
 -- One row per delegation: which profile brindle would have used without
@@ -1971,7 +1960,20 @@ BEGIN
 END""",
 )
 
-SCHEMA += _JOBS_SCHEMA + _AGENT_WAITS_SCHEMA + """
+# Policy decisions counted by day (see brindle.permission_asks).
+DECISION_COUNTS_SCHEMA = """CREATE TABLE IF NOT EXISTS permission_decision_counts (
+    day INTEGER NOT NULL,           -- UTC days since the Unix epoch
+    repo_root TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    cause TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    chunk INTEGER NOT NULL,         -- 0, 1, ...: the bucket's timestamps, a bounded number per row
+    count INTEGER NOT NULL,
+    timestamps BLOB NOT NULL,       -- packed doubles for exact partial-day windows
+    PRIMARY KEY (day, repo_root, kind, cause, outcome, chunk)
+) WITHOUT ROWID"""
+
+SCHEMA += DECISION_COUNTS_SCHEMA + ";\n" + _JOBS_SCHEMA + _AGENT_WAITS_SCHEMA + """
 -- Per-agent waiting and reminder metrics (outlives session pruning like history).
 CREATE TABLE IF NOT EXISTS agent_wait_metrics (
     agent_id TEXT PRIMARY KEY,
