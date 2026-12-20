@@ -98,6 +98,16 @@ describe("SessionContext owner_privacy", () => {
   // The daemon says the session changed, as it does when the uploader offers it again or a delete is delivered.
   const told = (daemon: FakeDaemon) => act(() => void daemon.publish("chat.changed", { payload: { org: "o_acme", what: "session", session: "sup1" } }));
 
+  it("a daemon switch before the UI cannot opt another account into sharing", async () => {
+    const { chat } = offered(undefined, { private: true });
+    await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("true"));
+    chat.state = { ...chat.state, me: { sub: "u_other", handle: "other" } };
+    fireEvent.click(control());
+    await waitFor(() => expect(control().hasAttribute("disabled")).toBe(false));
+    expect(chat.sessions.sup1.private).toBe(true);
+    expect(screen.getByTestId("chat-private").getAttribute("data-state")).toBe("error");
+  });
+
   it("the owner switches a session private and back, and the offer follows the uploader's own pass", async () => {
     const { chat, daemon } = offered();
     await waitFor(() => expect(control().getAttribute("aria-checked")).toBe("false"));

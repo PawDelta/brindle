@@ -19,7 +19,7 @@ import { ReadOnlySurface } from "../Session/Native/NativeSurface";
 import { Prose } from "../Session/Native/Prose";
 import { ActiveWorkPanel } from "./ActiveWork";
 import { ChannelView, READ_EVERY_MS, useReadMarker } from "./ChannelView";
-import { PendingRow } from "./Pending";
+import { PendingRow, useChatSend } from "./Pending";
 import { MessageRow } from "./MessageRow";
 
 afterEach(cleanup);
@@ -190,6 +190,40 @@ describe("Chat draft_isolation", () => {
     act(() => store.dispatch({ type: "chat_state", state: as(sub) }));
     act(() => store.dispatch({ type: "chat_open", conv: "c_general" }));   // b's own window, as its screen opens it
   };
+
+  function sender() {
+    const store = createAppStore();
+    const chat = { state: as("usr_a"), messages: { c_general: [] }, threads: {}, pending: [], members: {}, people: [],
+      work: { c_general: { people: [{ sub: "usr_maya", handle: "maya", sessions: [{ session: "s_cache", tag: "cache" }] }], finished: [] } } };
+    const daemon = new FakeDaemon({ chat });
+    store.dispatch({ type: "chat_state", state: chat.state });
+    return { store, chat, daemon, client: daemon.client() };
+  }
+
+  it("draft_isolation a daemon switch before the UI prevents staging files and posting text", async () => {
+    const { store, chat, daemon, client } = sender();
+    const { result } = renderHook(() => useChatSend(client, "c_general"), {
+      wrapper: ({ children }) => <StoreContext.Provider value={store}>{children}</StoreContext.Provider>,
+    });
+    chat.state = as("usr_b");
+    const draft = { text: "from a", mentions: [], here: false, files: [] };
+    await expect(result.current({ ...draft, files: [{ name: "a.txt", data_base64: "YQ==" }] })).rejects.toMatchObject({ code: "account_changed" });
+    expect(daemon.chatStaged.size).toBe(0);
+    await expect(result.current(draft)).rejects.toMatchObject({ code: "account_changed" });
+    expect(chat.pending).toEqual([]);
+  });
+
+  it("draft_isolation a daemon switch before the UI leaves Tell unsent", async () => {
+    const { store, chat, client } = sender();
+    render(<StoreContext.Provider value={store}><ActiveWorkPanel client={client} conv="c_general" navigate={vi.fn()} onClose={vi.fn()} /></StoreContext.Provider>);
+    fireEvent.click(await screen.findByTestId("work-tell"));
+    fireEvent.change(screen.getByLabelText("What to tell it"), { target: { value: "status?" } });
+    chat.state = as("usr_a", "org_b");
+    fireEvent.click(screen.getByTestId("tell-send"));
+    await waitFor(() => expect(screen.queryByTestId("tell-send")?.hasAttribute("disabled")).toBeFalsy());
+    expect(chat.pending).toEqual([]);
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
 
   it("draft_isolation a send answered after a direct switch puts no pending row in the next person's window", async () => {
     const store = createAppStore();
