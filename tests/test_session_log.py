@@ -906,3 +906,41 @@ def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_as
     mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id='root_1'").fetchall()
     assert [row["sender_id"] for row in mail] == ["remote:person:jon"]
     assert "answered your question" in mail[0]["body"]
+
+
+def test_s2_an_answer_deep_in_a_long_thread_reaches_the_session_whose_question_precedes_it(tmp_path, monkeypatch):
+    # A reply past the server's first page of 100 answers the newest question before it (120, root_1's),
+    # not the newest one that page happens to hold (10, root_2's).
+    from test_chat_link import FakeApi, FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    db = _offered_session(tmp_path, monkeypatch)
+    ws = db.get_agent("root_1").workspace_id
+    db.add_agent(Agent("root_2", ws, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "root_2", "org_1", CONV)
+    one = {"kind": "person", "sub": "usr_me", "session": "root_1", "tag": "index"}
+    two = {"kind": "person", "sub": "usr_me", "session": "root_2", "tag": "cache"}
+    jon = {"kind": "person", "sub": "usr_jon", "handle": "jon"}
+    asked = {10: two, 120: one}
+    replies = [{"seq": s, "root": 1, "id": f"r{s}", "at": s, "by": asked.get(s, jon), "text": f"reply {s}",
+                **({"kind": "question"} if s in asked else {})} for s in range(1, 151)]
+    log = [{"t": "message", "id": "m1", "seq": 1, "at": 1, "by": jon, "kind": "update", "text": "Swapped."},
+           {"t": "thread", "seq": 2, "at": 10, "by": two, "root": 1, "thread_seq": 10},
+           {"t": "thread", "seq": 3, "at": 120, "by": one, "root": 1, "thread_seq": 120},
+           {"t": "thread", "seq": 4, "at": 150, "by": jon, "root": 1, "thread_seq": 150}]
+
+    class Api(FakeApi):
+        def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
+            later = [r for r in replies if r["seq"] > after]
+            return {"replies": later[:min(limit, 100)], "more": len(later) > min(limit, 100)}
+
+    chat_cache.apply_events(db, "org_1", CONV, log, head=4)
+    link = ChatLink(Api(org="org_1"), FakeTransport())
+    link.me = {"sub": "usr_me"}
+    link._mail(db, CONV, log[3:])
+    for running in [t for t in threading.enumerate() if t.name == "brindle-chat-mail"]:
+        running.join()
+
+    mail = db.conn.execute("SELECT agent_id, sender_id FROM inbox WHERE agent_id IN ('root_1', 'root_2')").fetchall()
+    assert [(row["agent_id"], row["sender_id"]) for row in mail] == [("root_1", "remote:person:jon")]

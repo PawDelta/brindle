@@ -1415,3 +1415,18 @@ def test_verb_selection_read_returns_only_the_requested_item(db, tmp_path, monke
     text = chat_verbs.run(db, "boss", "team_read", {"id": ident.format(c=conv), "around": around})
 
     assert [t.split()[0] for t in text.splitlines() if t.startswith("chat:")] == [f"chat:{conv}:{x}" for x in lines]
+
+
+def test_verb_read_finds_a_reply_past_the_first_page_of_a_long_thread(db, tmp_path, monkeypatch):
+    from brindle import chat_verbs
+
+    events = [{"t": "message", "seq": 1, "id": "c:1", "at": 1, "by": ME, "text": "m1"}]
+    replies = [{"t": "message", "seq": s, "id": f"c:1:{s}", "root": 1, "at": s, "by": ME, "text": f"r{s}"}
+               for s in range(1, 251)]
+    conv = _verb_session(db, tmp_path, monkeypatch, events, thread=replies)
+
+    text = chat_verbs.run(db, "boss", "team_read", {"id": f"chat:{conv}:1:150"})
+
+    assert [t.split()[0] for t in text.splitlines() if t.startswith("chat:")] == [f"chat:{conv}:1",
+                                                                                  f"chat:{conv}:1:150"]
+    assert chat_cache.thread_head(db, ORG, conv, 1) == 200      # read only through the reply, a page at a time
