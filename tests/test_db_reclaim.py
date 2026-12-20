@@ -1,6 +1,7 @@
 import sqlite3
 from contextlib import closing
 
+import pytest
 from typer.testing import CliRunner
 
 from brindle.cli import app
@@ -9,6 +10,7 @@ from brindle.daemon import lifecycle
 from brindle.db import DB
 
 
+@pytest.mark.variant("opening a DB covers the pragma, but only WAL reuse shows whether it shrinks the log file")
 def test_db_reclaims_free_pages_from_the_wal_on_reuse():
     wal = db_path().with_suffix(".db-wal")
     with closing(DB().conn) as conn:
