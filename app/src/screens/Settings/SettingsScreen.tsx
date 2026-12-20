@@ -1668,7 +1668,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       </Pane>
 
       <Pane id="organization" {...panes}>
-        {orgAdmin ? <Organization key={`${account.org_id}:${account.email}`} client={client} /> : <p className="text-sm text-ink-3">Only organization owners and admins can open these settings.</p>}
+        {orgAdmin ? <Organization key={`${account.org_id}:${account.email}`} client={client} adminOrgId={account.org_id} /> : <p className="text-sm text-ink-3">Only organization owners and admins can open these settings.</p>}
       </Pane>
       <Pane id="storage" {...panes}>
         <Storage client={client} />
