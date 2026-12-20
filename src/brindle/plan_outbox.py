@@ -548,6 +548,11 @@ def chat_docs_waiting(db, owner, prefix):
     return [r["doc"] for r in rows]
 
 
+# Automatic updates have no draft to recover. Keep the refusal receipt without its contents.
+_AUTOMATIC = "kind='session' AND tail IN ('/status','/log')"
+_REFUSE = f"UPDATE plan_outbox SET state='refused', payload=CASE WHEN {_AUTOMATIC} THEN '{{}}' ELSE payload END"
+
+
 def refuse_chat(conn, doc_or_prefix, *, prefix=False):
     """A conversation (or an organization) is gone: its waiting chat rows become refused,
     ``forbidden``, and are kept for the person to copy or discard; they are never sent. Except the
@@ -555,8 +560,10 @@ def refuse_chat(conn, doc_or_prefix, *, prefix=False):
     so it keeps waiting for its account's next sign-in."""
     where = "substr(doc, 1, ?)=?" if prefix else "doc=?"
     args = (len(doc_or_prefix), doc_or_prefix) if prefix else (doc_or_prefix,)
-    conn.execute(f"UPDATE plan_outbox SET state='refused', code='forbidden' WHERE kind!='plan' "
-                 f"AND state='waiting' AND NOT (kind='session' AND tail='/log/delete') AND {where}", args)
+    conn.execute(f"{_REFUSE}, code=CASE WHEN state='waiting' THEN 'forbidden' ELSE code END "
+                 f"WHERE kind!='plan' AND {where} AND ("
+                 "  (state='waiting' AND NOT (kind='session' AND tail='/log/delete')) "
+                 f"  OR (state='refused' AND {_AUTOMATIC} AND payload!='{{}}'))", args)
 
 
 def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
@@ -585,7 +592,7 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
             named = body.get("files") if isinstance(body.get("files"), list) else []
             if any(files.get(f, ("", None))[0] == "refused" for f in named):
                 # A file is sent before the message that names it; a refused file refuses the message.
-                conn.execute("UPDATE plan_outbox SET state='refused', code='file_refused' WHERE seq=? "
+                conn.execute(f"{_REFUSE}, code='file_refused' WHERE seq=? "
                              "AND client_id=? AND state='waiting'", (row["seq"], row["client_id"]))
                 continue
             if named:
@@ -602,7 +609,7 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
                 if code == "chat_busy":
                     busy = BUSY_WAIT
                     break
-                conn.execute("UPDATE plan_outbox SET state='refused', code=? WHERE seq=? AND client_id=? "
+                conn.execute(f"{_REFUSE}, code=? WHERE seq=? AND client_id=? "
                              "AND state='waiting'", (code, row["seq"], row["client_id"]))
                 if row["kind"] == "file":
                     files[row["client_id"]] = ("refused", None)
