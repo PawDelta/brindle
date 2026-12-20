@@ -2183,7 +2183,7 @@ def _finish_small_fix(db: DB, worker_id: str, ws: Workspace) -> None:
         return
     row = next((m for m in db.milestones(autopilot.root_of(db, worker_id))
                 if m.title == title and m.kind == SMALL_FIX), None)
-    if row and row.status != "passed":
+    if row and row.status != "passed" and not autopilot.push_target(db, row):
         db.record_check(row.id, True, f"merged {ws.branch}", None, state="passed")
 
 

@@ -887,6 +887,8 @@ def set_goal(db: DB, root_id: str, goal: str,
             continue
         if not re.fullmatch(r"[1-9]\d*|[\w.][\w.-]*/[^\s:*?\[\\]+", item[6]):
             raise AutopilotError("after_push needs a PR number or remote/branch")
+        if not (item[1] or "").strip():
+            raise AutopilotError("after_push needs a check command")
         if not item[6].isdecimal() and not _checks_pushed_sha(item[1]):
             raise AutopilotError("A remote/branch after_push check must reference $BRINDLE_PUSHED_SHA")
     for m in [] if carried else milestones:
@@ -919,6 +921,7 @@ def set_goal(db: DB, root_id: str, goal: str,
     with db.tx() as c:
         previous = db.milestones(root_id)
         old = {(m.title, m.check_cmd): m for m in previous}
+        old_by_title = {m.title: m for m in previous}
         sent = {m[0] for m in milestones}
         omitted = [m for m in previous if m.title not in sent]
         drop_titles = set(drop or ())
@@ -937,7 +940,7 @@ def set_goal(db: DB, root_id: str, goal: str,
         # Row ids change on every edit. Bind their marks in the goal transaction:
         # a gate seeing a new row must already see its after-push designation.
         for m, item in zip(db.milestones(root_id), milestones):
-            prev = old.get((m.title, m.check_cmd))
+            prev = old.get((m.title, m.check_cmd), old_by_title.get(m.title))
             target = item[6] if len(item) > 6 else None
             follows = item[7] if len(item) > 7 else None
             if prev and (target != push_target(db, prev)
@@ -951,9 +954,13 @@ def set_goal(db: DB, root_id: str, goal: str,
                 c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                           (root_id, f"after_push:{m.id}", target))
                 if prev:
-                    for kind in ("push_snapshot", "push_failure"):
-                        c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
-                                  (f"{kind}:{m.id}", root_id, f"{kind}:{prev.id}"))
+                    c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
+                              (f"push_snapshot:{m.id}", root_id, f"push_snapshot:{prev.id}"))
+            if prev and m.check_cmd != prev.check_cmd:
+                continue  # The merge evidence still applies, but the verdict belongs to the old command.
+            if target and prev:
+                c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
+                          (f"push_failure:{m.id}", root_id, f"push_failure:{prev.id}"))
             if prev and prev.status != "pending":
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
                                 passed_sha=prev.passed_sha, state=prev.state, state_why=prev.state_why,
@@ -2518,7 +2525,15 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
         for m in batch:
             if not m.check_cmd:
                 continue
-            target = push_target(db, m)
+            # A goal edit replaces rows and removes their marks together. A
+            # missing row must never turn its remote check into a local one.
+            row = db.conn.execute(
+                "SELECT a.value FROM milestones m LEFT JOIN agent_marks a "
+                "ON a.agent_id=m.root_id AND a.kind=? WHERE m.id=? AND m.root_id=?",
+                (f"after_push:{m.id}", m.id, root_id)).fetchone()
+            if row is None:
+                continue
+            target = row[0]
             if target and pre_pr:
                 continue   # Publishing the local code is what enables this check.
             if target and (automatic or merge is not None):

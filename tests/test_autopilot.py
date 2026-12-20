@@ -703,6 +703,54 @@ def pushed_ci(db, root, monkeypatch):
     return arm
 
 
+def test_after_push_goal_edit_race(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci()
+    db.record_check(m.id, True, "green", "shared")
+    original_commit = autopilot._commit
+
+    def edit_after_selection(checkout, **kwargs):
+        monkeypatch.setattr(autopilot, "_commit", original_commit)
+        autopilot.set_goal(db, "boss", "Publish", [(m.title, m.check_cmd, None, None, None, None, "678")])
+        return original_commit(checkout, **kwargs)
+
+    monkeypatch.setattr(autopilot, "_commit", edit_after_selection)
+    monkeypatch.setattr(gates, "run_checked", lambda *args, **kw: pytest.fail("deleted CI row ran locally"))
+    autopilot.check_milestones(db, "boss", ws, automatic=True, cfg=RepoConfig(goal_audit=False))
+    current, = db.milestones("boss")
+    assert current.id != m.id and current.status == "passed"
+
+
+@pytest.mark.variant("An in-flight small fix converted to a remote check cannot pass on merge")
+def test_after_push_small_fix(db, root, monkeypatch):
+    from brindle import tasks
+
+    _, ws = root
+    title = db.add_small_fix("boss", "CI")
+    autopilot.set_goal(db, "boss", "Publish", [(title, "gh pr checks 678", None, None, None, None, "678")])
+    monkeypatch.setattr(tasks, "worker_milestone", lambda *args: title)
+    tasks._finish_small_fix(db, "boss", ws)
+    assert db.milestones("boss")[0].status == "pending"
+
+
+def test_after_push_check_edit_keeps_snapshot(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci()
+    db.record_check(m.id, True, "green", "shared")
+    autopilot.set_goal(db, "boss", "Publish", [(m.title, "gh pr checks 678 --required", None, None, None, None, "678")])
+    current, = db.milestones("boss")
+    assert current.status == "pending" and current.checked_sha is None
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+    autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(goal_audit=False))
+    assert db.milestones("boss")[0].passed_sha == "shared"
+
+
+def test_after_push_requires_check(db, root):
+    for check in (None, "   "):
+        with pytest.raises(autopilot.AutopilotError):
+            autopilot.set_goal(db, "boss", "Publish", [("CI", check, None, None, None, None, "678")])
+
+
 @pytest.mark.variant("The fork and upstream share a commit with conflicting checks")
 @pytest.mark.parametrize("target, host, slug", [
     ("upstream/topic", "code.example", "team/project"),
