@@ -2,10 +2,9 @@
 why) can be measured.
 
 ``permission_requests`` rows are deleted once a request is answered; this
-module keeps one ``permission_asks`` row per hook decision instead. A request
-the policy decided itself (allow or deny) is a *decision*; one it left to the
-person, or that a saved action settled, is an *ask*. The ask rate is asks over
-both. Nothing here raises into the hook: a failure to record is logged only.
+module keeps an individual row for each *ask* left to the person or settled
+by a saved action. Policy decisions are counted by day. The ask rate is asks
+over both. Nothing here raises into the hook: a failure to record is logged only.
 
 An ask starts pending (``resolved_by`` NULL) and is finished by how the hold
 for the app's answer ended (``finish_ask``). Its ``wait_seconds`` runs from
@@ -16,8 +15,10 @@ PostToolUse, once the tool has run.
 from __future__ import annotations
 
 import logging
+import struct
 import time
 from collections import defaultdict
+from collections.abc import Iterator
 
 from brindle import paths
 from brindle.db import DB
@@ -38,17 +39,24 @@ UNHELD = "unheld"
 ASK_SUFFIX = "; asking the user"
 DEFAULT_DAYS = 7
 TOP_CAUSES = 10
+DAY_SECONDS = 86400
+_TIMESTAMP = struct.Struct("<d")
+_ADD_DECISIONS = (
+    "INSERT INTO permission_decision_counts (day, repo_root, kind, cause, outcome, count, timestamps) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(day, repo_root, kind, cause, outcome) DO UPDATE SET "
+    "count = count + excluded.count, timestamps = CAST(timestamps || excluded.timestamps AS BLOB)"
+)
 
 
 def _insert(db: DB, *, agent_id: str, repo_root: str, request_id: str | None, kind: str, summary: str,
-            reason: str, asked: bool, resolved_by: str | None, outcome: str, wait: float | None) -> int | None:
+            reason: str, resolved_by: str | None, outcome: str, wait: float | None) -> int | None:
     try:
         with db.tx() as c:
             return c.execute(
                 "INSERT INTO permission_asks (ts, repo_root, agent_id, request_id, kind, summary, "
-                "reason, asked, resolved_by, outcome, wait_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "reason, asked, resolved_by, outcome, wait_seconds) VALUES (?,?,?,?,?,?,?,1,?,?,?)",
                 (time.time(), paths.native(repo_root), agent_id, request_id, kind, summary[:300], reason,
-                 int(asked), resolved_by, outcome, wait)).lastrowid
+                 resolved_by, outcome, wait)).lastrowid
     except Exception:  # noqa: BLE001 - measuring must never break the hook
         log.exception("brindle: couldn't record a permission ask")
         return None
@@ -59,9 +67,18 @@ def record_decision(db: DB, agent_id: str, repo_root: str, kind: str, summary: s
     """A request the policy answered without the person (``decision`` allow or
     deny). One a saved action settled (``saved``: the Decision's) counts as an
     ask it answered."""
-    _insert(db, agent_id=agent_id, repo_root=repo_root, request_id=None, kind=kind, summary=summary,
-            reason=reason, asked=saved, resolved_by="saved_action" if saved else "policy",
-            outcome=decision, wait=0.0)
+    if saved:
+        _insert(db, agent_id=agent_id, repo_root=repo_root, request_id=None, kind=kind, summary=summary,
+                reason=reason, resolved_by="saved_action", outcome=decision, wait=0.0)
+        return
+    try:
+        ts = time.time()
+        root = paths.native(repo_root)
+        with db.tx() as c:
+            c.execute(_ADD_DECISIONS, (int(ts // DAY_SECONDS), root, kind, _cause(reason), decision, 1,
+                                       _TIMESTAMP.pack(ts)))
+    except Exception:  # noqa: BLE001 - measuring must never break the hook
+        log.exception("brindle: couldn't record a permission decision")
 
 
 def start_ask(db: DB, agent_id: str, repo_root: str, request_id: str, kind: str, summary: str,
@@ -70,7 +87,7 @@ def start_ask(db: DB, agent_id: str, repo_root: str, request_id: str, kind: str,
     the CLI's own prompt during the hold can find it (``resolve_at_prompt``).
     ``ts`` is when the ask began; it is pending until ``finish_ask``."""
     return _insert(db, agent_id=agent_id, repo_root=repo_root, request_id=request_id, kind=kind,
-                   summary=summary, reason=reason, asked=True, resolved_by=None, outcome="pending",
+                   summary=summary, reason=reason, resolved_by=None, outcome="pending",
                    wait=None)
 
 
@@ -123,16 +140,72 @@ def _cause(reason: str) -> str:
     return reason.removesuffix(ASK_SUFFIX) or "(no policy: left to the CLI)"
 
 
+def migrate_decisions(db: DB) -> None:
+    """Fold policy rows in one transaction, leaving individual asks untouched."""
+    if db.conn.execute("SELECT 1 FROM permission_asks WHERE asked = 0 LIMIT 1").fetchone() is None:
+        return
+    with db.tx() as c:
+        buckets: dict[tuple[int, str, str, str, str], bytearray] = defaultdict(bytearray)
+        for ts, root, kind, reason, outcome in c.execute(
+            "SELECT ts, repo_root, kind, reason, outcome FROM permission_asks WHERE asked = 0"
+        ):
+            key = (int(ts // DAY_SECONDS), root, kind, _cause(reason), outcome)
+            buckets[key].extend(_TIMESTAMP.pack(ts))
+        c.executemany(_ADD_DECISIONS, ((*key, len(stamps) // _TIMESTAMP.size, stamps)
+                                       for key, stamps in buckets.items()))
+        c.execute("DELETE FROM permission_asks WHERE asked = 0")
+
+
+def _timestamps_since(stamps: bytes, since: float) -> Iterator[float]:
+    return (ts for (ts,) in _TIMESTAMP.iter_unpack(stamps) if ts >= since)
+
+
+def recent_denials(db: DB, since: float, repo_root: str | None, reason_prefix: str) -> list[tuple[str, int]]:
+    """Counts by reason, with the most recent denial first."""
+    repo_filter, args = "", []
+    if repo_root is not None:
+        repo_filter, args = f" AND {paths.sql_same('repo_root')}", [paths.sql_arg(repo_root)]
+    pattern = reason_prefix + "%"
+    with db.snapshot() as c:
+        totals = {reason: (count, last) for reason, count, last in c.execute(
+            "SELECT reason, COUNT(*), MAX(ts) FROM permission_asks "
+            f"WHERE outcome = 'deny' AND ts >= ? AND reason LIKE ?{repo_filter} GROUP BY reason",
+            [since, pattern, *args],
+        )}
+        policy = c.execute(
+            "SELECT cause, timestamps FROM permission_decision_counts "
+            f"WHERE outcome = 'deny' AND day >= ? AND cause LIKE ?{repo_filter}",
+            [since // DAY_SECONDS, pattern, *args],
+        ).fetchall()
+    for cause, stamps in policy:
+        matching = list(_timestamps_since(stamps, since))
+        if matching:
+            count, last = totals.get(cause, (0, since))
+            totals[cause] = (count + len(matching), max(last, max(matching)))
+    return [(reason, count) for reason, (count, _) in
+            sorted(totals.items(), key=lambda item: (-item[1][1], item[0]))]
+
+
 def report(db: DB, days: int = DEFAULT_DAYS, repo_root: str | None = None, now: float | None = None) -> dict:
     """The ask rate and top causes over the last ``days`` (all repos, or
     ``repo_root``'s). A pending ask counts as an ask, but not toward who
     answered or the waits; an average wait is over the waits known (None
     when none is)."""
-    since = (now if now is not None else time.time()) - days * 86400
-    where, args = "ts >= ?", [since]
+    since = (now if now is not None else time.time()) - days * DAY_SECONDS
+    day = since // DAY_SECONDS
+    repo_filter, args = "", []
     if repo_root:
-        where, args = f"{where} AND {paths.sql_same('repo_root')}", [*args, paths.sql_arg(repo_root)]
-    rows = db.conn.execute(f"SELECT * FROM permission_asks WHERE {where}", args).fetchall()
+        repo_filter, args = f" AND {paths.sql_same('repo_root')}", [paths.sql_arg(repo_root)]
+    with db.snapshot() as c:
+        # An older hook can still write individual policy rows after migration.
+        rows = c.execute(f"SELECT * FROM permission_asks WHERE ts >= ?{repo_filter}", [since, *args]).fetchall()
+        full_days = c.execute(
+            f"SELECT COALESCE(SUM(count), 0) FROM permission_decision_counts WHERE day > ?{repo_filter}",
+            [day, *args],
+        ).fetchone()[0]
+        partial_day = c.execute(f"SELECT timestamps FROM permission_decision_counts WHERE day = ?{repo_filter}",
+                                [day, *args]).fetchall()
+    decisions = len(rows) + full_days + sum(1 for (stamps,) in partial_day for _ in _timestamps_since(stamps, since))
     asks = [r for r in rows if r["asked"]]
     by_cause: dict[str, list] = defaultdict(list)
     for r in asks:
@@ -141,9 +214,9 @@ def report(db: DB, days: int = DEFAULT_DAYS, repo_root: str | None = None, now: 
     by = lambda key: dict(sorted(_count(r[key] for r in asks).items()))  # noqa: E731
     return {
         "days": days,
-        "decisions": len(rows),
+        "decisions": decisions,
         "asks": len(asks),
-        "ask_rate": len(asks) / len(rows) if rows else 0.0,
+        "ask_rate": len(asks) / decisions if decisions else 0.0,
         "resolved_by": by("resolved_by"),
         "outcomes": by("outcome"),
         "avg_wait_seconds": _avg_wait(asks),
