@@ -14,6 +14,11 @@ import { StoreContext, useAppState, useStore } from "../../store/useStore";
 /* How many rows a window's first read, and each older page, asks for. */
 export const PAGE = 50;
 
+/* The most rows a window keeps of those that arrive on their own; older pages the person asks for are kept
+   beyond it. A refresh that finds more than this past the window's newest row reads the log's newest page in
+   place of the gap. */
+export const WINDOW = 10 * PAGE;
+
 /* GET /v1/chat into the slice: on mount and each time the slice asks again. Reads may overlap; an answer
    to a read begun before the one last applied is older than it and dropped. */
 export function useChatSync(client: DaemonClient | null, store: AppStore): void {
@@ -72,7 +77,8 @@ type Query = { before?: number; after?: number; limit?: number };
 
 /* `conv`'s window (or, with `root`, one of its threads), opened while the screen shows it and closed when
    it stops, and read whenever the slice marks it stale. A single change can include both edits to rows
-   already shown and several pages of new posts. Publish the whole read together. A read that
+   already shown and several pages of new posts. Publish the whole read together. What arrives on its own is
+   held to WINDOW rows, so a catch-up that fills the cache never loads, or rereads, the whole log. A read that
    fails is not asked again until the bus next names this conversation. */
 export function useChatWindow(client: DaemonClient, conv: string, root?: number): WindowHold {
   const store = useStore();
@@ -100,8 +106,13 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
     try {
       let page: ChatPageDTO;
       let covered: number | undefined;   // how far a read of the foot proved it reached
+      // The gap past the window's newest row is longer than a window holds: its newest page replaces the rows.
+      let replace = false;
       if (query) {
         page = await ask(query);
+      } else if (window.named - window.newest > WINDOW) {
+        page = await ask({ limit: PAGE });
+        replace = true;
       } else {
         const messages = [];
         let more = window.more;
@@ -118,17 +129,19 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
         for (;;) {
           page = await ask({ after, limit: PAGE_MAX });
           if (current()?.opened !== key) return;
+          through ??= Math.max(window.named, page.have ?? page.head ?? 0);
+          // A cache that grew quietly (nothing named) past what a window holds.
+          if (through - window.newest > WINDOW) { replace = true; break; }
           const rows = page.messages ?? [];
           messages.push(...rows);
           const last = rows.at(-1)?.seq;
-          through ??= Math.max(window.named, page.have ?? page.head ?? 0);
           if (!last) { covered = page.have ?? page.head ?? after; break; }   // nothing past `after`: the foot
           if (last <= after) { covered = after; break; }
           // Stopped on a full page: only what was returned is read, however far `have` has grown since.
           if (last >= through) { covered = last; break; }
           after = last;
         }
-        page = { ...page, messages, more };
+        page = replace ? await ask({ limit: PAGE }) : { ...page, messages, more };
       }
       if (current()?.opened !== key) return;
       const asked = query?.before ? window.asked : window.named;
@@ -136,7 +149,8 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
       // A read of the foot (not an older page) covers every event up to where it proved it reached, edits and
       // deletes too, which `page.messages` does not show. Never the remote head or an event named but not read.
       const through = query?.before ? undefined : covered ?? page.have ?? page.head ?? 0;
-      store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window, through });
+      store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window, through,
+        replace, keep: WINDOW });
       setFailedAt(null);
     } catch {
       if (current() === window) setFailedAt(window);
