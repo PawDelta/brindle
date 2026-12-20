@@ -20,6 +20,7 @@ def check_workspace(tmp_path, monkeypatch):
                      session_root="owner")
 
 
+@pytest.mark.variant("a merge gate's live ticket must carry its owner, kind, and actual worker width")
 def test_merge_gate_records_running_ticket(db, repo, check_workspace, monkeypatch):
     ws = workspaces.create(db, str(repo), "feat", session_root=check_workspace.session_root).workspace
     monkeypatch.setattr(config, "check_xdist_workers", lambda slots: 3)
@@ -60,7 +61,7 @@ def test_ticket_for_dead_pid_is_ignored(brindle_home, monkeypatch):
 
 
 @pytest.mark.parametrize("error", [
-    RuntimeError,
+    pytest.param(RuntimeError, marks=pytest.mark.variant("a command exception must remove the live ticket")),
     pytest.param(gates.Abandoned, marks=pytest.mark.variant("cancellation removes the running ticket too")),
 ])
 def test_ticket_removed_when_run_raises(db, check_workspace, monkeypatch, error):
@@ -75,6 +76,7 @@ def test_ticket_removed_when_run_raises(db, check_workspace, monkeypatch, error)
     assert check_share.running_tickets() == []
 
 
+@pytest.mark.variant("repeated runs must accumulate attempts, timeout reruns, and slot wait in one row per kind")
 def test_counters_aggregate_attempts_and_slot_wait_by_kind(db, check_workspace, monkeypatch):
     clock = [0.0]
     slot = gates._check_slot
