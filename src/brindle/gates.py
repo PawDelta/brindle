@@ -448,7 +448,7 @@ def _baseline(db: DB, ws: Workspace, cmd: str) -> tuple[float | None, float]:
 def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
               cancel, slots: int) -> tuple[bool, str]:
     with (_check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id),
-          build_caches.in_use({**os.environ, **env})):
+          build_caches.in_use({**os.environ, **env}, ws.path)):
         last, factor = _baseline(db, ws, cmd)
         watch = _watch_slow(db, ws, cmd, last, timeout, factor) if last is not None else None
         started = time.monotonic()

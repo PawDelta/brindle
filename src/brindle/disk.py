@@ -1119,7 +1119,7 @@ def _cargo_locks(cache: Path):
             held.cargo_root, held.cargo_locks, held.cargo_ids = cache, _lock_files(cache), {}
             # Setup and checks hold the cache's lease for their whole run, across
             # the gaps where Cargo's own locks are free.
-            held.enter_context(filelock.locked(paths.extended(cache / build_caches.IN_USE), blocking=False))
+            held.enter_context(filelock.locked(paths.extended(build_caches.lease_path(cache)), blocking=False))
             for lock in held.cargo_locks:
                 if lock.resolve() != lock:
                     raise OSError(f"unexpected link at {lock}")
@@ -1217,12 +1217,8 @@ def _busy_caches(db) -> set[str]:
     names = {build_caches.repo_cache_dir(r).name for r in busy}
     # A CARGO_TARGET_DIR override sends every repo's builds to one place: if it
     # is a managed cache, any repo at work may be using it.
-    override = os.environ.get("CARGO_TARGET_DIR")
-    if override and names:
-        top = cache_top().resolve()
-        where = Path(override).expanduser().resolve()
-        if where.is_relative_to(top) and where != top:
-            names.add(where.relative_to(top).parts[0])
+    if names and (shared := build_caches.managed_cache(os.environ.get("CARGO_TARGET_DIR"))):
+        names.add(shared.name)
     return names
 
 

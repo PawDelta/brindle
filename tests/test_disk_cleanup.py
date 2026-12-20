@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from brindle import (agents, config, cull, disk, doctor, filelock, gates, git, history, paths, pidctl, pipeline, pool,
+from brindle import (agents, build_caches, config, cull, disk, doctor, filelock, gates, git, history, paths, pidctl, pipeline, pool,
                      private_file,
                      procs, sessions, spawn, tasks, tmux,
                      workspaces)
@@ -1492,6 +1492,24 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
         assert live.is_dir() and (target / "debug" / "examples" / name).is_file() and not old.exists(), name
 
 
+@pytest.mark.parametrize("how", ["a relative override, read from the build's own folder",
+                                 pytest.param("the cache is removed and rebuilt while leased", marks=pytest.mark.variant(
+                                     "a lease inside the cache would go with it, and a new one could be taken"))])
+def test_a_leased_cache_stays_out_of_the_sweeps_reach(db, tmp_path, how):
+    cache = disk.cache_top() / "repo-0123456789ab"
+    (cache / "cargo-target").mkdir(parents=True)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    target = (os.path.relpath(cache / "cargo-target", checkout) if how.startswith("a relative")
+              else str(cache / "cargo-target"))
+    with build_caches.in_use({"CARGO_TARGET_DIR": target}, checkout):
+        if how.startswith("the cache is removed"):
+            shutil.rmtree(cache)
+            (cache / "cargo-target").mkdir(parents=True)
+        with disk._cargo_locks(cache) as locked:
+            assert locked is None
+
+
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a file its owner can't read")
 def test_uplifted_binary_keeps_every_copy_it_could_not_compare(tmp_path):
     profile = tmp_path / "debug"
@@ -1954,7 +1972,8 @@ def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch
                  marks=pytest.mark.variant("an idle agent must not block the cap wipe forever")),
     pytest.param("CARGO_TARGET_DIR sends another repo's work to it", None, True),
     # Set up in another process, perhaps under an override the sweep doesn't share.
-    pytest.param("setup or a check holds its lease between commands", None, True),
+    pytest.param("setup or a check holds its lease between commands", None, True,
+                 marks=pytest.mark.variant("the cap wipe, not just the lock step, must respect a held lease")),
     pytest.param("a background job runs in its repo", "idle", True,
                  marks=pytest.mark.variant("the cap wipe, not just the copy sweep, must wait for a running job")),
     pytest.param("a profile is replaced and rebuilt while it is sized", None, True,
@@ -2047,7 +2066,7 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
 
         monkeypatch.setattr(disk, "size_of", sized)
     held = guard.removeprefix("a build holds ") if guard and guard.startswith("a build holds ") else ".cargo-lock"
-    lease = (build_caches.in_use({"CARGO_TARGET_DIR": str(old)}) if guard and guard.startswith("setup")
+    lease = (build_caches.in_use({"CARGO_TARGET_DIR": str(old)}, tmp_path) if guard and guard.startswith("setup")
              else contextlib.nullcontext())
     with open(old / "x86_64-pc-windows-msvc" / "debug" / held, "rb") as build, lease:
         if guard and guard.startswith("a build holds "):

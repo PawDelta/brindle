@@ -78,37 +78,46 @@ def cargo_target_dir(repo_root: str | Path) -> Path:
     return repo_cache_dir(repo_root) / "cargo-target"
 
 
-IN_USE = ".in-use"   # a managed cache's lease: shared while used, exclusive to the cache sweep
+IN_USE = ".in-use"   # leases on managed caches: shared while used, exclusive to the cache sweep
 
 
-def managed_cache(target: str | None) -> Path | None:
+def lease_path(cache: Path) -> Path:
+    """A managed cache's lease file. It lives beside the caches, not in one,
+    so removing a cache never removes (or, on Windows, is refused by) a lease
+    someone holds or waits on."""
+    return cache.parent / IN_USE / cache.name
+
+
+def managed_cache(target: str | None, cwd: str | Path | None = None) -> Path | None:
     """The managed cache (``~/.brindle/cache/<repo>-<hash>``) a Cargo target
     directory is in, wherever it came from (brindle's own, or an override
-    that points into one); None outside them."""
+    that points into one; a relative one is Cargo's, from ``cwd``); None
+    outside them."""
     from brindle.config import brindle_home
 
     if not target:
         return None
     top = (brindle_home() / CACHE_DIR).resolve()
-    where = Path(target).expanduser().resolve()
-    if where == top or not where.is_relative_to(top):
+    where = Path(target).expanduser()
+    where = (Path(cwd or os.getcwd()) / where if not where.is_absolute() else where).resolve()
+    if where == top or not where.is_relative_to(top) or where.relative_to(top).parts[0] == IN_USE:
         return None
     return top / where.relative_to(top).parts[0]
 
 
 @contextmanager
-def in_use(env: dict[str, str]) -> Iterator[None]:
-    """Hold a shared lease on the managed cache ``env``'s CARGO_TARGET_DIR is
-    in while a setup command or check runs. Cargo releases its own lock while
-    tests run, and between one command and the next; the cache sweep takes
-    the lease exclusively before it removes anything."""
+def in_use(env: dict[str, str], cwd: str | Path) -> Iterator[None]:
+    """Hold a shared lease on the managed cache that ``env``'s CARGO_TARGET_DIR
+    is in, for a setup command or check run in ``cwd``. Cargo releases its own
+    lock while tests run, and between one command and the next; the cache
+    sweep takes the lease exclusively before it removes anything."""
     from brindle import filelock
 
-    cache = managed_cache(env.get("CARGO_TARGET_DIR"))
+    cache = managed_cache(env.get("CARGO_TARGET_DIR"), cwd)
     if cache is None:
         yield
         return
-    with filelock.locked(cache / IN_USE, shared=True):
+    with filelock.locked(lease_path(cache), shared=True):
         yield
 
 
