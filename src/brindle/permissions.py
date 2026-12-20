@@ -578,7 +578,11 @@ def restricted_rules(write_files: bool = False) -> list[Rule]:
     # A shell command's file operands and expansions are reads too (readonly_pipeline checks each
     # against the read denies), so the worktree boundary restricted_never puts on the path tools
     # is a read deny here as well.
-    return [*ROUTINE_ALLOWS, _seed("d-r-read", "read", "a file in the worktree", "worktree", "allow"), *writes,
+    # A check can execute code the session just wrote. The command being configured
+    # by the owner is no longer enough to trust what it runs.
+    routine = [replace(rule, decision="ask") if write_files and rule.match_type == "check" else rule
+               for rule in ROUTINE_ALLOWS]
+    return [*routine, _seed("d-r-read", "read", "a file in the worktree", "worktree", "allow"), *writes,
             _seed("d-r-read-outside", "read", "a file outside its own worktree", "outside-own-worktree", "deny"),
             *local_git, *CREDENTIAL_DENIES, *DESTRUCTIVE_DENIES,
             _seed("d-r-push", "bash", "git push", "git-push", "deny"),
