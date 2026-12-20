@@ -144,73 +144,101 @@ function withApplied(records: Map<string, DesignRecord>, means?: Ownership | nul
    that save returned, and a save another member beat is made again on their order, keeping their move too. */
 export type BoardOrderProps = { conv: string; client: Pick<DaemonClient, "chatOrder" | "chatPutOrder"> & Partial<Pick<DaemonClient, "chatWork">> };
 
-/* The moves not saved yet, on top of the order last read or saved (`saved`), and whether a save is on its way. */
-type Unsaved = { conv: string; saved: ChatOrderDTO; moves: CardMove[]; saving: boolean };
+/* A board showing a channel's order: what it draws and the note it shows. */
+type OrderBoard = { show(order: ChatOrderDTO): void; tell(note: string): void };
+/* A channel's moves not saved yet, on top of the order last read or saved (`saved`), whether a save is on its way,
+   and the board showing them now, if any. */
+type Unsaved = { conv: string; saved: ChatOrderDTO; moves: CardMove[]; saving: boolean; board?: OrderBoard };
 /* How many saves another member may beat in a row before the board shows their order and stops. */
 const BEATEN_AT_MOST = 2;
+/* The unsaved moves of each client's channels, kept past the board that made them: a board that closes before they
+   are saved leaves them saving, and a board opened on the channel meanwhile shows them and adds its moves after
+   them, so a newer move is never saved before an older one. A channel's entry goes once its moves are saved. */
+const unsavedOrders = new WeakMap<object, Map<string, Unsaved>>();
+
+const unsavedShown = (u: Unsaved) => u.moves.reduce(applyMove, u.saved);
+
+/* Saves ``u``'s moves in turn, to the channel and client they were made for, whether or not a board still shows
+   them; a board that does is told what was saved. */
+async function flushOrder(u: Unsaved, put: BoardOrderProps["client"]) {
+  u.saving = true;
+  let beaten = 0;                                                         // saves of this batch another member beat
+  try {
+    while (u.moves.length > 0) {
+      const sent = u.moves.length;
+      try {
+        u.saved = await put.chatPutOrder(u.conv, unsavedShown(u));
+        u.moves.splice(0, sent);
+        beaten = 0;
+      } catch (e) {
+        const lost = e instanceof DaemonError && e.status === 409;
+        const theirs = lost ? await put.chatOrder(u.conv).catch(() => null) : null;
+        if (theirs) u.saved = theirs;
+        if (theirs && beaten++ < BEATEN_AT_MOST) {
+          u.board?.tell("Someone moved a card first; your move was made on their order.");
+          continue;
+        }
+        u.moves = [];
+        u.board?.show(u.saved);
+        u.board?.tell(lost ? "Someone moved a card first; their order is shown. Move it again if you still want to."
+          : e instanceof Error ? e.message : String(e));
+        return;
+      }
+    }
+    u.board?.show(unsavedShown(u));
+  } finally {
+    u.saving = false;
+    const byConv = unsavedOrders.get(put);
+    if (u.moves.length === 0 && byConv?.get(u.conv) === u) byConv.delete(u.conv);
+  }
+}
 
 function useBoardOrder(order?: BoardOrderProps | null) {
   const [state, setState] = useState<{ conv: string; order: ChatOrderDTO } | null>(null);
   const [work, setWork] = useState<{ conv: string; builders: Map<string, Builder> } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const asked = useRef(0);
-  const unsaved = useRef<Unsaved | null>(null);
+  const board = useRef<OrderBoard | undefined>(undefined);
   const conv = order?.conv, client = order?.client;
   useEffect(() => {
     if (!conv || !client) return;
     const n = ++asked.current;
     let live = true;
-    unsaved.current = null;
-    sharedOrder(client, conv).then((got) => n === asked.current && setState({ conv, order: got }), () => undefined);
+    const me: OrderBoard = { show: (got) => setState({ conv, order: got }), tell: setNote };
+    board.current = me;
+    const busy = unsavedOrders.get(client)?.get(conv);
+    // Moves of this channel still saving (from a board closed since) are shown and joined, not read over.
+    if (busy) {
+      busy.board = me;
+      me.show(unsavedShown(busy));
+    } else sharedOrder(client, conv).then((got) => {
+      if (n !== asked.current) return;
+      const joined = unsavedOrders.get(client)?.get(conv);
+      me.show(joined ? unsavedShown(joined) : got);
+    }, () => undefined);
     (client.chatWork ? sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv) : undefined)?.then((got) => live && setWork({ conv, builders: buildersOf([{ conv, work: got }]) }), () => undefined);
-    return () => { asked.current++; live = false; unsaved.current = null; };
+    return () => {
+      asked.current++;
+      live = false;
+      board.current = undefined;
+      const mine = unsavedOrders.get(client)?.get(conv);
+      if (mine?.board === me) mine.board = undefined;
+    };
   }, [conv, client]);
   const builders = work && work.conv === conv ? work.builders : undefined;
   const current = state && state.conv === conv ? state.order : null;
-  const shown = (u: Unsaved) => u.moves.reduce(applyMove, u.saved);
-  /* Saves ``u``'s moves in turn, to the channel and client they were made for. A move accepted on the board is saved
-     even when the board has since closed or shows another channel; only what is shown waits on the board still
-     showing ``u``. */
-  const flush = async (u: Unsaved, put: BoardOrderProps["client"]) => {
-    const here = () => unsaved.current === u;
-    u.saving = true;
-    let beaten = 0;                                                       // saves of this batch another member beat
-    try {
-      while (u.moves.length > 0) {
-        const sent = u.moves.length;
-        try {
-          u.saved = await put.chatPutOrder(u.conv, shown(u));
-          u.moves.splice(0, sent);
-          beaten = 0;
-        } catch (e) {
-          const lost = e instanceof DaemonError && e.status === 409;
-          const theirs = lost ? await put.chatOrder(u.conv).catch(() => null) : null;
-          if (theirs) u.saved = theirs;
-          if (theirs && beaten++ < BEATEN_AT_MOST) {
-            if (here()) setNote("Someone moved a card first; your move was made on their order.");
-            continue;
-          }
-          u.moves = [];
-          if (!here()) return;
-          setState({ conv: u.conv, order: u.saved });
-          setNote(lost ? "Someone moved a card first; their order is shown. Move it again if you still want to."
-            : e instanceof Error ? e.message : String(e));
-          return;
-        }
-      }
-      if (here()) setState({ conv: u.conv, order: shown(u) });
-    } finally {
-      u.saving = false;
-    }
-  };
   const save = (move: CardMove) => {
     if (!conv || !client || !current) return;
     asked.current++;                                                      // a read still on its way no longer counts
-    const u = unsaved.current?.conv === conv ? unsaved.current : (unsaved.current = { conv, saved: current, moves: [], saving: false });
+    let byConv = unsavedOrders.get(client);
+    if (!byConv) unsavedOrders.set(client, (byConv = new Map()));
+    let u = byConv.get(conv);
+    if (!u) byConv.set(conv, (u = { conv, saved: current, moves: [], saving: false }));
+    u.board = board.current;
     u.moves.push(move);
-    setState({ conv, order: shown(u) });
+    setState({ conv, order: unsavedShown(u) });
     setNote(null);
-    if (!u.saving) void flush(u, client);
+    if (!u.saving) void flushOrder(u, client);
   };
   return { order: conv ? current : null, save, note, setNote, builders };
 }

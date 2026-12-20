@@ -484,4 +484,36 @@ describe("board order on a filtered board", () => {
     fireEvent.click(screen.getByRole("button", { name: "Board" }));
     await waitFor(() => expect(drawn()).toEqual(["p3", "p1", "p2"]));
   });
+
+  it("a board reopened while earlier moves are saving shows them and saves its own move after them", async () => {
+    let stored = order(["p1", "h1", "p2", "h2", "p3"], 3);
+    const puts: Order[] = [];
+    let answerFirst!: () => void;
+    const api = boardClient(() => stored, (body) => {
+      puts.push(body);
+      if (stored.version !== body.version) return Promise.resolve(Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 }));
+      stored = { ...body, version: body.version + 1 };                     // the server keeps the save at once
+      const kept = stored;
+      if (puts.length > 1) return Promise.resolve(Response.json(kept));
+      return new Promise<Response>((resolve) => { answerFirst = () => resolve(Response.json(kept)); });   // its answer waits
+    });
+    await narrowed(api);
+    fireEvent.click(screen.getByRole("button", { name: "Move Pricing gamma up" }));
+    await waitFor(() => expect(drawn()).toEqual(["p1", "p3", "p2"]));
+    fireEvent.click(screen.getByRole("button", { name: "Move Pricing gamma up" }));
+    await waitFor(() => expect(drawn()).toEqual(["p3", "p1", "p2"]));
+    // List and back while the first save's answer is on its way: the board shows both moves, not the stored order.
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    fireEvent.click(screen.getByRole("button", { name: "Board" }));
+    await waitFor(() => expect(drawn()).toEqual(["p3", "p1", "p2"]));
+    fireEvent.click(screen.getByRole("button", { name: "Move Pricing gamma down" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Pricing gamma down" }));
+    await waitFor(() => expect(drawn()).toEqual(["p1", "p2", "p3"]));
+    expect(puts).toHaveLength(1);
+    await act(async () => answerFirst());
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1]).toEqual(order(["p1", "h1", "p2", "p3", "h2"], 4));
+    expect(stored).toEqual(order(["p1", "h1", "p2", "p3", "h2"], 5));
+    await waitFor(() => expect(drawn()).toEqual(["p1", "p2", "p3"]));
+  });
 });
