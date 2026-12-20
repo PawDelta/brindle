@@ -934,12 +934,17 @@ class ChatLink:
         await self._retain()
         if self._conn is not None:
             for row in await self._db(chat_cache.convs, self.org):
-                if (row["conv"] in self.members and row["conv"] not in self._subs.values()
-                        and row["conv"] not in self._refused):
-                    self._joining.add(row["conv"])
-                    await self._subscribe(row["conv"], channel(self.org, row["conv"]))
+                if row["conv"] not in self.members or row["conv"] in self._subs.values():
+                    continue
+                if row["conv"] in self._refused:
+                    # No subscription tells this connection about it: the bootstrap's head is all it hears.
                     if int(row["head"]) > int(row["have"]):
                         self._kick(row["conv"])
+                    continue
+                self._joining.add(row["conv"])
+                await self._subscribe(row["conv"], channel(self.org, row["conv"]))
+                if int(row["head"]) > int(row["have"]):
+                    self._kick(row["conv"])
 
     def _save(self, db: DB, boot: dict, read_at: int,
               versions: dict[str, int | None]) -> tuple[list[str], set[str]]:
@@ -959,6 +964,7 @@ class ChatLink:
         """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15)."""
         self.off = code
         self.members.clear()
+        self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
 
         def forget(db: DB) -> None:

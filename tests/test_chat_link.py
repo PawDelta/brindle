@@ -807,8 +807,15 @@ class ConversationRefusingConnection(FakeConnection):
         return self.frames.pop(0)
 
 
-def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_again_in_a_spin():
-    api = FakeApi(convs={"c_general": []})
+@pytest.mark.parametrize("then, subscribes, bootstraps, have", [
+    ("leave_and_join_again", 2, 5, []),     # joining again subscribes once more (and is refused once more)
+    ("off_and_on", 2, 5, []),               # chat switched on again on the same socket subscribes again
+    ("behind", 1, 3, [1]),                  # a higher bootstrap head is still caught up, unsubscribed
+])
+def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_again_in_a_spin(
+        then, subscribes, bootstraps, have):
+    api = SettingsApi(convs={"c_general": []})
+    db = DB()
     conn = ConversationRefusingConnection()
     link = conn.link = ChatLink(api, FakeTransport(conn), clock=FakeClock())
 
@@ -818,18 +825,30 @@ def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_
         api.members["c_general"] = True
         await link.refresh()
 
-    conn.idle.append(leave_and_join_again)
+    async def off_and_on() -> None:
+        api.settings["team_chat"] = False
+        await link.settings_changed()
+        api.settings["team_chat"] = True
+        await link.settings_changed()
+
+    async def behind() -> None:
+        api.log["c_general"].append(message("c_general", 1, "posted after the refusal"))
+        await link.refresh()
+
+    conn.idle.append({"leave_and_join_again": leave_and_join_again, "off_and_on": off_and_on,
+                      "behind": behind}[then])
 
     async def scenario() -> None:
         await link.resume()
         await link.stop()
 
     asyncio.run(scenario())
-    subscribes = [f for f in conn.sent if f["type"] == "subscribe" and "/p/" not in f["channel"]]
+    sent = [f for f in conn.sent if f["type"] == "subscribe" and "/p/" not in f["channel"]]
     # Each refusal still reads the bootstrap once (membership), but this connection doesn't subscribe to
-    # the conversation again until the membership moves on: joining again subscribes once more.
-    assert len(subscribes) == 2
-    assert sum(c[0] == "bootstrap" for c in api.calls) == 5
+    # the conversation again until the membership or Team chat moves on.
+    assert len(sent) == subscribes
+    assert sum(c[0] == "bootstrap" for c in api.calls) == bootstraps
+    assert cached(db, "c_general") == have
 
 
 class SilentConnection(FakeConnection):
