@@ -322,7 +322,7 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
   const parts = (d: AnalysisDoc) => {
     const got: { owner?: ReactNode; mine?: boolean; footer?: ReactNode } = owned(d);
     if (!ask || !asksTeammate(d, stageOf(d.id, queue, records.get(d.id)), records.get(d.id))) return got;
-    const asking = <AskTeammate key={`ask-${d.id}`} {...ask} docId={d.id} title={d.title || "Untitled"} />;
+    const asking = <AskTeammate key={`ask-${d.id}-${ask.account.gen}`} {...ask} docId={d.id} title={d.title || "Untitled"} />;
     return { ...got, footer: got.footer ? <div className="flex flex-wrap items-center gap-1.5">{got.footer}{asking}</div> : asking };
   };
   const sorted = newestFirst(latestRows(docs, records));

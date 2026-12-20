@@ -1113,8 +1113,12 @@ class ChatLink:
             self._dropped = True
         if kind == "data" and isinstance(frame.get("event"), dict):
             await self.on_thin_event(frame["event"])
-        elif kind == "subscribe_success" and sub in self._subs and self._subs[sub]:
+        elif kind == "subscribe_success" and sub in self._subs:
             conv = self._subs[sub]
+            if conv == "":
+                # A person event after resume's initial read but before confirmation can go unannounced.
+                self._kick_person()
+                return
             self.subscribed.add(conv)
             if conv in self._joining:
                 self._joining.discard(conv)

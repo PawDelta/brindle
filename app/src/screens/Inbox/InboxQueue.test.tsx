@@ -608,18 +608,38 @@ describe("the Inbox queue", () => {
       release();
     });
     expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup1"]);
+    expect(posts(daemon, "/chat/sessions/sup1/tell")[0].body).not.toHaveProperty("expected_text");
     expect(screen.getByTestId("pass-on").dataset.state).toBe("offer");
     expect(await screen.findByRole("button", { name: "index" })).toBeTruthy();
   });
 
+  it("stops an instruction batch on an edit and waits for a new choice after showing the replacement", async () => {
+    const { daemon, release } = mountPassOn();
+    const message = daemon.data.chat!.messages.c_general[0];
+    fireEvent.click(await screen.findByTestId("chat-row-show"));
+    const card = await screen.findByTestId("pass-on");
+    fireEvent.change(within(card).getByRole("combobox"), { target: { value: "instruction" } });
+    await waitFor(() => expect(card.textContent).toContain(message.text));
+    fireEvent.click(await within(card).findByRole("button", { name: "Both" }));
+    message.text = "use the new doc ids instead";
+    await act(async () => release());
+    await waitFor(() => expect(card.textContent).toContain(message.text));
+    expect(daemon.chatTells).toEqual([]);
+    fireEvent.click(within(card).getByRole("button", { name: "migrate" }));
+    await waitFor(() => expect(daemon.chatTells.map((t) => t.root)).toEqual(["sup2"]));
+  });
+
   it("UC-23 a teammate's note to your session can be passed on from its card, as information or as an instruction (F-inbox-supervisors-2)", async () => {
     const { daemon, release } = mountPassOn();
+    const full = "keep the old doc ids\n  except for archived pages";
+    daemon.data.chat!.messages.c_general[0].text = full;
     await waitFor(() => expect(screen.getByTestId("chat-row")).toBeTruthy());
     fireEvent.click(screen.getByTestId("chat-row-show"));
     let card = await screen.findByTestId("pass-on");
     const how = within(card).getByRole("combobox") as HTMLSelectElement;
     expect(how.value).toBe("information");
     fireEvent.change(how, { target: { value: "instruction" } });
+    await waitFor(() => expect(card.textContent).toContain(full));
     fireEvent.click(await within(card).findByRole("button", { name: "index" }));
     // Hidden and shown again while it sends: nothing to press, and it says passed once it has.
     fireEvent.click(screen.getByTestId("chat-row-show"));
@@ -629,6 +649,7 @@ describe("the Inbox queue", () => {
     await act(async () => release());
     await waitFor(() => expect(card.dataset.state).toBe("passed"));
     expect(daemon.chatTells).toEqual([{ root: "sup1", conv: "c_general", seq: 7, as: "instruction" }]);
+    expect(posts(daemon, "/chat/sessions/sup1/tell")[0].body).toMatchObject({ expected_text: full });
     expect(posts(daemon, "/chat/sessions/sup1/tell")[0].query).toMatchObject({ expected_org: "o_acme", expected_sub: "u_me" });
   });
 

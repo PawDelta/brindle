@@ -3564,7 +3564,7 @@ export class FakeDaemon {
       const floor = convs.find((c) => c.conv === conv)?.floor ?? 0;
       return { messages: shown.map((m) => chatPostOut(m, me)), more: (shown[0]?.seq ?? Infinity) > (rows[0]?.seq ?? Infinity),
         pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root &&
-          (!p.operation || p.operation === "post" || p.state === "refused")).map(chatPendingOut),
+          (!p.operation || p.operation === "post" || p.operation === "request" || p.state === "refused")).map(chatPendingOut),
         have: head, head, floor, stale: false };
     };
     const acknowledgement = ({ operation, seq, ...row }: ChatPendingDTO) => json(chatPendingOut(row), 202);
@@ -3699,7 +3699,11 @@ export class FakeDaemon {
         if (!inConv(tellConv)) return notMember();
         const thread = Number(body.root) || 0;
         const rows = thread ? chat.threads[threadKey(tellConv, thread)] ?? [] : chat.messages[tellConv] ?? [];
-        if (!rows.some((x) => x.seq === Number(body.seq) && x.text)) return error("not_found", "that message isn't on this machine", 404);
+        const message = rows.find((x) => x.seq === Number(body.seq));
+        if (!message?.text) return error("not_found", "that message isn't on this machine", 404);
+        if (body.as === "instruction" && body.expected_text !== message.text) {
+          return error("message_changed", "Review the current message before passing it as an instruction.", 409);
+        }
         this.chatTells.push({ root: id, conv: tellConv, seq: Number(body.seq), ...(thread ? { thread } : {}),
           as: body.as === "instruction" ? "instruction" : "information" });
         return json({ queued: true });
@@ -3928,6 +3932,9 @@ export class FakeDaemon {
       if (!to || !doc || doc.length > 128 || !title) return error("invalid", "to, doc and title are required", 422);
       if (!/^[A-Za-z0-9_-]{8,64}$/.test(clientId)) return error("invalid", "client_id is 8 to 64 letters, digits, _ or -", 422);
       this.chatAsks.push({ conv, to, doc, title, client_id: clientId });
+      if (!chat.pending.some((p) => p.client_id === clientId)) {
+        chat.pending.push({ client_id: clientId, conv, operation: "request", text: title, state: "waiting" });
+      }
       this.publish("chat.changed", { payload: { org, what: "pending", conv, client_id: clientId } });
       return json({ client_id: clientId, conv, state: "waiting" }, 202);
     }
