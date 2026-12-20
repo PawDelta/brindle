@@ -4142,6 +4142,7 @@ def session_sync_checks_cmd(workspace_id: str, old_sha: str) -> None:
 def check_milestones_cmd(root_id: str, workspace_id: str,
                          position: Optional[int] = typer.Option(None, "--position"),
                          claim: Annotated[Optional[float], typer.Option("--claim")] = None,
+                         automatic: Annotated[bool, typer.Option("--automatic")] = False,
                          merge_diff: Annotated[Optional[str], typer.Option("--merge-diff")] = None) -> None:
     """Run a session's milestone checks and deliver the result to its
     supervisor's inbox. Started detached from check_milestone."""
@@ -4155,7 +4156,9 @@ def check_milestones_cmd(root_id: str, workspace_id: str,
         return
     before = {m.id: m.status for m in db.milestones(root_id)}
     try:
-        if merge_diff is None:
+        if automatic:
+            text = autopilot.check_milestones(db, root_id, ws, position, automatic=True)
+        elif merge_diff is None:
             text = autopilot.check_milestones(db, root_id, ws, position)
         else:
             text = autopilot.check_milestones(db, root_id, ws, merge=json.loads(merge_diff))

@@ -2158,14 +2158,16 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         snapshot = observed
     waiting = (not parts or not pushed or baseline is None or pushed == baseline
                or not _push_contains_merges(checkout.path, target, pushed, parts))
-    env = {**workspaces.workspace_env(checkout, cfg), "BRINDLE_PUSHED_SHA": pushed}
+    remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
+    gh_env = ci_client.remote_gh_env(checkout.path, remote) if not waiting else None
+    env = {**workspaces.workspace_env(checkout, cfg), **(gh_env or {}), "BRINDLE_PUSHED_SHA": pushed}
 
     def ci_matches_push() -> bool:
         if target.isdecimal():
             return ci_client.pr_head_sha(checkout.path, target, env) == pushed
         return _checks_pushed_sha(m.check_cmd)
 
-    ready = not waiting and ci_matches_push()
+    ready = gh_env is not None and ci_matches_push()
     with db.tx():
         if db.mark(m.root_id, key) != snapshot:
             return False, False
@@ -2203,7 +2205,9 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         db.record_check(m.id, ok, out, pushed, state=state, state_why=why)
         failure_key = f"push_failure:{m.id}"
         regression = not ok and bool(m.passed_sha) and db.mark(m.root_id, failure_key) != pushed
-        if not ok:
+        if ok:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (m.root_id, failure_key))
+        else:
             c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                       (m.root_id, failure_key, pushed))
     if regression:
@@ -2227,9 +2231,9 @@ def check_in_background(db: DB, root_id: str, ws: Workspace, position: int | Non
     if ap and ap.state == "done" and not _checks_pushed_head(db, root_id, position):
         return progress(db, root_id, in_flight=False)
     if ap is None:
-        return _start_check(db, root_id, ws, position, detach, None)
+        return _start_check(db, root_id, ws, position, detach, None, automatic=queue)
     if (claim := _claim(db, root_id)) is not None:
-        return _start_check(db, root_id, ws, position, detach, claim)
+        return _start_check(db, root_id, ws, position, detach, claim, automatic=queue)
     if not queue:
         return ("A milestone check is already running; its result arrives as a message. "
                 "Carry on with other work meanwhile.")
@@ -2277,7 +2281,7 @@ def release_check(db: DB, root_id: str, claim: float | None) -> bool:
 
 
 def _start_check(db: DB, root_id: str, ws: Workspace, position: int | None, detach,
-                 claim: float | None, *, merge: list[str] | None = None) -> str:
+                 claim: float | None, *, merge: list[str] | None = None, automatic: bool = False) -> str:
     """Start the detached check, holding the session's claim ``claim``."""
     from brindle.providers import brindle_invocation
 
@@ -2286,6 +2290,8 @@ def _start_check(db: DB, root_id: str, ws: Workspace, position: int | None, deta
         args += ["--position", str(position)]
     if merge is not None:
         args += ["--merge-diff", json.dumps(merge)]
+    if automatic:
+        args.append("--automatic")
     if claim is not None:
         args += ["--claim", repr(claim)]
     try:
@@ -2393,12 +2399,12 @@ def _start_queued(db: DB, root_id: str, ws: Workspace, detach, claim: float) -> 
                 raise
         ap = db.get_autopilot(root_id)
         if ap is None or ap.state != "done" or _checks_pushed_head(db, root_id, item):
-            return _start_check(db, root_id, ws, item, detach, claim)
+            return _start_check(db, root_id, ws, item, detach, claim, automatic=True)
 
 
 def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None = None,
                      cfg: RepoConfig | None = None, *, merge: list[str] | None = None,
-                     pre_pr_sha: str | None = None, historical_pin: bool = False) -> str:
+                     pre_pr_sha: str | None = None, historical_pin: bool = False, automatic: bool = False) -> str:
     """Record checks for a request, the milestones a merge touched, or the final PR."""
     from brindle import gates, git, repos, workspaces
 
@@ -2497,6 +2503,12 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             target = push_target(db, m)
             if target and pre_pr:
                 continue   # Publishing the local code is what enables this check.
+            if target and (automatic or merge is not None):
+                # The configured check and gh probes can open the OS keychain.
+                with db.tx():
+                    _push_pending(db, m, "waiting for an explicit CI check")
+                was_passed.discard(m.id)
+                continue
             try:
                 at = site(m.repo)
             except Exception as e:   # e.g. the attached repo's checkout is gone

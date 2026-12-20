@@ -1500,11 +1500,28 @@ def _checkout_gh_run(cwd: str, env: Mapping[str, str]):
     return partial(subprocess.run, cwd=cwd, env={**os.environ, **env, "GH_PROMPT_DISABLED": "1"})
 
 
+def remote_gh_env(cwd: str, remote: str) -> dict[str, str] | None:
+    """Resolve gh's host and repository from the same remote git probes."""
+    url = remote_url(cwd, remote)
+    if not url:
+        return None
+    match = re.fullmatch(r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?([\w.-]+)(?::(\d+))?/|"
+                         r"(?:[\w.-]+@)?([\w.-]+):)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
+    if not match:
+        return None
+    host, port, scp_host, repo = match.groups()
+    host = host or scp_host
+    if port and url.startswith(("http://", "https://")):
+        host = f"{host}:{port}"
+    return {"GH_HOST": host, "GH_REPO": f"{host}/{repo}"}
+
+
 def pr_head_sha(cwd: str, number: str, env: Mapping[str, str]) -> str | None:
     """Read the head used by gh pr checks in this checkout."""
     run = _checkout_gh_run(cwd, env)
     try:
-        return _gh(["pr", "view", number, "--json", "headRefOid", "--jq", ".headRefOid"], run=run).strip()
+        return _gh(["pr", "view", number, "--repo", env["GH_REPO"], "--json", "headRefOid",
+                    "--jq", ".headRefOid"], run=run).strip()
     except CIError:
         return None
 
@@ -1512,25 +1529,32 @@ def pr_head_sha(cwd: str, number: str, env: Mapping[str, str]) -> str | None:
 def commit_ci_state(cwd: str, sha: str, env: Mapping[str, str]) -> str | None:
     """Combine check runs and legacy commit statuses for the pushed commit."""
     run = _checkout_gh_run(cwd, env)
-    commit = f"repos/{{owner}}/{{repo}}/commits/{sha}"
+    repo = env["GH_REPO"].split("/", 1)[1]
+    commit = f"repos/{repo}/commits/{sha}"
+    host = ["--hostname", env["GH_HOST"]]
     try:
-        pages = json.loads(_gh(["api", f"{commit}/check-runs", "--paginate", "--slurp"], run=run))
-        status = json.loads(_gh(["api", f"{commit}/status"], run=run))
+        pages = json.loads(_gh(["api", f"{commit}/check-runs", "--paginate", "--slurp", *host], run=run))
+        statuses = json.loads(_gh(["api", f"{commit}/status", "--paginate", "--slurp", *host], run=run))
         checks = [check for page in pages for check in page["check_runs"]]
+        status = statuses[0]
+        # GitHub reports a pending combined state even when there are no legacy statuses.
+        has_status = status["total_count"] > 0
+        if (any(check["status"] != "completed" for check in checks)
+                or (has_status and status["state"] == "pending")
+                or any(item["state"] == "pending" for page in statuses for item in page["statuses"])):
+            return "pending"
         if status["state"] in ("failure", "error") or any(
             check["status"] == "completed" and check["conclusion"] in ("failure", "cancelled", "timed_out")
             for check in checks
         ):
             return "failure"
-        # GitHub reports a pending combined state even when there are no legacy statuses.
-        has_status = status["total_count"] > 0
         if (checks or has_status) and (not has_status or status["state"] == "success") and all(
             check["status"] == "completed" and check["conclusion"] in ("success", "neutral", "skipped")
             for check in checks
         ):
             return "success"
         return "pending"
-    except (CIError, ValueError, KeyError, TypeError):
+    except (CIError, ValueError, KeyError, IndexError, TypeError):
         return None
 
 
@@ -1702,8 +1726,12 @@ def setup_required_checks(repo: str, *, cwd: str, run=subprocess.run,
 def origin_url(cwd: str) -> str | None:
     """``cwd``'s ``origin`` remote URL, or None when there is none (or git
     can't tell: not installed, timed out)."""
+    return remote_url(cwd, "origin")
+
+
+def remote_url(cwd: str, remote: str) -> str | None:
     try:
-        proc = git.run(["remote", "get-url", "origin"], cwd, check=False)
+        proc = git.run(["remote", "get-url", "--", remote], cwd, check=False)
     except git.GitError:
         return None
     url = (proc.stdout or "").strip()

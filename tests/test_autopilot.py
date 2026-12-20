@@ -607,6 +607,7 @@ def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_sessio
 @pytest.mark.variant("A rewritten push containing only the second worker's patch must stay pending")
 def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     _, ws = root
+    git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
     for worker, follows in (("a", ["A", "B"]), ("b", ["B", "A"])):
         autopilot.set_goal(db, "boss", "Publish", [
             ("A", "true", None), ("B", "true", None),
@@ -626,8 +627,106 @@ def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
         assert db.milestones("boss")[2].status == expected
 
 
+@pytest.fixture
+def pushed_ci(db, root, monkeypatch):
+    _, ws = root
+    git.run(["remote", "set-url", "origin", "https://github.com/fork/project.git"], ws.path)
+    git.run(["remote", "add", "upstream", "git@code.example:team/project.git"], ws.path)
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "shared")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(git, "is_ancestor", lambda *args: True)
+
+    def arm(target="678"):
+        command = "gh pr checks 678" if target.isdecimal() else 'gh api "commits/$BRINDLE_PUSHED_SHA/status"'
+        monkeypatch.setattr(autopilot.spawn, "check_refusal", lambda cmd: None)
+        autopilot.set_goal(db, "boss", "Publish", [("CI", command, None, None, None, None, target)])
+        m, = db.milestones("boss")
+        autopilot.wait_for_push(db, m, target, "merge", "old")
+        return ws, m
+
+    return arm
+
+
+@pytest.mark.variant("The fork and upstream share a commit with conflicting checks")
+@pytest.mark.parametrize("target, host, slug", [
+    ("upstream/topic", "code.example", "team/project"),
+    pytest.param("678", "github.com", "fork/project", marks=pytest.mark.variant(
+        "PR-number targets must select origin despite an inherited GH_REPO")),
+])
+def test_after_push_target_remote_controls_ci(db, pushed_ci, monkeypatch, target, host, slug):
+    ws, m = pushed_ci(target)
+    other = "github.com/fork/project" if target == "upstream/topic" else "code.example/team/project"
+    monkeypatch.setenv("GH_HOST", other.split("/")[0])
+    monkeypatch.setenv("GH_REPO", other)
+
+    repos = {f"{host}/{slug}": "success", other: "failure"}
+
+    def gh(args, *, run):
+        env = run.keywords["env"]
+        if args[0] == "pr":
+            repo = args[args.index("--repo") + 1] if "--repo" in args else env["GH_REPO"]
+            return "shared" if repo == f"{host}/{slug}" else "stale"
+        if args[1].endswith("/status"):
+            status = {"total_count": 0, "state": "pending", "statuses": []}
+            return json.dumps([status] if "--slurp" in args else status)
+        api_host = args[args.index("--hostname") + 1] if "--hostname" in args else env["GH_HOST"]
+        path = args[1].replace("{owner}/{repo}", env["GH_REPO"].split("/", 1)[1])
+        repo = path.removeprefix("repos/").removesuffix("/commits/shared/check-runs")
+        return json.dumps([{"check_runs": [{"status": "completed", "conclusion": repos[f"{api_host}/{repo}"]}]}])
+
+    def command(cmd, path, env, *args, **kwargs):
+        return env.get("GH_HOST") == host and repos.get(env.get("GH_REPO")) == "success", ""
+
+    monkeypatch.setattr(ci_client, "_gh", gh)
+    monkeypatch.setattr(autopilot, "run_check", command)
+    autopilot._verify_push(db, m, ws, RepoConfig(), target)
+    assert db.milestones("boss")[0].status == "passed"
+
+
+def test_after_push_noninteractive_merge_stays_pending(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci()
+    db.record_check(m.id, True, "green", "shared")
+    monkeypatch.setattr(ci_client, "_gh", lambda *a, **kw: pytest.fail("automatic GitHub probe"))
+    monkeypatch.setattr(autopilot, "run_check", lambda *a, **kw: pytest.fail("automatic gh command"))
+    autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(recheck="touched"), merge=[ws.id, "old", "new"])
+    assert db.milestones("boss")[0].status == "pending"
+
+
+def test_after_push_mixed_ci_stays_pending(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci()
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, "(exit 1)"))
+    failed = {"status": "completed", "conclusion": "failure"}
+    for checks, states in [([failed, {"status": "in_progress"}], []), ([failed], ["pending"]),
+                           ([failed], ["failure", "pending"])]:
+        def gh(args, **kwargs):
+            if any(arg.endswith("/status") for arg in args):
+                status = {"total_count": len(states), "state": "failure" if "failure" in states else "pending",
+                          "statuses": [{"state": state} for state in states]}
+                return json.dumps([status] if "--slurp" in args else status)
+            return json.dumps([{"check_runs": checks}])
+
+        monkeypatch.setattr(ci_client, "_gh", gh)
+        autopilot._verify_push(db, m, ws, RepoConfig(), "678")
+        assert db.milestones("boss")[0].status == "pending"
+
+
+@pytest.mark.variant("A second failure at the same SHA becomes reportable only after a confirmed pass")
+def test_after_push_failure_after_recovery_reported(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci()
+    db.record_check(m.id, True, "green", "previous")
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    for green in (False, True, False, False):
+        monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (green, ""))
+        monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success" if green else "failure")
+        autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(goal_audit=False))
+    reports = [e["payload"]["regressed"] for e in bus.tail(db, kinds=("autopilot.checked",))]
+    assert reports == [[1], [], [1], []]
+
+
 def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     _, ws = root
+    git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
     items = autopilot.milestone_items(db, "boss", [{"title": "CI", "check": "gh pr checks 678", "after_push": "678"}])
     autopilot.set_goal(db, "boss", "Publish", items)
     head = "old"
@@ -637,15 +736,15 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     pending = False
     runs = 0
     check_run = {"status": "in_progress", "conclusion": None}
-    status = {"total_count": 0, "state": "pending"}
+    status = {"total_count": 0, "state": "pending", "statuses": []}
 
     def gh(args, **kwargs):
         nonlocal head
-        commit = f"repos/{{owner}}/{{repo}}/commits/{head}"
+        commit = f"repos/team/project/commits/{head}"
         if move_during_lookup and args[1] == f"{commit}/status":
             head = "advanced"
         return json.dumps({f"{commit}/check-runs": [{"check_runs": [check_run]}],
-                           f"{commit}/status": status}[args[1]])
+                           f"{commit}/status": [status]}[args[1]])
 
     def ci(cmd, path, env, limit, **kwargs):
         nonlocal head, runs
@@ -718,6 +817,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
 @pytest.mark.variant("A stable Git ref can still have stale red or green PR checks when the API head differs")
 def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch):
     _, ws = root
+    git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
     autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
     milestone, = db.milestones("boss")
     autopilot.wait_for_push(db, milestone, "678", "merge", "old")

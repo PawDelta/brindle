@@ -245,6 +245,7 @@ def test_after_push_merge_record_recovers_after_interruption(db, session, monkey
         with pytest.raises(InterruptedError):
             pipeline.merge(db, boss, ws)
     assert db.merged_sha(ws.id) and milestone(db, "CI").status == "pending"
+    git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], home.path)
     head = "old"
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head)
