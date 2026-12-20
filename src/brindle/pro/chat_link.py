@@ -1327,8 +1327,9 @@ class ChatLink:
         """The conversation read again from the server (after a ``conv`` event) and kept on the cached
         row, unless it was removed meanwhile. As ``reread``: a refusal that says the person is no
         longer a member goes to the caller, any other failure leaves the cached row as it was, and
-        the read still owed (its links unknown, ``chat_cache.linked_channels``). An answer settles the
-        reads owed by the conv events applied before it was asked for."""
+        the read still owed (its links unknown, ``chat_cache.linked_channels``). An answer whose links were
+        kept settles the reads owed by the conv events applied before it was asked for; one without
+        links, or older than the cached row, settles nothing."""
         epoch = self._epoch_of(conv) if epoch is None else epoch
         settles = [target for root, target in await self._db(chat_cache.pending_rereads, self.org, conv)
                    if root == chat_cache.CONV_REREAD]
@@ -1346,14 +1347,12 @@ class ChatLink:
         def put(db: DB) -> bool:
             if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
-            kept = chat_cache.keep_conv(db, self.org, conv, got)
-            # The server answered after those events: settled even when the cache already held a newer
-            # version of the conversation than this answer's. An answer naming none of its fields settles nothing.
-            if any(k in got for k in chat_cache.CONV_FIELDS):
+            if not chat_cache.keep_conv(db, self.org, conv, got):
+                return False        # an older answer than the cached row's: still owed
+            # Settled only once the answer's links were kept: one without them leaves the cached links unknown.
+            if "links" in got:
                 with db.tx() as c:
                     chat_cache.settle_conv_rereads(c, self.org, conv, settles)
-            if not kept:
-                return False
             self._publish(db, "conv", conv=conv)
             return True
 

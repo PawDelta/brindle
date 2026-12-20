@@ -683,6 +683,7 @@ class LinksApi(FakeApi):
     def __init__(self, **kw) -> None:
         super().__init__(**kw)
         self.down = False
+        self.answers: list[dict] = []           # answers given before the conversation as it stands
 
     def bootstrap(self) -> dict:
         boot = super().bootstrap()
@@ -692,6 +693,8 @@ class LinksApi(FakeApi):
     def conversation(self, conv: str) -> dict:
         if self.down:
             raise OSError("unreachable")
+        if self.answers:
+            return {"conversation": {"conv": conv, "type": "channel", **self.answers.pop(0)}}
         return super().conversation(conv)
 
 
@@ -722,7 +725,15 @@ def test_failed_link_refresh_after_an_unlink_stops_sharing_across_a_restart_unti
     asyncio.run(again.catch_up("c_general"))
     assert not chat_cache.repo_linked(DB(), ORG, repo)
 
+    # Answers that leave the cached links as they were reconcile nothing: one without links, one older.
     api.down = False
+    for answer in ({"name": "general", "version": 2}, {"name": "general", "links": [repo], "version": 0}):
+        api.answers = [answer]
+        partial = ChatLink(api, FakeTransport(), clock=FakeClock())
+        partial.members.add("c_general")
+        asyncio.run(partial.catch_up("c_general"))
+        assert not chat_cache.repo_linked(db, ORG, repo)
+
     last = ChatLink(api, FakeTransport(), clock=FakeClock())
     last.members.add("c_general")
     asyncio.run(last.catch_up("c_general"))
