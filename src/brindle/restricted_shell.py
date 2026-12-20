@@ -15,7 +15,7 @@ takes shell only in a small positive grammar, and refuses everything else outrig
   may change the shell's state (read, unset, builtin, shopt, trap; printf with -v or a %n
   in its format ...).
 
-Within that grammar, four forms still break the operand reading:
+Within that grammar, these forms still break the operand reading:
 
 - a cd, pushd or popd: later operands are read from somewhere else. Only a cd that is the
   whole command, into a folder of the worktree, passes; the next command then starts there.
@@ -25,7 +25,11 @@ Within that grammar, four forms still break the operand reading:
   like change what an allowed program runs or reads.
 - a git global option other than --no-pager and --no-optional-locks (-c, -C, --git-dir,
   --work-tree, --exec-path ...), and a git argument or option value that names a path outside
-  the worktree (git diff /etc/passwd /dev/null, git tag -F <file>)."""
+  the worktree (git diff /etc/passwd /dev/null, git tag -F <file>).
+- an unquoted pattern (*, ?, [) with a match, or itself, outside the worktree, for any program:
+  the shell lists the names even for one whose operands the read check skips (echo /owner/*).
+- a test or [ file predicate (-e, -f, -d ... and -nt, -ot, -ef) on a file outside the worktree,
+  and locate, which searches names across the whole disk."""
 
 from __future__ import annotations
 
@@ -94,11 +98,19 @@ _GIT_SHORT: dict[str, tuple[str, str]] = {
     "blame": ("bcefhlnpstw", "LSCMO"),
 }
 CLUSTER = "a git short-option cluster it can't read exactly: give each option on its own"
+LOCATE = "locate, which searches names across the whole disk: use find in its worktree"
+_LOCATE = frozenset({"locate", "mlocate", "plocate", "slocate", "glocate"})
+# test and [: the unary operators that look at a file named by the next word, and the binary ones
+# that compare the files on either side.
+_FILE_TESTS = frozenset({"-a", "-b", "-c", "-d", "-e", "-f", "-g", "-h", "-k", "-p", "-r", "-s", "-u", "-w", "-x",
+                         "-G", "-L", "-N", "-O", "-S"})
+_FILE_COMPARISONS = frozenset({"-nt", "-ot", "-ef"})
+_UNQUOTED_PLAIN = re.compile(r"[^*?\[]")
 
 
 def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | None:
     """What the restricted preset never allows in shell ``command`` run from ``cwd`` (one of
-    UNREAD, REDIRECT, SHELL_WORD, CD, BRACES, ENVIRONMENT, GIT_GLOBAL, OUTSIDE), as the ``what``
+    UNREAD, REDIRECT, SHELL_WORD, CD, BRACES, ENVIRONMENT, GIT_GLOBAL, OUTSIDE, LOCATE), as the ``what``
     of the preset's deny; None only for a command inside the grammar the module describes."""
     from brindle.native.permissions import _simple_commands
 
@@ -112,11 +124,16 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
     # With no worktree recorded nothing is inside it: every cd and every path-like git argument is refused.
     root = os.path.realpath(worktree) if worktree else ""
     cwd = cwd or worktree or os.sep
+    globbed = _has_unquoted_pattern(command)
     for words, _after in parsed:
         # Some shells include the parent directory in dot-pattern expansion.
         # scandir never enumerates that entry, so it cannot verify the matches.
         if any(part.startswith(".") and any(c in part for c in "*?[")
                for word in words for part in re.split(r"[/\\]", word)):
+            return OUTSIDE
+        # The shell expands a pattern for every program, name-only ones (echo, printf) included,
+        # whose operands the preset's read check never looks at: each match must be inside.
+        if globbed and not all(_names_inside(word, cwd, root) for word in words if any(c in word for c in "*?[")):
             return OUTSIDE
         words = _program_words(words)
         if words is None or words and "=" in words[0]:    # PATH[0]=x assigns too
@@ -124,6 +141,10 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
         if not words:
             continue
         program = os.path.basename(words[0])
+        if program in _LOCATE:
+            return LOCATE
+        if program in ("test", "[") and not all(_names_inside(word, cwd, root) for word in _predicate_files(words)):
+            return OUTSIDE
         if program in _CD:
             if len(parsed) != 1 or program != "cd" or len(words) != 2 or not _inside_folder(words[1], cwd, root):
                 return CD
@@ -134,6 +155,27 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
             if found:
                 return found
     return None
+
+
+def _has_unquoted_pattern(command: str) -> bool:
+    """Whether a word of ``command`` (one _simple_commands reads) has an unquoted, unescaped
+    *, ? or [ the shell may expand into file names. A quoted pattern (grep 'a*') is plain text."""
+    from brindle.native.permissions import _tokens
+
+    return _tokens(command, _UNQUOTED_PLAIN) is None
+
+
+def _predicate_files(words: list[str]) -> list[str]:
+    """The words a test or [ command (``words``, its program first) names as files: the operand of
+    each unary file operator (-e, -f, -d ...) and both sides of -nt, -ot and -ef."""
+    args = words[1:-1] if words[0] == "[" and words[-1] == "]" else words[1:]
+    files = []
+    for k, arg in enumerate(args):
+        if arg in _FILE_TESTS and k + 1 < len(args):
+            files.append(args[k + 1])
+        elif arg in _FILE_COMPARISONS and 0 < k < len(args) - 1:
+            files += [args[k - 1], args[k + 1]]
+    return files
 
 
 def _has_backtick(command: str) -> bool:
