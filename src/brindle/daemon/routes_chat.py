@@ -407,7 +407,7 @@ def masked_note(text: str, names: list[str]) -> str:
 
 
 def chat_send(db: DB, params: Params, body: Body) -> Any:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     send = ChatSendDTO.model_validate(body)
     payload = _send_payload(send)
@@ -793,7 +793,7 @@ def chat_session_private(db: DB, params: Params, body: Body) -> dict:
     uploader's next pass."""
     from brindle.pro import session_log
 
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     root_id = _local_root(db, params)
     private = ChatPrivateDTO.model_validate(body).private
     with _cache_write(db, sub, link):
@@ -1026,7 +1026,7 @@ def stage_file(db: DB, org: str, sub: str, conv: str, name: str, data: bytes) ->
 
 
 def chat_upload(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     name, data = _attachment(body)
     staged = stage_file(db, org, sub, conv, name, data)
