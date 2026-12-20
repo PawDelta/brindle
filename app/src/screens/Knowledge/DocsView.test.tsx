@@ -363,3 +363,87 @@ describe("docs view", () => {
     );
   });
 });
+
+// Team chat r2 (UC-46, UC-47): a channel's board order, moved on a board a search narrows.
+describe("board order on a filtered board", () => {
+  beforeEach(() => localStorage.setItem("brindle.library.view", "board"));
+
+  const PLANS = [
+    listed("p1", "Pricing alpha", "Design", "root1"),
+    listed("h1", "Refunds", "Design", "root1"),
+    listed("p2", "Pricing beta", "Design", "root1"),
+    listed("h2", "Payouts", "Design", "root1"),
+    listed("p3", "Pricing gamma", "Design", "root1"),
+  ];
+  type Order = { columns: { drafting: string[]; in_review: string[]; approved: string[] }; version: number };
+  const order = (drafting: string[], version: number): Order => ({ columns: { drafting, in_review: [], approved: [] }, version });
+
+  /* A Library of five drafting plans whose channel c1 keeps ``stored``; each PUT of the order goes to ``put``. */
+  function boardClient(stored: () => Order, put: (body: Order) => Promise<Response>) {
+    return new DaemonClient({ baseUrl: "http://daemon.test", token: "t", fetch: async (input, init) => {
+      const path = new URL(String(input)).pathname.replace(/^\/v1/, "");
+      if (path === "/chat/conversations/c1/order") return init?.method === "PUT" ? put(JSON.parse(String(init.body))) : Response.json(stored());
+      const plan = PLANS.find((d) => path.endsWith(`/${d.doc_id}`));
+      const body = path === "/analysis-docs" ? { scope: { kind: "user", id: "u1" }, docs: PLANS }
+        : path === "/analysis-docs/scopes" ? { scopes: SCOPES }
+        : path === "/analysis-docs/topics" ? { topics: [] }
+        : plan ? view(plan) : path.startsWith("/chat/") ? {} : [];
+      return Response.json(body);
+    } });
+  }
+
+  const drawn = () => [...document.querySelectorAll('section[data-column="drafting"] [data-card]')].map((c) => c.getAttribute("data-card"));
+
+  async function narrowed(api: DaemonClient) {
+    render(<DocsView client={api} repo="/r" conv="c1" />);
+    await waitFor(() => expect(drawn()).toEqual(["p1", "h1", "p2", "h2", "p3"]));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search the library" }), { target: { value: "pricing" } });
+    await waitFor(() => expect(drawn()).toEqual(["p1", "p2", "p3"]));
+  }
+
+  it("a move another member's save beat lands on their order, keeping their move and the hidden cards", async () => {
+    let stored = order(["p1", "h1", "p2", "h2", "p3"], 3);
+    const puts: Order[] = [];
+    const api = boardClient(() => stored, async (body) => {
+      puts.push(body);
+      if (puts.length === 1) {
+        stored = order(["p3", "p1", "h1", "p2", "h2"], 4);                // another member moved Pricing gamma to the top first
+        return Response.json({ error: { code: "conflict", message: "another member moved a card first" }, order: stored }, { status: 409 });
+      }
+      stored = { ...body, version: body.version + 1 };
+      return Response.json(stored);
+    });
+    await narrowed(api);
+    fireEvent.click(screen.getByRole("button", { name: "Move Pricing beta up" }));
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[0]).toEqual(order(["p2", "p1", "h1", "h2", "p3"], 3));
+    expect(puts[1]).toEqual(order(["p3", "p2", "p1", "h1", "h2"], 4));
+    await waitFor(() => expect(drawn()).toEqual(["p3", "p2", "p1"]));
+  });
+
+  it("a second move made while the first is saving is saved after it, on the version it returned", async () => {
+    let stored = order(["p1", "h1", "p2", "h2", "p3"], 3);
+    const puts: Order[] = [];
+    let answerFirst!: () => void;
+    const api = boardClient(() => stored, (body) => {
+      puts.push(body);
+      const answer = () => {
+        stored = { ...body, version: body.version + 1 };
+        return Response.json(stored);
+      };
+      if (puts.length > 1) return Promise.resolve(stored.version === body.version ? answer() : Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 }));
+      return new Promise<Response>((resolve) => { answerFirst = () => resolve(answer()); });
+    });
+    await narrowed(api);
+    fireEvent.click(screen.getByRole("button", { name: "Move Pricing gamma up" }));
+    await waitFor(() => expect(drawn()).toEqual(["p1", "p3", "p2"]));
+    fireEvent.click(screen.getByRole("button", { name: "Move Pricing gamma up" }));
+    await waitFor(() => expect(drawn()).toEqual(["p3", "p1", "p2"]));
+    expect(puts).toHaveLength(1);
+    await act(async () => answerFirst());
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1]).toEqual(order(["p3", "p1", "h1", "p2", "h2"], 4));
+    expect(stored.version).toBe(5);
+    expect(drawn()).toEqual(["p3", "p1", "p2"]);
+  });
+});

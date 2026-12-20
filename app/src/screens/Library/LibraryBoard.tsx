@@ -13,7 +13,7 @@ import type { Route } from "../../routes";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
-import { asksTeammate, BOARD_STAGES, builderRoute, buildersOf, changedAgo, isPlanDoc, latestRows, moveCard, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type Builder, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
+import { applyMove, asksTeammate, BOARD_STAGES, builderRoute, buildersOf, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type Builder, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
@@ -139,45 +139,74 @@ function withApplied(records: Map<string, DesignRecord>, means?: Ownership | nul
 }
 
 /* Team chat r2 (UC-46, UC-47): a channel's stored order for the first three columns. Read once, saved whole from
-   the version read; a save another member beat is answered with their order, which is shown instead. */
+   the version read or last saved. Each move is kept as the card's neighbours (CardMove) until it is saved, so the
+   cards a filter hides keep their places, a move made while an earlier one is saving goes after it, on the version
+   that save returned, and a save another member beat is made again on their order, keeping their move too. */
 export type BoardOrderProps = { conv: string; client: Pick<DaemonClient, "chatOrder" | "chatPutOrder"> & Partial<Pick<DaemonClient, "chatWork">> };
+
+/* The moves not saved yet, on top of the order last read or saved (`saved`), and whether a save is on its way. */
+type Unsaved = { conv: string; saved: ChatOrderDTO; moves: CardMove[]; saving: boolean };
+/* How many saves another member may beat in a row before the board shows their order and stops. */
+const BEATEN_AT_MOST = 2;
 
 function useBoardOrder(order?: BoardOrderProps | null) {
   const [state, setState] = useState<{ conv: string; order: ChatOrderDTO } | null>(null);
   const [work, setWork] = useState<{ conv: string; builders: Map<string, Builder> } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const asked = useRef(0);
+  const unsaved = useRef<Unsaved | null>(null);
   const conv = order?.conv, client = order?.client;
   useEffect(() => {
     if (!conv || !client) return;
     const n = ++asked.current;
     let live = true;
+    unsaved.current = null;
     sharedOrder(client, conv).then((got) => n === asked.current && setState({ conv, order: got }), () => undefined);
     (client.chatWork ? sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv) : undefined)?.then((got) => live && setWork({ conv, builders: buildersOf([{ conv, work: got }]) }), () => undefined);
-    return () => { asked.current++; live = false; };
+    return () => { asked.current++; live = false; unsaved.current = null; };
   }, [conv, client]);
   const builders = work && work.conv === conv ? work.builders : undefined;
   const current = state && state.conv === conv ? state.order : null;
-  const save = async (next: ChatOrderDTO) => {
-    if (!conv || !client) return;
-    const n = ++asked.current;
-    setState({ conv, order: next });
-    setNote(null);
+  const shown = (u: Unsaved) => u.moves.reduce(applyMove, u.saved);
+  const flush = async (u: Unsaved, put: BoardOrderProps["client"]) => {
+    u.saving = true;
+    let beaten = 0;
     try {
-      const got = await client.chatPutOrder(conv, next);
-      if (n === asked.current) setState({ conv, order: got });
-    } catch (e) {
-      if (n !== asked.current) return;
-      if (e instanceof DaemonError && e.status === 409) {
-        const theirs = await client.chatOrder(conv).catch(() => current ?? {});
-        if (n !== asked.current) return;
-        setState({ conv, order: theirs });
-        setNote("Someone moved a card first; their order is shown. Move it again if you still want to.");
-      } else {
-        setState({ conv, order: current ?? {} });
-        setNote(e instanceof Error ? e.message : String(e));
+      while (u.moves.length > 0 && unsaved.current === u) {
+        const sent = u.moves.length;
+        try {
+          u.saved = await put.chatPutOrder(u.conv, shown(u));
+          u.moves.splice(0, sent);
+        } catch (e) {
+          if (unsaved.current !== u) return;
+          const lost = e instanceof DaemonError && e.status === 409;
+          const theirs = lost ? await put.chatOrder(u.conv).catch(() => null) : null;
+          if (unsaved.current !== u) return;
+          if (theirs) u.saved = theirs;
+          if (theirs && beaten++ < BEATEN_AT_MOST) {
+            setNote("Someone moved a card first; your move was made on their order.");
+            continue;
+          }
+          u.moves = [];
+          setState({ conv: u.conv, order: u.saved });
+          setNote(lost ? "Someone moved a card first; their order is shown. Move it again if you still want to."
+            : e instanceof Error ? e.message : String(e));
+          return;
+        }
       }
+      if (unsaved.current === u) setState({ conv: u.conv, order: shown(u) });
+    } finally {
+      u.saving = false;
     }
+  };
+  const save = (move: CardMove) => {
+    if (!conv || !client || !current) return;
+    asked.current++;                                                      // a read still on its way no longer counts
+    const u = unsaved.current?.conv === conv ? unsaved.current : (unsaved.current = { conv, saved: current, moves: [], saving: false });
+    u.moves.push(move);
+    setState({ conv, order: shown(u) });
+    setNote(null);
+    if (!u.saving) void flush(u, client);
   };
   return { order: conv ? current : null, save, note, setNote, builders };
 }
@@ -266,8 +295,8 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
   };
   const sorted = newestFirst(latestRows(docs, records));
   const move = (column: OrderColumn, shown: string[], id: string, index: number) => {
-    const next = board.order && moveCard(board.order, id, column, column, index, shown);
-    if (next) void board.save(next);
+    const next = board.order && cardMove(board.order, id, column, column, index, shown);
+    if (next) board.save(next);
   };
   const builtBy = (d: AnalysisDoc): ReactNode => {
     const b = (builders ?? board.builders)?.get(d.id);
