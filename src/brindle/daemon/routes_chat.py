@@ -123,6 +123,19 @@ def _account(db: DB) -> tuple[str, str, Any]:
     return link.org, me["sub"], link
 
 
+def _expected_account(db: DB, params: Params) -> tuple[str, str, Any]:
+    """``_account``, held to the account the app made the request for: ``?expected_org=&expected_sub=``
+    (both or neither). A write the app began as one person must not go out as another, after a sign-in
+    change or a switch of organization that the app has not yet read; without the keys it is ``_account``."""
+    org_want, sub_want = params.get("expected_org"), params.get("expected_sub")
+    if (org_want is None) != (sub_want is None):
+        raise ServiceError("invalid", "expected_org and expected_sub go together", 400)
+    org, sub, link = _account(db)
+    if org_want is not None and (org_want, sub_want) != (org, sub):
+        raise ServiceError("account_changed", "Team chat is signed in as another account now", 409)
+    return org, sub, link
+
+
 @contextmanager
 def _cache_write(db: DB, sub: str, link: Any):
     """Commit a route result only while its original link still owns the cache."""

@@ -185,6 +185,8 @@ export interface ChatPendingDTO {
   state?: "waiting" | "refused";
   code?: string | null;
   at?: number;
+  operation?: "post" | "edit" | "delete";    // absent: a post
+  seq?: number | null;                       // the message an edit or a delete is for
 }
 
 export interface ChatPageDTO {

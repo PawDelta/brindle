@@ -375,17 +375,44 @@ export function orderedColumn(docs: AnalysisDoc[], ids: string[]): AnalysisDoc[]
   return [...newestFirst(docs.filter((d) => !at.has(d.id))), ...placed];
 }
 
-/* The order after a card moves to ``index`` in its own column; null for a drop on another column, which the
-   board refuses (a card changes column only by its stage). ``shown`` is the column as drawn, so a card the order
-   didn't name yet keeps the place it was shown at. The version stays the one read: the save sends it as
-   if_version. */
-export function moveCard(order: ChatOrderDTO, id: string, from: string, to: string, index: number, shown?: string[]): ChatOrderDTO | null {
+/* One card's move within its column, as the person made it on the board as drawn: the card now sits just after
+   ``after`` (null: first) and just before ``before`` (null: last) among the cards ``shown``. A move is kept as these
+   neighbours rather than as a whole column, so it lands the same on an order that changed since (another member's
+   move, a save of the person's own still on its way) and leaves alone every card it doesn't name, including the
+   cards a filter hides from the board. */
+export type CardMove = { column: OrderColumn; id: string; after: string | null; before: string | null; shown: string[] };
+
+/* The move of a card to ``index`` in its own column as drawn (``shown``, or the stored column without it); null for a
+   drop on another column, which the board refuses (a card changes column only by its stage). */
+export function cardMove(order: ChatOrderDTO, id: string, from: string, to: string, index: number, shown?: string[]): CardMove | null {
   if (from !== to || !["drafting", "in_review", "approved"].includes(from)) return null;
   const column = from as OrderColumn;
-  const base = shown ?? order.columns?.[column] ?? [];
-  const rest = base.filter((x) => x !== id);
-  const ids = [...rest.slice(0, Math.max(0, index)), id, ...rest.slice(Math.max(0, index))];
-  return { ...order, columns: { drafting: [], in_review: [], approved: [], ...order.columns, [column]: ids } };
+  const drawn = shown ?? order.columns?.[column] ?? [];
+  const rest = drawn.filter((x) => x !== id);
+  const at = Math.min(Math.max(0, index), rest.length);
+  return { column, id, after: rest[at - 1] ?? null, before: rest[at] ?? null, shown: drawn };
+}
+
+/* ``order`` with ``move`` made on it. The column is the stored one with the cards shown that it doesn't name yet in
+   front, where the board drew them (so a new card keeps the place it was shown at); the moved card goes just after
+   its neighbour above, else just before its neighbour below, and every other card keeps its place. The version
+   stays the one ``order`` has: the save sends it as if_version. */
+export function applyMove(order: ChatOrderDTO, move: CardMove): ChatOrderDTO {
+  const stored = order.columns?.[move.column] ?? [];
+  const named = new Set(stored);
+  const ids = [...move.shown.filter((x) => !named.has(x)), ...stored].filter((x) => x !== move.id);
+  const after = move.after === null ? -1 : ids.indexOf(move.after);
+  const before = move.before === null ? -1 : ids.indexOf(move.before);
+  const at = after >= 0 ? after + 1 : before >= 0 ? before : move.after === null ? 0 : ids.length;
+  ids.splice(at, 0, move.id);
+  return { ...order, columns: { drafting: [], in_review: [], approved: [], ...order.columns, [move.column]: ids } };
+}
+
+/* The order after a card moves to ``index`` in its own column as drawn (``shown``); null for a drop on another
+   column. See cardMove and applyMove. */
+export function moveCard(order: ChatOrderDTO, id: string, from: string, to: string, index: number, shown?: string[]): ChatOrderDTO | null {
+  const move = cardMove(order, id, from, to, index, shown);
+  return move && applyMove(order, move);
 }
 
 /* Team chat r2, the board and Active work linked both ways (UC-17, UC-51). An Active work row that builds a plan
