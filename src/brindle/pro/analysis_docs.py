@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from brindle import paths
 from brindle.pro import analysis_policy
 from brindle.pro.orgkey import OrgKeys, repo_identity
 from brindle.redact import mask_data
@@ -251,8 +252,8 @@ class AnalysisDocs:
             # Different processes can wake senders for the same documents. Read
             # under a process lock, without holding a SQLite transaction during upload.
             with filelock.locked(f"{db_path}.landing-docs.lock"):
-                rows = db.conn.execute("SELECT rowid FROM landing_docs WHERE repo_root=? ORDER BY rowid",
-                                       (self.repo_root,)).fetchall()
+                rows = db.conn.execute(f"SELECT rowid FROM landing_docs WHERE {paths.sql_same('repo_root')} "
+                                       "ORDER BY rowid", (paths.sql_arg(self.repo_root),)).fetchall()
                 for (row_id,) in rows:
                     saved, = db.conn.execute("SELECT document FROM landing_docs WHERE rowid=?", (row_id,)).fetchone()
                     doc = Doc.from_landing_snapshot(json.loads(saved))
@@ -393,7 +394,8 @@ def _uploader(repo_root: str) -> AnalysisDocs:
 
 
 def schedule_landing_docs(db, repo_root: str) -> None:
-    if db.conn.execute("SELECT 1 FROM landing_docs WHERE repo_root=? LIMIT 1", (repo_root,)).fetchone():
+    if db.conn.execute(f"SELECT 1 FROM landing_docs WHERE {paths.sql_same('repo_root')} LIMIT 1",
+                       (paths.sql_arg(repo_root),)).fetchone():
         try:
             _uploader(repo_root).queue.put_nowait(_PendingLandings(db.path))
         except queue.Full:
