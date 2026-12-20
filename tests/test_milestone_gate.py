@@ -221,6 +221,33 @@ def test_after_push_arms_from_local_milestone_merge(db, session, monkeypatch):
     assert runs(log) == 2 and milestone(db, "Local").status == "passed"
 
 
+def test_after_push_follows_expansion(db, repo, session, monkeypatch):
+    _, part, _ = session
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+    base = git.head(repo)
+    pushed = base
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    for title, follows in (("A", ["A"]), ("B", ["A", "B"])):
+        autopilot.set_goal(db, "boss", "Publish", [
+            ("A", "pytest", None), ("B", "pytest", None),
+            ("CI", "gh pr checks 678", None, None, None, None, "678", follows)])
+        ws = part(f"feature-{title}", {title: title}, title)
+        assert pipeline.merge(db, boss, ws).startswith("Merged")
+    git.run(["checkout", "-qb", "pr", base], repo)
+    (repo / "B").write_text("B")
+    git.run(["add", "B"], repo)
+    git.run(["commit", "-qm", "B only"], repo)
+    pushed = git.head(repo)
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
+    autopilot._verify_push(db, milestone(db, "CI"), home, RepoConfig(), "678")
+    assert milestone(db, "CI").status == "pending"
+
+
 def test_after_push_scoped_to_repo(db, session, tmp_path, monkeypatch):
     _, part, _ = session
     web, branch = attach_web(db, tmp_path, monkeypatch)
@@ -301,7 +328,7 @@ def test_after_push_last_worker_merges(db, session, monkeypatch):
     assert m.status == "pending"
     home = db.get_workspace(boss.workspace_id)
     parts, baseline = json.loads(db.mark("boss", f"push_snapshot:{m.id}"))
-    assert parts[-1] == [git.out(["rev-parse", "HEAD^1"], home.path), git.head(home.path)]
+    assert parts[-1] == [git.out(["rev-parse", "HEAD^1"], home.path), git.head(home.path), "CI"]
     assert baseline == remote
 
 

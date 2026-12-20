@@ -651,7 +651,7 @@ def test_after_push_keeps_parts_across_pass(db, pushed_ci, monkeypatch):
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     contents = {"first": {"merge"}, "only-b": {"b"}}
     monkeypatch.setattr(autopilot, "_push_contains_merges",
-                        lambda path, target, pushed, parts: all(end in contents[pushed] for _, end in parts))
+                        lambda path, target, pushed, parts: all(part[1] in contents[pushed] for part in parts))
     autopilot._verify_push(db, m, ws, RepoConfig(), "678")
     m, = db.milestones("boss")
     assert m.status == "passed"
@@ -682,6 +682,38 @@ def test_after_push_merge_resolution(repo, monkeypatch):
     parts = [[parent, landed]]
     assert [autopilot._push_contains_merges(str(repo), "678", head, parts)
             for head in (worker, git.head(repo))] == [False, True]
+
+
+@pytest.mark.variant("A matching hunk at another position must not count as the landed change")
+def test_after_push_repeated_block(repo, monkeypatch):
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    block = "start\none\ntwo\nthree\nbug\nfour\nfive\nsix\nend\n"
+    app = repo / "app.py"
+    app.write_text(block + "separator\n" + block)
+    git.run(["commit", "-qam", "two blocks"], repo)
+    parent = git.head(repo)
+    fixed = block.replace("bug", "fix")
+    app.write_text(fixed + "separator\n" + block)
+    git.run(["commit", "-qam", "fix first"], repo)
+    landed = git.head(repo)
+    app.write_text(block + "separator\n" + fixed)
+    git.run(["commit", "-qam", "fix only second"], repo)
+    assert not autopilot._push_contains_merges(str(repo), "678", git.head(repo), [[parent, landed]])
+
+
+@pytest.mark.variant("A landing with no net change must allow a subsequent changed push")
+def test_after_push_empty_range(repo, monkeypatch):
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    parent = git.head(repo)
+    (repo / "temporary").write_text("temporary")
+    git.run(["add", "temporary"], repo)
+    git.run(["commit", "-qm", "add"], repo)
+    git.run(["revert", "--no-edit", "HEAD"], repo)
+    landed = git.head(repo)
+    (repo / "app.py").write_text("next landing\n")
+    git.run(["commit", "-qam", "next landing"], repo)
+    pushed = git.head(repo)
+    assert autopilot._push_contains_merges(str(repo), "678", pushed, [[parent, landed], [landed, pushed]])
 
 
 @pytest.fixture

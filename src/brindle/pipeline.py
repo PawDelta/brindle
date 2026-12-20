@@ -2401,7 +2401,8 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
                 landed = None
             for m, push_target in followers:
                 snapshot = autopilot.wait_for_push(db, m, push_target, landed or report.sha, None,
-                                                   parent=old_target, unresolved_ref=None if landed else ws.base_branch)
+                                                   parent=old_target, source=gate.milestone.title,
+                                                   unresolved_ref=None if landed else ws.base_branch)
                 observations.append((m, push_target, snapshot))
             ap = db.get_autopilot(gate.root_id)
             if ap and ap.state in ("done", "auditing"):

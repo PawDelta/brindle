@@ -44,7 +44,6 @@ import math
 import os
 import re
 import secrets
-import shutil
 import subprocess
 import time
 from contextlib import nullcontext
@@ -861,33 +860,30 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
 
 def _previous_milestones(db: DB, previous: list[Milestone], current: list[Milestone],
                          items: list[tuple]) -> dict[int, Milestone]:
-    def identity(row, target, follows):
-        return row.title, target, row.repo if target else None, None if follows is None else frozenset(follows)
-
     groups = {}
     for row in previous:
         target = push_target(db, row)
-        key = identity(row, target, push_follows(db, row) if target else None)
-        groups.setdefault(key, []).append(row)
+        follows = push_follows(db, row) if target else None
+        key = row.title, target, row.repo if target else None
+        groups.setdefault(key, []).append((row, follows))
 
     matches = {}
-    edited = []
-    for row, item in zip(current, items):
-        target = item[6] if len(item) > 6 else None
-        key = identity(row, target, item[7] if len(item) > 7 else None)
-        candidates = groups.get(key, [])
-        for index, candidate in enumerate(candidates):
-            if candidate.check_cmd == row.check_cmd:
-                matches[row.id] = candidates.pop(index)
+    # Reserve unedited rows first, then prefer the same scope for a changed command.
+    for same_scope, same_check in ((True, True), (True, False), (False, True), (False, False)):
+        for row, item in zip(current, items):
+            target = item[6] if len(item) > 6 else None
+            if row.id in matches or (not target and not (same_scope and same_check)):
+                continue
+            follows = item[7] if len(item) > 7 else None
+            candidates = groups.get((row.title, target, row.repo if target else None), [])
+            for index, (old, old_follows) in enumerate(candidates):
+                if same_scope and not _same_push_scope(follows, old_follows):
+                    continue
+                if same_check and row.check_cmd != old.check_cmd:
+                    continue
+                matches[row.id] = old
+                candidates.pop(index)
                 break
-        else:
-            if target:
-                edited.append((row, candidates))
-
-    # Reserve all unchanged commands before giving an edited row a snapshot.
-    for row, candidates in edited:
-        if candidates:
-            matches[row.id] = candidates.pop(0)
     return matches
 
 
@@ -982,6 +978,16 @@ def set_goal(db: DB, root_id: str, goal: str,
                 c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                           (root_id, f"after_push:{m.id}", target))
                 if prev:
+                    old_follows = push_follows(db, prev)
+                    if not _same_push_scope(follows, old_follows):
+                        parts, baseline = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}"))
+                        # Untagged legacy ranges may still belong to the new scope.
+                        kept = [part for part in parts if len(part) == 2 or follows is None
+                                or part[2] == m.title or part[2] in follows]
+                        if kept:
+                            c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                                      (root_id, f"push_snapshot:{m.id}", json.dumps([kept, baseline])))
+                        continue  # Recheck the edited scope before restoring a verdict.
                     c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
                               (f"push_snapshot:{m.id}", root_id, f"push_snapshot:{prev.id}"))
             if prev and m.check_cmd != prev.check_cmd:
@@ -2075,6 +2081,12 @@ def push_follows(db: DB, m: Milestone) -> list[str] | None:
     return json.loads(value) if value else None
 
 
+def _same_push_scope(a: list[str] | None, b: list[str] | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    return set(a) == set(b)
+
+
 def remote_head(path: str, target: str) -> str | None:
     """The exact advertised ref, empty if absent, None if the remote couldn't be read."""
     from brindle import git
@@ -2106,12 +2118,12 @@ def _push_snapshot(value: str | None) -> tuple[list, str | None]:
 
 
 def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | None, *,
-                  parent: str | None = None, unresolved_ref: str | None = None) -> str:
+                  parent: str | None = None, unresolved_ref: str | None = None, source: str | None = None) -> str:
     key = f"push_snapshot:{m.id}"
     with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         parts, _ = _push_snapshot(db.mark(m.root_id, key))
         end = {"branch": unresolved_ref, "worker": sha} if unresolved_ref else sha
-        part = [parent or f"{sha}^1", end]
+        part = [parent or f"{sha}^1", end, source or m.title]
         if part not in parts:
             parts.append(part)
         snapshot = json.dumps([parts, baseline])
@@ -2137,7 +2149,7 @@ def _resolve_push_parts(path: str, parts: list) -> list | None:
 
     resolved = []
     try:
-        for parent, end in parts:
+        for parent, end, *source in parts:
             if isinstance(end, dict):
                 history = git.out_once(["rev-list", "--first-parent", "--parents",
                                         f"{parent}..refs/heads/{end['branch']}"], path)
@@ -2149,36 +2161,42 @@ def _resolve_push_parts(path: str, parts: list) -> list | None:
                 if len(trees) != 2 or trees[0] != trees[1]:
                     return None
                 end = landed
-            resolved.append([parent, end])
+            resolved.append([parent, end, *source])
     except git.GitError:
         return None
     return resolved
 
 
 def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool:
-    from brindle import git, private_file
+    from brindle import git
 
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
     try:
         if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
             return False
-        scratch = private_file.make_temp_dir(prefix="brindle-after-push-")
-        try:
-            env = {**os.environ, "GIT_INDEX_FILE": os.path.join(scratch, "index")}
-            git.run_env(["read-tree", pushed], path, env)
-            patch = os.path.join(scratch, "landing.patch")
-            # Undo later landings first so earlier patches see the content they left.
-            for parent, merged in reversed(parts):
-                # Git writes the patch directly to preserve arbitrary blob bytes.
-                git.run(["diff", "--binary", "--no-textconv", "--no-ext-diff", "--no-renames",
-                         "--src-prefix=a/", "--dst-prefix=b/", "--output", patch, parent, merged, "--"], path)
-                result = git.run_env(["apply", "--cached", "-R", "-p1", "--whitespace=nowarn",
-                                      patch], path, env, check=False)
-                if result.returncode or result.stderr:
-                    return False
-            return True
-        finally:
-            shutil.rmtree(scratch)
+        current = pushed
+        tree = git.out_once(["rev-parse", f"{current}^{{tree}}"], path)
+        # Undo newer landings first so their edits don't mask an earlier range.
+        for index, (parent, merged, *_) in enumerate(reversed(parts)):
+            before, after = git.out_once(["rev-parse", f"{parent}^{{tree}}", f"{merged}^{{tree}}"], path).splitlines()
+            if before == after:
+                continue
+            if tree == after:
+                current, tree = parent, before
+                continue
+            # A partial landing can also change the tree on reversal. Applying
+            # the complete range must leave the current tree exactly as it was.
+            if git.out_once(["merge-tree", "--write-tree", f"--merge-base={parent}", current, merged], path) != tree:
+                return False
+            reverted = git.out(["merge-tree", "--write-tree", f"--merge-base={merged}", current, parent], path)
+            if reverted == tree:
+                return False
+            tree = reverted
+            if index + 1 < len(parts):
+                # merge-tree takes commits. Wrap the intermediate tree without updating a ref.
+                current = git.out([*git.identity_args(path), "commit-tree", tree, "-m", "after-push verification"],
+                                  path)
+        return True
     except (git.GitError, OSError):
         return False
 
