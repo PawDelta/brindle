@@ -4206,7 +4206,7 @@ def warm_checks_cmd(workspace_id: str) -> None:
         # A new commit makes this run's result useless (the review and the
         # gate want the new head), so give up and free the check slot.
         gates.check_summary(db, ws, workspaces.config_for(db, ws),
-                            cancel=lambda: gates.head(ws) != sha)
+                            cancel=lambda: gates.head(ws) != sha, kind="warm")
     except gates.Abandoned:
         pass
 

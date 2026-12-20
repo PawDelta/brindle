@@ -24,12 +24,12 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 
 import shutil
 from dataclasses import dataclass, field
 
-from brindle import autopilot, check_scope, filelock, git, workspaces
+from brindle import autopilot, check_scope, check_share, filelock, git, workspaces
 from brindle.config import RepoConfig
 from brindle.db import DB, Workspace
 
@@ -57,16 +57,18 @@ Abandoned = autopilot.CheckCancelled   # raised when a run's ``cancel`` turns tr
 
 
 def run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
-                cancel=None, full: bool = False, against: tuple[str, list[str]] | None = None) -> tuple[bool, str]:
+                cancel=None, full: bool = False, against: tuple[str, list[str]] | None = None, *,
+                kind: check_share.CheckKind = "review", session_id: str | None = None) -> tuple[bool, str]:
     """Run or reuse a check and retain its conclusive outcome for the worker task."""
-    ok, out = _run_checked(db, ws, cmd, env, timeout, cancel, full, against)
+    ok, out = _run_checked(db, ws, cmd, env, timeout, cancel, full, against, kind=kind, session_id=session_id)
     if not timed_out(out):
         db.record_task_check(ws.id, cmd, ok)
     return ok, out
 
 
 def _run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
-                 cancel=None, full: bool = False, against: tuple[str, list[str]] | None = None) -> tuple[bool, str]:
+                 cancel=None, full: bool = False, against: tuple[str, list[str]] | None = None, *,
+                 kind: check_share.CheckKind = "review", session_id: str | None = None) -> tuple[bool, str]:
     """Run ``cmd`` in ``ws``, or reuse the cached PASSING result for the same
     (repo, tree sha, command) if the tree was clean when that result was
     cached: an identical tree hits in any workspace, or the supervisor's
@@ -108,7 +110,9 @@ def _run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: 
     # is cached by its diff, so its pass never satisfies a full run.
     ident = run if diff is None else run + "\n" + "\n".join(diff[1])
     if dirty:
-        return _run_queued(db, ws, run, env, timeout, cancel)
+        if session_id is None:
+            session_id = check_share.owning_session(db, ws)
+        return _run_queued(db, ws, run, env, timeout, cancel, kind=kind, session_id=session_id)
     # One run at a time per (workspace, commit, command): a check warmed when
     # the worker reported, a reviewer's summary and the merge gate can all
     # want the same result at once; the later ones wait, then reuse it.
@@ -123,7 +127,9 @@ def _run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: 
             return True, cached["output"] or ""
         if (shared := _read_outcome(result_file, waiting_since)) is not None:
             return shared
-        ok, out = _run_recorded(db, ws, run, env, timeout, cancel, sha)
+        if session_id is None:
+            session_id = check_share.owning_session(db, ws)
+        ok, out = _run_recorded(db, ws, run, env, timeout, cancel, sha, kind=kind, session_id=session_id)
         if head(ws) == sha and not git.dirty_files(ws.path):
             if ok:
                 db.set_tree_check(ws.repo_root, tree, ident, ok, out)
@@ -153,16 +159,18 @@ def _scoped(ws: Workspace, cmd: str, diff, sha: str | None = None, *, worker: bo
 
 
 def _run_recorded(db: DB, ws: Workspace, run: str, env: dict[str, str], timeout: int, cancel,
-                  sha: str) -> tuple[bool, str]:
+                  sha: str, *, kind: check_share.CheckKind = "review",
+                  session_id: str | None = None) -> tuple[bool, str]:
     """``_run_queued``; a full run of a coverage-scoped check
     (``check_scope.recording``) also records per-test coverage and, when it
     passes on the clean commit ``sha``, leaves the check's coverage map."""
     cfg = _repo_config(ws)
     rec = None if cfg is None else check_scope.recording(ws, run, cfg)
     if rec is None:
-        return _run_queued(db, ws, run, env, timeout, cancel)
+        return _run_queued(db, ws, run, env, timeout, cancel, kind=kind, session_id=session_id)
     try:
-        ok, out = _run_queued(db, ws, rec.command, {**env, **rec.env}, timeout, cancel)
+        ok, out = _run_queued(db, ws, rec.command, {**env, **rec.env}, timeout, cancel,
+                              kind=kind, session_id=session_id)
         if ok and head(ws) == sha and not git.dirty_files(ws.path):
             rec.save(ws.path, sha)
         return ok, out
@@ -233,7 +241,8 @@ def queue_place(since: float):
 
 
 @contextmanager
-def _check_slot(limit: int, cancel=None):
+def _check_slot(limit: int, cancel=None, *, width: int | None = None,
+                kind: check_share.CheckKind = "review", session_id: str | None = None):
     """Hold one of ``limit`` machine-wide slots for a check run, waiting for
     one to come free: several branches' full suites at once swap the machine,
     and every run then takes hours. The slots are lock files under the brindle
@@ -273,7 +282,10 @@ def _check_slot(limit: int, cancel=None):
                     raise Abandoned("slot")
                 time.sleep(SLOT_POLL)
         _dequeue(ticket)
-        yield
+        recording = (nullcontext() if width is None else
+                     check_share.running_ticket(lock_dir, width=width, kind=kind, session_id=session_id))
+        with recording:
+            yield
     finally:
         _dequeue(ticket)
         for f in files:
@@ -404,7 +416,8 @@ def marked(kind: str, ws_id: str) -> bool:
 
 
 def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
-                cancel=None) -> tuple[bool, str]:
+                cancel=None, *, kind: check_share.CheckKind = "review",
+                session_id: str | None = None) -> tuple[bool, str]:
     """Run ``cmd`` once a slot is free (``timeout`` covers the run, not the
     wait). A run that goes far past the command's last passing duration in
     this repo is reported to the supervisor while it is still running."""
@@ -413,15 +426,17 @@ def _run_queued(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: i
     host_slots = host_check_concurrency()
     repo_slots = _concurrency(ws)
     slots = min(repo_slots, host_slots) if repo_slots > 0 else host_slots
-    cpus = str(check_xdist_workers(host_slots))
+    width = check_xdist_workers(host_slots)
+    cpus = str(width)
     # Every repo draws from the same slot pool. These caps also take precedence
     # over inherited values, including for the Vitest run in check_new_tests.py.
     env = {**env, "BRINDLE_CHECK_CPUS": cpus, "PYTEST_XDIST_AUTO_NUM_WORKERS": cpus, "VITEST_MAX_WORKERS": cpus}
-    ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots)
+    ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots, width=width, kind=kind, session_id=session_id)
     if not ok and autopilot.TIMED_OUT in out:
         # A timeout under load says nothing about the code: run once more when
         # there is room, and if it times out again report it as a timeout.
-        ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots)
+        ok, out = _run_once(db, ws, cmd, env, timeout, cancel, slots, width=width, kind=kind,
+                            session_id=session_id, timeout_rerun=True)
         if not ok and autopilot.TIMED_OUT in out:
             out = f"{TIMEOUT_VERDICT} (the machine was too loaded to finish in time)\n{out}"
     return ok, out
@@ -451,20 +466,35 @@ def _baseline(db: DB, ws: Workspace, cmd: str) -> tuple[float | None, float]:
 
 
 def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int,
-              cancel, slots: int) -> tuple[bool, str]:
-    with _check_slot(slots, cancel), _room_for_check(ws, cancel), marker("checks-running", ws.id):
-        last, factor = _baseline(db, ws, cmd)
-        watch = _watch_slow(db, ws, cmd, last, timeout, factor) if last is not None else None
-        started = time.monotonic()
-        try:
-            extra = {} if cancel is None else {"cancel": cancel}
-            ok, out = autopilot.run_check(cmd, ws.path, env, timeout, **extra)
-        finally:
-            if watch:
-                watch.cancel()
-        if ok and not did_no_work(out):
-            db.set_check_duration(ws.repo_root, cmd, time.monotonic() - started, ws.branch)
-        return ok, out
+              cancel, slots: int, *, width: int | None = None, kind: check_share.CheckKind = "review",
+              session_id: str | None = None, timeout_rerun: bool = False) -> tuple[bool, str]:
+    waiting_since = time.monotonic()
+    queue_wait = None
+    try:
+        with ExitStack() as held:
+            held.enter_context(_check_slot(slots, cancel, width=width, kind=kind, session_id=session_id))
+            acquired = time.monotonic()
+            held.enter_context(_room_for_check(ws, cancel))
+            held.enter_context(marker("checks-running", ws.id))
+            last, factor = _baseline(db, ws, cmd)
+            watch = _watch_slow(db, ws, cmd, last, timeout, factor) if last is not None else None
+            started = time.monotonic()
+            queue_wait = acquired - waiting_since
+            try:
+                extra = {} if cancel is None else {"cancel": cancel}
+                ok, out = autopilot.run_check(cmd, ws.path, env, timeout, **extra)
+            finally:
+                if watch:
+                    watch.cancel()
+            if ok and not did_no_work(out):
+                db.set_check_duration(ws.repo_root, cmd, time.monotonic() - started, ws.branch)
+            return ok, out
+    finally:
+        if queue_wait is not None:
+            try:
+                db.increment_check_share(kind, timeout_rerun=timeout_rerun, queue_wait_seconds=queue_wait)
+            except Exception:  # noqa: BLE001 - recording metrics must not break a check
+                pass
 
 
 @contextmanager
@@ -650,7 +680,8 @@ def rule_summary(db: DB, ws: Workspace) -> str:
     return result.summary() if result else ""
 
 
-def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None) -> str:
+def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None, *,
+                  kind: check_share.CheckKind = "review", session_id: str | None = None) -> str:
     """Run the worker's rule packs and each of ``cfg.checks`` (cached by sha)
     in configured order, stopping at the first failed command. Later commands
     are reported as skipped without running or caching them. Produce a short
@@ -664,15 +695,17 @@ def check_summary(db: DB, ws: Workspace, cfg: RepoConfig, cancel=None) -> str:
     lines = [rules] if rules else []
     budget = MAX_FAILURE_CHARS
     failed = False
+    opts = {} if cancel is None else {"cancel": cancel}
+    if kind != "review":
+        opts["kind"] = kind
+    if session_id is not None:
+        opts["session_id"] = session_id
     with queue_place(time.time()):   # one place in the check queue for all its commands
         for cmd in cfg.checks:
             if failed:
                 lines.append(f"SKIP `{cmd}` (skipped: earlier check failed)")
                 continue
-            if cancel is None:
-                ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout)
-            else:
-                ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, cancel=cancel)
+            ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, **opts)
             if ok:
                 lines.append(f"PASS `{cmd}` ({out})" if out.startswith(check_scope.SKIPPED) else f"PASS `{cmd}`")
                 continue
@@ -760,7 +793,8 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
                 if cmd not in reuse:
                     if progress:
                         progress(f"check {n}/{len(cfg.checks)}: {cmd}")
-                    ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, full=diff is None, against=diff)
+                    ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, full=diff is None, against=diff,
+                                          kind="merge_gate", session_id=root_id)
                     if not ok and timed_out(out):
                         raise workspaces.WorkspaceError(
                             f"checks timed out, not a failure: {cmd}; nothing was pushed. "
@@ -775,7 +809,8 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
         yield sha
 
 
-def run(db: DB, ws: Workspace, cfg: RepoConfig, *, review_required: bool) -> Report:
+def run(db: DB, ws: Workspace, cfg: RepoConfig, *, review_required: bool,
+        kind: check_share.CheckKind = "merge_gate", session_id: str | None = None) -> Report:
     r = Report()
     dirty = git.dirty_files(ws.path, tracked_only=True)   # untracked scratch files don't travel with the branch
     if dirty:
@@ -804,7 +839,7 @@ def run(db: DB, ws: Workspace, cfg: RepoConfig, *, review_required: bool) -> Rep
     env = workspaces.workspace_env(ws, cfg)
     with queue_place(time.time()):
         for cmd in cfg.checks:
-            ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout)
+            ok, out = run_checked(db, ws, cmd, env, cfg.check_timeout, kind=kind, session_id=session_id)
             if not ok and timed_out(out):
                 return r.fail(f"{CHECKS_TIMED_OUT}, in {ws.branch}:\n{out}\n"
                               "Nothing is merged; merge again once the machine is quieter.")

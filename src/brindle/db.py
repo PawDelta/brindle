@@ -2046,6 +2046,14 @@ CREATE TABLE IF NOT EXISTS plan_releases (
     at REAL NOT NULL,
     boot TEXT
 );
+-- Aggregate check tuning metrics, bounded to one row per check kind.
+CREATE TABLE IF NOT EXISTS check_share_counters (
+    kind TEXT PRIMARY KEY CHECK (kind IN ('merge_gate', 'milestone', 'review', 'warm')),
+    runs INTEGER NOT NULL,
+    timeout_reruns INTEGER NOT NULL,
+    queue_wait_seconds REAL NOT NULL,
+    idle_budget_wait_seconds REAL NOT NULL
+) WITHOUT ROWID;
 """
 
 
@@ -6879,6 +6887,18 @@ class DB:
                 "seconds=excluded.seconds, updated_at=excluded.updated_at",
                 (repo_root, command, seconds, recorded),
             )
+
+    def increment_check_share(self, kind: str, *, timeout_rerun: bool, queue_wait_seconds: float,
+                              idle_budget_wait_seconds: float = 0.0) -> None:
+        self.conn.execute(
+            "INSERT INTO check_share_counters (kind, runs, timeout_reruns, queue_wait_seconds, idle_budget_wait_seconds) "
+            "VALUES (?, 1, ?, ?, ?) "
+            "ON CONFLICT(kind) DO UPDATE SET runs = check_share_counters.runs + 1, "
+            "timeout_reruns = check_share_counters.timeout_reruns + excluded.timeout_reruns, "
+            "queue_wait_seconds = check_share_counters.queue_wait_seconds + excluded.queue_wait_seconds, "
+            "idle_budget_wait_seconds = check_share_counters.idle_budget_wait_seconds + excluded.idle_budget_wait_seconds",
+            (kind, int(timeout_rerun), queue_wait_seconds, idle_budget_wait_seconds),
+        )
 
     # -- native subagents ----------------------------------------------------
 

@@ -246,7 +246,7 @@ def test_warm_checks_gives_up_when_the_head_moves(db, repo, monkeypatch):
     ws = branch(db, repo, "one")
     seen = {}
 
-    def fake_summary(db_, ws_, cfg, cancel=None):
+    def fake_summary(db_, ws_, cfg, cancel=None, **kw):
         seen["before"] = cancel()
         (Path(ws.path) / "more.py").write_text("y = 1\n")
         sh("git add -A && git commit -qm more", Path(ws.path))
