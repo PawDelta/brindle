@@ -523,6 +523,7 @@ def test_file_resend_retries_the_refused_file_before_its_message(db, tmp_path, b
         assert [(r["client_id"], r["state"]) for r in rows] == [("f1", "refused"), ("m1", "refused")]
 
 
+@pytest.mark.variant("Discard between the last file lookup and resend must leave no orphaned uploads")
 def test_file_resend_does_not_requeue_files_of_a_message_discarded_meanwhile(db, tmp_path, monkeypatch):
     doc, copy = "org_a/c_general", tmp_path / "f1-note.txt"
     copy.write_bytes(b"hello")

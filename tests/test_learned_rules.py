@@ -492,6 +492,7 @@ def _public_reviews(db, root, branches=("feat/a", "feat/b", "feat/c")):
         review(db, root, b, "bare except", reviewer=f"r-{b}")
 
 
+@pytest.mark.variant("Channel membership can disappear during grouping without an account change")
 def test_r2_a_link_lost_during_the_grouping_stops_the_sends(db, tmp_path, pro, team):
     """The channel is left while the model groups: the findings and the index stay here, and the grouping
     itself still files and suggests the rule."""
@@ -510,6 +511,7 @@ def test_r2_a_link_lost_during_the_grouping_stops_the_sends(db, tmp_path, pro, t
     assert s.title == "bare except"
 
 
+@pytest.mark.variant("The channel can disappear while building the index after grouping completes")
 def test_r2_a_link_lost_while_the_index_is_built_stops_the_push(db, tmp_path, pro, team, monkeypatch):
     """The channel is left while a changed rules index is read and masked: it is not pushed."""
     from brindle import chat_cache

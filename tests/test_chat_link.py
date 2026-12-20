@@ -689,6 +689,7 @@ class EndedConnection(FakeConnection):
         return await super().recv()
 
 
+@pytest.mark.variant("A server-ended subscription must disable the link even when settings were already off")
 def test_settings_off_2_the_server_ending_the_persons_subscription_while_off_switches_the_link_off():
     api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
     db = DB()
