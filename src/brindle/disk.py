@@ -1181,14 +1181,18 @@ def _cache_dirs(folder: Path) -> list[Path]:
 
 
 def _pooled(db) -> list[tuple[str, str, float]]:
-    """Pooled checkouts (ready or still being set up): real worktrees that build
-    in the shared cache, recorded apart from workspaces."""
-    return list(db.conn.execute("SELECT path, repo_root, created_at FROM pool_entries"))
+    """Pooled checkouts, ready, still being set up, or claimed and being handed
+    to a new workspace: real worktrees that build in the shared cache,
+    recorded apart from workspaces. Read in one query, and before the
+    workspaces, so a checkout moving from one to the next is never missed."""
+    return list(db.conn.execute(
+        "SELECT path, repo_root, created_at FROM pool_entries "
+        "UNION ALL SELECT path, repo_root, claimed_at FROM pool_claims WHERE state='active'"))
 
 
 def _cache_checkouts(db, root: Path) -> set[Path]:
-    found = [(ws.path, ws.repo_root) for ws in db.find_workspaces()]
-    found += [(path, repo) for path, repo, _ in _pooled(db)]
+    pooled = [(path, repo) for path, repo, _ in _pooled(db)]
+    found = pooled + [(ws.path, ws.repo_root) for ws in db.find_workspaces()]
     return {root} | {Path(path).resolve() for path, repo in found
                      if repo and Path(repo).resolve() == root and Path(path).exists()}
 
@@ -1198,8 +1202,9 @@ def _known_caches(db, here: str | None) -> dict[str, tuple[Path, float]]:
 
     used: dict[Path, float] = {}
     live = set()
-    found = [(ws.path, ws.repo_root, ws.created_at) for ws in db.find_workspaces()]
-    for path, repo, created_at in found + _pooled(db):
+    pooled = _pooled(db)
+    found = pooled + [(ws.path, ws.repo_root, ws.created_at) for ws in db.find_workspaces()]
+    for path, repo, created_at in found:
         if not repo:
             continue
         root = Path(repo).resolve()
@@ -1228,8 +1233,10 @@ def _busy_caches(db) -> set[str]:
         "SELECT DISTINCT w.repo_root FROM agents a JOIN workspaces w ON a.workspace_id = w.id "
         "WHERE a.status IN ('starting', 'processing', 'waiting')")}
     busy |= {ws.repo_root for ws in db.find_workspaces() if ws.repo_root and gates.marked("checks-running", ws.id)}
-    # Background jobs build and test there too, whatever their owner's status.
+    # Background jobs build and test there too, whatever their owner's status;
+    # and a claimed pooled checkout is mid-way to becoming a workspace.
     busy |= {job.repo_root for job in db.list_active_jobs() if job.repo_root}
+    busy |= {r for (r,) in db.conn.execute("SELECT DISTINCT repo_root FROM pool_claims WHERE state='active'")}
     names = {build_caches.repo_cache_dir(r).name for r in busy}
     # A CARGO_TARGET_DIR override sends every repo's builds to one place: if it
     # is a managed cache, any repo at work may be using it.

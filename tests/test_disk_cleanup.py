@@ -1531,13 +1531,19 @@ def test_uplifted_binary_keeps_every_copy_it_could_not_compare(tmp_path):
 
 
 @pytestmark_shared_cache
-def test_shared_cache_keeps_the_copy_a_pooled_checkout_uses(db, shared_cache, tmp_path):
+@pytest.mark.parametrize("state", [pytest.param("ready in the pool", marks=pytest.mark.variant(
+    "a ready pooled checkout is in pool_entries, apart from the claims")), pytest.param(
+    "claimed, its workspace not yet registered",
+    marks=pytest.mark.variant("a claimed checkout is in neither the pool nor the workspaces"))])
+def test_shared_cache_keeps_the_copy_a_pooled_checkout_uses(db, shared_cache, tmp_path, state):
     from brindle.db import PoolEntry
 
     root, worktree, target = shared_cache
     pooled = tmp_path / "pooled"
     sh(f"git worktree add -q --detach {pooled}", root)
     db.add_pool_entry(PoolEntry(str(pooled), str(root), "main", "sha", "pool/1", "fp", None, 1, 50.0))
+    if state.startswith("claimed"):
+        assert db.take_pool_entry(str(root), "main") is not None
     _, live = _shared_cache_copy(target / "debug", "1111111111111111")
     _, pooled_only = _shared_cache_copy(target / "debug", "2222222222222222")   # another dependency version
     message = {"reason": "compiler-artifact", "filenames": ["@target@/debug/deps/libpkg-1111111111111111.rlib"]}
