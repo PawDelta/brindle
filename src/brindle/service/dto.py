@@ -1876,7 +1876,7 @@ class ChatPendingDTO(_DTO):
     code: str | None = None
     at: float | None = None
     # Present for mutations of an existing message. Ordinary posts keep their original shape.
-    operation: Literal["post", "edit", "delete"] | None = Field(None, exclude_if=lambda value: value is None)
+    operation: Literal["post", "edit", "delete", "request"] | None = Field(None, exclude_if=lambda value: value is None)
     seq: int | None = Field(None, exclude_if=lambda value: value is None)
 
 
@@ -2242,6 +2242,7 @@ class ChatTellDTO(_DTO):
     seq: int = Field(ge=1)
     root: int | None = Field(None, ge=1)
     as_: Literal["information", "instruction"] = Field("information", alias="as")
+    expected_text: str | None = None
 
 
 # -- r2: the board order and rule suggestions ----------------------------------------------------------
