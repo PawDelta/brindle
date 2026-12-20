@@ -20,28 +20,29 @@ def check_workspace(tmp_path, monkeypatch):
                      session_root="owner")
 
 
-@pytest.mark.parametrize("steps", [
-    pytest.param([(1, [((), 0)], 6, 0)], id="lone-run"),
-    pytest.param([(2, [((0, 0), 0)], 3, 0), (2, [((3, 0), 3)], 3, 0),
+@pytest.mark.parametrize("utilization, steps", [
+    pytest.param(1.5, [(1, [((), 0)], 6, 0)], id="lone-run",
+                 marks=pytest.mark.variant("clamp above-capacity utilization before giving a lone run half the budget")),
+    pytest.param(1.0, [(2, [((0, 0), 0)], 3, 0), (2, [((3, 0), 3)], 3, 0),
                   (1, [((3, 3, 0), 6)], 3, 0), (1, [((3, 3, 3), 9)], 3, 0)],
                  id="four-arrivals", marks=pytest.mark.variant("queued runs divide a shared CPU budget")),
-    pytest.param([(1, [((), 0)], 6, 0), (1, [((6,), 6)], 6, 0),
+    pytest.param(1.0, [(1, [((), 0)], 6, 0), (1, [((6,), 6)], 6, 0),
                   (1, [((6, 6), 12), ((6, 6), 12)], 1, 0)],
                  id="one-at-a-time", marks=pytest.mark.variant("a full reservation waits and eventually starts at width one")),
-    pytest.param([(2, [((6, 6), 12), ((6,), 6)], 3, 0)], id="run-finishes",
+    pytest.param(1.0, [(2, [((6, 6), 12), ((6,), 6)], 3, 0)], id="run-finishes",
                  marks=pytest.mark.variant("a waiting run adjusts its width when another run releases budget")),
-    pytest.param([(1, [((-12,), 0)], 6, 0)], id="dead-ticket",
+    pytest.param(1.0, [(1, [((-12,), 0)], 6, 0)], id="dead-ticket",
                  marks=pytest.mark.variant("a stale running ticket cannot consume the budget")),
-    pytest.param([(1, [((), None)], 5, 0)], id="windows",
+    pytest.param(1.0, [(1, [((), None)], 5, 0)], id="windows",
                  marks=pytest.mark.variant("reserve CPU for other work when kernel ticks are unavailable")),
-    pytest.param([(2, [((6,), 11), ((6,), 11)], 1, 1)], id="fractional-free-budget",
+    pytest.param(1.0, [(2, [((6,), 11), ((6,), 11)], 1, 1)], id="fractional-free-budget",
                  marks=pytest.mark.variant("count waiting while free budget is positive and too small to admit a run")),
-    pytest.param([(1, [((6, 6), 12), ((6, 6), 12)], None, 0)], id="cancelled-wait",
+    pytest.param(1.0, [(1, [((6, 6), 12), ((6, 6), 12)], None, 0)], id="cancelled-wait",
                  marks=pytest.mark.variant("cancellation during a budget wait releases the slot and never launches")),
 ])
-def test_check_width(db, check_workspace, brindle_home, monkeypatch, steps):
+def test_check_width(db, check_workspace, brindle_home, monkeypatch, utilization, steps):
     monkeypatch.setattr(spawn.os, "cpu_count", lambda: 12)
-    monkeypatch.setattr(config, "user_settings", lambda: {"check_utilization": 1.0})
+    monkeypatch.setattr(config, "user_settings", lambda: {"check_utilization": utilization})
     monkeypatch.setattr(gates, "ROOM_WAIT_MAX", 1.0)
     clock = [0.0]
     waits = []
