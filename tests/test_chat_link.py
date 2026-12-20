@@ -511,6 +511,40 @@ def test_uc23_an_edit_event_on_a_reply_reads_that_reply_again():
     assert cached["message"]["passed"][0]["as"] == "information"
 
 
+def test_an_edit_applied_while_the_first_thread_page_is_read_is_not_lost_to_that_page(monkeypatch):
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    pointer = {"t": "thread", "seq": 2, "at": 1765238402, "by": message(conv, 0, "")["by"], "root": 1, "thread_seq": 1}
+    api = FakeApi(convs={conv: [message(conv, 1, "the reader"), pointer]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    asyncio.run(link.refresh())
+    asyncio.run(link.catch_up(conv))
+    monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
+    reply = {**message(conv, 1, "teh reply"), "root": 1}
+    fixed = {**reply, "text": "the reply", "edited_at": 1765238403}
+
+    def thread(conv_: str, root: int, after: int = 0, limit: int = 50) -> dict:
+        if api.calls.count(("thread",)):
+            return {"replies": [fixed]}
+        api.calls.append(("thread",))
+        stale = {"replies": [reply]}        # read before the edit; it arrives after the edit was applied
+        api.log[conv].append({"t": "edit", "seq": 3, "at": 1765238403, "by": reply["by"], "target": 1, "root": 1})
+        chat_cache.note_head(db, ORG, conv, 3)
+        asyncio.run(link.catch_up(conv))    # the reply is not cached yet: its read waits for the thread
+        return stale
+
+    api.thread = thread
+    routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+    asyncio.run(link.catch_up(conv))        # what the route asked the link for once it saw the read owed
+
+    [cached] = chat_cache.messages(db, ORG, conv, thread=1)
+    assert cached["message"]["text"] == "the reply"
+    assert chat_cache.pending_rereads(db, ORG, conv) == []
+
+
 @pytest.mark.variant("a generic 404 on either edit endpoint used to revoke the entire conversation")
 @pytest.mark.parametrize("root", [0, 1])
 def test_missing_thread_or_message_keeps_membership_and_queued_send_until_revoked(root):

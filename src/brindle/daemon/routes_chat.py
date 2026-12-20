@@ -359,11 +359,16 @@ def chat_thread(db: DB, params: Params, body: Body) -> dict:
     stale, new = False, 0
     try:
         for _ in range(THREAD_PAGES):
+            # An edit applied while the page is read can be newer than its text: what the log had first.
+            asked = int((chat_cache.conv_row(db, org, conv["conv"]) or {}).get("have") or 0)
             # A page of the server's size: it refuses a larger limit (PAGE_MAX is the app's, from the cache).
             page = link.api.thread(conv["conv"], root, chat_cache.thread_head(db, org, conv["conv"], root),
                                    SERVER_PAGE)
             with _cache_write(db, sub, link):
-                new += chat_cache.apply_thread(db, org, conv["conv"], root, page)
+                new += chat_cache.apply_thread(db, org, conv["conv"], root, page, asked=asked)
+                owed = any(r == root for r, _ in chat_cache.pending_rereads(db, org, conv["conv"]))
+            if owed:
+                link.reread_soon(conv["conv"])
             if not page.get("more") or not page.get("replies"):
                 break
     except ChatError as e:

@@ -378,13 +378,15 @@ def _tombstoned(c: sqlite3.Connection, org: str, conv: str, root: int, seq: int)
                      "LIMIT 1", (org, conv, int(seq), int(root))).fetchone() is not None
 
 
-def apply_thread(db: DB, org: str, conv: str, root: int, page: dict) -> int:
+def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: int | None = None) -> int:
     """A thread read from the server (``{"root", "replies", ...}``): each reply kept under its root by
     its thread sequence, merging edits and reply counts with the cached copies.
     The page was read before this runs, so it may be older than what the cache has
     applied since: a deleted message stays deleted (a reply whose ``delete`` event is applied is kept
-    emptied even if never cached) and a root below the floor is not brought back. Returns how many
-    replies were new to the cache."""
+    emptied even if never cached) and a root below the floor is not brought back. ``asked`` is the
+    log's ``have`` when the page was asked for: a reply whose ``edit`` event was applied above it may
+    carry the text from before that edit (its read was settled while the reply was not cached yet), so
+    the read is owed again (``pending_rereads``). Returns how many replies were new to the cache."""
     replies = [m for m in page.get("replies") or [] if isinstance(m, dict) and isinstance(m.get("seq"), int)]
     new = 0
     paths = []
@@ -400,6 +402,12 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict) -> int:
             if reply.get("deleted"):
                 paths += _drop_message_files(c, org, conv, root, reply["seq"])
             reply = _kept(c, org, conv, root, {**reply, "root": int(root)})
+            if asked is not None and c.execute(
+                    "SELECT 1 FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND kind='edit' AND seq>? "
+                    "AND root=? AND json_extract(message, '$.target')=? LIMIT 1",
+                    (org, conv, int(asked), int(root), reply["seq"])).fetchone():
+                c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
+                          (org, conv, int(root), reply["seq"]))
             values = _row_values(reply)
             if c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
                          "WHERE org=? AND conv=? AND thread=? AND seq=? AND (deleted=0 OR ?=1)",

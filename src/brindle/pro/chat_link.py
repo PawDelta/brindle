@@ -820,6 +820,18 @@ class ChatLink:
         except RuntimeError:      # the loop closed meanwhile
             pass
 
+    def reread_soon(self, conv: str) -> None:
+        """From any thread (a thread page applied by a route): read the conversation's owed edits again
+        now, on the link's loop, through a catch-up. Nothing happens while the link is not running; its
+        next catch-up reads them."""
+        loop = self._loop
+        if loop is None or self._stopping or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(self._kick, conv)
+        except RuntimeError:      # the loop closed meanwhile
+            pass
+
     async def run(self) -> None:
         """Connect, live, drop, wait, connect again. A refusal the server names is not a drop: the link
         waits ``RECHECK`` and checks again, and never gives up until the daemon stops."""
@@ -1189,6 +1201,7 @@ class ChatLink:
                     if have >= head:
                         if conv in self._again:
                             self._again.discard(conv)
+                            owed = True     # a kick can be for a read owed since this began (``reread_soon``)
                             continue
                         return applied
                     page = await self._server(self.api.events, conv, have, PAGE)
@@ -1404,10 +1417,13 @@ class ChatLink:
                 # The channel's log holds only the reply's pointer: the thread is read for the question it
                 # answers. Unread (offline), the cached replies are all there is to go by.
                 try:
+                    asked = int((chat_cache.conv_row(mail_db, self.org, conv) or {}).get("have") or 0)
                     page = self.api.thread(conv, root, chat_cache.thread_head(mail_db, self.org, conv, root), PAGE)
                     with cache_lock:
                         if not self._stopping and not self.off:
-                            chat_cache.apply_thread(mail_db, self.org, conv, root, page)
+                            chat_cache.apply_thread(mail_db, self.org, conv, root, page, asked=asked)
+                            if any(r == root for r, _ in chat_cache.pending_rereads(mail_db, self.org, conv)):
+                                self.reread_soon(conv)
                 except Exception:  # noqa: BLE001 - the server could not be asked
                     log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
 
