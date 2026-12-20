@@ -281,6 +281,7 @@ def test_after_push_scoped_to_repo(db, session, tmp_path, monkeypatch):
     assert db.mark("boss", home_key) is None
 
 
+@pytest.mark.variant("A push during the post-merge upload must still verify against the pre-landing baseline")
 def test_after_push_baseline_before_landing(db, session, monkeypatch):
     _, part, _ = session
     boss = db.get_agent("boss")
