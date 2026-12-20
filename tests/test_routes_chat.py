@@ -74,6 +74,22 @@ def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
         assert got.value.code == code
 
 
+def test_rule_account_rejects_stale_reads_and_writes(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.pro import org_profiles
+    from brindle.service.errors import ServiceError
+
+    api = ThreadApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    monkeypatch.setattr(org_profiles, "fetch_library", lambda *args, **kwargs: None)
+    monkeypatch.setattr(routes_chat, "_push_rules", lambda *args: {})
+    params = {"expected_org": api.org, "expected_sub": "usr_previous", "name": "tests"}
+    for route in (routes_chat.chat_rules, routes_chat.chat_put_rule, routes_chat.chat_delete_rule):
+        with pytest.raises(ServiceError) as raised:
+            route(DB(), params, {"text": "run them", "scope": {"kind": "org"}})
+        assert raised.value.code == "account_changed"
+
+
 def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatch):
     api = ThreadApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
