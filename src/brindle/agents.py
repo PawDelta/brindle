@@ -2334,7 +2334,6 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
 
         owner = root_of(db, agent.id)
         hold.enter_context(session_queue_lock(db, owner))
-        session_switch.check_launch_owner(db, owner, agent)
         approved = db.mark(agent.id, session_switch.LAUNCH_BILLING)
         if approved:
             agent._switch_billing = session_switch.ApprovedBilling(**json.loads(approved))
@@ -2342,7 +2341,7 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                 agent._policy_source_id = agent.id
         _launch_resolved(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
                          background_setup=background_setup, model_checked=model_checked, hold=hold,
-                         prompt_sender=prompt_sender)
+                         prompt_sender=prompt_sender, locked_root=owner)
         if approved:
             db.clear_mark_if(agent.id, session_switch.LAUNCH_BILLING, approved)
 
@@ -2350,7 +2349,7 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
 def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, background_setup: bool = False,
                      model_checked: bool = False, hold: ExitStack | None = None,
-                     prompt_sender: str | None = None) -> None:
+                     prompt_sender: str | None = None, locked_root: str | None = None) -> None:
     with _launch_step("profile_s"):
         with _launch_step("profile_managed_s"):
             m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
@@ -2369,6 +2368,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         if why:
             raise AgentError(why)
     if not provider.launches_process:
+        if locked_root is not None:
+            session_switch.check_launch_owner(db, locked_root, agent)
         # Nothing to start: the caller's own subagent does the work.
         if getattr(agent, "_switch_billing", None):
             raise AgentError("the switch destination no longer launches a CLI")
@@ -2390,6 +2391,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                             outcome=outcome)
     if why:
         raise AgentError(why)
+    if locked_root is not None:
+        session_switch.check_launch_owner(db, locked_root, agent)
     from brindle import signin_pause
 
     signin_pause.record_launch(agent)   # who it runs as, so a resume never crosses accounts
@@ -2418,7 +2421,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     if warning:
         print(f"brindle: {warning}", file=sys.stderr)
     with _launch_step("gate_commit_s"):
-        from brindle import identity_lock, session_switch
+        from brindle import identity_lock
 
         billing = agent.__dict__.pop("_switch_billing", None)
         if billing:

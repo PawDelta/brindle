@@ -16,8 +16,11 @@ from test_provider_switch import NOW, _session, spawned, world  # noqa: F401 - s
 
 
 @pytest.fixture(autouse=True)
-def clock(monkeypatch):
+def switch_environment(monkeypatch):
     monkeypatch.setattr("time.time", lambda: NOW)
+    # Worker routing probes the CLI separately from supervisor preflight.
+    monkeypatch.setattr("brindle.providers.which_cli", lambda cli: cli)
+    monkeypatch.setattr("brindle.providers.signed_out", lambda provider, env=None: None)
 
 
 @pytest.mark.parametrize("survivor", ["pane", pytest.param("process", marks=pytest.mark.variant(

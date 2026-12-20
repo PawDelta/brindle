@@ -7,7 +7,7 @@ import pytest
 from brindle import agents, autopilot, config, connections, preflight, provider_switch, providers, session_switch, sessions
 from brindle.db import Task
 from test_provider_switch import _limited, _offer_row, spawned  # noqa: F401
-from test_session_switch import NOW, _send, _session, clock, launch, move_paused_workers, setup, world  # noqa: F401
+from test_session_switch import NOW, _send, _session, launch, move_paused_workers, setup, switch_environment, world  # noqa: F401
 
 
 @pytest.mark.parametrize("staged", [False, pytest.param(True, marks=pytest.mark.variant(
