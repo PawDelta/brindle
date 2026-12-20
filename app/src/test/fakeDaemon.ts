@@ -948,6 +948,7 @@ export class FakeDaemon {
     }
   }
   private nextId = 1;
+  private mutationId = 1;
   private nextSession = 1;
   private nextJob = 1;
 
@@ -3565,11 +3566,12 @@ export class FakeDaemon {
         pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root).map(chatPendingOut),
         have: head, head, floor, stale: false };
     };
+    const acknowledgement = ({ operation, seq, ...row }: ChatPendingDTO) => json(chatPendingOut(row), 202);
     const queued = (pending: ChatPendingDTO) => {
       if (!chat.pending.some((p) => p.client_id === pending.client_id)) chat.pending.push(pending);
       this.publish("chat.changed", { payload: { org, what: "pending", conv: pending.conv,
         client_id: pending.client_id } });
-      return json(chatPendingOut(chat.pending.find((p) => p.client_id === pending.client_id) ?? pending), 202);
+      return acknowledgement(chat.pending.find((p) => p.client_id === pending.client_id) ?? pending);
     };
     const asConv = (c: ChatConvDTO) => json(this.chatConvOut(chat, c));
     const conflict = (message: string, extra: Record<string, unknown>) => json({ error: { code: "conflict", message, ...extra } }, 409);
@@ -3635,7 +3637,7 @@ export class FakeDaemon {
       }
       if (method === "POST" && outbox[2]) {
         Object.assign(row, { state: "waiting", code: null });
-        return json(chatPendingOut(row), 202);
+        return acknowledgement(row);
       }
     }
 
@@ -3997,7 +3999,9 @@ export class FakeDaemon {
         text: body.text as string, state: "waiting", code: null });
     }
     if (part === "messages" && item && (method === "PATCH" || method === "DELETE")) {
-      return queued({ client_id: `edit-${conv}-${item}-${this.nextId}`, conv, root: null,
+      return queued({ client_id: `mutation-${conv}-${item}-${this.mutationId++}`, conv,
+        root: Number(method === "PATCH" ? body.root : query.root) || null,
+        operation: method === "PATCH" ? "edit" : "delete", seq: Number(item),
         text: method === "PATCH" ? (body.text as string) : "", state: "waiting", code: null });
     }
     if (part === "members") {
