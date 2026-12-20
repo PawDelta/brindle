@@ -3699,7 +3699,11 @@ export class FakeDaemon {
         if (!inConv(tellConv)) return notMember();
         const thread = Number(body.root) || 0;
         const rows = thread ? chat.threads[threadKey(tellConv, thread)] ?? [] : chat.messages[tellConv] ?? [];
-        if (!rows.some((x) => x.seq === Number(body.seq) && x.text)) return error("not_found", "that message isn't on this machine", 404);
+        const message = rows.find((x) => x.seq === Number(body.seq));
+        if (!message?.text) return error("not_found", "that message isn't on this machine", 404);
+        if (body.as === "instruction" && body.expected_text !== message.text) {
+          return error("message_changed", "Review the current message before passing it as an instruction.", 409);
+        }
         this.chatTells.push({ root: id, conv: tellConv, seq: Number(body.seq), ...(thread ? { thread } : {}),
           as: body.as === "instruction" ? "instruction" : "information" });
         return json({ queued: true });
