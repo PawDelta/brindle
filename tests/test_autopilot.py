@@ -604,23 +604,32 @@ def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_sessio
         other.conn.close()
 
 
-@pytest.mark.variant("A rewritten push containing only the second worker's patch must stay pending")
+@pytest.mark.variant("Overlapping cherry-picks must both verify, and a missing file from the first must stay pending")
 def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     _, ws = root
     git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
     base = git.head(ws.path)
+    landed = []
     for worker, follows in (("a", ["A", "B"]), ("b", ["B", "A"])):
         autopilot.set_goal(db, "boss", "Publish", [
             ("A", "true", None), ("B", "true", None),
             ("CI", "gh pr checks 678", None, None, None, None, "678", follows)])
         m = db.milestones("boss")[2]
-        (Path(ws.path) / worker).write_text(worker)
-        git.run(["add", worker], ws.path)
+        if worker == "a":
+            (Path(ws.path) / "first.txt").write_text("first\n")
+            git.run(["add", "first.txt"], ws.path)
+        with (Path(ws.path) / "shared.txt").open("a") as shared:
+            shared.write(worker + "\n")
+        git.run(["add", "shared.txt"], ws.path)
         git.run(["commit", "-qm", worker], ws.path)
-        autopilot.wait_for_push(db, m, "678", git.head(ws.path), base)
+        landed.append(git.head(ws.path))
+        autopilot.wait_for_push(db, m, "678", landed[-1], base)
+    git.run(["checkout", "-qb", "pr", base], ws.path)
+    git.run(["commit", "--allow-empty", "-qm", "PR base"], ws.path)
+    git.run(["cherry-pick", *landed], ws.path)
     both = git.head(ws.path)
-    git.run(["checkout", "-qb", "only-b", base], ws.path)
-    git.run(["cherry-pick", both], ws.path)
+    git.run(["rm", "first.txt"], ws.path)
+    git.run(["commit", "-qm", "omit first file"], ws.path)
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)

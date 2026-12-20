@@ -2122,11 +2122,12 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
             env = {**os.environ, "GIT_INDEX_FILE": os.path.join(scratch, "index")}
             git.run_env(["read-tree", pushed], path, env)
             patch = os.path.join(scratch, "landing.patch")
-            for parent, merged in parts:
+            # Undo later landings first so earlier patches see the content they left.
+            for parent, merged in reversed(parts):
                 # Git writes the patch directly to preserve arbitrary blob bytes.
                 git.run(["diff", "--binary", "--no-textconv", "--no-ext-diff", "--no-renames",
                          "--src-prefix=a/", "--dst-prefix=b/", "--output", patch, parent, merged, "--"], path)
-                result = git.run_env(["apply", "--cached", "--check", "-R", "-p1", "--whitespace=nowarn",
+                result = git.run_env(["apply", "--cached", "-R", "-p1", "--whitespace=nowarn",
                                       patch], path, env, check=False)
                 if result.returncode or result.stderr:
                     return False
