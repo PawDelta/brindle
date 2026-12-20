@@ -1270,9 +1270,14 @@ def test_account_grace_keeps_the_chat_cache_and_queue_refuses_access_and_a_sign_
         assert routes_chat._link(db)[0] is link
         plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_general", ("draft", "/messages", {"text": "queued"}))
 
-        for times in ({"iat": now - 7200, "exp": now - 60},          # in its offline grace
-                      {"iat": now - 9000, "exp": now - 7200}):       # past it, not yet renewed
-            sign_in(**times)
+        def corrupt() -> None:                                       # the store can't be read
+            store.path.write_text("not credentials", encoding="ascii")
+            license.clear_cache()
+
+        for unconfirmed in (lambda: sign_in(iat=now - 7200, exp=now - 60),     # in its offline grace
+                            lambda: sign_in(iat=now - 9000, exp=now - 7200),   # past it, not yet renewed
+                            corrupt):
+            unconfirmed()
             await rechecks.next()
             assert acct.link is link and not link._stopping
             assert chat_cache.orgs(db) == [ORG] and queued() == "waiting"

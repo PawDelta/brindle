@@ -409,8 +409,13 @@ def require_entitlement(store=None):
                     store = view
         ent = license.current(refresh=False, store=store)
     except Exception as e:  # noqa: BLE001
-        if isinstance(e, license.LicenseError) and isinstance(e.__cause__, keystore.KeychainReadBlocked):
-            raise SignInBusy(str(e.__cause__)) from e
+        cause = e if isinstance(e, keystore.CredentialError) else e.__cause__
+        if isinstance(cause, keystore.KeychainReadBlocked):
+            raise SignInBusy(str(cause)) from e
+        if isinstance(cause, keystore.CredentialError):
+            # A store that couldn't be read (a declined keychain dialog, a corrupt or loose file) says
+            # nothing about whether anyone is signed in.
+            raise SignInUnconfirmed("brindle couldn't read your sign-in. The Library is unavailable until it can.") from e
         if isinstance(e, license.LoginExpired):
             raise SignInUnconfirmed("Your brindle sign-in needs renewing. The Library is unavailable until it is.") from e
         raise NotEntitled("You're not logged in to brindle. Sign in to use the Library.") from e
