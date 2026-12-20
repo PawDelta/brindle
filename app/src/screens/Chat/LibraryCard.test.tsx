@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { ChatPostDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
-import { StoreContext } from "../../store/useStore";
-import { AskTeammate, type AskClient } from "../Library/AskTeammate";
+import { StoreContext, useAppState } from "../../store/useStore";
+import { AskTeammate, useAskTeammate } from "../Library/AskTeammate";
+import { PendingRow } from "./Pending";
 import { MessageRow } from "./MessageRow";
 
 afterEach(cleanup);
@@ -83,13 +84,27 @@ describe("l2 Library in chat", () => {
     await waitFor(() => expect(card.querySelector<HTMLElement>("[data-action=library-ask]")!.dataset.state).toBe("asked"));
   });
 
-  it("l2 Ask a teammate sends a request to take the plan to the teammate picked", async () => {
+  it("l2 Ask a teammate queues a plan request and exposes a refusal in the channel", async () => {
+    const store = createAppStore();
+    const conv = "c_backlog";
+    store.dispatch({ type: "chat_state", state: { on: true, org: "team", me: { sub: ME },
+      conversations: [{ conv, type: "channel", name: "backlog" }] } });
+    store.dispatch({ type: "chat_open", conv });
     const client = {
       chatMembers: vi.fn(async () => ({ members: [{ kind: "person", sub: "usr_jon", name: "Jon" }, { kind: "person", sub: ME, name: "Me" }] })),
-      chatAskTeammate: vi.fn(async () => ({ client_id: "k", state: "waiting" })),
-    } as unknown as AskClient;
-    render(<AskTeammate client={client} docId="doc_plan" title="Billing plan" me={ME}
-      convs={[{ conv: "c_backlog", type: "channel", name: "backlog" }]} />);
+      chatAskTeammate: async () => ({ client_id: "k", conv, state: "waiting" }),
+      chatSendAgain: async () => ({ client_id: "k", conv, state: "waiting", text: "" }),
+      chatDiscard: async () => ({}),
+    } as unknown as DaemonClient;
+    function BoardAndChannel() {
+      const ask = useAskTeammate(client);
+      const pending = useAppState((s) => s.chat.open[conv]?.pending);
+      return <>
+        {ask && <AskTeammate {...ask} docId="doc_plan" title="Billing plan" />}
+        {pending?.map((p) => <PendingRow key={p.client_id} client={client} pending={p} me={ME} />)}
+      </>;
+    }
+    const { container } = render(<StoreContext.Provider value={store}><BoardAndChannel /></StoreContext.Provider>);
     fireEvent.click(screen.getByRole("button", { name: "Ask a teammate…" }));
     fireEvent.change(screen.getByLabelText("Conversation to ask in"), { target: { value: "c_backlog" } });
     const who = screen.getByLabelText<HTMLSelectElement>("Teammate to ask");
@@ -97,6 +112,20 @@ describe("l2 Library in chat", () => {
     expect([...who.options].map((o) => o.value)).toEqual(["", "usr_jon"]);      // never the person themselves
     fireEvent.change(who, { target: { value: "usr_jon" } });
     fireEvent.click(screen.getByRole("button", { name: "Ask" }));
-    expect((await screen.findByRole("status")).dataset.state).toBe("asked");
+    expect((await screen.findByRole("status")).dataset.state).toBe("queued");
+    const pending = store.getState().chat.open[conv]!.pending[0]!;
+    expect(pending.operation).toBe("request");
+    expect(pending.text).toContain("Billing plan");
+    const refuse = () => act(() => store.dispatch({ type: "chat_pending",
+      pending: { ...pending, state: "refused", code: "not_member" } }));
+    refuse();
+    expect(screen.getByRole("alert").textContent).toContain("not_member");
+    expect(container.querySelector('[data-operation="request"]')?.textContent).toContain("Billing plan");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send again" })));
+    expect(container.querySelector('[data-state="waiting"]')).toBeTruthy();
+    expect(container.querySelector('[data-operation="request"]')?.textContent).toContain("Billing plan");
+    refuse();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Discard" })));
+    expect(store.getState().chat.open[conv]!.pending).toHaveLength(0);
   });
 });
