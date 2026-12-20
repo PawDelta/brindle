@@ -793,6 +793,7 @@ def test_after_push_combined_rows(db, scoped_push, repo, other_scopes, recover_o
     assert verify(combined) == "passed"
 
 
+@pytest.mark.variant("Narrowing to A must accept its verified push even when B landed with that push as its baseline")
 def test_after_push_narrowed_scope_baseline(db, scoped_push):
     edit, verify, pushed = scoped_push
     row, = edit(["A", "B"])
