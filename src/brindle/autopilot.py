@@ -47,6 +47,7 @@ import secrets
 import signal
 import subprocess
 import time
+from collections.abc import Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace as _replace_plan
 from functools import lru_cache
@@ -1038,12 +1039,13 @@ def set_goal(db: DB, root_id: str, goal: str,
         # a gate seeing a new row must already see its after-push designation.
         current = db.milestones(root_id)
         matches = _previous_milestones(db, previous, current, milestones)
-        matched_ids = {old.id for old in matches.values()}
-        unmatched_parts = {}
+        # Verdicts have one predecessor. Landing evidence belongs to every
+        # matching target and scope, even if its old row is repurposed.
+        group_parts = {}
         for old in previous:
-            if old.id not in matched_ids and (target := push_target(db, old)):
+            if target := push_target(db, old):
                 parts, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{old.id}"))
-                unmatched_parts.setdefault((old.title, target, old.repo), []).extend(parts)
+                group_parts.setdefault((old.title, target, old.repo), []).extend(parts)
         for m, item in zip(current, milestones):
             prev = matches.get(m.id)
             target = item[6] if len(item) > 6 else None
@@ -1054,18 +1056,17 @@ def set_goal(db: DB, root_id: str, goal: str,
                               (root_id, f"push_follows:{m.id}", json.dumps(follows)))
                 c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                           (root_id, f"after_push:{m.id}", target))
-                if prev:
-                    old_follows = push_follows(db, prev)
-                    parts, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}"))
-                    extra = unmatched_parts.get((m.title, target, m.repo), [])
-                    kept = _retained_push_parts(parts + extra, m.title, follows)
-                    if kept != parts or not _same_push_scope(follows, old_follows):
-                        if kept:
-                            c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                                      (root_id, f"push_snapshot:{m.id}", json.dumps([kept, kept[-1][3]])))
-                        continue  # Recheck the edited scope before restoring a verdict.
-                    c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
-                              (f"push_snapshot:{m.id}", root_id, f"push_snapshot:{prev.id}"))
+                evidence = group_parts.get((m.title, target, m.repo), [])
+                kept = _ordered_push_parts(part for part in evidence if follows is None or part[2] is None
+                                           or part[2] == m.title or part[2] in follows)
+                parts, _ = _push_snapshot(db.mark(root_id, f"push_snapshot:{prev.id}") if prev else None)
+                if not prev or kept != parts or not _same_push_scope(follows, push_follows(db, prev)):
+                    if kept:
+                        c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                                  (root_id, f"push_snapshot:{m.id}", json.dumps([kept, kept[-1][3]])))
+                    continue  # Recheck the edited scope before restoring a verdict.
+                c.execute("UPDATE agent_marks SET kind=? WHERE agent_id=? AND kind=?",
+                          (f"push_snapshot:{m.id}", root_id, f"push_snapshot:{prev.id}"))
             if prev and m.check_cmd != prev.check_cmd:
                 continue  # The merge evidence still applies, but the verdict belongs to the old command.
             if target and prev:
@@ -2202,12 +2203,15 @@ def _push_snapshot(value: str | None) -> tuple[list, str | None]:
     return parts, baseline
 
 
-def _retained_push_parts(parts: list, title: str, follows: list[str] | None) -> list:
+def _ordered_push_parts(parts: Iterable[list]) -> list:
     kept = {}
     for part in sorted(parts, key=lambda p: p[4]):
-        if follows is None or part[2] is None or part[2] == title or part[2] in follows:
-            # The same landing may have armed several overlapping rows.
-            kept.setdefault(json.dumps(part[:3], sort_keys=True), part)
+        # The same landing may have armed several overlapping rows. A copy
+        # may also have learned its missing baseline on a later observation.
+        key = json.dumps(part[:3], sort_keys=True)
+        first = kept.setdefault(key, part)
+        if first[3] is None and part[3] is not None:
+            kept[key] = [*first[:3], part[3], first[4]]
     return list(kept.values())
 
 
@@ -2313,7 +2317,9 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     resolved = _resolve_push_parts(checkout.path, parts)
     if resolved is None:
         return False, False
+    resolved = _ordered_push_parts(resolved)
     if resolved != parts:
+        baseline = resolved[-1][3]
         recovered = json.dumps([resolved, baseline])
         if not db.swap_mark(m.root_id, key, snapshot, recovered):
             return False, False

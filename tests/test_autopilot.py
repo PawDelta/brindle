@@ -759,18 +759,37 @@ def scoped_push(db, root, monkeypatch):
     return edit, verify, pushed
 
 
-def test_after_push_combined_rows(db, scoped_push):
+@pytest.mark.parametrize("other_scopes,recover_one", [
+    pytest.param([], False, id="consolidate"),
+    pytest.param([["C"]], False, id="repurpose", marks=pytest.mark.variant(
+        "A predecessor assigned to C must still supply its landing to the combined row")),
+    pytest.param([], True, id="recovered", marks=pytest.mark.variant(
+        "One row has resolved the shared landing while its predecessor still stores the worker ref")),
+])
+def test_after_push_combined_rows(db, scoped_push, repo, other_scopes, recover_one):
     edit, verify, pushed = scoped_push
     a, b = edit(["A"], ["B"])
+    shared = "shared"
+    landing = {}
+    if recover_one:
+        base = git.head(repo)
+        (repo / "shared").write_text("shared")
+        git.run(["add", "shared"], repo)
+        git.run(["commit", "-qm", "shared landing"], repo)
+        shared = git.head(repo)
+        landing = dict(parent=base, unresolved_ref=git.out(["branch", "--show-current"], repo))
     for row in (a, b):
-        autopilot.wait_for_push(db, row, "678", "shared", "old")
+        autopilot.wait_for_push(db, row, "678", shared, "old", **landing)
+    if recover_one:
+        pushed.append(shared)
+        assert verify(a) == "passed"
     for row, source in ((b, "B"), (a, "A")):
         autopilot.wait_for_push(db, row, "678", source, "old", source=source)
-    combined, = edit(["A", "B"])
+    combined = edit(["A", "B"], *other_scopes)[0]
     for partial in ("A", "B"):
-        pushed[:] = ["shared", partial]
+        pushed[:] = [shared, partial]
         assert verify(combined) == "pending"
-    pushed[:] = ["shared", "B", "A"]
+    pushed[:] = [shared, "B", "A"]
     assert verify(combined) == "passed"
 
 
