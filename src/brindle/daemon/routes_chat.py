@@ -483,7 +483,7 @@ def _change(db: DB, sub: str, link: Any, conv: str, given: int | None, call, *, 
 
 
 def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     want = ChatCreateConvDTO.model_validate(body)
     if want.type == "dm":
         request = {"type": "dm", "people": [w.id for w in want.members if w.kind == "person"]}
@@ -542,7 +542,7 @@ def chat_remove_member(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_links(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     cached = _conv(db, org, params)
     want = ChatLinksDTO.model_validate(body)
     addresses: dict[str, None] = {}

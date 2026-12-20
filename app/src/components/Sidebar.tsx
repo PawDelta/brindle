@@ -52,7 +52,7 @@ import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
-import { convMark } from "../store/chat";
+import { chatDraftKey, convMark } from "../store/chat";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
 import { Preflight } from "./Preflight";
@@ -742,6 +742,13 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   const client = useContext(DaemonContext);
   const store = useStore();
   const on = useAppState((s) => s.chat.on);
+  const gen = useAppState((s) => s.chat.gen);
+  const org = useAppState((s) => s.chat.org);
+  const sub = useAppState((s) => s.chat.me?.sub);
+  const currentAccount = () => {
+    const chat = store.getState().chat;
+    return chat.on && chat.gen === gen && chat.org === org && chat.me?.sub === sub;
+  };
   const order = useAppState((s) => s.chat.order);
   const convs = useAppState((s) => s.chat.convs);
   const settings = useAppState((s) => s.chat.settings);
@@ -752,13 +759,13 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   const [addresses, setAddresses] = useState<Record<string, string>>({});
   const roots = (repos ?? []).map((r) => r.repo_root).join("\n");
   useEffect(() => {
-    if (!on || !client) return;
+    if (!on || !client || !org || !sub) return;
     let current = true;
     client.chatRepos().then(
       (got) => { if (current) setAddresses(Object.fromEntries(got.repos.map((r) => [r.repo_root, r.address]))); },
       () => { if (current) setAddresses({}); });
     return () => { current = false; };
-  }, [client, on, roots]);
+  }, [client, on, roots, org, sub]);
   if (!on) return null;
   const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
   const channels = rows.filter((r) => r.type === "channel");
@@ -794,7 +801,7 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
   const heading = (label: string, add: string, onAdd: () => void) => (
     <div className="side-h flex shrink-0 items-center">
       {label}
-      {client && <button type="button" className="ml-auto inline-flex size-5 items-center justify-center rounded-sm text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
+      {client && org && sub && <button type="button" className="ml-auto inline-flex size-5 items-center justify-center rounded-sm text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
     </div>
   );
   return (
@@ -809,13 +816,14 @@ function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "na
       {heading("Direct messages", "New message", () => setCreating({ direct: true }))}
       <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" />
-      {creating && client && (
-        <CreateChannel client={client} canPrivate={canPrivate} direct={creating.direct} suggested={creating.suggested}
+      {creating && client && org && sub && (
+        <CreateChannel client={client} account={{ org, sub }} currentAccount={currentAccount}
+          canPrivate={canPrivate} direct={creating.direct} suggested={creating.suggested}
           onClose={() => setCreating(null)}
           onCreated={(conv) => {
             setCreating(null);
             store.dispatch({ type: "chat_conv", conv: conv.conv, row: conv });
-            open(conv.conv);
+            if (currentAccount()) open(conv.conv);
           }} />
       )}
     </div>
@@ -881,6 +889,8 @@ const sheetOnly = (a: Extract<Route, { screen: "session" }>, b: Extract<Route, {
 export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
   const chat = useAppState((s) => s.chat.on);
+  // Drop open creation forms and project suggestions together on an account change.
+  const chatAccount = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
   const railOpen = inProfileRail(route);
   const libraryOpen = inLibrary(route);
   const back = useCallback(() => (onBackFromSettings ? onBackFromSettings() : navigate({ screen: "new" })), [onBackFromSettings, navigate]);
@@ -1080,7 +1090,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
-      <ChatGroups route={route} navigate={navigate} repos={repos} />
+      <ChatGroups key={chatAccount} route={route} navigate={navigate} repos={repos} />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />
       <div className="side-h shrink-0">

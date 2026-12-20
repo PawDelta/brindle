@@ -136,6 +136,24 @@ def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, 
     assert remote.paths().count("GET /analysis-docs/scopes") == 1
 
 
+@pytest.mark.variant("A transient user failure must not mask a simultaneous team denial and replay cached docs")
+def test_listing_mixed_denial_evicts_cached_team_docs(remote):
+    remote.switches = {"store": "on"}
+    remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED})]
+    team = "GET /analysis-docs?scope_kind=group&scope_id=team_1"
+    shared = (200, {"docs": [{"doc_id": "team-doc"}]})
+    unavailable = (503, {"error": "unavailable"})
+    remote.routes[MINE] = [(200, {"docs": []}), (429, {"error": "rate_limited"}), unavailable, unavailable]
+    remote.routes[team] = [shared, unavailable, (403, {"error": "forbidden"}), unavailable]
+    path = "/v1/analysis-docs"
+
+    code, body = _get(path, AUTH)
+    assert code == 200 and [d["doc_id"] for d in body["docs"]] == ["team-doc"]
+    assert _get(path, AUTH) == (200, body)  # Only transient failures.
+    assert _get(path, AUTH)[0] == 403
+    assert _get(path, AUTH)[0] >= 500  # Going offline cannot restore the denied list.
+
+
 @pytest.mark.variant("A 503 must still show documents stored on this Mac when the local Library is selected")
 def test_library_on_this_mac_lists_its_kept_docs_while_the_server_is_refused(remote):
     """With the Library on this Mac, a server listing refused for now (here 503) still lists the docs kept here,
