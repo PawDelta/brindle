@@ -4015,8 +4015,14 @@ def full_message(db: DB, agent_id: str, message_id: int) -> str:
 def render_unread(db: DB, messages: list) -> str:
     """What read_messages returns: one line per held message; one that was
     queued to be pushed (the person's, say) whole, as a push would have."""
-    return "\n".join(one_line(db, m.id, m.body, m.sender_id) if m.held
-                     else m.body if m.sender_id else f"[brindle] {m.body}" for m in messages)
+    from brindle import wake
+
+    def render(m):
+        if m.held or wake.remote_name(m.sender_id) is not None:
+            return one_line(db, m.id, m.body, m.sender_id)
+        return m.body if m.sender_id else f"[brindle] {m.body}"
+
+    return "\n".join(render(m) for m in messages)
 
 
 def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool) -> None:
