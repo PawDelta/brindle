@@ -577,6 +577,66 @@ def chat_on_orgs(db: DB) -> set[str]:
     return {r[0] for r in db.conn.execute("SELECT org FROM chat_person WHERE name='on_since'")}
 
 
+def linked_channels(db: DB, org: str, address: str | None) -> list[str]:
+    """The live channels of ``org`` the person is in, as cached here, whose links name the repository at
+    ``address`` (sorted). Empty for no address, or one that isn't a repository address."""
+    if not address or not ADDRESS.match(address):
+        return []
+    found = []
+    for conv in convs(db, org):
+        if conv.get("ended_at") or conv.get("type") != "channel":
+            continue
+        try:
+            links = json.loads(conv.get("row") or "{}").get("links") or []
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(links, list) and address in links:
+            found.append(conv["conv"])
+    return sorted(found)
+
+
+def repo_linked(db: DB, org: str | None, address: str | None) -> bool:
+    """Whether the repository at ``address`` may share with ``org`` and take the org's word on it (review
+    findings, the rules index, team rules, decisions): only on an explicit, current link, Team chat on here
+    for ``org`` and signed in as someone (``on_since`` and ``me``), and a live channel of ``org`` the person
+    is in whose links name ``address``. A link in another org, a channel linking another repository, or
+    anything unknown is no link. Local reads only: never asks the server or the sign-in."""
+    if not org:
+        return False
+    try:
+        if person(db, org, "on_since") is None or not (person(db, org, "me") or {}).get("sub"):
+            return False
+        return bool(linked_channels(db, org, address))
+    except (sqlite3.Error, ValueError, AttributeError):
+        return False
+
+
+class _Reads:
+    """What :func:`repo_linked` reads through: a connection, without a DB's set-up."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+
+def repo_linked_here(org: str | None, address: str | None) -> bool:
+    """:func:`repo_linked`, read from brindle's database file read-only, for a caller with no DB at hand
+    (a profile lookup). No database, or one that can't be read, is no link."""
+    from brindle.config import db_path
+
+    path = db_path()
+    if not org or not address or not path.exists():
+        return False
+    try:
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return False
+    try:
+        conn.row_factory = sqlite3.Row
+        return repo_linked(_Reads(conn), org, address)  # type: ignore[arg-type]
+    finally:
+        conn.close()
+
+
 def set_person(db: DB, org: str, name: str, value: Any) -> None:
     with db.tx() as c:
         _set(c, org, name, value)

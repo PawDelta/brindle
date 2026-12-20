@@ -625,19 +625,10 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
 def _channel(db: DB, org: str, address: str, prefer: str | None) -> str | None:
     """The channel of ``org`` the person is in whose links name ``address`` (the one the session already
     shows in, if it still does)."""
-    found = []
-    for conv in chat_cache.convs(db, org):
-        if conv.get("ended_at") or conv.get("type") != "channel":
-            continue
-        try:
-            links = json.loads(conv.get("row") or "{}").get("links") or []
-        except (ValueError, AttributeError):
-            continue
-        if isinstance(links, list) and address in links:
-            found.append(conv["conv"])
+    found = chat_cache.linked_channels(db, org, address)
     if prefer in found:
         return prefer
-    return sorted(found)[0] if found else None
+    return found[0] if found else None
 
 
 def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -> str | None:
