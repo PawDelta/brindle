@@ -2197,6 +2197,13 @@ def _push_pending(db: DB, m: Milestone, why: str) -> None:
                     "checked_at=NULL, checked_sha=NULL WHERE id=?", (why, why, m.id))
 
 
+def ready_to_publish(db: DB, m: Milestone) -> bool:
+    """A confirmed pass, or a remote check waiting for its enabling push."""
+    return m.status == "passed" or (
+        m.status == "pending" and bool(push_target(db, m))
+        and (not m.state_why or m.state_why == "waiting for push" or m.state_why.startswith("waiting for push of ")))
+
+
 def _push_snapshot(value: str | None) -> tuple[list, str | None]:
     parts, baseline = json.loads(value) if value else ([], None)
     if isinstance(parts, str):  # goals armed by an earlier version
@@ -2511,12 +2518,13 @@ def settle_checked(db: DB, root_id: str, cfg: RepoConfig, head: str | None, *, n
     with db.tx():
         # LandingIntent.save invalidates affected passes under the same write lock.
         ms = db.milestones(root_id)
-        done = done is not False and bool(ms) and all(m.status == "passed" for m in ms)
+        publishable = done is not False and bool(ms) and all(ready_to_publish(db, m) for m in ms)
+        done = publishable and all(m.status == "passed" for m in ms)
         ap = db.get_autopilot(root_id)
-        audit = audit_due(ap, cfg, head) if done and ap else None
+        audit = audit_due(ap, cfg, head) if publishable and ap else None
         if done and audit is None:
             db.update_autopilot(root_id, state="done", note=None)
-        elif done and audit == "start":
+        elif audit == "start":
             db.update_autopilot(root_id, state="auditing")
         elif done or (ap and ap.state in ("done", "auditing")):
             db.update_autopilot(root_id, state="running")
@@ -2707,7 +2715,8 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             if target and (automatic or merge is not None):
                 # The configured check and gh probes can open the OS keychain.
                 with db.tx():
-                    _push_pending(db, m, "waiting for an explicit CI check")
+                    if db.conn.execute("SELECT 1 FROM milestones WHERE id=? AND status='passed'", (m.id,)).fetchone():
+                        _push_pending(db, m, "waiting for an explicit CI check")
                 was_passed.discard(m.id)
                 continue
             try:
@@ -2807,7 +2816,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     regressed = [m for m in ms if m.id in was_passed and m.status == "failed"]
     if interrupted and not regressed:
         return progress(db, root_id, in_flight=False)
-    failed = next((m for m in ms if m.check_cmd and m.status != "passed" and not push_target(db, m)), None) if pre_pr else None
+    failed = next((m for m in ms if m.check_cmd and not ready_to_publish(db, m)), None) if pre_pr else None
     if pre_pr and failed is None:
         return progress(db, root_id, in_flight=False)
     ms, done, audit, ap = settle_checked(db, root_id, cfg, head, newly_passed=newly_passed, position=position,
@@ -2880,11 +2889,11 @@ AUDIT_HOLD = {
 MAX_AUDIT_PASSES = 2
 
 AUDIT = """You are conducting a fast, final audit to verify: did the updates do what the milestones say they did?
-Every milestone's check command has already passed. Your job is a quick delivery verification: check that the deliverables described in the milestones are genuinely implemented in the code.
+{check_status} Your job is a quick delivery verification: check that the deliverables described in the milestones are genuinely implemented in the code.
 
 The goal: {goal}{detail}
 
-Milestones, each with the check that passed:
+Milestones under audit:
 {milestones}
 
 {work} No check summary will arrive for this audit; don't wait for one.
@@ -2904,13 +2913,13 @@ Call submit_review once and immediately.
 - approved=false only if a concrete milestone deliverable is missing or incomplete, listing each missing item: the milestone it concerns, file:line where it applies, what is missing, and what would close it."""
 
 RE_AUDIT = """You are conducting a fast, bounded re-audit of a finished autopilot goal.
-Prior audits identified specific gaps and recorded decisions.
+{check_status} Prior audits identified specific gaps and recorded decisions.
 DO NOT move the goalposts or introduce new requirements that were not flagged in earlier audits.
 Your job is a quick delivery verification: did the latest updates resolve the previously identified gaps?
 
 The goal: {goal}{detail}
 
-Milestones, each with the check that passed:
+Milestones under audit:
 {milestones}
 
 {work} No check summary will arrive for this audit; don't wait for one.
@@ -2973,7 +2982,7 @@ def audit_due(ap: Autopilot, cfg: RepoConfig, head: str | None) -> str | None:
     return "start"
 
 
-def audit_prompt(db: DB, ap: Autopilot, head: str) -> str:
+def audit_prompt(db: DB, ap: Autopilot, head: str, *, publication: bool = False) -> str:
     ms = [m for m in db.milestones(ap.root_id) if m.kind != SMALL_FIX]   # small fixes have nothing to audit
     lines = [f"{m.position}. {m.title} (check: `{m.check_cmd or 'none'}`)"
              + (f"\n   {m.detail}" if m.detail else "") for m in ms]
@@ -2981,6 +2990,8 @@ def audit_prompt(db: DB, ap: Autopilot, head: str) -> str:
     template = RE_AUDIT if history_text else AUDIT
     prior = f"\nPrior audit notes / accepted decisions:\n{history_text}\n" if history_text else ""
     return template.format(
+        check_status=("Audit the local deliverables for publication. After-push checks still need the pushed commit."
+                      if publication else "Every milestone's check command has already passed."),
         goal=ap.goal, detail=f"\n\n{ap.detail.strip()}" if ap.detail and ap.detail.strip() else "",
         milestones="\n".join(lines), work=(
             f"The work since the goal was set: run `git log --oneline {ap.goal_sha}..{head}` and "
@@ -3009,11 +3020,25 @@ def start_audit(db: DB, root_id: str, ws: Workspace, cfg: RepoConfig | None = No
         agents.close(db, running.id)
     cfg = cfg or workspace_config(ws, session=True)
     profile, _ = agents._review_choice(db, ws, None, cfg)
-    auditor = agents.spawn(db, ws, profile, prompt=audit_prompt(db, ap, head), parent_id=root_id,
+    ms = db.milestones(root_id)
+    if not all(ready_to_publish(db, m) for m in ms):
+        return None
+    publication = any(m.status != "passed" for m in ms)
+    prompt = audit_prompt(db, ap, head, publication=publication)
+    auditor = agents.spawn(db, ws, profile, prompt=prompt, parent_id=root_id,
                            mode="review", background_setup=True, agent_name="reviewer")
-    db.update_autopilot(root_id, auditor_id=auditor.id, audit_sha=head, audit_ok=None)
-    bus.publish_agent(db, "autopilot.audit_started", root_id, auditor_id=auditor.id, sha=head)
-    return auditor
+    with db.tx() as c:
+        current = db.get_autopilot(root_id)
+        if (current and current.state == "auditing" and current.auditor_id == ap.auditor_id
+                and db.milestones(root_id) == ms):
+            if publication:
+                c.execute("INSERT OR REPLACE INTO agent_marks(agent_id,kind,value) VALUES(?,?,?)",
+                          (root_id, "publication_auditor", auditor.id))
+            db.update_autopilot(root_id, auditor_id=auditor.id, audit_sha=head, audit_ok=None)
+            bus.publish_agent(db, "autopilot.audit_started", root_id, auditor_id=auditor.id, sha=head)
+            return auditor
+    agents.close(db, auditor.id)
+    return None
 
 
 def record_accepted_decision(db: DB, root_id: str, decision: str) -> None:
@@ -3025,17 +3050,36 @@ def record_accepted_decision(db: DB, root_id: str, decision: str) -> None:
     bus.publish_agent(db, "autopilot.audit_decision", root_id, decision=decision.strip()[:1000])
 
 
-def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
+def record_audit(db: DB, root_id: str, approved: bool, summary: str, *, auditor_id: str | None = None) -> str:
     """The auditor's verdict. Returns the message for the supervisor."""
-    ap = db.get_autopilot(root_id)
-    bus.publish_agent(db, "autopilot.audit", root_id, approved=approved,
-                      sha=ap.audit_sha if ap else None)
-    sha = (ap.audit_sha or "")[:8] if ap else ""
     root = db.get_agent(root_id)
-    now = _commit(db.get_workspace(root.workspace_id) if root else None, tracked_only=True)
+    ws = db.get_workspace(root.workspace_id) if root else None
+    now = _commit(ws, tracked_only=True)
+    with db.tx():
+        ap = db.get_autopilot(root_id)
+        if ap is None or (auditor_id is not None and ap.auditor_id != auditor_id):
+            return "[brindle] This audit is no longer current."
+        ms = db.milestones(root_id)
+        complete = bool(ms) and all(m.status == "passed" for m in ms)
+        local_audit = (ap.auditor_id and ap.auditor_id == db.mark(root_id, "publication_auditor")
+                       and ms and all(ready_to_publish(db, m) for m in ms))
+        if approved and (ap.state != "auditing" or not (complete or local_audit)):
+            db.update_autopilot(root_id, auditor_id=None, audit_ok=None,
+                                state="running" if ap.state == "auditing" else ap.state)
+            return "[brindle] The goal changed during the audit. Check the milestones again."
+        text = _apply_audit(db, ap, approved, summary, now, complete)
+        bus.publish_agent(db, "autopilot.audit", root_id, approved=approved, sha=ap.audit_sha)
+    if not approved and ws is not None:
+        escapes.audit_gaps(db, ws.repo_root, summary)
+    return text
+
+
+def _apply_audit(db: DB, ap: Autopilot, approved: bool, summary: str, now: str | None, complete: bool) -> str:
+    root_id = ap.root_id
+    sha = (ap.audit_sha or "")[:8]
     entry = f"Audit of {sha} ({'approved' if approved else 'gaps found'}):\n{summary.strip()}"
-    new_history = ((ap.audit_history + "\n\n" + entry) if (ap and ap.audit_history) else entry)
-    if approved and (now is None or now != (ap.audit_sha if ap else None)):
+    new_history = ((ap.audit_history + "\n\n" + entry) if ap.audit_history else entry)
+    if approved and (now is None or now != ap.audit_sha):
         # Work landed (or is uncommitted) since the audit began: an approval of
         # the old commit says nothing about it, so the goal stays open.
         db.update_autopilot(root_id, state="running", note=None, audit_ok=1, auditor_id=None,
@@ -3043,6 +3087,10 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
         return (f"[brindle] Completion audit of {sha}: approved, but your checkout has changed since "
                 "it started, so the goal isn't reached yet. Commit any changes and call "
                 f"check_milestone to audit the current commit.\n\n{summary}")
+    if approved and not complete:
+        db.update_autopilot(root_id, state="running", note=None, audit_ok=1, auditor_id=None,
+                            audit_history=new_history)
+        return f"[brindle] Audit approved the local work at {sha}. After-push checks remain open.\n\n{summary}"
     if approved:
         db.update_autopilot(root_id, state="done", note=None, audit_ok=1, auditor_id=None,
                             audit_history=new_history)
@@ -3054,9 +3102,6 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
     if audit_fails >= MAX_AUDIT_PASSES:
         db.update_autopilot(root_id, state="blocked", note=summary.strip()[:4000], audit_ok=0,
                             auditor_id=None, audit_history=new_history, nudges=0)
-        audit_ws = db.get_workspace(root.workspace_id) if root else None
-        if audit_ws is not None:
-            escapes.audit_gaps(db, audit_ws.repo_root, summary)
         return (f"[brindle] Completion audit of {sha}: GAPS FOUND (persistent after {audit_fails} passes). "
                 "Autopilot paused to avoid an unbounded audit loop. Review the findings below with the "
                 "user: either address the remaining gaps, or record them as accepted scope decisions "
@@ -3065,11 +3110,8 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
 
     db.update_autopilot(root_id, state="running", note=summary.strip()[:4000], audit_ok=0,
                         auditor_id=None, audit_history=new_history)
-    audit_ws = db.get_workspace(root.workspace_id) if root else None
-    if audit_ws is not None:
-        escapes.audit_gaps(db, audit_ws.repo_root, summary)
-    return (f"[brindle] Completion audit of {sha}: GAPS FOUND. The goal isn't reached yet, even "
-            "though every milestone's check passes. If a finding is an accepted scope choice or "
+    return (f"[brindle] Completion audit of {sha}: GAPS FOUND. The goal isn't reached yet. "
+            "If a finding is an accepted scope choice or "
             "trade-off, record it with `record_audit_decision(finding, rationale)` so subsequent audits "
             "do not re-raise it. Otherwise close each gap below (and where a check let a gap through, "
             "tighten it with set_goal), commit, and call check_milestone to re-audit."
@@ -3079,11 +3121,11 @@ def record_audit(db: DB, root_id: str, approved: bool, summary: str) -> str:
 # -- progress -----------------------------------------------------------------
 
 
-def phase_commit(ms: list[Milestone], phase: str) -> str | None:
+def phase_commit(db: DB, ms: list[Milestone], phase: str) -> str | None:
     """The commit every milestone of ``phase`` checked in the session's own
     checkout last passed on, or None when they didn't pass on one (a dirty
     checkout records no commit)."""
-    own = [m for m in ms if m.phase_name == phase and not m.repo]
+    own = [m for m in ms if m.phase_name == phase and not m.repo and not push_target(db, m)]
     shas = {m.passed_sha for m in own} | {m.checked_sha for m in own}
     return shas.pop() if len(shas) == 1 and None not in shas else None
 
@@ -3140,7 +3182,7 @@ def phase_landing(db: DB, root_id: str, now: float | None = None, *,
             message = (f"[brindle autopilot] {subject} Open or push the session PR now." if landing else
                        f"[brindle autopilot] {subject} Phase landing is off (phase_prs), so brindle pushes "
                        "nothing; push or open a PR only if the person asks.")
-            pin = phase_commit(ms, phase) if phase else None
+            pin = phase_commit(db, ms, phase) if phase else None
             if landing and pin and any(m.status != "passed" for m in ms):
                 c.execute("INSERT OR IGNORE INTO phase_prs (root_id, phase, sha) VALUES (?,?,?)",
                           (root_id, phase, pin))

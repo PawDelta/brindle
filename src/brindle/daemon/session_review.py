@@ -114,7 +114,7 @@ def reasons(db: DB, root: Agent, ws: Workspace, *, queued_tasks: list[Task] | No
         out.append("the session has no goal to judge it by")
     elif ms:
         out += [f"milestone {m.position} ({m.title}) hasn't passed its check"
-                for m in ms if m.status != "passed"]
+                for m in ms if not autopilot.ready_to_publish(db, m)]
         if not out:
             head = None if status_cache.tracked_dirty(ws.path) else git.head(ws.path)
             if head and ap.audit_sha and _only_review_edits_since(db, ws, ap.audit_sha):
@@ -415,7 +415,7 @@ def goal_phase(db: DB, root_id: str) -> tuple[str, str | None]:
     reached = ap is not None and ap.state == "done"
     if pr:
         return ("done" if pr["merged_at"] and reached else "pr_open"), pr["url"]
-    if ap is not None and (reached or ms and all(m.status == "passed" for m in ms)):
+    if ap is not None and (reached or ms and all(autopilot.ready_to_publish(db, m) for m in ms)):
         try:
             root, ws = session(db, root_id)
             if not reasons(db, root, ws):
@@ -1657,7 +1657,7 @@ def draft(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
         goal = git.out(["log", "-1", "--format=%s"], ws.path)
     parts = [detail.strip()] if detail and detail.strip() else []
     if titles:
-        parts.append("Milestones, each verified by its check:\n" + "\n".join(f"- {t}" for t in titles))
+        parts.append("Milestones:\n" + "\n".join(f"- {t}" for t in titles))
     return {"title": goal.strip().splitlines()[0], "body": "\n\n".join(parts),
             "base": workspaces.require_base(ws), "branch": ws.branch}
 
@@ -1703,7 +1703,10 @@ class ReadinessWatch:
                     AND (ap.state = 'done'
                         OR (EXISTS (SELECT 1 FROM milestones m WHERE m.root_id = ap.root_id)
                             AND NOT EXISTS (SELECT 1 FROM milestones m WHERE m.root_id = ap.root_id
-                                            AND m.status IS NOT 'passed')))
+                                            AND m.status IS NOT 'passed'
+                                            AND NOT (m.status = 'pending' AND EXISTS (
+                                                SELECT 1 FROM agent_marks a WHERE a.agent_id = m.root_id
+                                                AND a.kind = 'after_push:' || m.id)))))
                 )
         """).fetchone()[0])
 
@@ -1804,8 +1807,7 @@ class ReadinessWatch:
         queue_state = ""
         for (root_id,) in db.conn.execute("SELECT root_id FROM autopilot").fetchall():
             ap, ms = db.get_autopilot(root_id), db.milestones(root_id)
-            # Only a reached goal (or one whose every milestone passes) can be ready: skip the git work otherwise.
-            if ap is None or not (ap.state == "done" or (ms and all(m.status == "passed" for m in ms))):
+            if ap is None or not (ap.state == "done" or (ms and all(autopilot.ready_to_publish(db, m) for m in ms))):
                 now[root_id] = False
                 continue
             # Nor can a session with no branch and base to open a PR from (one on the repo's own

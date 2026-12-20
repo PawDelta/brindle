@@ -236,7 +236,7 @@ def test_session_handover_preserves_audit_history_and_accepted_decisions(db, rep
     if completed:
         sha = autopilot._commit(ws, tracked_only=True)
         db.record_check(db.milestones(old_sup.id)[0].id, True, "Verified", sha)
-        db.update_autopilot(old_sup.id, audit_sha=sha)
+        db.update_autopilot(old_sup.id, audit_sha=sha, state="auditing")
         autopilot.record_audit(db, old_sup.id, True, "Delivered")
         autopilot.sync_goals_file(db, old_sup.id)
     old_ap, old_ms = db.get_autopilot(old_sup.id), db.milestones(old_sup.id)

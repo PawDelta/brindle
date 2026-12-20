@@ -1015,6 +1015,54 @@ def test_after_push_failure_after_recovery_reported(db, pushed_ci, monkeypatch):
     assert reports == [[1], [], [1], []]
 
 
+def test_after_push_stale_audit(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci()
+    auditor = add_agent(db, ws, "audit", mode="review", parent="boss")
+    db.record_check(m.id, True, "", "previous")
+    db.update_autopilot("boss", state="auditing", auditor_id=auditor.id, audit_sha=git.head(ws.path))
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, "red", True))
+    autopilot.check_milestones(db, "boss", ws)
+    assert db.get_autopilot("boss").state == "running"
+    monkeypatch.setattr(agents, "close_later", lambda *args: None)
+    monkeypatch.setattr(agents, "send_message", lambda *args, **kw: None)
+    agents.submit_review(db, auditor.id, True, "approved")
+    ap = db.get_autopilot("boss")
+    assert ap.state == "running" and not ap.audit_ok
+    assert not bus.tail(db, kinds=("autopilot.audit",))
+
+    # Ownership can also move after submit_review identifies the caller.
+    second = add_agent(db, ws, "second", mode="review", parent="boss")
+    replacement = add_agent(db, ws, "replacement", mode="review", parent="boss")
+    db.record_check(m.id, True, "", "shared")
+    db.update_autopilot("boss", state="auditing", auditor_id=second.id)
+
+    def replace_auditor(*args, **kwargs):
+        db.update_autopilot("boss", auditor_id=replacement.id)
+        return ap.audit_sha
+
+    monkeypatch.setattr(autopilot, "_commit", replace_auditor)
+    agents.submit_review(db, second.id, True, "approved")
+    ap = db.get_autopilot("boss")
+    assert (ap.state, ap.auditor_id, ap.audit_ok) == ("auditing", replacement.id, None)
+    assert not bus.tail(db, kinds=("autopilot.audit",))
+
+
+def test_after_push_phase_pin(db, phase_landing_session, monkeypatch):
+    monkeypatch.setattr(autopilot, "landing_on", lambda *args: True)
+    autopilot.set_goal(db, "boss", "Publish", [
+        ("Code", "a", None, None, None, "API"), ("CI", "gh pr checks 7", None, None, None, "API", "7"),
+        ("UI", "c", None, None, None, "UI")])
+    local, remote, _ = db.milestones("boss")
+    db.record_check(local.id, True, "", "local")
+    autopilot.phase_landing(db, "boss")
+    assert not db.conn.execute("SELECT sha FROM phase_prs").fetchall()
+    db.record_check(remote.id, True, "", "cherry-picked")
+    autopilot.phase_landing(db, "boss")
+    assert [r[0] for r in db.conn.execute("SELECT sha FROM phase_prs")] == ["local"]
+
+
 def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     _, ws = root
     git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
