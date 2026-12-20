@@ -1787,6 +1787,7 @@ class BusyOutboxConnection(FakeConnection):
                            "event": {"v": 1, "org": ORG, "conv": "c_other", "seq": 1, "t": "message"}}])
         self.api, self.link = api, None
         self.read = False
+        self.woke_running = False
         self.waiting = asyncio.Event()
 
     async def recv(self) -> str | None:
@@ -1800,6 +1801,7 @@ class BusyOutboxConnection(FakeConnection):
         woken = loop.create_future()
         loop.call_soon(woken.set_result, None)      # after the wake's own callback, which was queued first
         await woken
+        self.woke_running = "c_busy" in getattr(self.link, "_outbound_again", ())
         await self.api.other_sent.wait()
         return None
 
@@ -1826,7 +1828,7 @@ def test_busy_conversation_on_startup_holds_up_neither_the_socket_nor_other_conv
     conn.link = link
 
     async def scenario() -> None:
-        api.loop = asyncio.get_running_loop()
+        api.loop = link._loop = asyncio.get_running_loop()     # as run() sets it, so wake() reaches the loop
         try:
             await link.resume()
         finally:
@@ -1836,6 +1838,7 @@ def test_busy_conversation_on_startup_holds_up_neither_the_socket_nor_other_conv
 
     assert read_at_wait == [True]                       # the socket was read while c_busy waited
     assert cached(db, "c_other") == [1]                 # and its inbound event applied
-    assert api.sent.count("c_busy") == 1                # a wake while it waits starts no second send
+    assert conn.woke_running                            # the wake reached the delivery already in flight
+    assert api.sent.count("c_busy") == 1                # and started no second send
     assert "c_other" in api.sent                        # the other conversation's row left all the same
     assert [r["state"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/c_busy")] == ["waiting"]
