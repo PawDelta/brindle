@@ -1061,7 +1061,9 @@ export interface ChatPendingDTO {
   client_id: string;
   code?: string | null;
   conv: string;
+  operation?: ("post" | "edit" | "delete") | null;
   root?: number | null;
+  seq?: number | null;
   state?: "waiting" | "refused";
   text?: string;
 }
