@@ -488,6 +488,7 @@ def test_c1_an_edit_event_reads_its_message_again_and_the_cache_takes_the_new_te
     assert [c for c in api.calls if c[0] == "around"] == [("around", "c_general", 1)]
 
 
+@pytest.mark.variant("A pass-on must refresh a reply already in the cache even without a first-page fetch in flight")
 def test_uc23_an_edit_event_on_a_reply_reads_that_reply_again():
     # A pass-on of a thread reply is signalled as an edit of it (target, under its root).
     edit = {"t": "edit", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_me"}, "target": 1, "root": 1}
