@@ -30,7 +30,8 @@ STEPS: list[tuple[str, list[str]]] = [
     ("new tests", ["uv", "run", "python", "scripts/check_new_tests.py", "--base", "origin/main"]),
 ]
 PYTEST_STEPS = ("suite", "serial")
-DOC_SUFFIXES = (".md", ".rst", ".txt", ".adoc")
+DOC_SUFFIXES = (".md", ".rst", ".adoc")
+CODE_DIRS = ("src/", "tests/", "scripts/", "app/")
 TAIL_LINES = 15
 BEAT = autopilot.CHECKING_TIMEOUT / 3   # seconds between refreshes of the checking mark
 
@@ -68,17 +69,20 @@ def _run(argv: list[str], cwd: str) -> tuple[int, str]:
 
 def docs_only(path: str, base: str = "origin/main") -> bool:
     """Whether the branch in ``path`` changes only documentation since it left
-    ``base``: files under docs/ or with a doc suffix, outside src/ and tests/
-    (prompts and fixtures there are read by tests). False when nothing
-    changed or git can't say, so the full steps run."""
+    ``base``: markup files (``DOC_SUFFIXES``) outside ``CODE_DIRS``, whose
+    files code and tests read. Committed changes (merge base to HEAD) and
+    local ones (tracked edits, untracked files) all count, so a local revert
+    can't hide a committed code change. False when nothing changed or git
+    can't say, so the full steps run."""
     try:
         start = git.out(["merge-base", base, "HEAD"], path)
-        files = git.paths(["diff", "--name-only", "--no-renames", start], path)
+        files = set(git.paths(["diff", "--name-only", "--no-renames", start, "HEAD"], path))
+        files |= set(git.paths(["diff", "--name-only", "--no-renames", "HEAD"], path))
+        files |= set(git.paths(["ls-files", "--others", "--exclude-standard"], path))
     except (git.GitError, OSError):
         return False
     return bool(files) and all(
-        not f.startswith(("src/", "tests/")) and (f.startswith("docs/") or f.lower().endswith(DOC_SUFFIXES))
-        for f in files)
+        not f.startswith(CODE_DIRS) and f.lower().endswith(DOC_SUFFIXES) for f in files)
 
 
 class Busy(Exception):

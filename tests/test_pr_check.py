@@ -1,3 +1,5 @@
+import pytest
+
 from brindle import autopilot, pr_check
 
 from test_autopilot import root  # noqa: F401  (fixture)
@@ -72,16 +74,39 @@ def test_mark_stays_live_past_the_checking_timeout(db, root, monkeypatch):  # no
     assert seen and all(seen)
 
 
-def test_docs_only_branch_skips_the_pytest_steps(db, root, repo):  # noqa: F811
+
+def _write(repo, path, text="x\n"):
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(text)
+
+
+def _docs_only(repo):
+    _write(repo, "docs/guide.md")
+    _write(repo, "README.md")
+
+
+def _license_text(repo):   # a .txt a build script reads is no documentation
+    _write(repo, "scripts/engine_licenses/MIT.txt")
+
+
+def _source_reverted_locally(repo):   # the committed code change still counts
+    _write(repo, "README.md")
+    _write(repo, "src/pkg/mod.py", "x = 1\n")
+    return lambda: (repo / "src/pkg/mod.py").unlink()
+
+
+@pytest.mark.parametrize("change, steps", [
+    (_docs_only, ["new tests"]),
+    (_license_text, ["suite", "serial", "new tests"]),
+    (_source_reverted_locally, ["suite", "serial", "new tests"]),
+])
+def test_only_a_docs_only_branch_skips_the_pytest_steps(db, root, repo, change, steps):  # noqa: F811
     from brindle import git
 
-    (repo / "docs").mkdir()
-    (repo / "docs" / "guide.md").write_text("# Guide\n")
-    (repo / "README.md").write_text("words\n")
+    after = change(repo)
     git.run(["add", "-A"], repo)
-    git.run(["commit", "-qm", "docs"], repo)
-    ran = []
-    result = pr_check.run(db, "boss", str(repo), runner=lambda argv, cwd: (ran.append(argv), (0, "ok"))[1])
-    assert result.passed
-    assert [s.name for s in result.steps] == ["new tests"]
-    assert len(ran) == 1
+    git.run(["commit", "-qm", "change"], repo)
+    if after:
+        after()
+    result = pr_check.run(db, "boss", str(repo), runner=lambda argv, cwd: (0, "ok"))
+    assert [s.name for s in result.steps] == steps
