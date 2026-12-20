@@ -681,6 +681,8 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         raise VerbError("id is the request's id (request:wr_…)")
     req = _server(ctx, ctx.link.api.request, ident)
     req = req.get("request") if isinstance(req.get("request"), dict) else req
+    if ctx.linked is not None and req.get("conv") != ctx.linked:
+        raise VerbError(LINKED_ONLY + ": that request is not in it")   # a missing channel is not this one
     action = args.get("action")
     if not action:
         lines = [f"request:{ident} {req.get('kind') or ''} {req.get('state') or ''}: {req.get('title') or ''}"]

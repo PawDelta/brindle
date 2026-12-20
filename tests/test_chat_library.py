@@ -263,7 +263,18 @@ def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_
                                                   "files": ["plan.md"]})):
             with pytest.raises(chat_verbs.VerbError):
                 chat_verbs.run(db, "boss", verb, args)
+    # A request of another channel, though it names this session: neither read nor acted on.
+    requests = {"wr_here": CONV, "wr_there": other, "wr_nowhere": None}
+    monkeypatch.setattr(api, "request", lambda ident: {"request": {
+        "request": ident, "kind": "task", "state": "accepted", "title": "secret", "session": "boss",
+        **({"conv": requests[ident]} if requests[ident] else {})}}, raising=False)
+    for ident in ("wr_there", "wr_nowhere"):
+        for args in ({"id": f"request:{ident}"}, {"id": f"request:{ident}", "action": "complete", "summary": "x"}):
+            with pytest.raises(chat_verbs.VerbError):
+                chat_verbs.run(db, "boss", "team_request_status", args)
+    assert "secret" in chat_verbs.run(db, "boss", "team_request_status", {"id": "request:wr_here"})
     assert started == [] and plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{other}") == []
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
     chat_verbs.run(db, "boss", "team_post_message", {"channel": CONV, "kind": "update", "text": "hi"})
     assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["chat"]
 
