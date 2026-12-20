@@ -773,6 +773,7 @@ class GatedBootstrapApi(SettingsApi):
                 gate[1].wait()
 
 
+@pytest.mark.variant("a stale answer that switches chat off again drops a newer pending reactivation")
 def test_stale_bootstrap_read_before_chat_off_answers_while_a_newer_one_brings_chat_back():
     api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
     db = DB()
