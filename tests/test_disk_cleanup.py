@@ -1506,15 +1506,18 @@ def test_shared_cache_failed_mark_keeps_the_repo_even_over_cap(db, shared_cache)
 
 
 @pytestmark_shared_cache
-@pytest.mark.parametrize("profile, manifest", [
-    pytest.param("release", True, id="no test profile built"),
-    pytest.param("debug", False, id="no root Cargo.toml",
+@pytest.mark.parametrize("profile, manifest, opted_out", [
+    pytest.param("release", True, False, id="no test profile built"),
+    pytest.param("debug", False, False, id="no root Cargo.toml",
                  marks=pytest.mark.variant("a nested crate's failed mark must not exempt the cache from the cap")),
+    pytest.param("debug", True, True, id="the repo stopped sharing its target"),
 ])
 def test_shared_cache_default_mark_builds_nothing_when_it_has_nothing_to_mark(db, shared_cache, monkeypatch,
-                                                                             profile, manifest):
+                                                                             profile, manifest, opted_out):
     root, worktree, target = shared_cache
     (root / ".brindle" / "config.json").unlink()
+    if opted_out:
+        (root / ".brindle" / "config.json").write_text('{"shared_cargo_target": false}')
     if manifest:
         (root / "Cargo.toml").write_text("[workspace]\n")
     _shared_cache_copy(target / profile, "0000000000000000")

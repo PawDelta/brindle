@@ -1332,6 +1332,10 @@ def _mark_cache(db, root: Path, target: Path, checkouts: set[Path]) -> dict[Path
             # The launcher's reason can name credential paths: leave it out of the log.
             log.info("brindle: no confined launcher for the cache mark of %s; only the cap applies", root)
             return {}
+        if not config.load_repo_config(root).shared_cargo_target:
+            # Its worktrees no longer build here: marking would rebuild an unused
+            # cache. Sweep nothing; the cap still applies.
+            return {}
         paths = config.scope_paths(root)
         shared = config._read_json(paths["repo"])
         local = config._read_json(paths["local"])
