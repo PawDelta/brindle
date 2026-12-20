@@ -133,6 +133,7 @@ def test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_lis
     import asyncio
 
     from test_chat_link import ORG, FakeApi, FakeTransport
+    from test_routes_chat import link_repo
 
     from brindle import chat_verbs, plan_outbox
     from brindle.native.tools import Toolbox, chat_tools
@@ -147,6 +148,7 @@ def test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_lis
     asyncio.run(link.refresh())                                  # signed in, the channel cached
     monkeypatch.setattr(chat_link, "_active", link)
     monkeypatch.setattr(chat_link, "signed_in_account", lambda: (ORG, "usr_me"))
+    link_repo(db, monkeypatch, conv)
     session_log.note_offered(db, "boss", ORG, conv)              # the uploader found the session offered
 
     def listed(agent_id: str) -> set[str]:
@@ -259,7 +261,7 @@ def test_attachment_approval_files_given_to_the_mcp_tool_reach_the_daemons_permi
 
     from test_chat_library import CONV, LibraryApi
     from test_chat_link import ORG
-    from test_routes_chat import signed_in, synced
+    from test_routes_chat import link_repo, signed_in, synced
 
     from brindle import agents, chat_verbs, plan_outbox
     from brindle.daemon import holds
@@ -271,6 +273,7 @@ def test_attachment_approval_files_given_to_the_mcp_tool_reach_the_daemons_permi
     ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
     started = []
     monkeypatch.setattr(chat_verbs, "_background", started.append)

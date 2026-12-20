@@ -97,6 +97,41 @@ def _offered_session(tmp_path, monkeypatch) -> DB:
     return db
 
 
+@pytest.mark.variant("Unlike an archived channel, the old channel is active and the repo still links elsewhere")
+def test_removed_link_revokes_the_offer_before_the_next_tick(tmp_path, monkeypatch):
+    from brindle import chat_verbs
+
+    db = _offered_session(tmp_path, monkeypatch)
+    assert session_log.offered(db, "root_1")
+    assert chat_verbs._linked(db, "org_1", "root_1") == CONV
+    # The old channel stays active and the repository is still linked elsewhere.
+    other = "d" * 32
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/other"]},
+        {"conv": other, "type": "channel", "links": ["github.com/acme/search"]}]})
+    assert not session_log.offered(db, "root_1")
+    assert not chat_verbs.verbs(db, "root_1")
+    with pytest.raises(chat_verbs.VerbError):
+        chat_verbs._linked(db, "org_1", "root_1")
+    assert not session_log.queue_status(db, "root_1", "renew")
+    session_log.record_request(db, "root_1", "wr_1", CONV, "org_1", "limited", seq=1, sub="usr_me")
+    assert chat_verbs.verbs(db, "root_1") == chat_verbs.REQUEST_SCOPE_VERBS
+
+    # Once re-offered, only the new channel can deliver mentions or answers to earlier questions.
+    assert session_log.note_offered(db, "root_1", "org_1", other)
+    me = {"kind": "person", "sub": "usr_me", "session": "root_1"}
+    jon = {"kind": "person", "sub": "usr_jon", "handle": "jon"}
+    for conv, expected in ((CONV, 0), (other, 2)):
+        events = [
+            {"t": "message", "seq": 1, "id": f"{conv}:1", "by": me, "kind": "question", "text": "Ready?"},
+            {"t": "thread", "seq": 2, "root": 1, "thread_seq": 1, "by": jon},
+            {"t": "message", "seq": 3, "id": f"{conv}:3", "by": jon, "mentions": [me], "text": "Ready."},
+        ]
+        chat_cache.apply_events(db, "org_1", conv, events, head=3)
+        assert session_log.deliver_mail(db, "org_1", conv, events, "usr_me") == expected
+        assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='root_1'").fetchone()[0] == expected
+
+
 def test_shell_provider_cannot_keep_or_reopen_a_team_chat_offer(tmp_path, monkeypatch):
     db = _offered_session(tmp_path, monkeypatch)
     with db.tx() as c:
@@ -469,8 +504,8 @@ def test_the_app_is_told_when_the_delete_a_private_session_owes_changes_hands():
     assert told() == [("session", "root_1")]
 
 
-def test_the_app_is_told_when_a_session_is_offered_again_with_the_same_tag(monkeypatch):
-    db = DB()
+def test_the_app_is_told_when_a_session_is_offered_again_with_the_same_tag(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
     uploaded(db)
     session_log.set_tag(db, "root_1", "cache")
     session_log.set_private(db, "root_1", True)
@@ -757,7 +792,7 @@ def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
     assert "agent" not in first                         # never as one of this session's agents
 
 
-def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_asked(tmp_path):
+def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_asked(tmp_path, monkeypatch):
     # F-inbox-supervisors-9 (spec.md UC-40; mock.html's "Generation numbers" thread): the session's question
     # is a reply in the thread of its own update, and the member's answer in that thread is passed to it.
     from test_chat_link import FakeApi, FakeTransport
@@ -779,13 +814,7 @@ def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_as
             self.calls.append(("thread", conv, root, after))
             return {"replies": [r for r in replies if r["seq"] > after], "more": False}
 
-    db = DB()
-    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
-        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]}]})
-    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
-    db.add_workspace(ws)
-    db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
-    session_log.note_offered(db, "root_1", "org_1", CONV)
+    db = _offered_session(tmp_path, monkeypatch)
     chat_cache.apply_events(db, "org_1", CONV, log, head=3)
 
     link = ChatLink(Api(org="org_1"), FakeTransport())

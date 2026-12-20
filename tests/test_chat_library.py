@@ -13,7 +13,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_chat_link import ORG, FakeApi
-from test_routes_chat import ME, signed_in, synced
+from test_routes_chat import ME, link_repo, signed_in, synced
 
 from brindle import agents, bus, chat_cache, chat_verbs, permission_grants, plan_outbox
 from brindle.daemon import events, holds
@@ -206,6 +206,7 @@ def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_a
     ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
     started, cards = [], []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
@@ -249,6 +250,7 @@ def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_
     ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
     started = []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
@@ -298,6 +300,7 @@ def test_archived_link_a_stale_offer_gives_its_lead_no_team_chat_and_an_unlinked
         synced(db, conv, [said])
     ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
+    link_repo(db, monkeypatch, CONV)
     for lead in ("boss", "req"):
         db.add_agent(Agent(lead, ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
         session_log.note_offered(db, lead, ORG, CONV)
@@ -329,6 +332,7 @@ def test_teammates_text_cannot_close_the_data_wrapper_of_a_library_search_reques
     ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
     monkeypatch.setattr(analysis_docs, "read_doc", lambda db, root, doc: {"files": [{"md": forged}]})
     monkeypatch.setattr(api, "search", lambda args: {"hits": [{"id": "library:d1", "snippet": forged}]}, raising=False)
@@ -368,6 +372,7 @@ def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_a
     ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0, headless=1))
+    link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
     started, asked = [], []
     monkeypatch.setattr(agents, "is_alive", lambda agent: True)
