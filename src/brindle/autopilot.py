@@ -858,13 +858,59 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
     return items
 
 
+def _maximum_weight_pairs(weights: list[list[int]]) -> list[tuple[int, int]]:
+    """Maximum-weight assignment within one group of duplicate milestone rows."""
+    rows, columns = len(weights), len(weights[0])
+    if rows > columns:
+        transposed = [list(column) for column in zip(*weights)]
+        return [(row, column) for column, row in _maximum_weight_pairs(transposed)]
+    # Hungarian algorithm on negated weights. Each row takes one column,
+    # and extra columns stay unmatched. Column zero starts each augmenting path.
+    row_price = [0] * (rows + 1)
+    column_price = [0] * (columns + 1)
+    owner = [0] * (columns + 1)
+    for new_row in range(1, rows + 1):
+        owner[0] = new_row
+        column = 0
+        visited = set()
+        distance = [float("inf")] * (columns + 1)
+        predecessor = [0] * (columns + 1)
+        while owner[column]:
+            visited.add(column)
+            row = owner[column]
+            next_column = 0
+            for candidate in range(1, columns + 1):
+                if candidate in visited:
+                    continue
+                weight = weights[row - 1][candidate - 1]
+                cost = -weight - row_price[row] - column_price[candidate]
+                if cost < distance[candidate]:
+                    distance[candidate] = cost
+                    predecessor[candidate] = column
+                if distance[candidate] < distance[next_column]:
+                    next_column = candidate
+            delta = distance[next_column]
+            for used in visited:
+                row_price[owner[used]] += delta
+                column_price[used] -= delta
+            for candidate in range(1, columns + 1):
+                if candidate not in visited:
+                    distance[candidate] -= delta
+            column = next_column
+        while column:
+            previous = predecessor[column]
+            owner[column] = owner[previous]
+            column = previous
+    return [(owner[column] - 1, column - 1) for column in range(1, columns + 1) if owner[column]]
+
+
 def _previous_milestones(db: DB, previous: list[Milestone], current: list[Milestone],
                          items: list[tuple]) -> dict[int, Milestone]:
     groups = {}
     for row in previous:
         target = push_target(db, row)
         follows = push_follows(db, row) if target else None
-        key = row.title, target, row.repo if target else None
+        key = row.title, target, row.repo if target else row.check_cmd
         sources = set()
         if target:
             parts, _ = _push_snapshot(db.mark(row.root_id, f"push_snapshot:{row.id}"))
@@ -873,28 +919,40 @@ def _previous_milestones(db: DB, previous: list[Milestone], current: list[Milest
                 sources.update(follows)  # Legacy ranges have only the old scope to identify them.
         groups.setdefault(key, []).append((row, follows, sources))
 
-    candidates = []
+    current_groups = {}
     for row, item in zip(current, items):
         target = item[6] if len(item) > 6 else None
         follows = item[7] if len(item) > 7 else None
-        for old, old_follows, sources in groups.get((row.title, target, row.repo if target else None), []):
-            same_check = row.check_cmd == old.check_cmd
-            if not target and not same_check:
-                continue
-            retained = sources if follows is None else sources.intersection([row.title, *follows])
-            same_scope = _same_push_scope(follows, old_follows)
-            # Reserve exact scopes first. For edited scopes prefer the pairing that
-            # preserves the most landed sources before assigning any unmatched rows.
-            rank = (same_scope, 0 if same_scope else len(retained), same_check)
-            candidates.append((rank, row.id, old))
+        key = row.title, target, row.repo if target else row.check_cmd
+        current_groups.setdefault(key, []).append((row, follows))
 
-    candidates.sort(key=lambda pair: pair[0], reverse=True)
     matches = {}
-    used = set()
-    for _, row_id, old in candidates:
-        if row_id not in matches and old.id not in used:
-            matches[row_id] = old
-            used.add(old.id)
+    for key, new_rows in current_groups.items():
+        old_rows = groups.get(key, [])
+        if not old_rows:
+            continue
+        if key[1] is None or len(new_rows) == len(old_rows) == 1:
+            matches.update((new.id, old) for (new, _), (old, _, _) in zip(new_rows, old_rows))
+            continue
+        # Each priority outweighs the total possible gain in lower priorities
+        # across the group: exact scope, unchanged command within that scope,
+        # retained sources, then unchanged command for edited scopes.
+        count = min(len(new_rows), len(old_rows)) + 1
+        exact_command = (1 + sum(len(sources) for _, _, sources in old_rows)) * count
+        exact_scope = exact_command * count
+        weights = []
+        for row, follows in new_rows:
+            scores = []
+            for old, old_follows, sources in old_rows:
+                same_check = row.check_cmd == old.check_cmd
+                retained = sources if follows is None else sources.intersection([row.title, *follows])
+                score = len(retained) * count + same_check
+                if _same_push_scope(follows, old_follows):
+                    score += exact_scope + (exact_command if same_check else 0)
+                scores.append(score)
+            weights.append(scores)
+        for new_index, old_index in _maximum_weight_pairs(weights):
+            matches[new_rows[new_index][0].id] = old_rows[old_index][0]
     return matches
 
 
