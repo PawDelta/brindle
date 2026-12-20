@@ -551,7 +551,9 @@ function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "
 function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fill, keep }: Extract<ChatAction, { type: "chat_page" }>,
   knownFloor = 0): ChatWindow {
   const shown = replace ? w.messages.filter((m) => isHeld(w, m.seq)) : w.messages;
-  const rows = page.messages ?? [];
+  // A fill stops at the next row shown: rows past it belong to the gap after that row, if any, not this one.
+  const next = fill === undefined ? undefined : w.messages.find((m) => m.seq > fill)?.seq;
+  const rows = (page.messages ?? []).filter((m) => next === undefined || m.seq <= next);
   const bySeq = new Map(shown.map((m) => [m.seq, m]));
   for (const m of rows) bySeq.set(m.seq, m);
   // A thread's floor applies to its root, not the reply sequence.
@@ -565,7 +567,6 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   const missing = [...w.gaps];
   const dropped = replace ? w.messages.filter((m) => !isHeld(w, m.seq)).map((m) => m.seq) : [];
   if (fill !== undefined) {
-    const next = w.messages.find((m) => m.seq > fill)?.seq;
     const last = rows[rows.length - 1]?.seq;
     const at = missing.indexOf(fill);
     if (at >= 0) missing.splice(at, 1);

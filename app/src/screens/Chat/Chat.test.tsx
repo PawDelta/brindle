@@ -573,6 +573,12 @@ describe("Chat bounded_window", () => {
     expect(shown()).toContain(hit);
     expect(shown()).not.toContain(hit + 1);          // the rows around it still go
     expect(shown().length).toBeLessThanOrEqual(asked + WINDOW + 1);
+    // Filling the gap before the hit stops at it, so the gap after it still leads to a row picked there.
+    await act(async () => { result.current.newer(); });
+    await waitFor(() => expect(shown()).toContain(hit - 1));
+    const missed = hit + 64;
+    await act(async () => { await result.current.through(missed); });
+    expect(shown()).toContain(missed);
     await arrive(3000);
     expect(shown()).toContain(hit);
     rows[rows.findIndex((m) => m.seq === hit)] = message(hit, "edited");
