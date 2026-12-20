@@ -679,12 +679,15 @@ def test_late_link_shares_only_what_is_written_after_each_new_offer(tmp_path, mo
     assert logged_texts(db) == shared + ["after"]
 
 
-@pytest.mark.parametrize("moved", [
-    pytest.param(False, marks=pytest.mark.variant("The first offer waits until its boundary can be read")),
-    pytest.param(True, marks=pytest.mark.variant("A failed move must not leave the old channel's offer standing")),
+@pytest.mark.parametrize(("moved", "finish_fails"), [
+    pytest.param(False, False, marks=pytest.mark.variant("The first offer waits until its boundary can be read")),
+    pytest.param(True, False, marks=pytest.mark.variant("A failed move must not leave the old channel's offer "
+                                                        "standing")),
+    pytest.param(True, True, marks=pytest.mark.variant("The old offer is closed even when its finish can't be "
+                                                       "queued")),
 ])
 def test_late_link_private_boundary_an_unreadable_transcript_at_a_new_offer_leaves_it_unoffered(
-        tmp_path, monkeypatch, moved):
+        tmp_path, monkeypatch, moved, finish_fails):
     from brindle.native.events import EventLog
 
     db = DB()
@@ -707,11 +710,17 @@ def test_late_link_private_boundary_an_unreadable_transcript_at_a_new_offer_leav
             raise PermissionError("transient")
         return real_stat(self, *args, **kwargs)
 
+    if finish_fails:
+        db.conn.execute("CREATE TEMP TRIGGER fail_status BEFORE INSERT ON plan_outbox WHEN NEW.tail='/status' "
+                        "BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END")
     with monkeypatch.context() as m:
         m.setattr(Path, "stat", stat)
         uploader.tick(3)
+    if finish_fails:
+        db.conn.execute("DROP TRIGGER fail_status")
     assert not session_log.offered(db, "root_1")    # its boundary can't be read: not offered, no start
-    assert _waiting_status_events(db)[-1:] == (["finish"] if moved else [])
+    assert _waiting_status_events(db)[-1:] == (["finish"] if moved and not finish_fails else
+                                               ["start"] if moved else [])
     if moved:
         _link(db, "org_1", CONV)                    # back in #search before a tick could read the boundary
     uploader.tick(4)                                # readable again: offered from the end it has now

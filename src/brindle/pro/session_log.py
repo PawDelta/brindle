@@ -134,9 +134,8 @@ def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
     its new audience. When that end can't be read, the error is raised and nothing is saved, so the session
     stays unoffered until the uploader's next check can read it. A failed move away from a standing offer
     finishes that offer first, so a return to it is a new start too, never a resumption over the gap."""
-    standing = False
-    try:
-        with _lock(root_id), db.tx() as c:
+    with _lock(root_id):
+        with db.tx() as c:
             before = c.execute("SELECT org, conv, private, log_seq FROM chat_sessions WHERE root_id=?",
                                (root_id,)).fetchone()
             if before is not None and before["private"]:
@@ -144,21 +143,43 @@ def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
             standing = bool(before is not None and before["conv"])
             start = not standing or before["org"] != org or before["conv"] != conv
             fields: dict[str, Any] = {"org": org, "conv": conv}
+            failed: OSError | None = None
             if start:
-                fields["log_seq"] = max(int((before["log_seq"] if before else 0) or 0),
-                                        _transcript_end(db, root_id))
-            _save(c, root_id, **fields)
-            return start
-    except OSError:
-        if standing:
-            try:
-                finished = queue_status(db, root_id, "finish")
-            except ValueError:
-                finished = False
-            if not finished:
-                with _lock(root_id), db.tx() as c:
-                    _save(c, root_id, conv="")
-        raise
+                try:
+                    end = _transcript_end(db, root_id)
+                except OSError as e:
+                    failed = e
+                else:
+                    fields["log_seq"] = max(int((before["log_seq"] if before else 0) or 0), end)
+            if failed is None:
+                _save(c, root_id, **fields)
+                return start
+            if standing:
+                # In this transaction, under the lock: the old offer is closed whatever its finish does.
+                _finish_old_offer(db, c, root_id, before["org"])
+                _save(c, root_id, conv="")
+    if standing:
+        _queued(root_id)
+    raise failed
+
+
+def _finish_old_offer(db: DB, c: sqlite3.Connection, root_id: str, org: str) -> None:
+    """Queue the standing offer's ``finish`` inside the caller's transaction. Best effort: a body that can't
+    be built or a row that can't be written is undone on its own, leaving the caller's transaction whole."""
+    owner = _owner(db, org)
+    if owner is None:
+        return
+    try:
+        body = status_body(db, root_id, "finish")
+    except ValueError:
+        return
+    c.execute("SAVEPOINT finish_old_offer")
+    try:
+        _queue(db, org, owner, root_id, "/status", body)
+    except sqlite3.Error:
+        log.debug("brindle: couldn't queue a session's finish", exc_info=True)
+        c.execute("ROLLBACK TO finish_old_offer")
+    c.execute("RELEASE finish_old_offer")
 
 
 # -- what the session is doing ----------------------------------------------------------------------
