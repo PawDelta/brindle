@@ -768,10 +768,21 @@ def _session_files(ctx: _Ctx, files: Any) -> tuple[Any, list[tuple[Any, bytes]]]
     return ws, found
 
 
+def _bound_attach(req: Any, path: Path, ws: Any) -> Any:
+    """``req`` (``chat/attach-file:<conv>:<name>``) bound to the file's repository and its path there:
+    its tool gains ``:{"path": <path in the worktree>, "repo": <the repository's real path>}``, so the exact
+    rule an "Allow always" writes covers that channel, repository and path, and no other file of the name."""
+    from dataclasses import replace
+
+    where = {"repo": os.path.realpath(ws.repo_root), "path": path.relative_to(Path(ws.path).resolve()).as_posix()}
+    return replace(req, tool=f"{req.tool}:{json.dumps(where, sort_keys=True)}")
+
+
 def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any) -> str:
     """The ``files`` of ``team_post_message`` (section 5.16): each file asked for through the one
-    permission decision (kind ``other``, ``chat/attach-file:<conv>:<name>``). A deny refuses at once; a
-    saved Allow posts now; otherwise the owner is asked on the existing permission card, and nothing is
+    permission decision (kind ``other``, ``chat/attach-file:<conv>:<name>`` bound to its repository and
+    path by :func:`_bound_attach`). A deny, by name or for the file, refuses at once; a saved Allow of that
+    exact file posts now; otherwise the owner is asked on the existing permission card, and nothing is
     uploaded or queued until they allow every file. Only an identical post joins an open ask."""
     from brindle import agents, permissions
     from brindle.config import load_repo_config
@@ -780,23 +791,40 @@ def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any)
     paths = [p for p, _ in found]
     conv = row["conv"]
     cfg = load_repo_config(ws.repo_root)
-    reqs = [permissions.attach_file(conv, p.name, str(p), ws.path, ws.repo_root, ctx.root_id) for p in paths]
+    # Each file is asked as its exact channel, repository and path (what an Allow always keeps); the request
+    # by channel and name alone is still decided, so a deny or ask rule spelled that way holds.
+    named = [permissions.attach_file(conv, p.name, str(p), ws.path, ws.repo_root, ctx.root_id) for p in paths]
+    reqs = [_bound_attach(r, p, ws) for r, p in zip(named, paths, strict=True)]
     rules = permissions.all_rules(ws.repo_root)
     # The session's own policy rules the request: a restricted session (a work request's) asks about every
     # attachment, once, whatever the person's saved Allows say.
     required = agents.preset_required(ctx.db, ctx.root_id)
-    decisions = [permissions.decide(r, checks=cfg.checks, rules=rules, session=ctx.root_id, preset_required=required)
-                 for r in reqs]
-    for p, d in zip(paths, decisions, strict=True):
-        if d.decision == "deny":
-            raise VerbError(f"{p.name} is not attached: {d.reason}")
+
+    def decide(r, with_rules):
+        return permissions.decide(r, checks=cfg.checks, rules=with_rules, session=ctx.root_id,
+                                  preset_required=required)
+
+    def kept(d, r) -> bool:     # a saved action, or the exact rule an "Allow always" wrote for this very file
+        return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.decision == "allow"
+                                 and d.rule.match_type == "exact" and d.rule.match == r.tool)
+    # An Allow spelled by channel and name (an earlier "Allow always", or a broader rule) covers any file of
+    # that name in any repository: it never counts. The file's own Allow stands in for it in the decision by
+    # name, so every deny and ask rule there still weighs against it.
+    by_name = [r for r in rules if not (r.kind == "other" and r.decision == "allow"
+                                        and r.match.startswith(permissions.ATTACH_FILE + ":"))]
+    decisions = []
+    for p, n, r in zip(paths, named, reqs, strict=True):
+        exact = decide(r, rules)
+        grant = exact.decision == "allow" and kept(exact, r)
+        d = decide(n, by_name + [permissions.make_rule("other", n.tool, "allow")] if grant else by_name)
+        for refused in (d, exact):
+            if refused.decision == "deny":
+                raise VerbError(f"{p.name} is not attached: {refused.reason}")
+        decisions.append((d, grant and d.decision == "allow" and kept(d, n)))
     restricted = required or permissions.session_preset(ctx.root_id) is not None
     names = ", ".join(p.name for p in paths)
-    def saved(d) -> bool:       # a saved action, or the exact rule an earlier "Allow always" wrote
-        return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.match_type == "exact"
-                                 and d.rule.match.startswith(permissions.ATTACH_FILE + ":"))
     # Only a saved Allow settles it unasked, and never under a session preset (its approval is once, by the person).
-    approved = not restricted and all(d.decision == "allow" and saved(d) for d in decisions)
+    approved = not restricted and all(ok for _, ok in decisions)
     asked = (ctx.root_id, conv, frozenset(str(p) for p in paths))
     # Compare the ordered snapshots too. A file can change under the same name during the hold.
     identity = (ctx.org, ctx.sub, key, payload, found)
@@ -812,7 +840,7 @@ def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any)
     if approved:
         return _attach(ctx, row, post_key, payload, found)
     reasons = [d.reason if d.rule is not None else "a supervisor's file leaves this machine in a Team chat message"
-               for d in decisions]
+               for d, _ in decisions]
 
     def ask() -> None:
         from brindle import agents
@@ -836,7 +864,7 @@ def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any)
                 permissions.add_rule(*permissions.learnable_pattern(req), "allow")
             # The owner's answer can come long after the call: the session, the account and the policy
             # must still allow it before anything is queued.
-            fresh = _still_allowed(db, ctx, reqs, required)
+            fresh = _still_allowed(db, ctx, named + reqs, required)
             if fresh is None:
                 failure = "the session, account or file permissions could no longer be verified"
                 return
