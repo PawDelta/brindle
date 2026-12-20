@@ -1262,9 +1262,10 @@ def _mark_cache(db, root: Path, target: Path, checkouts: set[Path]) -> dict[Path
     from brindle import permissions, spawn
 
     try:
-        launcher, reason = spawn.trusted_sandbox_launcher(sys.platform)
+        launcher, _ = spawn.trusted_sandbox_launcher(sys.platform)
         if launcher is None:
-            log.info("brindle: can't confine the cache mark for %s: %s", root, reason)
+            # The launcher's reason can name credential paths: leave it out of the log.
+            log.info("brindle: no confined launcher for the cache mark of %s; only the cap applies", root)
             return {}
         paths = config.scope_paths(root)
         shared = config._read_json(paths["repo"])
