@@ -1497,10 +1497,18 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
                                  pytest.param("the cache is removed and rebuilt while leased", marks=pytest.mark.variant(
                                      "a lease inside the cache would go with it, and a new one could be taken")),
                                  pytest.param("the cache folder spelled in another case", marks=pytest.mark.variant(
-                                     "a case alias on a case-insensitive volume names the same cache"))])
-def test_a_leased_cache_stays_out_of_the_sweeps_reach(db, tmp_path, how):
+                                     "a case alias on a case-insensitive volume names the same cache")),
+                                 pytest.param("a link beside the cache leads to it", marks=[pytest.mark.skipif(
+                                     sys.platform == "win32", reason="symlinks need privileges on Windows"),
+                                     pytest.mark.variant("a link that sorts first must not name the cache")])])
+def test_a_leased_cache_stays_out_of_the_sweeps_reach(db, tmp_path, monkeypatch, how):
     cache = disk.cache_top() / "repo-0123456789ab"
     (cache / "cargo-target").mkdir(parents=True)
+    if how.startswith("a link beside"):
+        (cache.parent / "current").symlink_to(cache)
+        listed = Path.iterdir
+        # Listed first, as a directory listing may.
+        monkeypatch.setattr(Path, "iterdir", lambda p: iter(sorted(listed(p), key=lambda e: not e.is_symlink())))
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     target = (os.path.relpath(cache / "cargo-target", checkout) if how.startswith("a relative")

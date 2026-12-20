@@ -111,8 +111,12 @@ def managed_cache(target: str | None, cwd: str | Path | None = None) -> Path | N
     for child in (where, *where.parents):
         if child.parent == child or not same(child.parent, top):
             continue
-        # The managed cache as it is spelled on disk, so every user names it alike.
-        name = next((e.name for e in top.iterdir() if same(e, child)), child.name) if top.is_dir() else child.name
+        # The managed cache as it is spelled on disk, so every user names it alike;
+        # never a link beside it that leads there, which the sweep doesn't follow.
+        name = next((e.name for e in top.iterdir()
+                     if not (e.is_symlink() or getattr(e, "is_junction", bool)()) and same(e, child)),
+                    child.name) \
+            if top.is_dir() else child.name
         return None if name == IN_USE else top / name
     return None
 
