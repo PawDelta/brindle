@@ -385,6 +385,11 @@ class NotEntitled(RuntimeError):
     """The local sign-in or configuration doesn't allow Library access."""
 
 
+class SignInUnconfirmed(NotEntitled):
+    """A sign-in whose entitlement can't be confirmed now: in its offline grace, or past it and not yet
+    renewed. Access is refused as for ``NotEntitled``, but the person hasn't signed out."""
+
+
 def require_entitlement(store=None):
     """The verified entitlement, or ``RuntimeError`` (before anything is sent)
     in air-gap mode or without the ``analysis_docs`` feature."""
@@ -406,9 +411,13 @@ def require_entitlement(store=None):
     except Exception as e:  # noqa: BLE001
         if isinstance(e, license.LicenseError) and isinstance(e.__cause__, keystore.KeychainReadBlocked):
             raise SignInBusy(str(e.__cause__)) from e
+        if isinstance(e, license.LoginExpired):
+            raise SignInUnconfirmed("Your brindle sign-in needs renewing. The Library is unavailable until it is.") from e
         raise NotEntitled("You're not logged in to brindle. Sign in to use the Library.") from e
-    if FEATURE not in ent.features or ent.in_grace:
+    if FEATURE not in ent.features:
         raise NotEntitled("The Library is unavailable on your current plan.")
+    if ent.in_grace:
+        raise SignInUnconfirmed("The Library is unavailable on your current plan.")
     return ent
 
 

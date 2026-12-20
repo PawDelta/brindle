@@ -1582,13 +1582,16 @@ def active() -> ChatLink | None:
 
 def signed_in_account() -> tuple[str, str] | None:
     """The signed-in organization and subject, or None if signed out, not entitled, or air-gapped. Raises
-    when the sign-in can't be read (the keychain is busy): who is signed in is unknown then, and
-    unknown is not signed out."""
+    ``SignInBusy`` when the sign-in can't be read (the keychain is busy) or its entitlement can't be
+    confirmed (in its offline grace, or past it and not yet renewed): who may use chat is unknown then,
+    unknown is not signed out, and nothing is served or sent until it is known."""
     from brindle.pro import analysis_docs as ad
 
     try:
         ent = ad.require_entitlement()
         return (ent.org_id, ent.sub) if ent.org_id and ent.sub else None
+    except ad.SignInUnconfirmed as e:   # the cache and queue stay for the renewal
+        raise ad.SignInBusy(str(e)) from e
     except ad.NotEntitled:      # no account here: no chat link
         return None
 
@@ -1604,7 +1607,8 @@ _UNCHECKED = object()       # AccountLink hasn't yet read who is signed in
 class AccountLink:
     """The daemon's chat link (``state.chat_link``): every ``RECHECK`` seconds it reads who is signed
     in and runs one ``ChatLink`` for that person and organization. A sign-out or change of either
-    stops the link and deletes the old cache (section 5.15). A failed sign-in read leaves the link alone."""
+    stops the link and deletes the old cache (section 5.15). A failed sign-in read, or an entitlement in its
+    grace or awaiting renewal, leaves the link and the cache alone (its requests are refused meanwhile)."""
 
     def __init__(self, *, account: Callable[[], tuple[str, str] | None] = signed_in_account,
                  make: Callable[[str], ChatLink] | None = None,

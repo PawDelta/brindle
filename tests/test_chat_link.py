@@ -1228,6 +1228,76 @@ def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
     asyncio.run(scenario())
 
 
+def test_account_grace_keeps_the_chat_cache_and_queue_refuses_access_and_a_sign_out_still_deletes(monkeypatch):
+    """The real sign-in read (stored credentials, a signed entitlement): an entitlement in its offline grace,
+    or past it with no renewal yet, is unknown, not a sign-out. The cache and the queued send stay, nothing is
+    served from them meanwhile, and only removing the sign-in deletes them."""
+    import time
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from pro_fixtures import BASE, TEST_KID, claims, sign
+
+    from brindle import plan_outbox
+    from brindle.daemon import routes_chat
+    from brindle.pro import credentials, license
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv("BRINDLE_PRO_BASE_URL", BASE)
+    store = credentials.default_store()
+    rechecks = Rechecks()
+
+    def sign_in(**times) -> None:
+        now = int(time.time())
+        token = sign(key, claims(sub="usr_me", org_id=ORG, features=["analysis_docs"], **times))
+        store.save({"access_token": "at", "refresh_token": "rt", "access_expires_at": now + 900,
+                    "entitlement": token, "base_url": BASE})
+        license.clear_cache()
+
+    def queued() -> str | None:
+        row = plan_outbox.chat_row(db, "usr_me", f"{ORG}/", "draft")
+        return row and row["state"]
+
+    async def scenario() -> None:
+        now = int(time.time())
+        sign_in()
+        idle, make = offline_links(ORG)
+        acct = AccountLink(make=make, wait=rechecks.wait)
+        task = asyncio.create_task(acct.run())
+        await idle[ORG]
+        link = acct.link
+        assert routes_chat._link(db)[0] is link
+        plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_general", ("draft", "/messages", {"text": "queued"}))
+
+        for times in ({"iat": now - 7200, "exp": now - 60},          # in its offline grace
+                      {"iat": now - 9000, "exp": now - 7200}):       # past it, not yet renewed
+            sign_in(**times)
+            await rechecks.next()
+            assert acct.link is link and not link._stopping
+            assert chat_cache.orgs(db) == [ORG] and queued() == "waiting"
+            with pytest.raises(ServiceError) as refused:             # nothing is served meanwhile
+                routes_chat._link(db)
+            assert refused.value.http_status == 503
+
+        sign_in()                                                    # renewed: the same link serves again
+        await rechecks.next()
+        assert acct.link is link and routes_chat._link(db)[0] is link
+
+        store.delete()                                               # signed out
+        license.clear_cache()
+        await rechecks.next()
+        assert link._stopping and acct.link is None and chat_cache.orgs(db) == []
+        assert queued() == "refused"
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    with license._test_signing_key(TEST_KID, key.public_key()):
+        asyncio.run(scenario())
+    license.clear_cache()
+
+
 @pytest.mark.variant("A first check that answers signed out must clean up too: only a live sign-out transition did")
 def test_offline_cleanup_a_signed_out_cold_start_deletes_the_cache_an_earlier_run_left():
     db = DB()
