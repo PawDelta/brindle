@@ -132,18 +132,33 @@ def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
 
     A new start shares the transcript only from its end now: nothing written before the offer is uploaded to
     its new audience. When that end can't be read, the error is raised and nothing is saved, so the session
-    stays unoffered until the uploader's next check can read it."""
-    with _lock(root_id), db.tx() as c:
-        before = c.execute("SELECT org, conv, private, log_seq FROM chat_sessions WHERE root_id=?",
-                           (root_id,)).fetchone()
-        if before is not None and before["private"]:
-            return False
-        start = before is None or not before["conv"] or before["org"] != org or before["conv"] != conv
-        fields: dict[str, Any] = {"org": org, "conv": conv}
-        if start:
-            fields["log_seq"] = max(int((before["log_seq"] if before else 0) or 0), _transcript_end(db, root_id))
-        _save(c, root_id, **fields)
-        return start
+    stays unoffered until the uploader's next check can read it. A failed move away from a standing offer
+    finishes that offer first, so a return to it is a new start too, never a resumption over the gap."""
+    standing = False
+    try:
+        with _lock(root_id), db.tx() as c:
+            before = c.execute("SELECT org, conv, private, log_seq FROM chat_sessions WHERE root_id=?",
+                               (root_id,)).fetchone()
+            if before is not None and before["private"]:
+                return False
+            standing = bool(before is not None and before["conv"])
+            start = not standing or before["org"] != org or before["conv"] != conv
+            fields: dict[str, Any] = {"org": org, "conv": conv}
+            if start:
+                fields["log_seq"] = max(int((before["log_seq"] if before else 0) or 0),
+                                        _transcript_end(db, root_id))
+            _save(c, root_id, **fields)
+            return start
+    except OSError:
+        if standing:
+            try:
+                finished = queue_status(db, root_id, "finish")
+            except ValueError:
+                finished = False
+            if not finished:
+                with _lock(root_id), db.tx() as c:
+                    _save(c, root_id, conv="")
+        raise
 
 
 # -- what the session is doing ----------------------------------------------------------------------

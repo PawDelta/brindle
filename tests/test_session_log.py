@@ -679,8 +679,12 @@ def test_late_link_shares_only_what_is_written_after_each_new_offer(tmp_path, mo
     assert logged_texts(db) == shared + ["after"]
 
 
-def test_late_link_private_boundary_an_unreadable_transcript_at_the_first_offer_keeps_it_unoffered(
-        tmp_path, monkeypatch):
+@pytest.mark.parametrize("moved", [
+    pytest.param(False, marks=pytest.mark.variant("The first offer waits until its boundary can be read")),
+    pytest.param(True, marks=pytest.mark.variant("A failed move must not leave the old channel's offer standing")),
+])
+def test_late_link_private_boundary_an_unreadable_transcript_at_a_new_offer_leaves_it_unoffered(
+        tmp_path, monkeypatch, moved):
     from brindle.native.events import EventLog
 
     db = DB()
@@ -688,7 +692,14 @@ def test_late_link_private_boundary_an_unreadable_transcript_at_the_first_offer_
     log_file = EventLog(transcript)
     uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
     uploader.org = "org_1"
-    log_file.record("assistant", text="before the link")
+    shared: list[str] = []
+    if moved:
+        uploader.tick(1)                            # offered in #search
+        log_file.record("assistant", text="shared")
+        uploader.tick(2)
+        shared = ["shared"]
+        _link(db, "org_1", "d" * 32)                # the repository moves to another channel
+    log_file.record("assistant", text="gap")
     real_stat = Path.stat
 
     def stat(self, *args, **kwargs):
@@ -698,14 +709,16 @@ def test_late_link_private_boundary_an_unreadable_transcript_at_the_first_offer_
 
     with monkeypatch.context() as m:
         m.setattr(Path, "stat", stat)
-        uploader.tick(1)
+        uploader.tick(3)
     assert not session_log.offered(db, "root_1")    # its boundary can't be read: not offered, no start
-    assert _waiting_status_events(db) == []
-    uploader.tick(2)                                # readable again: offered from the end it has now
+    assert _waiting_status_events(db)[-1:] == (["finish"] if moved else [])
+    if moved:
+        _link(db, "org_1", CONV)                    # back in #search before a tick could read the boundary
+    uploader.tick(4)                                # readable again: offered from the end it has now
     log_file.record("assistant", text="after")
-    uploader.tick(3)
+    uploader.tick(5)
     assert session_log.offered(db, "root_1")
-    assert logged_texts(db) == ["after"]
+    assert logged_texts(db) == shared + ["after"]
 
 
 def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
