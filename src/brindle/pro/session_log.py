@@ -127,13 +127,23 @@ def tell_session_changed(db: DB, org: str, root_id: str) -> None:
 
 def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
     """The uploader's check found the session offered in channel ``conv`` of ``org``. Whether it was not
-    offered before (a ``start`` is due). A private session stays private."""
-    with db.tx() as c:
-        before = c.execute("SELECT org, conv, private FROM chat_sessions WHERE root_id=?", (root_id,)).fetchone()
+    offered there before (a ``start`` is due: the first offer, offered again, or in another organization or
+    channel). A private session stays private.
+
+    A new start shares the transcript only from its end now: nothing written before the offer is uploaded to
+    its new audience. When that end can't be read, the error is raised and nothing is saved, so the session
+    stays unoffered until the uploader's next check can read it."""
+    with _lock(root_id), db.tx() as c:
+        before = c.execute("SELECT org, conv, private, log_seq FROM chat_sessions WHERE root_id=?",
+                           (root_id,)).fetchone()
         if before is not None and before["private"]:
             return False
-        _save(c, root_id, org=org, conv=conv)
-        return before is None or not before["conv"] or before["org"] != org
+        start = before is None or not before["conv"] or before["org"] != org or before["conv"] != conv
+        fields: dict[str, Any] = {"org": org, "conv": conv}
+        if start:
+            fields["log_seq"] = max(int((before["log_seq"] if before else 0) or 0), _transcript_end(db, root_id))
+        _save(c, root_id, **fields)
+        return start
 
 
 # -- what the session is doing ----------------------------------------------------------------------

@@ -497,6 +497,7 @@ def test_failed_persistence_replays_batch_on_next_tick(tmp_path, monkeypatch):
     log_file = EventLog(native_session(db, tmp_path, monkeypatch))
     uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
     uploader.org = "org_1"
+    uploader.tick(1)                    # offered: the log is shared from here on
     log_file.record("assistant", text="saved")
     uploader.tick(1)
     saved = session_log.row(db, "root_1")["log_seq"]
@@ -630,6 +631,80 @@ def test_private_boundary_an_unreadable_transcript_keeps_the_session_private(tmp
     session_log.note_offered(db, "root_1", "org_1", CONV)
     log_file.record("assistant", text="after")
     uploader.upload_log(db, "root_1")
+    assert logged_texts(db) == ["after"]
+
+
+def _link(db: DB, org: str, conv: str | None) -> None:
+    """The channels of ``org`` the person is in: ``conv`` links the session's repository, or none does."""
+    chat_cache.save_bootstrap(db, org, {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": conv, "type": "channel", "links": ["github.com/acme/search"]}] if conv else []})
+
+
+@pytest.mark.parametrize("switch", [
+    pytest.param("first", marks=pytest.mark.variant("A session linked late shares nothing from before its first offer")),
+    pytest.param("reoffer", marks=pytest.mark.variant("Offered again after it stopped: nothing from the gap")),
+    pytest.param("org", marks=pytest.mark.variant("Offered in another organization: nothing from before that offer")),
+    pytest.param("channel", marks=pytest.mark.variant("Moved to another channel: a new start, nothing from before")),
+])
+def test_late_link_shares_only_what_is_written_after_each_new_offer(tmp_path, monkeypatch, switch):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
+    uploader.org = "org_1"
+    shared: list[str] = []
+    if switch == "first":
+        _link(db, "org_1", None)                   # running before any channel links its repository
+    else:
+        uploader.tick(1)                           # offered in #search
+        log_file.record("assistant", text="shared")
+        uploader.tick(2)
+        shared = ["shared"]
+        if switch == "reoffer":
+            _link(db, "org_1", None)               # the channel stops linking it: finished
+            uploader.tick(3)
+    log_file.record("assistant", text="unshared")
+    if switch == "org":
+        _link(db, "org_2", CONV)
+        uploader.org = "org_2"
+    elif switch == "channel":
+        _link(db, "org_1", "d" * 32)
+    else:
+        uploader.tick(4)                           # still not offered
+        _link(db, "org_1", CONV)
+    uploader.tick(5)                               # offered: a new start
+    log_file.record("assistant", text="after")
+    uploader.tick(6)
+    assert logged_texts(db) == shared + ["after"]
+
+
+def test_late_link_private_boundary_an_unreadable_transcript_at_the_first_offer_keeps_it_unoffered(
+        tmp_path, monkeypatch):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    transcript = native_session(db, tmp_path, monkeypatch)
+    log_file = EventLog(transcript)
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
+    uploader.org = "org_1"
+    log_file.record("assistant", text="before the link")
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        if self == transcript:
+            raise PermissionError("transient")
+        return real_stat(self, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "stat", stat)
+        uploader.tick(1)
+    assert not session_log.offered(db, "root_1")    # its boundary can't be read: not offered, no start
+    assert _waiting_status_events(db) == []
+    uploader.tick(2)                                # readable again: offered from the end it has now
+    log_file.record("assistant", text="after")
+    uploader.tick(3)
+    assert session_log.offered(db, "root_1")
     assert logged_texts(db) == ["after"]
 
 
