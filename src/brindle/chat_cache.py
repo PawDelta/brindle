@@ -737,7 +737,7 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
                 paths.append(path)
         gone = c.execute("DELETE FROM chat_messages WHERE org=? AND at>0 AND at<?", (org, before)).rowcount
         # Staged copies no message will send (a post never sent, or a discarded one) expire with the rest.
-        paths.extend(plan_outbox.sweep_abandoned_files(c, f"{org}/", before))
+        plan_outbox.sweep_abandoned_files(c, f"{org}/", before)
     _unlink(paths)
     return gone
 

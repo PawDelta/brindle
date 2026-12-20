@@ -503,29 +503,39 @@ def sweep_abandoned_files(conn, prefix, before):
     """Inside the caller's transaction: the waiting or refused ``file`` rows under ``prefix`` (``<org>/``)
     that no waiting or refused message names (staged for a post never sent, or left by a discarded
     message) and that were staged before ``before`` (dated by their copy, written as they were staged).
-    A row whose copy is gone can never be sent, so it goes whatever its age. Removes the rows and
-    returns the copies to unlink once the transaction commits; a copy the file cache also holds stays."""
+    A row whose copy is gone can never be sent, so it goes whatever its age. A row goes only once its
+    copy is confirmed absent: its copy is removed first (one the file cache also holds stays), and a
+    filesystem error keeps the row for the next sweep. Should the transaction then roll back, the row
+    is left without its copy and the next sweep drops it. How many rows were removed."""
     rows = conn.execute(
         "SELECT seq, payload FROM plan_outbox o WHERE kind='file' AND state IN ('waiting','refused') "
         "AND substr(doc, 1, ?)=? AND NOT EXISTS(SELECT 1 FROM plan_outbox m, "
         "json_each(CASE WHEN json_valid(m.payload) THEN m.payload END, '$.files') f "
         "WHERE m.owner=o.owner AND m.doc=o.doc AND m.kind NOT IN ('plan','file') "
         "AND m.state IN ('waiting','refused') AND f.value=o.client_id)", (len(prefix), prefix)).fetchall()
-    paths = []
+    removed = 0
     for row in rows:
         path = str(json.loads(row["payload"]).get("path") or "")
         try:
             staged = os.stat(path).st_mtime if path else None
-        except OSError:
+        except FileNotFoundError:
             staged = None
-        if staged is not None and staged >= before:
+        except OSError:         # unknown, not gone: kept for the next sweep
             continue
-        conn.execute("DELETE FROM plan_outbox WHERE seq=?", (row["seq"],))
-        held = conn.execute("SELECT 1 FROM chat_files WHERE path=?",
-                            (path,)).fetchone()  # spelling-ok: send_file stores this row's own path string
-        if staged is not None and not held:
-            paths.append(path)
-    return paths
+        if staged is not None:
+            if staged >= before:
+                continue
+            held = conn.execute("SELECT 1 FROM chat_files WHERE path=?",
+                                (path,)).fetchone()  # spelling-ok: send_file stores this row's own path string
+            if not held:
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+                except OSError:     # the copy is still there: the row keeps tracking it
+                    continue
+        removed += conn.execute("DELETE FROM plan_outbox WHERE seq=?", (row["seq"],)).rowcount
+    return removed
 
 
 def chat_docs_waiting(db, owner, prefix):

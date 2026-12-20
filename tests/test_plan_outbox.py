@@ -573,3 +573,31 @@ def test_retention_sweeps_abandoned_staged_files_and_keeps_referenced_ones(db, t
     kept = [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", doc) if r["kind"] == "file"]
     assert kept == ["refused", "flight", "fresh"]
     assert sorted(k for k, path in copies.items() if path.exists()) == ["flight", "fresh", "refused"]
+
+
+@pytest.mark.parametrize("failing", [
+    "stat", pytest.param("unlink", marks=pytest.mark.variant("a failed unlink must keep the row tracking its copy"))])
+def test_abandoned_staged_file_survives_a_filesystem_error_until_retention_can_remove_it(db, tmp_path, monkeypatch,
+                                                                                       failing):
+    from brindle import chat_cache
+
+    doc, now = "org_a/c_general", 2_000_000_000.0
+    copy = tmp_path / "f1-note.txt"
+    copy.write_bytes(b"hello")
+    os.utime(copy, (now - 10 * chat_cache.DAY, now - 10 * chat_cache.DAY))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("f1", "/files", {"name": "note.txt", "path": str(copy)}), kind="file")
+    real = getattr(os, failing)
+
+    def denied(path, *args, **kwargs):
+        if str(path) == str(copy):
+            raise PermissionError(13, "denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, failing, denied)
+    chat_cache.apply_retention(db, "org_a", 7, now)
+    monkeypatch.undo()
+    assert [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", doc)] == ["f1"] and copy.exists()
+
+    # Access is back: the next sweep removes both.
+    chat_cache.apply_retention(db, "org_a", 7, now)
+    assert plan_outbox.chat_rows(db, "usr_me", doc) == [] and not copy.exists()
