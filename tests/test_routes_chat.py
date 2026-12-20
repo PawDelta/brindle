@@ -74,6 +74,7 @@ def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
         assert got.value.code == code
 
 
+@pytest.mark.variant("A Team Rules route can bypass the expected-account check even when the helper passes")
 def test_rule_account_rejects_stale_reads_and_writes(monkeypatch):
     from brindle.daemon import routes_chat
     from brindle.pro import org_profiles
