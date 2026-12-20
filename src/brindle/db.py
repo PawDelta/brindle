@@ -3075,8 +3075,10 @@ class DB:
                 if "kind" not in {r["name"] for r in c.execute("PRAGMA table_info(plan_outbox)")}:
                     c.execute("ALTER TABLE plan_outbox ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'")
         # Older clients kept refused automatic updates even after the organization was forgotten.
-        self.conn.execute("UPDATE plan_outbox SET payload='{}' WHERE kind='session' AND state='refused' "
-                          "AND tail IN ('/status','/log') AND payload!='{}'")
+        # Probe first so opening a clean database does not require the writer lock.
+        stale = "kind='session' AND state='refused' AND tail IN ('/status','/log') AND payload!='{}'"
+        if self.conn.execute(f"SELECT 1 FROM plan_outbox WHERE {stale} LIMIT 1").fetchone():
+            self.conn.execute(f"UPDATE plan_outbox SET payload='{{}}' WHERE {stale}")
 
     _CHAT_FTS_TRIGGERS = (
         # The search index of the device cache (spec.md 5.4): a message's text, kept in step with its

@@ -138,6 +138,12 @@ def test_refused_payload_is_scrubbed_for_automatic_session_updates(tmp_path, mon
         else:
             db._migrate()
             assert payloads() == [status, {}]
+            # A later open with nothing left to scrub must not contend with an unrelated writer.
+            writer = DB()
+            db.conn.execute("PRAGMA busy_timeout(0)")
+            with writer.tx():
+                db._migrate()
+                assert payloads() == [status, {}]
     assert plan_outbox.chat_row(db, "usr_me", "org_1/", "draft")["body"] == {"text": "my draft"}
 
 
