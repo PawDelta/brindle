@@ -3074,6 +3074,9 @@ class DB:
             with self.tx() as c:
                 if "kind" not in {r["name"] for r in c.execute("PRAGMA table_info(plan_outbox)")}:
                     c.execute("ALTER TABLE plan_outbox ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'")
+        # Older clients kept refused automatic updates even after the organization was forgotten.
+        self.conn.execute("UPDATE plan_outbox SET payload='{}' WHERE kind='session' AND state='refused' "
+                          "AND tail IN ('/status','/log') AND payload!='{}'")
 
     _CHAT_FTS_TRIGGERS = (
         # The search index of the device cache (spec.md 5.4): a message's text, kept in step with its

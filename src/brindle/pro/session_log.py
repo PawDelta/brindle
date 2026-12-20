@@ -384,7 +384,7 @@ def _queue_events(db: DB, root_id: str, events: list[dict]) -> int:
 
 
 LOG_DELETE = "/log/delete"      # the outbox row that deletes a session's uploaded log (kept until delivered)
-_DROPPABLE = f"kind='session' AND state='waiting' AND tail!='{LOG_DELETE}'"
+_DROPPABLE = "kind='session' AND state IN ('waiting','refused') AND tail IN ('/status','/log')"
 
 
 def _transcript_end(db: DB, root_id: str) -> int:

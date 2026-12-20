@@ -97,6 +97,50 @@ def _offered_session(tmp_path, monkeypatch) -> DB:
     return db
 
 
+@pytest.mark.parametrize("boundary", [
+    pytest.param("server", marks=pytest.mark.variant("A permanent delivery refusal retains the transcript")),
+    pytest.param("forget_org", marks=pytest.mark.variant("Sign-out and chat off must scrub even earlier refusals")),
+    pytest.param("private", marks=pytest.mark.variant("Going private must remove already refused log batches")),
+    pytest.param("upgrade", marks=pytest.mark.variant("Existing refusals outlive sign-out on older clients")),
+])
+def test_refused_payload_is_scrubbed_for_automatic_session_updates(tmp_path, monkeypatch, boundary):
+    from brindle.pro.chat_link import ChatError
+
+    db = _offered_session(tmp_path, monkeypatch)
+    where = session_log.doc("org_1", "root_1")
+    plan_outbox.queue_chat(db, "usr_me", "org_1/" + CONV, ("draft", "/messages", {"text": "my draft"}))
+    assert session_log.queue_status(db, "root_1", "start")
+    session_log.publish_permission(db, "root_1", {"id": "req_1", "kind": "bash", "detail": "git status"})
+
+    def payloads():
+        return [json.loads(r[0]) for r in db.conn.execute(
+            "SELECT payload FROM plan_outbox WHERE doc=? AND kind='session' AND tail IN ('/status','/log') "
+            "ORDER BY seq", (where,))]
+
+    status, log = payloads()
+    assert status["repo"] and log["events"]
+    if boundary == "server":
+        def refuse(tail, body):
+            raise ChatError(403, "forbidden", "denied")
+
+        plan_outbox.deliver_chat(db, "usr_me", where, refuse, kind="session")
+        assert payloads() == [{}, {}]
+    else:
+        # An older client already retained a refused log alongside a waiting status.
+        db.conn.execute("UPDATE plan_outbox SET state='refused' WHERE doc=? AND tail='/log'", (where,))
+        if boundary == "forget_org":
+            chat_cache.forget_org(db, "org_1")
+            assert payloads() == [{}, {}]
+        elif boundary == "private":
+            session_log.set_private(db, "root_1", True)
+            assert waiting_deletes(db) == 1
+            assert [body["event"] for body in payloads()] == ["finish"]
+        else:
+            db._migrate()
+            assert payloads() == [status, {}]
+    assert plan_outbox.chat_row(db, "usr_me", "org_1/", "draft")["body"] == {"text": "my draft"}
+
+
 @pytest.mark.variant("Unlike an archived channel, the old channel is active and the repo still links elsewhere")
 def test_removed_link_revokes_the_offer_before_the_next_tick(tmp_path, monkeypatch):
     from brindle import chat_verbs
