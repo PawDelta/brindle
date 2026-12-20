@@ -930,27 +930,47 @@ class ChatLink:
         new ones are subscribed to and caught up. Registers the device once per sign-in and key."""
         # A removal applied while the bootstrap is in flight is newer than it: the save and the members
         # below leave that conversation out.
+        # Team chat switched off while it is in flight is newer than it too: its answer is dropped
+        # whole, so a late "on" never brings back the cache the switch deleted.
+        gen = self._gen
         read_at, versions = await self._db(chat_cache.bootstrap_base, self.org)
         epochs = dict(self._epoch)
-        boot = await self._server(self.api.bootstrap)
+        try:
+            boot = await self._server(self.api.bootstrap)
+        except ChatError as e:
+            # Repeating a shutdown for an old refusal would invalidate a newer reactivation.
+            if self._gen != gen and e.code in OFF:
+                return
+            raise
         me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
         if self.expected_sub and me.get("sub") != self.expected_sub:
             # Credentials changed before the account monitor could replace this link.
             raise ChatError(403, "account_changed")
+        # Stale, it returns quietly and is no refusal: the switch-off already did its work, and calling
+        # it again would move the generation under a bootstrap read since, which may be bringing chat back.
+        if self._gen != gen:
+            return
+        # Set before the save publishes `state`; a switch-off after this sets ``off`` again and moves
+        # the generation, so the save below and everything after it stand down.
         self.off = None
         self.me = me
         self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
-        gone, saved = await self._db(self._save, boot, read_at, versions)
+        got = await self._db(self._save, boot, read_at, versions, gen)
+        if got is None or self._gen != gen:
+            return
+        gone, saved = got
         members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
         for conv in self.members - members:
             self._moved_on(conv)
         self.members = members
         for conv in gone:
             await self._unsubscribe(conv)
-        await self._register_device()
+        await self._register_device(gen)
         await self._retain()
         if self._conn is not None:
             for row in await self._db(chat_cache.convs, self.org):
+                if self._gen != gen:
+                    return
                 if row["conv"] not in self.members or row["conv"] in self._subs.values():
                     continue
                 if row["conv"] in self._refused:
@@ -963,8 +983,12 @@ class ChatLink:
                 if int(row["head"]) > int(row["have"]):
                     self._kick(row["conv"])
 
-    def _save(self, db: DB, boot: dict, read_at: int,
-              versions: dict[str, int | None]) -> tuple[list[str], set[str]]:
+    def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int | None],
+              gen: int) -> tuple[list[str], set[str]] | None:
+        if self._gen != gen:
+            # Switched off after it was read: ``switched_off`` moves the generation before it queues the
+            # deletion on this thread, so a save that sees it unmoved is deleted by that deletion after it.
+            return None
         gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
         if chat_cache.person(db, self.org, "on_since") is None:
             # s2: when chat came on here; a session started before it is private without a switch (5.11).
@@ -978,11 +1002,20 @@ class ChatLink:
         return gone, saved
 
     async def switched_off(self, code: str) -> None:
-        """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15)."""
+        """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15). Every
+        conversation's subscription is let go with it; the person's own stays, as the server keeps it
+        open for the `settings` event that switches chat on again."""
+        # All before the first await: a refresh in flight sees the generation moved and stands down, and
+        # one already subscribing finds no member left, so nothing joins after this snapshot.
         self.off = code
         self.members.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
+        detached = [sub for sub, conv in self._subs.items() if conv]
+        for sub in detached:
+            del self._subs[sub]
+        self.subscribed.clear()
+        self._joining.clear()
 
         def forget(db: DB) -> None:
             with cache_lock:
@@ -990,17 +1023,29 @@ class ChatLink:
             self._publish(db, "state")
 
         await self._db(forget)
+        for sub in detached:
+            if self._conn is None:
+                break
+            try:
+                await self._conn.send(json.dumps({"type": "unsubscribe", "id": sub}))
+            except OSError:
+                pass
 
-    async def _register_device(self) -> None:
+    async def _register_device(self, gen: int) -> None:
         sub = self.me.get("sub")
         if not sub:
             return
+
+        def mark(db: DB, marker: str) -> None:
+            if self._gen == gen:        # switched off meanwhile: the cache it would mark is gone
+                chat_cache.set_person(db, self.org, "device_registered", marker)
+
         try:
             marker = f"{sub}:{await self._server(self.api.device_id)}"
             if await self._db(chat_cache.person, self.org, "device_registered") == marker:
                 return
             await self._server(self.api.register_device)
-            await self._db(chat_cache.set_person, self.org, "device_registered", marker)
+            await self._db(mark, marker)
         except Exception:  # noqa: BLE001 - the next connect registers it
             log.debug("brindle: the chat device isn't registered yet", exc_info=True)
 
@@ -1471,7 +1516,12 @@ class ChatLink:
                 # Off here: the cache, cursor included, is gone. The bootstrap says whether it came on.
                 await self.settings_changed()
                 if self.off is not None:
+                    if self._person_again:
+                        continue
                     return
+            # A page read before a switch-off is dropped where the switch finds it: its cursor would go
+            # into the cache the switch deleted, and a bootstrap that brings chat back reads from its head.
+            gen = self._gen
             cursor = int(await self._db(chat_cache.person, self.org, "cursor") or 0)
             try:
                 page = await self._server(self.api.person_events, cursor)
@@ -1481,15 +1531,34 @@ class ChatLink:
                 if e.code not in OFF:
                     raise
                 await self.settings_changed()
+                if self._person_again:
+                    continue
                 return
             events = sorted((e for e in page.get("events") or []
                              if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
                             key=lambda e: e["seq"])
+            stale = False
             for event in events:
+                if self._gen != gen:
+                    stale = True
+                    break
                 await self.on_person_event(event)
-                await self._db(chat_cache.set_person, self.org, "cursor", int(event["seq"]))
-            if not (page.get("more") and events) and not self._person_again:
-                return
+                if not await self._db(self._move_cursor, gen, int(event["seq"])):
+                    stale = True
+                    break
+            # A stale page is dropped, not a wake-up heard meanwhile (it may be the one that switches chat
+            # on again): that is read again from the top, as the cache stands now.
+            if stale or not (page.get("more") and events):
+                if not self._person_again:
+                    return
+
+    def _move_cursor(self, db: DB, gen: int, seq: int) -> bool:
+        """The person log's cursor past ``seq``, unless Team chat was switched off since its page was
+        read (``switched_off`` moves the generation before it queues the deletion on this thread)."""
+        if self._gen != gen:
+            return False
+        chat_cache.set_person(db, self.org, "cursor", seq)
+        return True
 
     def _read_inbox(self) -> None:
         """inbox_team.poll, which publishes inbox.changed when the feed changed; when it read nothing
@@ -1545,8 +1614,6 @@ class ChatLink:
         except ChatError as e:
             if e.code not in OFF:
                 raise
-            for conv in {c for c in self._subs.values() if c}:
-                await self._unsubscribe(conv)
             await self.switched_off(e.code)
 
     async def _subscription_ended(self, conv: str) -> None:
