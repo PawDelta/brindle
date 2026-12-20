@@ -1355,6 +1355,7 @@ export interface ChatTeamRulesDTO {
 export interface ChatTellDTO {
   as?: "information" | "instruction";
   conv: string;
+  expected_text?: string | null;
   root?: number | null;
   seq: number;
 }

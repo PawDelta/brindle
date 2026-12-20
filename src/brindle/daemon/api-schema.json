@@ -7936,6 +7936,18 @@
           "title": "Conv",
           "type": "string"
         },
+        "expected_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Text"
+        },
         "root": {
           "anyOf": [
             {
