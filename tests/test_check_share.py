@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import time
 from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from brindle import autopilot, check_share, config, gates, spawn, workspaces
-from brindle.db import Workspace
+from brindle.db import DB, Workspace
 
 
 @pytest.fixture
@@ -266,3 +267,75 @@ def test_counter_write_failure_preserves_check_result(db, check_workspace, monke
     monkeypatch.setattr(autopilot, "run_check", lambda *args: (False, "failed"))
 
     assert gates._run_queued(db, check_workspace, "suite", {}, 30) == (False, "failed")
+
+
+@pytest.mark.variant("two sessions' runs through the real slot, budget and order code get the planned widths and order")
+def test_two_sessions_share_checks_end_to_end(db, check_workspace, brindle_home, monkeypatch):
+    monkeypatch.setattr(config, "host_check_concurrency", lambda: 2)
+    monkeypatch.setattr(gates, "_concurrency", lambda ws: 2)
+    monkeypatch.setattr(gates, "SLOT_POLL", 0.01)
+    monkeypatch.setattr(spawn.os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(spawn, "_check_load", lambda: 0.0)
+    monkeypatch.setattr(config, "user_settings", lambda: {"check_utilization": 1.0})
+    names = ("a1", "a2", "a3", "b1")
+    started = {name: threading.Event() for name in names}
+    release = {name: threading.Event() for name in names}
+    order, widths, errors = [], {}, []
+
+    def check(cmd, path, env, *args, **kwargs):
+        order.append(cmd)
+        widths[cmd] = int(env["BRINDLE_CHECK_CPUS"])
+        started[cmd].set()
+        release[cmd].wait(10)
+        return True, "ok"
+
+    monkeypatch.setattr(autopilot, "run_check", check)
+
+    def run(name, session, kind):
+        ws = Workspace(f"ws-{name}", check_workspace.path, "worker", "worktree", name, "main",
+                       check_workspace.path, None, "check", 0, session_root=session)
+        own = DB(db.path)
+        try:
+            gates._run_queued(own, ws, name, {}, 30, kind=kind, session_id=session)
+        except Exception as exc:  # noqa: BLE001 - surfaced by the assertion below
+            errors.append(exc)
+        finally:
+            own.conn.close()
+
+    def start(name, session, kind):
+        thread = threading.Thread(target=run, args=(name, session, kind), daemon=True)
+        thread.start()
+        return thread
+
+    def until(predicate):
+        deadline = time.monotonic() + 10
+        pause = threading.Event()
+        while not predicate():
+            assert time.monotonic() < deadline
+            pause.wait(0.01)
+
+    queued = lambda: check_share.queued_count(brindle_home / "locks")  # noqa: E731
+    threads = [start("a1", "A", "merge_gate")]
+    assert started["a1"].wait(10)
+    threads.append(start("a2", "A", "warm"))
+    assert started["a2"].wait(10)
+    threads.append(start("a3", "A", "milestone"))
+    until(lambda: queued() == 1)
+    threads.append(start("b1", "B", "warm"))
+    until(lambda: queued() == 2)
+
+    # Session B has nothing running, so its later, lower-kind run goes before A's milestone.
+    release["a1"].set()
+    assert started["b1"].wait(10)
+    assert not started["a3"].is_set()
+    release["a2"].set()
+    assert started["a3"].wait(10)
+    release["b1"].set()
+    release["a3"].set()
+    for thread in threads:
+        thread.join(10)
+
+    assert errors == []
+    assert order == ["a1", "a2", "b1", "a3"]
+    assert widths == {"a1": 6, "a2": 6, "b1": 3, "a3": 6}
+    assert check_share.running_tickets() == []
