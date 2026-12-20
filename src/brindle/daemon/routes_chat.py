@@ -168,6 +168,13 @@ def _int(params: Params, name: str, default: int | None = None) -> int | None:
         raise ServiceError("invalid", f"{name} must be a number") from None
 
 
+def _message_seq(params: Params, name: str) -> int:
+    seq = _int(params, name)
+    if seq is None or seq < 1:
+        raise ServiceError("invalid", f"{name} must be a message's sequence")
+    return seq
+
+
 def _server(fn, *args: Any) -> Any:
     """One server call, its refusal answered with the server's code and status."""
     from brindle.pro.chat_link import ChatError
@@ -328,9 +335,7 @@ def chat_thread(db: DB, params: Params, body: Body) -> dict:
 
     org, sub, link = _account(db)
     conv = _conv(db, org, params)
-    root = _int(params, "root")
-    if not root or root < 1:
-        raise ServiceError("invalid", "root must be a message's sequence")
+    root = _message_seq(params, "root")
     stale, new = False, 0
     try:
         for _ in range(THREAD_PAGES):
@@ -394,7 +399,7 @@ def chat_send(db: DB, params: Params, body: Body) -> Any:
 def chat_edit(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _account(db)
     conv = _conv(db, org, params)["conv"]
-    seq = _int(params, "seq")
+    seq = _message_seq(params, "seq")
     edit = ChatEditDTO.model_validate(body)
     payload = {"text": edit.text, **({"root": edit.root} if edit.root else {})}
     return _queue(db, org, sub, link, conv, uuid.uuid4().hex, f"/messages/{seq}", payload)
@@ -403,7 +408,7 @@ def chat_edit(db: DB, params: Params, body: Body) -> Any:
 def chat_delete(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _account(db)
     conv = _conv(db, org, params)["conv"]
-    seq, root = _int(params, "seq"), _int(params, "root")
+    seq, root = _message_seq(params, "seq"), _int(params, "root")
     payload = {"delete": True, **({"root": root} if root else {})}
     return _queue(db, org, sub, link, conv, uuid.uuid4().hex, f"/messages/{seq}", payload)
 
