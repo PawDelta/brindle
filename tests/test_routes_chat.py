@@ -157,7 +157,8 @@ def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeyp
         "the insert raises rather than answering False: catches a cleanup that no longer deletes the copy")),
     ("row_exists", "conflict"),
     ("file_exists", FileExistsError),
-    ("open_fails", OSError),        # before the path is checked: the copy there is not this call's
+    pytest.param("open_fails", OSError, marks=pytest.mark.variant(   # the copy there is not this call's
+        "an open failing before the path is checked: catches a copy owned before create returns it")),
     ("chmod_fails", OSError),       # after the open: the file this call made is removed
 ])
 def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race, raised):
