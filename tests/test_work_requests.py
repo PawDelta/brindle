@@ -348,7 +348,8 @@ def existing_checkout(repo, monkeypatch):
         "A gate opened and used before the stop: a live CLI is kept, and opening again changes nothing")),
     pytest.param("running", marks=pytest.mark.variant(
         "A pane whose launch finished is the CLI: recovery resumes its root and starts no second one")),
-    "released_origin_changed",
+    pytest.param("released_origin_changed", marks=pytest.mark.variant(
+        "If the checkout origin changes after gate release was recorded, recovery must leave the gate closed")),
 ])
 def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accepting, monkeypatch, pane):
     api, launched, _, repo = accepting
