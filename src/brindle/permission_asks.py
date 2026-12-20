@@ -44,7 +44,7 @@ _TIMESTAMP = struct.Struct("<d")
 # A bucket's timestamps are split into chunks of at most CHUNK_DECISIONS, so
 # recording one decision rewrites a small row, not the whole day's blob.
 CHUNK_DECISIONS = 512
-_BUCKET = "day = ?1 AND repo_root = ?2 AND kind = ?3 AND cause = ?4 AND outcome = ?5"
+_BUCKET = "day = ?1 AND repo_root = ?2 AND kind = ?3 AND cause = ?4 AND outcome = ?5"  # spelling-ok: the PK's own key, stored as given
 _ADD_DECISION = (
     "INSERT INTO permission_decision_counts (day, repo_root, kind, cause, outcome, chunk, count, timestamps) "
     "SELECT ?1, ?2, ?3, ?4, ?5, COALESCE((SELECT chunk + (count >= ?6) FROM permission_decision_counts "
