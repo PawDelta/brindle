@@ -1116,12 +1116,14 @@ def _cargo_locks(cache: Path):
 
     with ExitStack() as held:
         try:
-            held.cargo_root, held.cargo_locks = cache, _lock_files(cache)
+            held.cargo_root, held.cargo_locks, held.cargo_ids = cache, _lock_files(cache), {}
             for lock in held.cargo_locks:
                 if lock.resolve() != lock:
                     raise OSError(f"unexpected link at {lock}")
                 f = held.enter_context(private_file.open_shared(paths.extended(lock)))
                 filelock.acquire_cargo(f)
+                st = os.fstat(f.fileno())
+                held.cargo_ids[lock] = (st.st_dev, st.st_ino)
         except OSError as e:
             log.info("brindle: can't lock %s; the cache stays this time: %s", cache, e)
             yield None
@@ -1130,10 +1132,20 @@ def _cargo_locks(cache: Path):
 
 
 def _new_lock(locks: ExitStack) -> bool:
-    """A Cargo lock appeared after ``_cargo_locks`` took them: a build began in
-    a new profile, and its lock isn't ours. Checked just before each removal,
-    and in previews too, so they list only what the run would remove."""
-    return bool(_lock_files(locks.cargo_root) - locks.cargo_locks)
+    """A Cargo lock appeared after ``_cargo_locks`` took them (a build began in
+    a new profile, and its lock isn't ours), or one we hold is no longer the
+    file at its path (its profile was replaced). Checked just before each
+    removal, and in previews too, so they list only what the run would remove."""
+    if _lock_files(locks.cargo_root) - locks.cargo_locks:
+        return True
+    for lock, held in locks.cargo_ids.items():
+        try:
+            st = os.stat(paths.extended(lock))
+        except OSError:
+            return True
+        if (st.st_dev, st.st_ino) != held:
+            return True
+    return False
 
 
 def _redirected(path: Path) -> bool:
@@ -1381,7 +1393,8 @@ def _mark_cache(db, root: Path, target: Path, checkouts: set[Path]) -> dict[Path
             for checkout in sorted(checkouts, key=lambda p: (p != root, p)):
                 read_denies, reason = permissions.job_read_deny_paths(str(root), str(checkout))
                 if reason is not None:
-                    log.info("brindle: can't confine the cache mark for %s: %s", checkout, reason)
+                    # The reason names deny rules and credential paths: leave it out of the log.
+                    log.info("brindle: can't confine the cache mark for %s; the cache stays", checkout)
                     return None
                 for command in argv:
                     # An absolute executable also keeps command arguments out of Seatbelt's options.
@@ -1404,7 +1417,8 @@ def _mark_cache(db, root: Path, target: Path, checkouts: set[Path]) -> dict[Path
                         return None
         return marked
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
-        log.warning("brindle: couldn't mark the shared cache for %s: %s", root, e)
+        # Only the error's kind: a timed-out mark's message holds its whole sandboxed command.
+        log.warning("brindle: couldn't mark the shared cache for %s (%s)", root, type(e).__name__)
         return None
 
 

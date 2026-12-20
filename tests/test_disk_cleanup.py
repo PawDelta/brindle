@@ -6,6 +6,7 @@ import contextlib
 import dataclasses
 import errno
 import json
+import logging
 import os
 import shlex
 import shutil
@@ -1510,7 +1511,8 @@ def test_uplifted_binary_keeps_every_copy_it_could_not_compare(tmp_path):
 
 
 @pytestmark_shared_cache
-def test_shared_cache_failed_mark_keeps_the_repo_even_over_cap(db, shared_cache):
+@pytest.mark.parametrize("failure", ["exit 1", "time limit"])
+def test_shared_cache_failed_mark_keeps_the_repo_even_over_cap(db, shared_cache, monkeypatch, caplog, failure):
     root, worktree, target = shared_cache
     _, live = _shared_cache_copy(target / "debug", "1111111111111111")
     _, stale = _shared_cache_copy(target / "debug", "0000000000000000")
@@ -1518,10 +1520,18 @@ def test_shared_cache_failed_mark_keeps_the_repo_even_over_cap(db, shared_cache)
     _shared_cache_messages(root, message)
     _shared_cache_messages(worktree, message)
     (worktree / "mark-status").write_text("1")
+    if failure == "time limit":
+        def expired(argv, **kwargs):
+            # Its message holds the whole sandboxed command, credential paths included.
+            raise subprocess.TimeoutExpired([*argv, "/secret/credentials-never-logged"], 1)
 
-    disk.prune_caches(db, 0)
+        monkeypatch.setattr(spawn, "action", expired)
+
+    with caplog.at_level(logging.INFO, logger="brindle"):
+        disk.prune_caches(db, 0)
 
     assert all(p.exists() for p in live + stale)
+    assert "never-logged" not in caplog.text
 
 
 @pytestmark_shared_cache
@@ -1672,6 +1682,7 @@ def test_shared_cache_keeps_copies_if_a_build_starts_in_a_new_profile_during_the
 
 
 @pytestmark_shared_cache
+@pytest.mark.variant("the cap and its preview must each see a lock that appears in a new profile")
 def test_cap_keeps_a_target_where_a_build_starts_in_a_new_profile_and_so_does_its_preview(db, shared_cache,
                                                                                         monkeypatch):
     root, worktree, target = shared_cache
@@ -1877,6 +1888,8 @@ def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch
                  marks=pytest.mark.variant("an agent at work keeps its repo's target from the cap wipe")),
     pytest.param("an idle supervisor doesn't keep it", "idle", False,
                  marks=pytest.mark.variant("an idle agent must not block the cap wipe forever")),
+    pytest.param("a profile is replaced and rebuilt while it is sized", None, True,
+                 marks=pytest.mark.variant("a lock at the same path in a new profile isn't the one the sweep holds")),
     pytest.param("a cargo clean frees space once the cache is sized", None, True,
                  marks=pytest.mark.variant("space freed after the cache was sized must not make the cap wipe a second target")),
 ])
@@ -1926,15 +1939,44 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
             return size
 
         monkeypatch.setattr(disk, "size_of", sized)
+    rebuilt = []
+    if guard and guard.startswith("a profile is replaced"):
+        size_of = disk.size_of
+
+        def swept_holds_it(lock):
+            with open(lock, "rb") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(f, fcntl.LOCK_UN)
+                return False
+
+        def sized(path):
+            cross = old / "x86_64-pc-windows-msvc" / "debug"
+            if Path(path).resolve() == old.resolve() and not rebuilt and swept_holds_it(cross / ".cargo-lock"):
+                # Under the cap's locks, the profile is moved aside and rebuilt; the new build holds its lock.
+                cross.rename(tmp_path / "replaced-profile")
+                cross.mkdir()
+                for lock in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"):
+                    (cross / lock).touch()
+                rebuilt.append(open(cross / ".cargo-lock", "rb"))
+                fcntl.flock(rebuilt[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return size_of(path)
+
+        monkeypatch.setattr(disk, "size_of", sized)
     held = guard.removeprefix("a build holds ") if guard and guard.startswith("a build holds ") else ".cargo-lock"
     with open(old / "x86_64-pc-windows-msvc" / "debug" / held, "rb") as build:
         if guard and guard.startswith("a build holds "):
             fcntl.flock(build, fcntl.LOCK_EX | fcntl.LOCK_NB)
         disk.trim_caches(db)
+    assert rebuilt or not guard or not guard.startswith("a profile is replaced")
+    for f in rebuilt:
+        f.close()
 
     assert not gone.parent.exists() and unrelated.is_dir()
     assert (old.exists(), recent.exists()) == (kept, not kept or guard.startswith("a cargo clean"))
-    assert not (old / "old-mark-ran").exists() or guard.startswith("a cargo clean")
+    assert not (old / "old-mark-ran").exists() or guard.startswith(("a cargo clean", "a profile is replaced"))
     assert old.parent.joinpath("graphify-out").is_dir() and recent.parent.joinpath("graphify-out").is_dir()
     assert not list(disk.cache_top().glob(f"**/*{disk._OLD}*"))
 
