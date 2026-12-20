@@ -1692,15 +1692,18 @@ def _prune_caches(db, top: Path, to: int, here: str | None, dry_run: bool) -> li
             if not locked or _redirected(target):
                 continue
             size = size_of(paths.extended(target)) - (reclaimed if dry_run else 0)
+            # Measure again under the locks: a `cargo clean` may have freed space since.
+            total = size_of(paths.extended(top)) - preview
+            if total <= to:
+                break
             if (checkouts != _cache_checkouts(db, root) or target.parent.name in _busy_caches(db)
                     or _new_lock(locked)):
                 continue
             ok = dry_run or _remove_cache(target, locked)
+            if ok and dry_run:
+                preview += size   # the preview's removals stay on disk
             if ok:
                 total -= size
-            else:
-                # Recursive deletion may have freed space before it failed.
-                total = size_of(paths.extended(top))
             out.append({"path": str(target), "size": size, "removed": ok,
                         "why": None if ok else "couldn't remove the target"})
     return out

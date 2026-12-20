@@ -1877,9 +1877,11 @@ def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch
                  marks=pytest.mark.variant("an agent at work keeps its repo's target from the cap wipe")),
     pytest.param("an idle supervisor doesn't keep it", "idle", False,
                  marks=pytest.mark.variant("an idle agent must not block the cap wipe forever")),
+    pytest.param("a cargo clean frees space once the cache is sized", None, True,
+                 marks=pytest.mark.variant("space freed after the cache was sized must not make the cap wipe a second target")),
 ])
 def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently_used(
-        db, tmp_path, guard, agent, kept, cache_mark_launcher):
+        db, tmp_path, monkeypatch, guard, agent, kept, cache_mark_launcher):
     """Three caches of 8 KB, a cap of 12 KB: the unknown repo's goes whole, then
     the least recently used repo's cargo target, unless a build holds it or an
     agent is at work in that repo, in which case the next one goes instead."""
@@ -1914,6 +1916,16 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
     _settings({"retention": {"cache_gb": 12000 / disk.GB}})
     unrelated = disk.cache_top() / "notes"
     unrelated.mkdir()
+    if guard and guard.startswith("a cargo clean"):
+        size_of, top = disk.size_of, disk.cache_top().resolve()
+
+        def sized(path):
+            size = size_of(path)
+            if Path(path).resolve() == top and (old / "debug" / "app").exists():
+                (old / "debug" / "app").unlink()   # the clean finishes just after the cache was sized
+            return size
+
+        monkeypatch.setattr(disk, "size_of", sized)
     held = guard.removeprefix("a build holds ") if guard and guard.startswith("a build holds ") else ".cargo-lock"
     with open(old / "x86_64-pc-windows-msvc" / "debug" / held, "rb") as build:
         if guard and guard.startswith("a build holds "):
@@ -1921,8 +1933,8 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
         disk.trim_caches(db)
 
     assert not gone.parent.exists() and unrelated.is_dir()
-    assert (old.exists(), recent.exists()) == (kept, not kept)
-    assert not (old / "old-mark-ran").exists()
+    assert (old.exists(), recent.exists()) == (kept, not kept or guard.startswith("a cargo clean"))
+    assert not (old / "old-mark-ran").exists() or guard.startswith("a cargo clean")
     assert old.parent.joinpath("graphify-out").is_dir() and recent.parent.joinpath("graphify-out").is_dir()
     assert not list(disk.cache_top().glob(f"**/*{disk._OLD}*"))
 
