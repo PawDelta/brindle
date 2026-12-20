@@ -702,6 +702,8 @@ def machine_has_room(monkeypatch):
         thread.join()
 
     monkeypatch.setattr(disk, "free_bytes", lambda path: 1 << 50)
+    # Keep the default check budget large enough to admit work on small CI hosts.
+    monkeypatch.setattr(os, "cpu_count", lambda: 12)
     monkeypatch.setattr(spawn, "_load", lambda: 0.0)
     monkeypatch.setattr(spawn, "_check_load", lambda: 0.0)
     monkeypatch.setattr(spawn, "pressure", lambda: 1)
