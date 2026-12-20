@@ -725,8 +725,8 @@ def pushed_ci(db, root, monkeypatch):
     monkeypatch.setattr(autopilot, "_push_contains_merges", lambda *args: True)
 
     def arm(target="678"):
-        command = "gh pr checks 678" if target.isdecimal() else 'gh api "commits/$BRINDLE_PUSHED_SHA/status"'
-        monkeypatch.setattr(autopilot.spawn, "check_refusal", lambda cmd: None)
+        sha = "%BRINDLE_PUSHED_SHA%" if autopilot.pidctl.WINDOWS else "$BRINDLE_PUSHED_SHA"
+        command = "gh pr checks 678" if target.isdecimal() else f'gh api "commits/{sha}/status"'
         autopilot.set_goal(db, "boss", "Publish", [("CI", command, None, None, None, None, target)])
         m, = db.milestones("boss")
         autopilot.wait_for_push(db, m, target, "merge", "old")
@@ -837,6 +837,23 @@ def test_after_push_noninteractive_merge_stays_pending(db, pushed_ci, monkeypatc
     monkeypatch.setattr(autopilot, "run_check", lambda *a, **kw: pytest.fail("automatic gh command"))
     autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(recheck="touched"), merge=[ws.id, "old", "new"])
     assert db.milestones("boss")[0].status == "pending"
+
+
+@pytest.mark.parametrize("code", [
+    pytest.param(126, marks=pytest.mark.variant("the CI executable cannot run")),
+    pytest.param(127, marks=pytest.mark.variant("the CI executable is missing")),
+    pytest.param(-15, marks=pytest.mark.variant("the shell was terminated by a signal")),
+])
+def test_after_push_shell_launch_failure(db, pushed_ci, monkeypatch, code):
+    ws, m = pushed_ci()
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+    proc = SimpleNamespace(returncode=code, communicate=lambda **kw: ("", ""))
+    monkeypatch.setattr(autopilot.spawn, "start", lambda *args, **kw: proc)
+    autopilot._verify_push(db, m, ws, RepoConfig(), "678")
+    observed, = db.milestones("boss")
+    assert observed.status == "pending" and observed.checked_sha is None
+    assert str(code) in observed.state_why
 
 
 def test_after_push_check_never_ran(db, pushed_ci, monkeypatch):
@@ -993,9 +1010,24 @@ def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch)
     assert results == [("pending", None), ("pending", None)]
 
 
+def test_after_push_windows_branch_check(db, root, monkeypatch):
+    monkeypatch.setattr(autopilot.pidctl, "WINDOWS", True)
+
+    def set_check(command):
+        autopilot.set_goal(db, "boss", "Publish", [("CI", command, None, None, None, None, "origin/main")])
+
+    with pytest.raises(autopilot.AutopilotError):
+        set_check('gh api "commits/$BRINDLE_PUSHED_SHA/status"')
+    with pytest.raises(autopilot.AutopilotError):
+        set_check('gh pr checks 678 & rem %BRINDLE_PUSHED_SHA%')
+    with pytest.raises(autopilot.AutopilotError):
+        set_check('gh api "commits/%BRINDLE_PUSHED_SHA%/$POSIX_ONLY"')
+    set_check('gh api "commits/%BRINDLE_PUSHED_SHA%/status"')
+    assert len(db.milestones("boss")) == 1
+
+
 def test_after_push_branch_requires_commit_scoped_check(db, root, monkeypatch):
-    # Test the branch guard independently of the Windows check for unsupported POSIX syntax.
-    monkeypatch.setattr(autopilot.spawn, "check_refusal", lambda cmd: None)
+    monkeypatch.setattr(autopilot.pidctl, "WINDOWS", False)
 
     def set_check(cmd):
         autopilot.set_goal(db, "boss", "Publish", [("CI", cmd, None, None, None, None, "origin/main")])

@@ -21,7 +21,6 @@ own checkout instead (``autopilot.check_in_background``)."""
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass
 
@@ -279,29 +278,24 @@ def push_milestones(db: DB, gate: Gate, ws: Workspace) -> list[tuple[Milestone, 
     return result
 
 
-def observe_push(db: DB, m: Milestone, target: str, snapshot: str) -> str:
+def push_baseline(db: DB, m: Milestone, target: str) -> str | None:
+    try:
+        if m.repo:
+            attached = repos.resolve_attached(db, m.root_id, m.repo)
+            checkout = repos.target_workspace(db, m.root_id, attached.repo_root) if attached else None
+        else:
+            checkout = _home(db, m.root_id)
+        return autopilot.remote_head(checkout.path, target) if checkout else None
+    except (git.GitError, workspaces.WorkspaceError):
+        return None
+
+
+def observe_push(db: DB, m: Milestone, target: str) -> str:
     home = _home(db, m.root_id)
     if home is None:
         return ""
     autopilot.settle_checked(db, m.root_id, autopilot.workspace_config(home, session=True), None,
                              newly_passed=False, position=m.position, done=False)
-    checkout = home
-    try:
-        if m.repo:
-            attached = repos.resolve_attached(db, m.root_id, m.repo)
-            checkout = repos.target_workspace(db, m.root_id, attached.repo_root) if attached else None
-        baseline = autopilot.remote_head(checkout.path, target) if checkout else None
-    except (git.GitError, workspaces.WorkspaceError):
-        baseline = None
-    # Goal edits move retained snapshots to new rows. Update only the exact
-    # pending observation, never a later merge or an already observed baseline.
-    if baseline is not None:
-        parts, _ = json.loads(snapshot)
-        with db.tx() as c:
-            for current in db.milestones(m.root_id):
-                if current.title == m.title and autopilot.push_target(db, current) == target:
-                    c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=? AND value=?",
-                              (json.dumps([parts, baseline]), m.root_id, f"push_snapshot:{current.id}", snapshot))
     return f" Milestone {m.position} ({m.title}): waiting for push to {target}."
 
 

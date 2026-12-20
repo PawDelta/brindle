@@ -281,6 +281,31 @@ def test_after_push_scoped_to_repo(db, session, tmp_path, monkeypatch):
     assert db.mark("boss", home_key) is None
 
 
+def test_after_push_baseline_before_landing(db, session, monkeypatch):
+    _, part, _ = session
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+    pushed = git.head(home.path)
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    ws = part("worker", {"a": "a"}, "CI")
+
+    def publish(*args):
+        nonlocal pushed
+        pushed = git.head(home.path)
+
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
+    monkeypatch.setattr(pipeline, "_upload_deliverables", publish)
+    assert pipeline.merge(db, boss, ws).startswith("Merged")
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
+    autopilot._verify_push(db, milestone(db, "CI"), home, RepoConfig(), "678")
+    observed = milestone(db, "CI")
+    assert (observed.status, observed.checked_sha) == ("passed", pushed)
+
+
 def test_after_push_merge_record_recovers_after_interruption(db, session, monkeypatch):
     _, part, _ = session
     plan = autopilot.parse_goals("# Goal\n## CI\nafter_push: 678\ncheck: gh pr checks 678")
@@ -301,7 +326,8 @@ def test_after_push_merge_record_recovers_after_interruption(db, session, monkey
 
     with monkeypatch.context() as patch:
         patch.setattr(git, "head", missing_head)
-        patch.setattr(autopilot, "remote_head", interrupt)
+        patch.setattr(autopilot, "remote_head", lambda *args: None)
+        patch.setattr(pipeline, "_upload_deliverables", interrupt)
         with pytest.raises(InterruptedError):
             pipeline.merge(db, boss, ws)
     assert db.merged_sha(ws.id) and milestone(db, "CI").status == "pending"

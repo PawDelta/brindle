@@ -2386,13 +2386,19 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
                 if gate:
                     raise  # recovery needs the base in case reading the landing also fails
                 log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
+        baselines = {}
+        if gate:
+            for m, push_target in milestone_gate.push_milestones(db, gate, ws):
+                key = (m.repo, push_target)
+                if key not in baselines:
+                    baselines[key] = milestone_gate.push_baseline(db, m, push_target)
         # git.merge_into serializes merges into one checkout (checkout_lock).
         target = workspaces.merge_back(db, ws, squash=squash)
     except (git.GitError, workspaces.WorkspaceError) as e:
         return _settled(db, ws) or f"Not merged: {e}"
-    observations = []
     with db.tx():
         db.set_merged(ws.id, report.sha)
+        # Re-read followers after landing in case a goal changed during the probe or merge.
         followers = milestone_gate.push_milestones(db, gate, ws) if gate else []
         if followers:
             try:
@@ -2400,10 +2406,9 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             except git.GitError:
                 landed = None
             for m, push_target in followers:
-                snapshot = autopilot.wait_for_push(db, m, push_target, landed or report.sha, None,
-                                                   parent=old_target, source=gate.milestone.title,
-                                                   unresolved_ref=None if landed else ws.base_branch)
-                observations.append((m, push_target, snapshot))
+                autopilot.wait_for_push(db, m, push_target, landed or report.sha, baselines.get((m.repo, push_target)),
+                                        parent=old_target, source=gate.milestone.title,
+                                        unresolved_ref=None if landed else ws.base_branch)
             ap = db.get_autopilot(gate.root_id)
             if ap and ap.state in ("done", "auditing"):
                 db.update_autopilot(gate.root_id, state="running")
@@ -2429,8 +2434,8 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     tasks.on_merged(db, ws)
     if gate is not None and gate.waiting:   # after on_merged: this part now counts as merged
         text += milestone_gate.reconcile(db, gate)
-    for m, push_target, snapshot in observations:
-        text += milestone_gate.observe_push(db, m, push_target, snapshot)
+    for m, push_target in followers:
+        text += milestone_gate.observe_push(db, m, push_target)
     codemap.refresh_later(target, repo_root=ws.repo_root)
     doc_note = codemap_docs.docs_refresh_note(ws, target=target)
     if doc_note:

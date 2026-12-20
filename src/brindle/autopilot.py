@@ -98,7 +98,7 @@ to be asked each step.
   local regression milestone. Link workers to the local milestone. CI follows
   all local milestones by default, or just the titles in its `follows` list.
   For a remote/branch, scope the CI query to
-  `$BRINDLE_PUSHED_SHA`. Tell the user the plan in a few lines, then
+  `$BRINDLE_PUSHED_SHA` (on Windows, `%BRINDLE_PUSHED_SHA%`). Tell the user the plan in a few lines, then
   start. If the session started with a goal, call `get_progress`.
 - A later request in this session becomes new milestones on this session's
   goal. Call `set_goal` with the new or updated milestones. Omitted milestones
@@ -987,7 +987,8 @@ def set_goal(db: DB, root_id: str, goal: str,
         if not (item[1] or "").strip():
             raise AutopilotError("after_push needs a check command")
         if not item[6].isdecimal() and not _checks_pushed_sha(item[1]):
-            raise AutopilotError("A remote/branch after_push check must reference $BRINDLE_PUSHED_SHA")
+            variable = "%BRINDLE_PUSHED_SHA%" if pidctl.WINDOWS else "$BRINDLE_PUSHED_SHA"
+            raise AutopilotError(f"A remote/branch after_push check must reference {variable}")
     for m in [] if carried else milestones:
         refusal = spawn.check_refusal(m[1]) if m[1] else None
         if refusal:
@@ -2086,7 +2087,8 @@ def _execute_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
     output = (stdout or "") + (stderr or "")
     output = output.rstrip() if full_output else tail(output)
     status = "" if returncode == 0 else f"(exit {returncode})"
-    return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p), True
+    completed = returncode >= 0 and returncode not in (126, 127)
+    return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p), completed
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -2209,6 +2211,8 @@ def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
 def _checks_pushed_sha(command: str | None) -> bool:
     from brindle.permissions import shell_references_variable
 
+    if pidctl.WINDOWS:
+        return spawn.cmd_references_variable(command or "", "BRINDLE_PUSHED_SHA")
     return shell_references_variable(command or "", "BRINDLE_PUSHED_SHA")
 
 
