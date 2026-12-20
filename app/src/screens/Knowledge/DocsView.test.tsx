@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useReaderDoc } from "../../store/libraryReader";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonClient, type DocResults } from "../../api/client";
 import { AppRoot } from "../../components/AppRoot";
@@ -382,7 +384,11 @@ describe("board order on a filtered board", () => {
   function boardClient(stored: () => Order, put: (body: Order) => Promise<Response>) {
     return new DaemonClient({ baseUrl: "http://daemon.test", token: "t", fetch: async (input, init) => {
       const path = new URL(String(input)).pathname.replace(/^\/v1/, "");
-      if (path === "/chat/conversations/c1/order") return init?.method === "PUT" ? put(JSON.parse(String(init.body))) : Response.json(stored());
+      if (path === "/chat/conversations/c1/order") {
+        const params = new URL(String(input)).searchParams;
+        if (params.get("expected_org") !== "org_a" || params.get("expected_sub") !== "u1") return new Response(null, { status: 403 });
+        return init?.method === "PUT" ? put(JSON.parse(String(init.body))) : Response.json(stored());
+      }
       const plan = PLANS.find((d) => path.endsWith(`/${d.doc_id}`));
       const body = path === "/analysis-docs" ? { scope: { kind: "user", id: "u1" }, docs: PLANS }
         : path === "/analysis-docs/scopes" ? { scopes: SCOPES }
@@ -395,7 +401,9 @@ describe("board order on a filtered board", () => {
   const drawn = () => [...document.querySelectorAll('section[data-column="drafting"] [data-card]')].map((c) => c.getAttribute("data-card"));
 
   async function narrowed(api: DaemonClient) {
-    render(<DocsView client={api} repo="/r" conv="c1" />);
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", link: "live", me: { sub: "u1" }, conversations: [] } });
+    render(<StoreContext.Provider value={store}><DocsView client={api} repo="/r" conv="c1" /></StoreContext.Provider>);
     await waitFor(() => expect(drawn()).toEqual(["p1", "h1", "p2", "h2", "p3"]));
     fireEvent.change(screen.getByRole("searchbox", { name: "Search the library" }), { target: { value: "pricing" } });
     await waitFor(() => expect(drawn()).toEqual(["p1", "p2", "p3"]));
