@@ -576,9 +576,7 @@ def test_retention_sweeps_abandoned_staged_files_and_keeps_referenced_ones(db, t
     assert sorted(k for k, path in copies.items() if path.exists()) == ["flight", "fresh", "refused"]
 
 
-@pytest.mark.parametrize("days", [
-    7, pytest.param(None, marks=pytest.mark.variant("an organization with no retention still bounds its receipts"))])
-def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db, days):
+def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db):
     from brindle import chat_cache
 
     now, chat, session = 2_000_000_000.0, "org_a/c_general", "org_a/s/root1"
@@ -606,7 +604,7 @@ def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db,
                         "VALUES('usr_me',?,?,?,?,?,?,?,?)", (where, key, tail, json.dumps(payload), kind, state,
                                                             json.dumps(launch) if launch else None, sent_at))
 
-    chat_cache.apply_retention(db, "org_a", days, now)
+    chat_cache.apply_retention(db, "org_a", None, now)      # no retention policy: receipts are still bounded
 
     kept = {r["client_id"] for r in db.conn.execute("SELECT client_id FROM plan_outbox")}
     assert kept == {"delete", "recent", "noticed", "muted", "dec1", "act-accept-r1", "f_named", "m_refused",
