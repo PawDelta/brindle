@@ -127,6 +127,10 @@ export const SETTINGS_TABS = [
 ] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 
+export function visibleSettingsTab(tab: SettingsTab, chat: boolean): SettingsTab {
+  return tab === "notifications" && !chat ? "general" : tab;
+}
+
 /* The Settings tab a route opens on, the older Account and Project settings routes
    included; null for a route that isn't Settings. */
 export function settingsTab(route: Route): SettingsTab | null {

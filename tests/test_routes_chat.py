@@ -13,7 +13,7 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_chat_link import ORG, FakeApi, FakeTransport
 
-from brindle import chat_cache
+from brindle import chat_cache, plan_outbox
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.pro import chat_link
@@ -54,6 +54,17 @@ def signed_in(monkeypatch, api: FakeApi) -> chat_link.ChatLink:
 def synced(db: DB, conv: str, events: list[dict]) -> None:
     """What the chat link writes when the server's events arrive (card f3)."""
     chat_cache.apply_events(db, ORG, conv, events)
+
+
+def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatch):
+    api = ThreadApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    for seq in (-1, 0):
+        path = f"/v1/chat/conversations/c_general/messages/{seq}"
+        assert client.patch(path, json={"text": "edited"}).status_code == 400
+        assert client.delete(path).status_code == 400
+    assert not plan_outbox.chat_rows(DB(), api.sub, f"{api.org}/c_general")
 
 
 def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):

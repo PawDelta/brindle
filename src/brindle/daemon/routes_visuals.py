@@ -806,6 +806,7 @@ def plan_share(db: DB, params: dict, body: dict) -> Any:
     from brindle import bus, plans
 
     plan_id = params["id"]
+    plans.require_kept_owner(db, plan_id)
     include_access = _get(body, "include_access", bool, default=False)
     share = _library_call(lambda sd: sd.share(db, plan_id, body.get("scope"), reviewers=body.get("reviewers"),
                                               permissions=_get(body, "permissions", dict), access=_get(body, "access"),
@@ -1685,7 +1686,7 @@ ROUTES = [
     Route("/v1/plans/{id}/threads/{tid:int}/resolve", _plan_write(plan_resolve), methods=["POST"]),
     Route("/v1/plans/{id}/threads/{tid:int}/accept", _plan_write(plan_accept), methods=["POST"]),
     Route("/v1/plans/{id}/threads/{tid:int}/reject", _plan_write(plan_reject), methods=["POST"]),
-    Route("/v1/plans/{id}/share", _plan_write(plan_share), methods=["POST"]),
+    Route("/v1/plans/{id}/share", _endpoint(plan_share), methods=["POST"]),
     Route("/v1/plans/{id}/reviewers", _plan_write(plan_reviewers), methods=["POST"]),
     Route("/v1/plans/{id}/sync", _plan_write(plan_sync), methods=["POST"]),
     Route("/v1/plans/{id}/share-link", plan_share_link),

@@ -34,6 +34,14 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
   const store = useStore();
   const begin = useAccountGuard();
   return async ({ text, mentions, here, files }: ComposerSend) => {
+    // ChatSendDTO counts Unicode code points in the full body, including expanded pastes.
+    // Validate before staging any files, since a rejected post would leave them in the outbox.
+    if (!text.trim()) throw new Error("Add a message before sending.");
+    let length = 0;
+    for (const character of text) {
+      if (++length > 16384) throw new Error("Shorten your message to 16,384 characters or fewer.");
+      if (/^[\uD800-\uDFFF]$/u.test(character)) throw new Error("Remove invalid Unicode characters before sending.");
+    }
     const stale = begin();
     // Before the post nothing was sent: refuse, so the composer keeps the draft (it stays under the
     // account it was typed under) instead of clearing text that went nowhere.
