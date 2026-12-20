@@ -1660,25 +1660,57 @@ def test_shared_cache_windows_uses_only_the_cap_when_confinement_is_unavailable(
 
 @pytestmark_shared_cache
 @pytest.mark.variant("a lock that appears after the locks were taken must stop the copy sweep, as it does a rename")
+@pytest.mark.parametrize("change", [
+    "a build starts in a new profile",
+    pytest.param("its profile is replaced while manifests are read",
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason="holds the lock with flock")),
+])
 def test_shared_cache_keeps_copies_if_a_build_starts_in_a_new_profile_during_the_sweep(db, shared_cache,
-                                                                                      monkeypatch):
+                                                                                      monkeypatch, tmp_path, change):
     root, worktree, target = shared_cache
     _, stale = _shared_cache_copy(target / "debug", "0000000000000000")
+    (target / "debug" / ".cargo-lock").touch()
     message = {"reason": "compiler-artifact", "filenames": ["@target@/debug/deps/libpkg-1111111111111111.rlib"]}
     for checkout in (root, worktree):
         _shared_cache_messages(checkout, message)
-    size_of = disk.size_of
+    rebuilt = []
+    if change == "a build starts in a new profile":
+        size_of = disk.size_of
 
-    def sizing(path):
-        (target / "release").mkdir(exist_ok=True)
-        (target / "release" / ".cargo-lock").touch()
-        return size_of(path)
+        def sizing(path):
+            (target / "release").mkdir(exist_ok=True)
+            (target / "release" / ".cargo-lock").touch()
+            return size_of(path)
 
-    monkeypatch.setattr(disk, "size_of", sizing)
+        monkeypatch.setattr(disk, "size_of", sizing)
+    else:
+        import fcntl
+
+        manifests = disk._manifests
+
+        def reading(checkouts):
+            lock = target / "debug" / ".cargo-lock"
+            with open(lock, "rb") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(f, fcntl.LOCK_UN)
+                except BlockingIOError:   # the sweep holds it: replace the profile and build in the new one
+                    if not rebuilt:
+                        (target / "debug").rename(tmp_path / "replaced-profile")
+                        _shared_cache_copy(target / "debug", "0000000000000000")
+                        lock.touch()
+                        rebuilt.append(open(lock, "rb"))
+                        fcntl.flock(rebuilt[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return manifests(checkouts)
+
+        monkeypatch.setattr(disk, "_manifests", reading)
 
     disk.prune_caches(db, disk.GB)
+    for f in rebuilt:
+        f.close()
 
     assert all(p.exists() for p in stale)
+    assert rebuilt or change == "a build starts in a new profile"
 
 
 @pytestmark_shared_cache
@@ -1888,6 +1920,7 @@ def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch
                  marks=pytest.mark.variant("an agent at work keeps its repo's target from the cap wipe")),
     pytest.param("an idle supervisor doesn't keep it", "idle", False,
                  marks=pytest.mark.variant("an idle agent must not block the cap wipe forever")),
+    pytest.param("a background job runs in its repo", "idle", True),
     pytest.param("a profile is replaced and rebuilt while it is sized", None, True,
                  marks=pytest.mark.variant("a lock at the same path in a new profile isn't the one the sweep holds")),
     pytest.param("a cargo clean frees space once the cache is sized", None, True,
@@ -1926,6 +1959,12 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
         db.add_workspace(Workspace("ws1", str(tmp_path / "old"), "w", "worktree", "b", "main", str(tmp_path / "wt"),
                                    None, "s", 50.0))
         db.add_agent(Agent("w1", "ws1", "developer", "claude", None, "assign", agent, "%1", None, 50.0))
+    if guard == "a background job runs in its repo":
+        from brindle import jobs
+
+        db.add_job(jobs.Job(id="job", owner_agent_id="w1", workspace_id="ws1", repo_root=str(tmp_path / "old"),
+                            request_key="request", command_key="command", command_display="cargo test", cwd=".",
+                            created_at=1, lifecycle="running"))
     _settings({"retention": {"cache_gb": 12000 / disk.GB}})
     unrelated = disk.cache_top() / "notes"
     unrelated.mkdir()

@@ -1209,6 +1209,8 @@ def _busy_caches(db) -> set[str]:
         "SELECT DISTINCT w.repo_root FROM agents a JOIN workspaces w ON a.workspace_id = w.id "
         "WHERE a.status IN ('starting', 'processing', 'waiting')")}
     busy |= {ws.repo_root for ws in db.find_workspaces() if ws.repo_root and gates.marked("checks-running", ws.id)}
+    # Background jobs build and test there too, whatever their owner's status.
+    busy |= {job.repo_root for job in db.list_active_jobs() if job.repo_root}
     return {build_caches.repo_cache_dir(r).name for r in busy}
 
 
@@ -1549,8 +1551,9 @@ def _sweep_cache(db, root: Path, target: Path, checkouts: set[Path], marked: dic
         def unchanged() -> bool:
             # A build in a profile that had no lock when we took them holds one that isn't ours,
             # and a checkout whose manifests changed since its mark may use copies it didn't mark.
+            # The lock check comes last: reading manifests can take a while (it runs git).
             return (checkouts == _cache_checkouts(db, root) and target.parent.name not in _busy_caches(db)
-                    and not _new_lock(locked) and (manifests is None or manifests == _manifests(checkouts)))
+                    and (manifests is None or manifests == _manifests(checkouts)) and not _new_lock(locked))
 
         for profile, live in sorted(marked.items()):
             if profile.resolve() != profile:
