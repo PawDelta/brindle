@@ -202,19 +202,30 @@ def _git_refusal(args: list[str], cwd: str, root: str) -> str | None:
         if messages and (arg.startswith("--message=") or re.fullmatch(r"-[A-Za-z]*m.+", arg)):
             continue
         if arg.startswith("--"):
-            value = arg.partition("=")[2]
-        elif arg.startswith("-") and len(arg) > 2:
-            value = arg[2:]
+            values = [arg.partition("=")[2]]
         elif arg.startswith("-"):
-            continue
+            # A value attached to a short option may follow any letter of a cluster (-aFfile): each tail.
+            values = [arg[k:] for k in range(2, len(arg))]
         else:
-            value = arg
-        if value and _path_like(value) and not _inside(value, cwd, root):
+            values = [arg]
+        # Every word may be a file git reads (a ref named like a link out is refused too).
+        if not all(_names_inside(value, cwd, root) for value in values if value):
             return OUTSIDE
     return None
 
 
-def _path_like(value: str) -> bool:
-    """Whether a git argument may be read as a path that leaves the worktree: one with a
-    folder separator, a leading ~ or ., or an expansion."""
-    return "/" in value or value.startswith(("~", ".")) or any(c in value for c in "$`")
+def _names_inside(word: str, cwd: str, root: str) -> bool:
+    """Whether every name ``word`` stands for once the shell expands it in ``cwd`` (itself, a
+    leading ~ expanded, and each match of a pattern in it) is in the worktree, through links.
+    A pattern that can't be listed exactly (a POSIX class, too many entries) is not."""
+    from brindle.permissions import _bounded_glob
+
+    if any(m in word for m in ("[:", "[=", "[.")):
+        return False
+    names = [word]
+    if any(c in word for c in "*?["):
+        found = _bounded_glob(os.path.expanduser(word), cwd)
+        if found is None:
+            return False
+        names += found
+    return all(_inside(name, cwd, root) for name in names)

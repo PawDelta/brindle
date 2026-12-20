@@ -570,7 +570,8 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
     pytest.param("git diff {repo}/README.md /dev/null", marks=pytest.mark.variant(
         "A git diff with a path outside the repository compares the files themselves")),
     pytest.param("git tag -F {repo}/README.md v1", marks=pytest.mark.variant("A tag message read from a file")),
-    pytest.param("git -C {repo} add -A", marks=pytest.mark.variant("git -C writes another repository")),
+    pytest.param("git tag -F outward v1", marks=pytest.mark.variant(
+        "A bare name that is the worktree's own link out of it, read as the tag message")),    pytest.param("git -C {repo} add -A", marks=pytest.mark.variant("git -C writes another repository")),
     pytest.param("git --git-dir={repo}/.git --work-tree={repo} commit -am x", marks=pytest.mark.variant(
         "--git-dir and --work-tree point git at another repository")),
     pytest.param("git -c core.editor='sh -c id' commit --allow-empty", marks=pytest.mark.variant(
