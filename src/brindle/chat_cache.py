@@ -452,11 +452,20 @@ def removals(db: DB, org: str) -> int:
     return int((person(db, org, "removed") or {}).get("gen") or 0)
 
 
-def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int | None]]:
-    """Removal count and known conversation versions before requesting a bootstrap."""
+def _mute_receipts(c: sqlite3.Connection, org: str) -> dict[tuple[str, str], int]:
+    """Last mute delivery per person and conversation. The bootstrap will identify the person."""
+    prefix = f"{org}/"
+    rows = c.execute("SELECT owner, doc, MAX(seq) FROM plan_outbox WHERE kind='chat' "
+                     "AND tail='/prefs' AND state='sent' AND substr(doc, 1, ?)=? "
+                     "AND json_extract(payload, '$.mute_changed') GROUP BY owner, doc", (len(prefix), prefix))
+    return {(owner, doc[len(prefix):]): seq for owner, doc, seq in rows}
+
+
+def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int | None], dict[tuple[str, str], int]]:
+    """Removal count, known conversation versions and mute receipts before requesting a bootstrap."""
     read_at = removals(db, org)
     rows = db.conn.execute("SELECT conv, json_extract(row, '$.version') FROM chat_convs WHERE org=?", (org,))
-    return read_at, dict(rows)
+    return read_at, dict(rows), _mute_receipts(db.conn, org)
 
 
 def _removed(c: sqlite3.Connection, org: str) -> dict[str, Any]:
@@ -474,10 +483,9 @@ def _mark_removed(c: sqlite3.Connection, org: str, conv: str) -> None:
     _set(c, org, "removed", {"gen": gen, "convs": {**convs, conv: gen}})
 
 
-def _pending_mutes(c: sqlite3.Connection, org: str, me: Any) -> dict[str, bool]:
+def _pending_mutes(c: sqlite3.Connection, org: str, owner: str | None) -> dict[str, bool]:
     """Reconnect saves the bootstrap before draining the outbox. Keep each conversation's
     last queued mute or unmute, even when a thread follow was queued after it."""
-    owner = me.get("sub") if isinstance(me, dict) else None
     if not owner:
         return {}
     prefix = f"{org}/"
@@ -488,7 +496,8 @@ def _pending_mutes(c: sqlite3.Connection, org: str, me: Any) -> dict[str, bool]:
 
 
 def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
-                   versions: dict[str, int | None] | None = None) -> tuple[list[str], set[str]]:
+                   versions: dict[str, int | None] | None = None,
+                   receipts: dict[tuple[str, str], int] | None = None) -> tuple[list[str], set[str]]:
     """The bootstrap's settings, person, delivery and every ``ConvRow``, in one transaction that first
     drops ended conversations and omissions present at the start of the read. Returns the
     conversations to unsubscribe from and the resulting membership in the same transaction.
@@ -508,7 +517,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                 gone.append(conv)
             # A marker this bootstrap was read after has done its work: the bootstrap is the newer word.
             _set(c, org, "removed", {"gen": int(marks.get("gen") or 0), "convs": later})
-        cached = dict(c.execute("SELECT conv, row FROM chat_convs WHERE org=?", (org,)))
+        cached = {row["conv"]: row for row in c.execute("SELECT conv, row, muted FROM chat_convs WHERE org=?", (org,))}
         saved = set(live)
         listed = {r["conv"] for r in rows}
         for conv in cached:
@@ -516,16 +525,25 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                 # An omission cannot revoke a channel created after this read began.
                 # Explicit endings and empty event placeholders still get removed.
                 if (versions is not None and conv not in versions and conv not in listed
-                        and json.loads(cached[conv]).get("conv") == conv):
+                        and json.loads(cached[conv]["row"]).get("conv") == conv):
                     saved.add(conv)
                     continue
                 _forget(c, org, conv)
                 gone.append(conv)
-        pending_mutes = _pending_mutes(c, org, boot.get("me"))
+        me = boot.get("me")
+        owner = me.get("sub") if isinstance(me, dict) else None
+        pending_mutes = _pending_mutes(c, org, owner)
+        delivered = set()
+        if owner and receipts is not None:
+            delivered = {conv for (sub, conv), seq in _mute_receipts(c, org).items()
+                         if sub == owner and seq != receipts.get((sub, conv))}
         for conv, r in live.items():
             if conv in pending_mutes:
                 r = {**r, "muted": pending_mutes[conv]}
-            current = json.loads(cached[conv]) if conv in cached else {}
+            elif conv in cached and conv in delivered:
+                # Delivery cleared the waiting payload while the server snapshot was in flight.
+                r = {**r, "muted": bool(cached[conv]["muted"])}
+            current = json.loads(cached[conv]["row"]) if conv in cached else {}
             version, incoming = current.get("version"), r.get("version")
             if version is not None:
                 # A versionless ConvRow is authoritative only if no edit landed during this read.

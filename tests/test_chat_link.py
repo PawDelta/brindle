@@ -530,6 +530,42 @@ class HeldBootstrapApi(FakeApi):
         return boot
 
 
+def test_offline_mute_delivered_while_a_stale_bootstrap_is_in_flight():
+    from brindle import plan_outbox
+
+    class Server(HeldBootstrapApi):
+        def outbox_send(self, conv, tail, body):
+            return {"prefs": {"muted": body["muted"]}}
+
+    api = Server(convs={"c_general": []})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    doc = f"{ORG}/c_general"
+
+    async def scenario():
+        api.answer.set()
+        await link.refresh()
+        chat_cache.set_muted(db, ORG, "c_general", True)
+        plan_outbox.queue_chat(db, api.sub, doc, ("mute", "/prefs", {"muted": True}))
+        api.answer.clear()
+        api.asked.clear()
+        refresh = asyncio.create_task(link.refresh())
+        try:
+            await asyncio.to_thread(api.asked.wait)
+            await link.drain_outbox()
+            assert plan_outbox.chat_row(db, api.sub, f"{ORG}/", "mute")["state"] == "sent"
+        finally:
+            api.answer.set()
+            await refresh
+        assert chat_cache.conv_row(db, ORG, "c_general")["muted"]
+        # The same unmuted snapshot from a fresh read is authoritative.
+        await link.refresh()
+        assert not chat_cache.conv_row(db, ORG, "c_general")["muted"]
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
 def test_hold659_a_bootstrap_read_before_a_removal_does_not_bring_the_conversation_back():
     convs = {c: [message(c, 1, c)] for c in ("c_general", "c_gone")}
     api = HeldBootstrapApi(convs=convs)
