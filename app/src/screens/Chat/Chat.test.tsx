@@ -6,7 +6,7 @@ import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
 import { Sidebar } from "../../components/Sidebar";
 import type { Route } from "../../routes";
-import { threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
+import { isHeld, threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
 import { SessionsProvider } from "../../store/sessions";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -21,6 +21,7 @@ import { ActiveWorkPanel } from "./ActiveWork";
 import { ChannelView, READ_EVERY_MS, useReadMarker } from "./ChannelView";
 import { PendingRow, useChatSend } from "./Pending";
 import { MessageRow } from "./MessageRow";
+import { useChatWindow, WINDOW } from "./useChat";
 
 afterEach(cleanup);
 // The sidebar remembers a suggestion turned down on this machine: each test starts from none.
@@ -457,6 +458,132 @@ describe("Chat event_reads", () => {
     const { reads } = open({ head: 2, have: 2, thread: 1 });
     await screen.findByText("its reply");
     await waitFor(() => expect(reads).toContainEqual({ seq: 2, root: 1 }));
+  });
+});
+
+describe("Chat bounded_window", () => {
+  /** A channel window over a cache the test fills: `arrive` adds posts and says so, `served` counts rows read since. */
+  async function burstWindow() {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
+      conversations: [{ conv: "c_general", type: "channel", name: "general", head: 1, read_seq: 0 }] } });
+    const rows: ChatPostDTO[] = [message(1, "m1")];
+    let served = 0;                                   // rows the cache handed out since the last notification
+    const client = {
+      chatMessages: async (_conv: string, q: { before?: number; after?: number; limit?: number } = {}): Promise<ChatPageDTO> => {
+        const kept = rows.filter((m) => m.seq < (q.before ?? Infinity) && m.seq > (q.after ?? 0));
+        const shown = q.after !== undefined ? kept.slice(0, q.limit ?? 50) : kept.slice(-(q.limit ?? 50));
+        served += shown.length;
+        const head = rows[rows.length - 1].seq;
+        return { messages: shown, pending: [], more: !!shown.length && shown[0].seq > rows[0].seq, have: head, head, floor: 0 };
+      },
+    } as unknown as DaemonClient;
+    const { result } = renderHook(() => useChatWindow(client, "c_general"), {
+      wrapper: ({ children }) => <StoreContext.Provider value={store}>{children}</StoreContext.Provider>,
+    });
+    // A quiet change names no seq: the window learns how far the cache reaches only from a read.
+    const notify = async (quiet = false) => {
+      served = 0;
+      await act(async () => {
+        store.dispatch({ type: "stream", message: { type: "event", id: 0, ts: 0, kind: "chat.changed", repo_root: null, root_id: null,
+          agent_id: null, workspace_id: null, task_id: null,
+          payload: { org: "org_a", what: "message", conv: "c_general", ...(quiet ? {} : { seq: rows[rows.length - 1].seq }) } } });
+      });
+    };
+    const arrive = async (n: number, quiet = false) => {
+      const from = rows[rows.length - 1].seq + 1;
+      rows.push(...Array.from({ length: n }, (_, i) => message(from + i, `m${from + i}`)));
+      await notify(quiet);
+      await waitFor(() => expect(result.current.window?.newest).toBe(from + n - 1));
+      await waitFor(() => expect(result.current.window?.stale).toBe(false));
+      return from + n - 1;
+    };
+    await waitFor(() => expect(result.current.window?.newest).toBe(1));
+    const shown = () => result.current.window!.messages.map((m) => m.seq);
+    return { result, rows, notify, arrive, shown, served: () => served };
+  }
+
+  it("bounded_window a catch-up burst over many pages and notifications keeps the window and its reads bounded", async () => {
+    const { result, rows, notify, arrive, shown, served } = await burstWindow();
+
+    // The cache quietly fills with the whole history at once: the window shows its foot without reading all of
+    // it, is read through to the foot, and keeps the rest a page away.
+    let head = await arrive(3000, true);
+    expect(served()).toBeLessThan(3000);
+    expect(result.current.window!.watermark).toBe(head);
+    expect(result.current.window!.more).toBe(true);
+
+    // Then bursts of more than one page, a notification each: the window keeps only its newest rows.
+    for (let i = 0; i < 4; i++) {
+      head = await arrive(300);
+      expect(served()).toBeLessThanOrEqual(WINDOW + 300);
+      expect(result.current.window!.messages.length).toBeLessThanOrEqual(WINDOW);
+    }
+    expect(result.current.window!.watermark).toBe(head);
+    // A change that names a seq that far past the window reads only its newest page.
+    head = await arrive(3000);
+    expect(served()).toBeLessThan(WINDOW);
+    expect(result.current.window!.watermark).toBe(head);
+
+    // After paging back, what the person was shown stays, and batch after batch only the live tail is held:
+    // rows and rereads stay within what they asked for and a window of new rows.
+    const before = result.current.window!.oldest;
+    await act(async () => { result.current.older(); });
+    await waitFor(() => expect(result.current.window!.oldest).toBeLessThan(before));
+    const asked = result.current.window!.messages.length;
+    const kept = result.current.window!.newest;
+    for (let i = 0; i < 4; i++) {
+      await arrive(300, true);
+      expect(served()).toBeLessThanOrEqual(asked + WINDOW + 300);
+      expect(result.current.window!.messages.length).toBeLessThanOrEqual(asked + WINDOW);
+      expect(shown().filter((s) => s <= kept)).toHaveLength(asked);
+    }
+    // The rows between stay a click away.
+    expect(shown()).not.toContain(kept + 1);
+    await act(async () => { result.current.newer(); });
+    await waitFor(() => expect(shown()).toContain(kept + 1));
+
+    // A search target read in from far back survives a gap longer than a window, named or quiet, and still
+    // takes an edit.
+    const target = result.current.window!.oldest - 200;
+    await act(async () => { await result.current.through(target); });
+    expect(shown()).toContain(target);
+    const history = shown().filter((s) => isHeld(result.current.window!, s)).length;
+    head = await arrive(3000);
+    expect(served()).toBeLessThan(history + WINDOW);
+    head = await arrive(1000, true);
+    expect(shown()).toContain(target);
+    expect(shown()).toContain(head);
+    rows[rows.findIndex((m) => m.seq === target)] = message(target, "edited");
+    await notify();
+    await waitFor(() => expect(result.current.window!.messages.find((m) => m.seq === target)?.text).toBe("edited"));
+  });
+
+  it("bounded_window a hit picked among rows already in the live tail survives trimming and a jump, and takes an edit", async () => {
+    const { result, rows, notify, arrive, shown } = await burstWindow();
+    await arrive(1000, true);
+    const before = result.current.window!.oldest;
+    await act(async () => { result.current.older(); });
+    await waitFor(() => expect(result.current.window!.oldest).toBeLessThan(before));
+    const asked = shown().length;
+    const head = await arrive(300);
+    const hit = head - 290;                          // among the oldest of the new rows, the first a trim drops
+    await act(async () => { await result.current.through(hit); });
+    await arrive(300);
+    expect(shown()).toContain(hit);
+    expect(shown()).not.toContain(hit + 1);          // the rows around it still go
+    expect(shown().length).toBeLessThanOrEqual(asked + WINDOW + 1);
+    // Filling the gap before the hit stops at it, so the gap after it still leads to a row picked there.
+    await act(async () => { result.current.newer(); });
+    await waitFor(() => expect(shown()).toContain(hit - 1));
+    const missed = hit + 64;
+    await act(async () => { await result.current.through(missed); });
+    expect(shown()).toContain(missed);
+    await arrive(3000);
+    expect(shown()).toContain(hit);
+    rows[rows.findIndex((m) => m.seq === hit)] = message(hit, "edited");
+    await notify();
+    await waitFor(() => expect(result.current.window!.messages.find((m) => m.seq === hit)?.text).toBe("edited"));
   });
 });
 

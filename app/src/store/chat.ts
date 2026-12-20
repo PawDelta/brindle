@@ -374,6 +374,31 @@ export interface ChatWindow {
   watermark: number;                         // the newest event (a message, an edit, a delete) a read of the foot covered
   opened: number;                           // which opening this is (ChatState.opened when chat_open made it)
   unconfirmed: boolean;                      // a thread the server could not be asked about (ChatPageDTO.stale)
+  /* The rows the person asked for, as inclusive seq ranges, ascending: an older page, a search hit, a fill of a
+     gap. They stay however many rows arrive after them; the other rows, the live tail, are held to a bound. */
+  held: [number, number][];
+  /* Gaps, ascending: after each of these seqs (a row shown) rows are missing up to the next row shown. */
+  gaps: number[];
+}
+
+/** Whether `seq` is a row the person asked for (ChatWindow.held). */
+export function isHeld(w: Pick<ChatWindow, "held">, seq: number): boolean {
+  return w.held.some(([from, to]) => from <= seq && seq <= to);
+}
+
+/** The gap `seq` falls in: the seq shown before it, if rows between that and the next row shown are missing. */
+export function gapAt(w: ChatWindow, seq: number): number | undefined {
+  return w.gaps.find((g) => g < seq && seq < (w.messages.find((m) => m.seq > g)?.seq ?? Infinity));
+}
+
+function withHeld(held: [number, number][], from: number, to: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (const [a, b] of [...held, [from, to] as [number, number]].sort((x, y) => x[0] - y[0])) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
 }
 
 export interface ChatState {
@@ -402,7 +427,15 @@ export type ChatAction =
   | { type: "chat_page"; conv: string; root?: number; page: ChatPageDTO; gen: number; asked: number; opened: number; changed?: boolean;
       /* The newest event the daemon had cached when it answered a read that reached the foot of the log (not
          an older page): events are not all rows, so this can be past the window's newest message. */
-      through?: number }
+      through?: number;
+      /* The page is the log's newest rows, read in place of a gap too long to load: they replace the live tail. */
+      replace?: boolean;
+      /* The page is read after this gap (one of ChatWindow.gaps), into the rows the person asked to see. */
+      fill?: number;
+      /* A read of the foot keeps at most this many rows of the live tail, the newest. */
+      keep?: number }
+  /* A row shown that the person picked (a search hit): held, so the live tail's bound never drops it. */
+  | { type: "chat_hold"; conv: string; root?: number; opened: number; seq: number }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; gone?: boolean }
   | { type: "chat_read"; conv: string; read_seq: number; mentions: number }
@@ -413,7 +446,7 @@ export const initialChat: ChatState = {
   convs: {}, order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0,
 };
 
-const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_close", "chat_pending",
+const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
   "chat_read", "chat_me"]);
 
 export function isChatAction(action: { type: string }): action is ChatAction {
@@ -464,7 +497,7 @@ function sidebarOrder(rows: ChatConvDTO[]): string[] {
 // -- the reducer -----------------------------------------------------------------------------------
 
 const EMPTY: Omit<ChatWindow, "opened"> = {
-  messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, watermark: 0, unconfirmed: false,
+  messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, watermark: 0, unconfirmed: false, held: [], gaps: [],
 };
 
 /* Every window marked stale, or only those of `conv`. `seq` (a conversation's sequence) is noted on
@@ -510,24 +543,83 @@ function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "
 
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
    the daemon's pending rows less any whose key a message now carries, and `more` from the read that
-   reached the window's oldest row. */
-function merge(w: ChatWindow, { page, asked, root, changed, through }: Extract<ChatAction, { type: "chat_page" }>,
+   reached the window's oldest row. A read of the foot holds the live tail (the rows not `held`) to its
+   newest `keep` rows, so rows that arrive on their own never grow the window, or its rereads, without bound.
+   Rows dropped above every row shown are `more`; rows dropped between rows shown open a gap there. An older
+   page holds every row shown; a fill of a gap holds what it read, and closes the gap once it reaches the next
+   row shown. A `replace` page starts the tail again from the log's newest rows, past the held rows. */
+function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fill, keep }: Extract<ChatAction, { type: "chat_page" }>,
   knownFloor = 0): ChatWindow {
-  const bySeq = new Map(w.messages.map((m) => [m.seq, m]));
-  for (const m of page.messages ?? []) bySeq.set(m.seq, m);
+  const shown = replace ? w.messages.filter((m) => isHeld(w, m.seq)) : w.messages;
+  // A fill stops at the next row shown: rows past it belong to the gap after that row, if any, not this one.
+  const next = fill === undefined ? undefined : w.messages.find((m) => m.seq > fill)?.seq;
+  const rows = (page.messages ?? []).filter((m) => next === undefined || m.seq <= next);
+  const bySeq = new Map(shown.map((m) => [m.seq, m]));
+  for (const m of rows) bySeq.set(m.seq, m);
   // A thread's floor applies to its root, not the reply sequence.
   const floor = Math.max(knownFloor, page.floor ?? 0);
-  const messages = [...bySeq.values()].filter((m) => (root ?? m.seq) >= floor).sort((a, b) => a.seq - b.seq);
+  let messages = [...bySeq.values()].filter((m) => (root ?? m.seq) >= floor).sort((a, b) => a.seq - b.seq);
   const carried = new Set(messages.map((m) => m.client_id).filter((k): k is string => !!k));
   const pending = (page.pending ?? []).filter((p) => !carried.has(p.client_id));
+  const reachedOldest = shown.length === 0 || rows.some((m) => m.seq === messages[0]?.seq);
+  let held = w.held;
+  // Seqs after which rows are missing: the window's gaps, and wherever rows are dropped below.
+  const missing = [...w.gaps];
+  const dropped = replace ? w.messages.filter((m) => !isHeld(w, m.seq)).map((m) => m.seq) : [];
+  if (fill !== undefined) {
+    const last = rows[rows.length - 1]?.seq;
+    const at = missing.indexOf(fill);
+    if (at >= 0) missing.splice(at, 1);
+    if (last !== undefined) {
+      held = withHeld(held, fill + 1, last);
+      if (next !== undefined && last < next) missing.push(last);
+    }
+  } else if (through === undefined && rows.length) {
+    held = withHeld(held, messages[0].seq, w.newest || messages[messages.length - 1].seq);
+  }
+  if (replace) {
+    // The rows between the held ones and the log's newest page were never read.
+    const first = rows.find((m) => !isHeld(w, m.seq))?.seq;
+    const below = first === undefined ? undefined : messages.filter((m) => m.seq < first).at(-1)?.seq;
+    if (below !== undefined) missing.push(below);
+  }
+  if (through !== undefined && keep !== undefined) {
+    const tail = messages.filter((m) => !isHeld({ held }, m.seq));
+    if (tail.length > keep) {
+      const drop = new Set(tail.slice(0, tail.length - keep).map((m) => m.seq));
+      dropped.push(...drop);
+      messages = messages.filter((m) => !drop.has(m.seq));
+    }
+  }
+  // Each gap sits after the row shown before it; one with no row before it is rows above the window.
+  const seqs = messages.map((m) => m.seq);
+  const shownBefore = (seq: number) => {
+    let lo = 0;
+    let hi = seqs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (seqs[mid] <= seq) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo ? seqs[lo - 1] : undefined;
+  };
+  const present = new Set(seqs);
+  let above = false;
+  const gapSet = new Set<number>();
+  // A dropped row (that no page brought back) leaves a gap after the row shown before it.
+  for (const seq of [...missing, ...dropped.filter((d) => !present.has(d)).map((d) => d - 1)]) {
+    const g = shownBefore(seq);
+    if (g === undefined) above = true;
+    else if (g !== seqs[seqs.length - 1]) gapSet.add(g);
+  }
+  const gaps = [...gapSet].sort((a, b) => a - b);
   const oldest = messages[0]?.seq ?? 0;
   const newest = messages[messages.length - 1]?.seq ?? 0;
-  const reachedOldest = w.messages.length === 0 || (page.messages ?? []).some((m) => m.seq === oldest);
   const askedNow = Math.max(w.asked, asked);
-  const more = oldest > (root ? 0 : floor) && (reachedOldest ? !!page.more : w.more);
+  const more = above || (oldest > (root ? 0 : floor) && (reachedOldest ? !!page.more : w.more));
   // Only a read that reached the foot says how far the window is read; an older page says nothing of it.
   const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
-  return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark,
+  return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, held, gaps,
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
 
@@ -591,6 +683,14 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const w = chatWindow(state, action.conv, action.root);
       if (!w || w.opened !== action.opened) return state;
       const next = merge(w, action, state.convs[action.conv].floor);
+      return action.root
+        ? { ...state, threads: { ...state.threads, [threadKey(action.conv, action.root)]: next } }
+        : { ...state, open: { ...state.open, [action.conv]: next } };
+    }
+    case "chat_hold": {
+      const w = chatWindow(state, action.conv, action.root);
+      if (!w || w.opened !== action.opened || isHeld(w, action.seq) || !w.messages.some((m) => m.seq === action.seq)) return state;
+      const next = { ...w, held: withHeld(w.held, action.seq, action.seq) };
       return action.root
         ? { ...state, threads: { ...state.threads, [threadKey(action.conv, action.root)]: next } }
         : { ...state, open: { ...state.open, [action.conv]: next } };
