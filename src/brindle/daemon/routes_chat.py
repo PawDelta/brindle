@@ -358,19 +358,24 @@ def chat_thread(db: DB, params: Params, body: Body) -> dict:
     conv = _conv(db, org, params)
     root = _message_seq(params, "root")
     stale, new = False, 0
+    live = link.still_member(conv["conv"])
 
-    def keep(page: dict, asked: int) -> int:
+    def keep(page: dict, asked: int) -> int | None:
+        nonlocal new
         with _cache_write(db, sub, link):
+            if not live():
+                return None     # left since the thread was opened: the page is not this membership's
             got = chat_cache.apply_thread(db, org, conv["conv"], root, page, asked=asked)
             owed = any(r == root for r, _ in chat_cache.pending_rereads(db, org, conv["conv"]))
+        new += got              # counted as applied: a later page that fails still announces these
         if owed:
             link.reread_soon(conv["conv"])
         return got
 
     try:
         # Pages of the server's size: it refuses a larger limit (PAGE_MAX is the app's, from the cache).
-        new = fill_thread(db, org, conv["conv"], root, lambda after, limit: link.api.thread(
-            conv["conv"], root, after, limit), keep)
+        fill_thread(db, org, conv["conv"], root, lambda after, limit: link.api.thread(
+            conv["conv"], root, after, limit), keep, live=live)
     except ChatError as e:
         if e.status < 500:
             raise ServiceError(e.code, str(e), e.status) from None

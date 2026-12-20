@@ -398,8 +398,12 @@ def _read(ctx: _Ctx, args: Args) -> str:
     if root is not None:
         from brindle.pro.chat_link import fill_thread
 
-        def keep(page: dict, asked: int) -> int:
+        live = ctx.link.still_member(conv)
+
+        def keep(page: dict, asked: int) -> int | None:
             with _cache_write(ctx.db, ctx.sub, ctx.link):   # the page is this account's: not the next one's cache
+                if not live():
+                    return None     # left since the read began: the page is not this membership's
                 got = chat_cache.apply_thread(ctx.db, ctx.org, conv, root, page, asked=asked)
                 if any(r == root for r, _ in chat_cache.pending_rereads(ctx.db, ctx.org, conv)):
                     ctx.link.reread_soon(conv)
@@ -407,7 +411,8 @@ def _read(ctx: _Ctx, args: Args) -> str:
 
         # Through the reply named, a page at a time: one past the first page is not in the first.
         fill_thread(ctx.db, ctx.org, conv, root,
-                    lambda after, limit: _server(ctx, ctx.link.api.thread, conv, root, after, limit), keep, through=seq)
+                    lambda after, limit: _server(ctx, ctx.link.api.thread, conv, root, after, limit), keep,
+                    live=live, through=seq)
         with _cache_write(ctx.db, ctx.sub, ctx.link):
             found, _ = chat_cache.window(ctx.db, ctx.org, conv, thread=root, after=max(0, seq - 1), limit=1)
             head, _ = chat_cache.window(ctx.db, ctx.org, conv, after=root - 1, limit=1)

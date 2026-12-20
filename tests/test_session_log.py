@@ -899,6 +899,7 @@ def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_as
 
     link = ChatLink(Api(org="org_1"), FakeTransport())
     link.me = {"sub": "usr_me"}
+    link.members.add(CONV)          # as when the link applied these events
     link._mail(db, CONV, log[2:])
     for running in [t for t in threading.enumerate() if t.name == "brindle-chat-mail"]:
         running.join()
@@ -939,6 +940,7 @@ def test_s2_an_answer_deep_in_a_long_thread_reaches_the_session_whose_question_p
     chat_cache.apply_events(db, "org_1", CONV, log, head=4)
     link = ChatLink(Api(org="org_1"), FakeTransport())
     link.me = {"sub": "usr_me"}
+    link.members.add(CONV)          # as when the link applied these events
     link._mail(db, CONV, log[3:])
     for running in [t for t in threading.enumerate() if t.name == "brindle-chat-mail"]:
         running.join()
