@@ -35,9 +35,10 @@ it("reads the admin rows, edits one at a time and saves an enforced value", asyn
   }) as typeof fetch });
   const store = createAppStore();
   store.dispatch({ type: "account", account: { signed_in: true, role: "admin" } });
-  render(<StoreContext.Provider value={store}><SettingsRail tab="organization" onTab={() => undefined} onBack={() => undefined} /><Organization client={client} /></StoreContext.Provider>);
+  render(<StoreContext.Provider value={store}><SettingsRail tab="organization" onTab={() => undefined} onBack={() => undefined} /><Organization client={client} adminOrgId={state.org_id} /></StoreContext.Provider>);
   expect(screen.getByRole("tab", { name: "Organization" })).toBeTruthy();
   expect(await screen.findByTestId("org-setting-share")).toBeTruthy();
+  expect(screen.queryByTestId("outside-agents")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Change Where plans are kept" }));
   expect(screen.getByTestId("org-setting-store").getAttribute("data-state")).toBe("editing");
   fireEvent.click(screen.getByRole("button", { name: "Change Prompt analysis" }));
@@ -78,6 +79,38 @@ it("keeps Team organization rows read-only while allowing group settings", async
   fireEvent.click(screen.getByRole("button", { name: "Save for group" }));
   await waitFor(() => expect(screen.getByTestId("org-setting-assist").getAttribute("data-state")).toBe("reading"));
   expect(state.policy.groups.engineering.switches.assist).toBe("off");
+});
+
+it("loads outside agents only when chat is available at organization scope", async () => {
+  const state: OrgSettings = { org_id: "org_team", actor_sub: "u_admin", can_edit_org: false, can_edit_groups: true,
+    policy: { switches: {}, groups: { engineering: { switches: {} } } } };
+  const settings = { team_chat: true, outside_agents: true };
+  const client = {
+    orgSettings: async () => ({ ...state, chat: { settings, available: false, version: 1 } }),
+    setOrgSetting: vi.fn(),
+    chatAgents: vi.fn(async () => ({ agents: [] })),
+    chatState: vi.fn(async () => ({ conversations: [] })),
+  };
+  const { rerender } = render(<Organization client={client} adminOrgId={state.org_id} />);
+  await screen.findByTestId("org-setting-team_chat");
+  expect(client.chatAgents).not.toHaveBeenCalled();
+  expect(client.chatState).not.toHaveBeenCalled();
+
+  const off = { ...client, orgSettings: async () => ({ ...state, chat: { settings: { ...settings, team_chat: false }, available: true, version: 2 } }) };
+  rerender(<Organization client={off} adminOrgId={state.org_id} />);
+  await screen.findByTestId("org-setting-team_chat");
+  expect(client.chatAgents).not.toHaveBeenCalled();
+
+  const enabled = { ...client, orgSettings: async () => ({ ...state, chat: { settings, available: true, version: 3 } }) };
+  rerender(<Organization client={enabled} adminOrgId="another_org" />);
+  await screen.findByTestId("org-setting-team_chat");
+  expect(screen.queryByTestId("outside-agents")).toBeNull();
+  rerender(<Organization client={enabled} adminOrgId={state.org_id} />);
+  const panel = within(await screen.findByTestId("outside-agents"));
+  fireEvent.click(panel.getByRole("button"));
+  expect(panel.getAllByRole("textbox").length).toBeGreaterThan(0);
+  fireEvent.change(screen.getByRole("combobox", { name: "Settings for" }), { target: { value: "engineering" } });
+  expect(screen.queryByTestId("outside-agents")).toBeNull();
 });
 
 it("r2 the chat switches save", async () => {

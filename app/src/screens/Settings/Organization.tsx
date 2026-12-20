@@ -78,7 +78,7 @@ function display(state: OrgSettings, id: OrgSettingName) {
   return fixed(state, id) ? value : `Starts ${value.toLowerCase()}`;
 }
 
-export function Organization({ client }: { client: Pick<DaemonClient, "orgSettings" | "setOrgSetting"> }) {
+export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient, "orgSettings" | "setOrgSetting">; adminOrgId?: string }) {
   const [state, setState] = useState<OrgSettings | null>(null);
   const [editing, setEditing] = useState<OrgSettingName | null>(null);
   const [selected, setSelected] = useState("off");
@@ -110,6 +110,10 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
   const canEdit = (id: OrgSettingName) => !!state && (isChatSetting(id) ? !scope && !!state.chat : scope
     ? state.can_edit_groups && !(state.can_edit_org && state.policy.switches[id as keyof typeof state.policy.switches]?.startsWith("enforced_"))
     : state.can_edit_org);
+  // SettingsScreen admits owners and admins on both Team and Enterprise. Chat settings
+  // remain readable when chat is off, but the daemon's agent routes require live chat.
+  const chatAvailable = state?.chat?.available === true && state.chat.settings.team_chat === true;
+  const canControl = !!adminOrgId && adminOrgId === state?.org_id && !scope;
 
   const open = (id: OrgSettingName) => {
     if (!view || !canEdit(id) || saving.current) return;
@@ -175,6 +179,6 @@ export function Organization({ client }: { client: Pick<DaemonClient, "orgSettin
     </div>)}
     {error && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={() => setReload(n => n + 1)}>Reload</button></div>}
     <p className="px-s2 text-xs text-ink-3">Every change is recorded with who made it and when.</p>
-    {state && "chatAgents" in client && <OutsideAgents client={client as DaemonClient} channels={[]} canControl={!!state} />}
+    {chatAvailable && canControl && "chatAgents" in client && <OutsideAgents client={client as DaemonClient} channels={[]} canControl={canControl} />}
   </section>;
 }
