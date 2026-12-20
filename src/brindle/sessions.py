@@ -22,6 +22,7 @@ from pathlib import Path
 
 from brindle import agents, bus, disk, git, history, knowledge, paths, pool, scratch, tmux, workspaces
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
+from brindle.milestone_carry import carry_after_push
 
 # Free-tier retention. Read from the environment so a paid add-on (or a person
 # who wants more) can raise them without changing this module.
@@ -319,6 +320,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         pilot.set_goal(db, new.id, ap.goal,
                        [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name) for m in old_ms], ap.detail,
                        summary=ap.summary, drop=[m.title for m in db.milestones(new.id)], carried=True)
+        carry_after_push(db, old_root_id, new.id)
         for prev, m in zip(old_ms, db.milestones(new.id)):
             if prev.status != "pending":
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,

@@ -44,6 +44,28 @@ def no_timing_backend(monkeypatch):
     monkeypatch.setattr(debuglog, "_publish_timings", debuglog._write_timings)
 
 
+def test_after_push_survives_handover(db, root, monkeypatch):
+    from brindle import autopilot
+
+    add(db, root, "old")
+    db.add_autopilot("old")
+    autopilot.set_goal(db, "old", "Ship", [("CI", "true", None, None, None, None, "733")])
+    old, = db.milestones("old")
+    snapshot = '["abc", "before"]'
+    db.set_mark("old", f"push_snapshot:{old.id}", snapshot)
+    db.set_mark("old", f"push_failure:{old.id}", "previous run")
+    destination = add(db, root, "new")
+    monkeypatch.setattr(agents, "spawn", lambda *args, **kwargs: destination)
+    db.add_autopilot("new")
+
+    new = sessions.handover(db, "old", root, pause_old=False)
+    carried, = db.milestones(new.id)
+    assert carried.status == "pending" and carried.id != old.id
+    assert autopilot.push_target(db, carried) == "733"
+    assert db.mark(new.id, f"push_snapshot:{carried.id}") == snapshot
+    assert db.mark(new.id, f"push_failure:{carried.id}") == "previous run"
+
+
 @pytest.mark.variant("live legacy --no-autopilot sessions have no driver row")
 def test_continue_backfills_a_live_legacy_root_without_enabling_workers(db, root, monkeypatch):
     from brindle import autopilot

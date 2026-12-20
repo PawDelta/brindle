@@ -26,6 +26,7 @@ from typing import Callable, Iterator
 
 from brindle import bus, filelock, paths
 from brindle.config import db_path
+from brindle.milestone_carry import after_push_marks, restore_after_push_marks
 from brindle.redact import mask
 
 # Claude Code's own subagents (native_subagents table, see below). A crash
@@ -6494,7 +6495,8 @@ class DB:
                 "goal_sha": ap.goal_sha, "audit_sha": ap.audit_sha, "audit_ok": ap.audit_ok,
                 "audit_history": ap.audit_history, "plan_offer": ap.plan_offer,
                 "offer_goal_at": ap.offer_goal_at,
-                "milestones": [{k: getattr(m, k) for k in _ARCHIVED_MILESTONE} for m in self.milestones(root_id)],
+                "milestones": [{**{k: getattr(m, k) for k in _ARCHIVED_MILESTONE},
+                                "push_marks": after_push_marks(self, m)} for m in self.milestones(root_id)],
             }
             # Archived again (an earlier one before teardown): what can no longer
             # be read (a removed worktree's goal file, a deleted branch) keeps
@@ -6547,7 +6549,9 @@ class DB:
             ms = g.get("milestones") or []
             self.set_milestones(root_id, [(m["title"], m["check_cmd"], m["detail"], m["profile"], m["repo"],
                                            m["phase_name"]) for m in ms])
-            for position, m in enumerate(ms, start=1):
+            for restored, m in zip(self.milestones(root_id), ms, strict=True):
+                restore_after_push_marks(self, restored, m.get("push_marks", {}))
+                position = restored.position
                 c.execute(
                     "UPDATE milestones SET status=?, checked_at=?, output=?, checked_sha=?, passed_sha=?, "
                     "state=?, state_why=?, ever_passed=? WHERE root_id=? AND position=?",
