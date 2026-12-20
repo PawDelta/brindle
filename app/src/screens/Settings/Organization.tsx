@@ -132,6 +132,7 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
       if (generation.current !== current) return;
       setEditing(null);
       if (!sameAccount(next)) {
+        setScope("");
         setState(null);
         setError("Your active account changed. Reload these settings.");
         return;

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonClient, isChatSetting, type OrgSettings } from "../../api/client";
+import { DaemonClient, DaemonError, isChatSetting, type OrgSettings } from "../../api/client";
 import { Organization } from "./Organization";
 import { SettingsRail } from "../../components/SettingsRail";
 import { createAppStore } from "../../store/store";
@@ -88,6 +88,27 @@ it("keeps Team organization rows read-only while allowing group settings", async
   expect(state.policy.groups.engineering.switches.assist).toBe("off");
   fireEvent.change(screen.getByRole("combobox", { name: "Settings for" }), { target: { value: "" } });
   expect(within(screen.getByTestId("outside-agents")).getByRole("button")).toBeTruthy();
+});
+
+it("drops the previous group when a failed save reloads a different account", async () => {
+  let state: OrgSettings = { org_id: "org_team", actor_sub: "u_admin", can_edit_org: false, can_edit_groups: true,
+    policy: { switches: {}, groups: { engineering: { switches: {} } } } };
+  const client = {
+    orgSettings: async () => state,
+    setOrgSetting: async () => {
+      state = { org_id: "org_new", actor_sub: "u_owner", can_edit_org: true, can_edit_groups: true,
+        policy: { switches: {}, groups: {} }, chat: { settings: { team_chat: true }, available: true, version: 1 } };
+      throw new DaemonError("identity_changed", "Account changed", 409);
+    },
+  };
+  render(<Organization client={client} />);
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "engineering" } });
+  fireEvent.click(within(screen.getByTestId("org-setting-assist")).getByRole("button"));
+  fireEvent.click(screen.getByRole("button", { name: "Save for group" }));
+  fireEvent.click(within(await screen.findByRole("alert")).getByRole("button"));
+  await screen.findByTestId("org-setting-assist");
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(within(screen.getByTestId("org-setting-team_chat")).getByRole("button")).toBeTruthy();
 });
 
 it("loads outside agents only when chat is available at organization scope", async () => {
