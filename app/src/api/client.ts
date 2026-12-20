@@ -2527,7 +2527,7 @@ export class DaemonClient {
     return this.put<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/private`, { private: isPrivate }, expectedAccount(account));
   }
 
-  chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction" }, account?: ChatAccount) {
+  chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction"; expected_text?: string }, account?: ChatAccount) {
     return this.post<{ queued: boolean }>(`/chat/sessions/${encodeURIComponent(root)}/tell`, tell, expectedAccount(account));
   }
 

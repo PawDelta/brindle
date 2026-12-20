@@ -91,21 +91,39 @@ def _is_shell(root: Agent | None) -> bool:
     return root is not None and root.provider == "shell"
 
 
-def offered(db: DB, root_id: str) -> bool:
-    """Whether a session is offered to the team: not private, a repository with an address, linked to
-    an active channel the person is in. The channel recorded with the offer is read again from the cache,
-    so an offer made before the channel was archived or left no longer counts. Anything it cannot tell is
-    "not offered"."""
+def _offer(db: DB, root_id: str, *, finishing: bool = False) -> tuple[dict[str, Any], str] | None:
+    """The standing offer and owner. Only a finish may close an offer after its link is removed."""
+    found = row(db, root_id)
+    if found is None or found["private"] or not found["org"] or not found["conv"]:
+        return None
+    root = db.get_agent(root_id)
+    if _is_shell(root):
+        return None
+    owner = _owner(db, found["org"])
+    if owner is None:
+        return None
+    if not finishing:
+        ws = db.get_workspace(root.workspace_id) if root else None
+        address = chat_cache.repo_address(ws.repo_root) if ws else None
+        if found["conv"] not in chat_cache.linked_channels(db, found["org"], address):
+            return None
+    return found, owner
+
+
+def offered_channel(db: DB, root_id: str) -> tuple[str, str] | None:
+    """The recorded (org, channel) only while it still links this repository and the owner is a member."""
     try:
-        found = row(db, root_id)
-        if found is None or found["private"] or not found["org"] or not found["conv"]:
-            return False
-        if _is_shell(db.get_agent(root_id)):
-            return False
-        conv = chat_cache.conv_row(db, found["org"], found["conv"])
-        return bool(chat_cache.active_channel(conv) and _owner(db, found["org"]))
+        current = _offer(db, root_id)
+        if current is None:
+            return None
+        found, _ = current
+        return found["org"], found["conv"]
     except (sqlite3.Error, ValueError, TypeError):
-        return False
+        return None
+
+
+def offered(db: DB, root_id: str) -> bool:
+    return offered_channel(db, root_id) is not None
 
 
 def log_delete_state(db: DB, root_id: str) -> str | None:
@@ -296,17 +314,8 @@ def _queued(root_id: str) -> None:
 
 def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> bool:
     """Queue a status row for an offered session. Whether one was queued."""
-    def offer() -> tuple[dict[str, Any], str] | None:
-        found = row(db, root_id)
-        if found is None or not found["org"] or not found["conv"] or found["private"]:
-            return None
-        if _is_shell(db.get_agent(root_id)):
-            return None
-        owner = _owner(db, found["org"])
-        return (found, owner) if owner is not None else None
-
     switches = _switches.get(root_id, 0)
-    first = offer()
+    first = _offer(db, root_id, finishing=event == "finish")
     if first is None:
         return False
     body = status_body(db, root_id, event)
@@ -317,7 +326,7 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
         # queuing the finish), shared again and been offered elsewhere, or the session may have finished
         # since. The offer is read again here and must be the one the body was built for (no switch since, and
         # the same organization, conversation and account); a body built for an offer that is gone is dropped.
-        current = offer()
+        current = _offer(db, root_id, finishing=event == "finish")
         if current is None or _switches.get(root_id, 0) != switches or (
                 current[0]["org"], current[0]["conv"], current[1]) != (first[0]["org"], first[0]["conv"], first[1]):
             return False
@@ -333,14 +342,10 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
 def _queue_events(db: DB, root_id: str, events: list[dict]) -> int:
     """Queue log events for an offered session, masked again, in batches, inside the caller's
     transaction. How many were queued (the caller wakes the link once it commits)."""
-    found = row(db, root_id)
-    if not events or found is None or found["private"] or not found["org"] or not found["conv"]:
+    current = _offer(db, root_id)
+    if not events or current is None:
         return 0
-    if _is_shell(db.get_agent(root_id)):
-        return 0
-    owner = _owner(db, found["org"])
-    if owner is None:
-        return 0
+    found, owner = current
     kept = [{**mask_data(e), "v": 1, "masked": 1} for e in events]
     for i in range(0, len(kept), LOG_BATCH):
         _queue(db, found["org"], owner, root_id, "/log", {"events": kept[i:i + LOG_BATCH]})
@@ -570,7 +575,9 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
                      if isinstance(m, dict) and m.get("sub") == me and isinstance(m.get("session"), str)}
             roots.discard(by.get("session") if by.get("sub") == me else None)   # never a session's own words
             ref = f"chat:{e.get('id') or conv + ':' + str(e.get('seq'))}"
-            for root_id in sorted(r for r in roots if r and offered(db, r)):
+            for root_id in sorted(roots):
+                if not root_id or offered_channel(db, root_id) != (org, conv):
+                    continue
                 kind, handle, tag = _who(by)
                 gates.tell_remote(db, root_id, e["text"], kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
                 queued += 1
@@ -582,7 +589,8 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
             asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
             root_id = asker.get("session")
             if (asker.get("sub") == me and isinstance(root_id, str)
-                    and not (by.get("sub") == me and by.get("session") == root_id) and offered(db, root_id)):
+                    and not (by.get("sub") == me and by.get("session") == root_id)
+                    and offered_channel(db, root_id) == (org, conv)):
                 kind, handle, tag = _who(by)
                 gates.tell_remote(db, root_id, f"{handle} answered your question in its thread.", kind=kind,
                                   handle=handle, tag=tag, channel=name,
