@@ -61,6 +61,22 @@ const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatReque
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
 
+it("lets the daemon resolve the requested repository even when another checkout is first", async () => {
+  const target = "github.com/acme/search";
+  const request = { ...waiting, about: { repo: target } };
+  const { client } = live(request);
+  let checkout: string | undefined;
+  client.chatAct = async (_id, body) => {
+    checkout = body.repo ?? "/w/search";
+    return { request, session: "s_search" };
+  };
+  render(<WorkRequest request={request} client={client} repos={["/w/other", "/w/search"]} onDone={() => undefined} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Accept" })); });
+  expect(checkout).toBe("/w/search");
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.getByTestId("work-request").textContent).toContain(target);
+});
+
 it("UC-43 the open card follows its sender's withdrawal, with nothing left to do (F-inbox-supervisors-10)", async () => {
   const { client, change } = live(waiting);
   render(<WorkRequestCard client={client} request="wr_live" title="Rename the flag" navigate={() => undefined} />);

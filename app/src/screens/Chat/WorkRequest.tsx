@@ -53,6 +53,9 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
      starts no session, so there is no checkout to pick and no preset to explain. */
   const plan = typeof request.about?.plan === "string" ? request.about.plan : null;
+  // An explicit checkout overrides the daemon's lookup of the sender's repository.
+  const target = !plan && typeof request.about?.repo === "string" ? request.about.repo : null;
+  const chooseCheckout = !plan && !target;
 
   /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
   const mounted = useRef(true);
@@ -74,6 +77,7 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       <header className="grid gap-0.5">
         <div className="text-xs text-ink-3"><b className="font-semibold text-ink-2">{senderName(request.from)}</b> {plan ? "asks you to take a plan" : "asks for work"} · <span data-request-state={state}>{STATES[state] ?? state}</span></div>
         <h3 className="text-[15px] font-semibold text-ink">{request.title || "A work request"}</h3>
+        {target && <p className="break-all text-xs text-ink-2">Repository: <bdi>{target}</bdi></p>}
       </header>
       {request.text && (
         <blockquote className="whitespace-pre-wrap border-l-2 border-line pl-3 text-[13.5px] text-ink-2" data-remote="request-text">{request.text}</blockquote>
@@ -101,13 +105,13 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       {error && <p className={alert} role="alert">{error}</p>}
       {actions.includes("accept") && !rejecting && (
         <div className="flex flex-wrap items-center gap-2">
-          {!plan && repos.length > 1 && (
+          {chooseCheckout && repos.length > 1 && (
             <select className={field} aria-label="Checkout to work in" value={repo} onChange={(e) => setRepo(e.target.value)}>
               {repos.map((r) => <option key={r} value={r}>{r}</option>)}
             </select>
           )}
-          <button type="button" className={main} disabled={busy || (!plan && !repo)}
-            onClick={() => act(plan ? { action: "accept" } : { action: "accept", repo })}>Accept</button>
+          <button type="button" className={main} disabled={busy || (chooseCheckout && !repo)}
+            onClick={() => act(chooseCheckout ? { action: "accept", repo } : { action: "accept" })}>Accept</button>
           {actions.includes("reject") && <button type="button" className={quiet} disabled={busy} onClick={() => setRejecting(true)}>Reject</button>}
         </div>
       )}
