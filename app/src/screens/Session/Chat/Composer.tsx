@@ -132,7 +132,14 @@ export function useDraftText(key: string): [string, (next: Next<string>) => void
 /* The people a text names with @handle, among those the box offers; `@here` is not one of them. */
 function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
   if (!people?.people.length) return [];
-  const named = new Set([...text.matchAll(/(^|[^\w@])@([\w.-]+)/g)].map((m) => m[2].toLowerCase()));
+  const handles = new Set(people.people.map((p) => p.name.toLowerCase()));
+  const named = new Set<string>();
+  for (const match of text.matchAll(/(^|[^\w@])@([\w.-]+)/g)) {
+    let handle = match[2].toLowerCase();
+    // A final period can belong to a handle. Prefer the longest matching name.
+    while (handle.endsWith(".") && !handles.has(handle)) handle = handle.slice(0, -1);
+    named.add(handle);
+  }
   return people.people.filter((p) => named.has(p.name.toLowerCase())).map((p) => p.session
     // s3: a supervisor's row mentions its session: its owner's account, and the tag as it is now.
     ? { handle: p.name, sub: p.session.sub, session: p.key, tag: p.session.tag }

@@ -511,6 +511,78 @@ def test_uc23_an_edit_event_on_a_reply_reads_that_reply_again():
     assert cached["message"]["passed"][0]["as"] == "information"
 
 
+def _uncached_thread(conv: str) -> tuple[FakeApi, DB, ChatLink, dict, dict]:
+    """A conversation whose root has one reply the cache never read, the stale and the edited copy of
+    that reply, and the server answering any read of the thread with the edited one."""
+    pointer = {"t": "thread", "seq": 2, "at": 1765238402, "by": message(conv, 0, "")["by"], "root": 1, "thread_seq": 1}
+    api = FakeApi(convs={conv: [message(conv, 1, "the reader"), pointer]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    asyncio.run(link.refresh())
+    asyncio.run(link.catch_up(conv))
+    stale = {**message(conv, 1, "teh reply"), "root": 1}
+    api.thread = lambda conv_, root, after=0, limit=50: {"replies": [{**stale, "text": "the reply", "edited_at": 3}]}
+    return api, db, link, stale, {"t": "edit", "seq": 3, "at": 3, "by": stale["by"], "target": 1, "root": 1}
+
+
+def test_an_edit_applied_while_the_first_thread_page_is_read_is_not_lost_to_that_page(monkeypatch):
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    api, db, link, stale, edit = _uncached_thread(conv)
+    monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
+    fresh = api.thread
+
+    def thread(conv_: str, root: int, after: int = 0, limit: int = 50) -> dict:
+        api.thread = fresh
+        api.log[conv].append(edit)          # applied while the first page is read: that page predates it
+        chat_cache.note_head(db, ORG, conv, 3)
+        asyncio.run(link.catch_up(conv))    # the reply is not cached yet: its read waits for the thread
+        return {"replies": [stale]}
+
+    api.thread = thread
+    loop = asyncio.new_event_loop()
+    link._loop = loop                       # the link's own loop, which the route asks to read the edit again
+    try:
+        routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+
+        async def scheduled() -> None:      # a request of the route's ran first on the loop: a catch-up started
+            if conv in link._catching:
+                await link._catching[conv]
+
+        loop.run_until_complete(scheduled())
+    finally:
+        loop.close()
+
+    [cached] = chat_cache.messages(db, ORG, conv, thread=1)
+    assert cached["message"]["text"] == "the reply"
+    assert chat_cache.pending_rereads(db, ORG, conv) == []
+
+
+def test_a_first_thread_page_applied_between_the_absence_check_and_settling_keeps_the_read(monkeypatch):
+    conv = "c_general"
+    api, db, link, stale, edit = _uncached_thread(conv)
+    api.log[conv].append(edit)
+    chat_cache.note_head(db, ORG, conv, 3)
+    messages = chat_cache.messages
+
+    def held_then_page(db_, org, conv_, after=0, limit=100, thread=0):
+        found = messages(db_, org, conv_, after, limit, thread)
+        if thread == 1 and not found:       # the route's page, read before the edit, lands right after the check
+            chat_cache.apply_thread(db_, org, conv_, 1, {"replies": [stale]}, asked=2)
+        return found
+
+    monkeypatch.setattr(chat_cache, "messages", held_then_page)
+    asyncio.run(link.catch_up(conv))
+    monkeypatch.setattr(chat_cache, "messages", messages)
+    asyncio.run(link.catch_up(conv))
+
+    [cached] = chat_cache.messages(db, ORG, conv, thread=1)
+    assert cached["message"]["text"] == "the reply"
+    assert chat_cache.pending_rereads(db, ORG, conv) == []
+
+
 @pytest.mark.variant("a generic 404 on either edit endpoint used to revoke the entire conversation")
 @pytest.mark.parametrize("root", [0, 1])
 def test_missing_thread_or_message_keeps_membership_and_queued_send_until_revoked(root):

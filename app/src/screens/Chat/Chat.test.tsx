@@ -895,9 +895,13 @@ describe("Chat screens", () => {
       : expect(screen.getByTestId(surface).dataset.root).toBe("s_cache"));
   });
 
-  it("l2 the composer's add control links a Library document into the message", async () => {
+  it("l2 the composer links a Library document and resolves mentions before sentence punctuation", async () => {
     const { daemon } = chatApp([channelRow("c_search", { name: "search" })],
       { libraryDocs: [{ doc_id: "doc_plan", title: "Cache plan", kind: "plan" }] });
+    daemon.data.chat!.people = [...PEOPLE,
+      { kind: "person", sub: "u_dot", handle: "jon." },
+      { kind: "person", sub: "u_lee", handle: "ana.lee" },
+      { kind: "session", sub: "s_cache", owner: "maya", tag: "cache" }];
     fireEvent.click(await sidebarRow("c_search"));
     await screen.findByTestId("channel-header");
     fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
@@ -906,9 +910,15 @@ describe("Chat screens", () => {
     fireEvent.change(pick, { target: { value: "doc_plan" } });
     expect(screen.getByTestId("library-linked").dataset.doc).toBe("doc_plan");
     const box = screen.getByTestId("composer").querySelector("textarea")!;
-    fireEvent.change(box, { target: { value: "the plan for the cache" } });
+    const text = "The plan for @maya.cache. Reviewed by @jon. and @ana.lee. Thanks @maya.";
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.keyDown(box, { key: "Escape" });
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(daemon.chatSent).toEqual([{ conv: "c_search", text: "the plan for the cache", mentions: [], library: "doc_plan" }]));
+    await waitFor(() => expect(daemon.chatSent).toHaveLength(1));
+    expect(daemon.chatSent).toEqual([{ conv: "c_search", text, library: "doc_plan", mentions: [
+      { handle: "maya", sub: "u_maya" }, { handle: "jon.", sub: "u_dot" }, { handle: "ana.lee", sub: "u_lee" },
+      { handle: "maya.cache", sub: "u_maya", session: "s_cache", tag: "cache" },
+    ] }]);
     expect(screen.queryByTestId("library-linked")).toBeNull();        // the next message links nothing
   });
 });

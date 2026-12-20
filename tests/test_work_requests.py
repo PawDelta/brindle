@@ -563,15 +563,21 @@ def test_preset_enforcement_native_lead_with_the_repo_policy_off_is_still_restri
     assert runner.permission_decision(db, "plain", ws, "Bash", {"command": "git status"}) is None
 
 
-def test_preset_enforcement_writable_checks_need_approval_even_when_configured(accepting, monkeypatch):
+@pytest.mark.parametrize("command", [
+    "python -m pytest -q",
+    pytest.param("git commit -m wip", id="commit", marks=pytest.mark.variant(
+        "A local commit can run hooks from files the session wrote")),
+    pytest.param("git add . && git commit -m wip", id="compound", marks=pytest.mark.variant(
+        "An allowed git add prefix must not authorize a later commit")),
+])
+def test_preset_enforcement_writable_checks_need_approval_even_when_configured(accepting, monkeypatch, command):
     from brindle.config import set_local
     from brindle.native import runner
 
     _api, _launched, client, repo = accepting
     monkeypatch.setattr(sessions, "usable_providers", lambda repo_root: ["native"])
     db, root, ws = _accepted(client, repo)
-    command = "python -m pytest -q"
-    set_local(ws.repo_root, "checks", [command])
+    set_local(ws.repo_root, "checks", ["python -m pytest -q"])
     args = {"command": command}
     assert runner.permission_decision(db, root, ws, "Bash", args) is None
     permissions.set_session_preset(root, permissions.RESTRICTED, write_files=True)
