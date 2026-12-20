@@ -742,49 +742,120 @@ def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows
     asyncio.run(scenario())
 
 
-class HeldOnBootstrapApi(SettingsApi):
-    """The first bootstrap reads Team chat on, then is held inside the server call until the test lets
-    it answer; every later bootstrap answers at once with the settings as they stand then."""
+class GatedBootstrapApi(SettingsApi):
+    """Each bootstrap reads the settings as they stand; one the test gated (``gate``, in call order)
+    then waits inside the server call until the test lets it answer."""
 
     def __init__(self, **kw) -> None:
         super().__init__(**kw)
-        self.asked, self.answer = threading.Event(), threading.Event()
-        self.held = False
+        self.gates: list[tuple[threading.Event, threading.Event]] = []
+        self.made: list[threading.Event] = []
+
+    def gate(self) -> tuple[threading.Event, threading.Event]:
+        """The next bootstrap's gate: (it has read the settings, let it answer)."""
+        gate = (threading.Event(), threading.Event())
+        self.gates.append(gate)
+        self.made.append(gate[1])
+        return gate
+
+    def open_all(self) -> None:
+        """Every gate let go, so a failed assertion leaves no server thread for the loop to wait on."""
+        for answer in self.made:
+            answer.set()
 
     def bootstrap(self) -> dict:
-        boot = super().bootstrap()
-        if not self.held:
-            self.held = True
-            self.asked.set()
-            self.answer.wait()
-        return boot
+        gate = self.gates.pop(0) if self.gates else None
+        try:
+            return super().bootstrap()
+        finally:
+            if gate:
+                gate[0].set()
+                gate[1].wait()
 
 
-def test_stale_bootstrap_read_before_chat_off_does_not_bring_chat_back_and_a_later_one_does():
-    api = HeldOnBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
+def test_stale_bootstrap_read_before_chat_off_answers_while_a_newer_one_brings_chat_back():
+    api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
     db = DB()
     link = ChatLink(api, FakeTransport(), clock=FakeClock())
 
+    async def run() -> None:
+        try:
+            await scenario()
+        finally:
+            api.open_all()
+
     async def scenario() -> None:
-        # A member event's refresh reads the bootstrap while chat is on; its answer is late.
-        stale = asyncio.create_task(link.refresh())
-        await asyncio.to_thread(api.asked.wait)
-        # An admin switches Team chat off meanwhile: the settings event's bootstrap is refused.
+        # A: a settings event's bootstrap reads Team chat on; its answer is late.
+        read_a, answer_a = api.gate()
+        stale = asyncio.create_task(link.settings_changed())
+        await asyncio.to_thread(read_a.wait)
+        # B: an admin switches Team chat off; that settings event's bootstrap is refused.
         api.settings["team_chat"] = False
         await link.settings_changed()
-        assert link.off == "chat_off"
-        api.answer.set()
-        with pytest.raises(ChatError) as refused:
-            await stale
-        assert refused.value.code == "chat_off"
+        # C: switched on again; its bootstrap has read chat on and waits to answer.
+        api.settings["team_chat"] = True
+        read_c, answer_c = api.gate()
+        fresh = asyncio.create_task(link.settings_changed())
+        await asyncio.to_thread(read_c.wait)
+
+        # A answers now: older than B's switch, it brings nothing back, and it switches nothing off again.
+        answer_a.set()
+        await stale
         assert link.off == "chat_off" and link.members == set()
         assert chat_cache.conv_row(db, ORG, "c_general") is None
 
-        # Switched on again, a bootstrap read after the switch brings chat back.
-        api.settings["team_chat"] = True
-        await link.settings_changed()
+        # C, read after the switch, is the newer word: chat comes back.
+        answer_c.set()
+        await fresh
         assert link.off is None and link.members == {"c_general"}
         assert chat_cache.conv_row(db, ORG, "c_general") is not None
+        await link.stop()
+
+    asyncio.run(run())
+
+
+class HeldUnsubscribeConnection(FakeConnection):
+    """Live; an unsubscribe frame waits inside its send until the test lets it go."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.holding, self.release = asyncio.Event(), asyncio.Event()
+
+    async def send(self, text: str) -> None:
+        if json.loads(text).get("type") == "unsubscribe":
+            self.holding.set()
+            await self.release.wait()
+        await super().send(text)
+
+
+def test_stale_bootstrap_answering_while_chat_off_lets_go_of_subscriptions_joins_no_conversation():
+    api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    conn = HeldUnsubscribeConnection()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        link._conn = conn
+        await link.refresh()
+        assert set(link._subs.values()) == {"c_general"}
+
+        # A: the person is added to c_new; that refresh's bootstrap lists it, and answers late.
+        api.log["c_new"], api.members["c_new"] = [message("c_new", 1, "new")], True
+        read_a, answer_a = api.gate()
+        stale = asyncio.create_task(link.refresh())
+        await asyncio.to_thread(read_a.wait)
+        # Team chat is switched off; the switch's unsubscribe is held on the socket.
+        api.settings["team_chat"] = False
+        off = asyncio.create_task(link.settings_changed())
+        await conn.holding.wait()
+
+        answer_a.set()
+        await stale
+        conn.release.set()
+        await off
+        assert link.off == "chat_off"
+        assert [c for c in link._subs.values() if c] == []
+        assert not any(f.get("type") == "subscribe" and f["channel"] == channel(ORG, "c_new") for f in conn.sent)
+        link._conn = None
         await link.stop()
 
     asyncio.run(scenario())

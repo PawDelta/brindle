@@ -940,8 +940,9 @@ class ChatLink:
         if self.expected_sub and me.get("sub") != self.expected_sub:
             # Credentials changed before the account monitor could replace this link.
             raise ChatError(403, "account_changed")
+        # Stale, it returns quietly and is no refusal: the switch-off already did its work, and calling
+        # it again would move the generation under a bootstrap read since, which may be bringing chat back.
         if self._gen != gen:
-            self._stale_bootstrap()
             return
         # Set before the save publishes `state`; a switch-off after this sets ``off`` again and moves
         # the generation, so the save below and everything after it stand down.
@@ -950,7 +951,6 @@ class ChatLink:
         self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
         got = await self._db(self._save, boot, read_at, versions, gen)
         if got is None or self._gen != gen:
-            self._stale_bootstrap()
             return
         gone, saved = got
         members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
@@ -961,11 +961,10 @@ class ChatLink:
             await self._unsubscribe(conv)
         await self._register_device(gen)
         await self._retain()
-        if self._gen != gen:
-            self._stale_bootstrap()
-            return
         if self._conn is not None:
             for row in await self._db(chat_cache.convs, self.org):
+                if self._gen != gen:
+                    return
                 if row["conv"] not in self.members or row["conv"] in self._subs.values():
                     continue
                 if row["conv"] in self._refused:
@@ -977,12 +976,6 @@ class ChatLink:
                 await self._subscribe(row["conv"], channel(self.org, row["conv"]))
                 if int(row["head"]) > int(row["have"]):
                     self._kick(row["conv"])
-
-    def _stale_bootstrap(self) -> None:
-        """A bootstrap read before Team chat was switched off here: while it stays off, the caller hears
-        the switch (as the bootstrap's refusal); once a newer bootstrap brought chat back, that one stands."""
-        if self.off is not None:
-            raise ChatError(403, self.off)
 
     def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int | None],
               gen: int) -> tuple[list[str], set[str]] | None:
@@ -1003,11 +996,20 @@ class ChatLink:
         return gone, saved
 
     async def switched_off(self, code: str) -> None:
-        """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15)."""
+        """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15). Every
+        conversation's subscription is let go with it; the person's own stays, as the server keeps it
+        open for the `settings` event that switches chat on again."""
+        # All before the first await: a refresh in flight sees the generation moved and stands down, and
+        # one already subscribing finds no member left, so nothing joins after this snapshot.
         self.off = code
         self.members.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
+        detached = [sub for sub, conv in self._subs.items() if conv]
+        for sub in detached:
+            del self._subs[sub]
+        self.subscribed.clear()
+        self._joining.clear()
 
         def forget(db: DB) -> None:
             with cache_lock:
@@ -1015,6 +1017,13 @@ class ChatLink:
             self._publish(db, "state")
 
         await self._db(forget)
+        for sub in detached:
+            if self._conn is None:
+                break
+            try:
+                await self._conn.send(json.dumps({"type": "unsubscribe", "id": sub}))
+            except OSError:
+                pass
 
     async def _register_device(self, gen: int) -> None:
         sub = self.me.get("sub")
@@ -1571,8 +1580,6 @@ class ChatLink:
         except ChatError as e:
             if e.code not in OFF:
                 raise
-            for conv in {c for c in self._subs.values() if c}:
-                await self._unsubscribe(conv)
             await self.switched_off(e.code)
 
     async def _subscription_ended(self, conv: str) -> None:
