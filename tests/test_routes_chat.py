@@ -91,6 +91,29 @@ def test_rule_account_rejects_stale_reads_and_writes(monkeypatch):
         assert raised.value.code == "account_changed"
 
 
+@pytest.mark.variant("Board routes can bypass the expected-account check even when the helper passes")
+def test_board_account_rejects_stale_reads_and_writes(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api = ThreadApi(convs={"c_general": []})
+    monkeypatch.setattr(api, "work", lambda conv: {"people": [], "finished": []}, raising=False)
+    signed_in(monkeypatch, api)
+    db = DB()
+    stale = {"expected_org": api.org, "expected_sub": "usr_previous"}
+    channel = {**stale, "conv": "c_general"}
+    for route, params, body in (
+        (routes_chat.chat_work, channel, {}),
+        (routes_chat.chat_proposals, channel, {}),
+        (routes_chat.chat_order, channel, {}),
+        (routes_chat.chat_put_order, channel, {"columns": {}, "version": 1}),
+        (routes_chat.chat_decide, {**stale, "suggestion": "req_fuzz"}, {"conv": "c_general", "action": "not_now"}),
+    ):
+        with pytest.raises(ServiceError) as raised:
+            route(db, params, body)
+        assert raised.value.code == "account_changed"
+
+
 @pytest.mark.variant("Sender routes can bypass the expected-account check even when the helper passes")
 def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeypatch, tmp_path):
     from brindle.db import Agent, Workspace
@@ -530,7 +553,8 @@ def test_uc23_instruction_replay_reaches_each_session_once_after_lost_replies_an
                               "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
     client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
     tell = lambda root, seq: client.post(f"/v1/chat/sessions/{root}/tell",  # noqa: E731
-                                         json={"conv": "c_general", "seq": seq, "as": "instruction"})
+                                         json={"conv": "c_general", "seq": seq, "as": "instruction",
+                                               "expected_text": f"ship it {seq}"})
     inbox = lambda root: [r[0] for r in db.conn.execute(  # noqa: E731
         "SELECT body FROM inbox WHERE agent_id=? ORDER BY id", (root,))]
 
@@ -603,8 +627,22 @@ def pane_session(db: DB, tmp_path: Path, monkeypatch, provider: str, failing: li
                               "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
     client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
     tell = lambda seq: client.post("/v1/chat/sessions/boss/tell",  # noqa: E731
-                                   json={"conv": "c_general", "seq": seq, "as": "instruction"})
+                                   json={"conv": "c_general", "seq": seq, "as": "instruction",
+                                         "expected_text": f"ship it {seq}"})
     return tell, ran, link, api
+
+
+def test_uc23_instruction_text_must_match_the_cached_message(db, tmp_path, monkeypatch):
+    _, ran, link, api = pane_session(db, tmp_path, monkeypatch, "shell", failing=[])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    body = {"conv": "c_general", "seq": 1, "as": "instruction"}
+    for request in ({**body, "expected_text": "ship it 1 "}, body):
+        response = client.post("/v1/chat/sessions/boss/tell", json=request)
+        assert response.status_code == 409
+    assert "paste-buffer" not in ran
+    assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id='boss'").fetchone()
+    asyncio.run(link.deliver("c_general"))
+    assert not [c for c in api.calls if c[0] == "call"]
 
 
 def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp_path, monkeypatch):
@@ -614,7 +652,7 @@ def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp
 
     _, _, _, api = pane_session(db, tmp_path, monkeypatch, "claude", failing=[])
     mine = {"root": "boss", "expected_org": api.org, "expected_sub": api.sub}
-    body = {"conv": "c_general", "seq": 1, "as": "instruction"}
+    body = {"conv": "c_general", "seq": 1, "as": "instruction", "expected_text": "ship it 1"}
     with pytest.raises(ServiceError) as stale:
         chat_session_tell(db, {**mine, "expected_sub": "usr_other"}, body)
     assert stale.value.code == "account_changed"
@@ -688,7 +726,7 @@ def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_del
     pasted = lambda: ran.count("paste-buffer")  # noqa: E731
     monkeypatch.setattr(agents, "_hand_over", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
     monkeypatch.setattr(DB, "enqueue_held", lambda *a, **kw: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
-    body = lambda seq: {"conv": "c_general", "seq": seq, "as": "instruction"}  # noqa: E731
+    body = {"conv": "c_general", "seq": 2, "as": "instruction", "expected_text": "ship it 2"}
     queued = lambda: db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0]  # noqa: E731
 
     # Before anything is dispatched, an overlapping attempt finds this one still delivering, and this one fails.
@@ -696,7 +734,7 @@ def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_del
 
     def spoke(*a, **kw):
         try:
-            routes_chat.chat_session_tell(DB(), {"root": "boss"}, body(2))
+            routes_chat.chat_session_tell(DB(), {"root": "boss"}, body)
         except ServiceError as e:
             overlapping.append(e.code)
         raise OSError("disk full")
@@ -744,7 +782,7 @@ class SlackApi(FakeApi):
         return {"disconnected": True, "links_removed": 2}
 
 
-def test_b2_a_linked_channel_stays_marked_until_slack_is_disconnected(monkeypatch):
+def test_slack_account_keeps_channel_links_until_a_matching_disconnect(monkeypatch):
     api = SlackApi(convs={"c_general": [], "c_search": []})
     signed_in(monkeypatch, api)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
@@ -756,7 +794,18 @@ def test_b2_a_linked_channel_stays_marked_until_slack_is_disconnected(monkeypatc
     marks = lambda: {c["conv"]: c["slack"] for c in client.get("/v1/chat").json()["conversations"]}  # noqa: E731
     assert marks() == {"c_general": True, "c_search": True}         # kept on the cached rows, not only answered
 
-    assert client.delete("/v1/chat/slack").json() == {"disconnected": True}
+    mine = {"expected_org": api.org, "expected_sub": api.sub}
+    stale = {**mine, "expected_sub": "usr_previous"}
+    for method, path in (("DELETE", "slack"), ("GET", "slack"), ("POST", "slack/connect"),
+                         ("PUT", "conversations/c_general/slack"), ("DELETE", "conversations/c_general/slack"),
+                         ("POST", "slack/users/link"), ("DELETE", "slack/users/me")):
+        response = client.request(method, f"/v1/chat/{path}", params=stale,
+                                  json={"slack_channel": "C0987ZYXW"} if method == "PUT" else None)
+        assert response.status_code == 409
+    assert api.linked == {"c_general": "C0123ABCD", "c_search": "C0456EFGH"}
+    assert marks() == {"c_general": True, "c_search": True}
+
+    assert client.delete("/v1/chat/slack", params=mine).json() == {"disconnected": True}
     assert marks() == {"c_general": False, "c_search": False}       # disconnecting removed every link
 
 
