@@ -39,6 +39,7 @@ daemon serves it at ``GET /v1/storage`` and cleans at ``POST /v1/storage/clean``
 
 from __future__ import annotations
 
+import glob
 import json
 import logging
 import os
@@ -1093,6 +1094,7 @@ _OLD = ".old-"   # a folder renamed aside for deletion: <name>.old-<ns>
 _CACHE_MARK = ["cargo test --no-run --workspace --message-format=json"]
 _FINGERPRINT_HASH = re.compile(r"-([0-9a-f]{16})$")
 _ARTIFACT_HASH = re.compile(r"-([0-9a-f]{16})")
+_UNIT_HASH = re.compile(r"[0-9a-f]{16}")   # cargo 1.100: build/<package>/<hash>
 _REPO_CACHE = re.compile(r".+-[0-9a-f]{12}")   # build_caches.repo_cache_dir's names
 _SWEEP_LOCK = ".sweep.lock"
 _STAGED_CACHE = re.compile(r".+-[0-9a-f]{12}\.old-[0-9]+")   # one _remove_cache set aside
@@ -1144,9 +1146,12 @@ def _redirected(path: Path) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+_CARGO_LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")   # the last two: cargo 1.100
+
+
 def _lock_files(cache: Path) -> set[Path]:
-    return {lock for pattern in (".cargo-lock", "*/.cargo-lock", "*/*/.cargo-lock", "*/*/*/.cargo-lock")
-            for lock in cache.glob(pattern)}
+    return {lock for name in _CARGO_LOCKS for depth in ("", "*/", "*/*/", "*/*/*/")
+            for lock in cache.glob(depth + name)}
 
 
 def _cache_dirs(folder: Path) -> list[Path]:
@@ -1200,6 +1205,12 @@ def _mark_artifact(target: Path, filename: str) -> tuple[Path, str | None] | Non
     if not path.is_absolute():
         return None
     parts = path.relative_to(target).parts if path.is_relative_to(target) else ()
+    # Cargo 1.100's layout: <profile>/build/<package>/<hash>/out/<file>, one folder per copy.
+    for at in (1, 2):   # <profile>/build or <triple>/<profile>/build
+        if (len(parts) in (at + 4, at + 5) and parts[at] == "build" and parts[at + 3] == "out"
+                and _UNIT_HASH.fullmatch(parts[at + 2])):
+            profile = target.joinpath(*parts[:at])
+            return (profile, parts[at + 2]) if profile.resolve() == profile else None
     if len(parts) in (4, 5) and parts[-3] == "build":
         profile, hashes = path.parent.parent.parent, _FINGERPRINT_HASH.findall(parts[-2])
     elif len(parts) in (3, 4) and parts[-2] in ("deps", "examples"):
@@ -1211,6 +1222,32 @@ def _mark_artifact(target: Path, filename: str) -> tuple[Path, str | None] | Non
     if profile.resolve() != profile:
         return None
     return profile, hashes[-1] if hashes else None
+
+
+def _uplifted_units(profile: Path, filename: str, marker: str) -> set[str]:
+    """The copies (cargo 1.100's build/<package>/<hash>) that ``filename``, an
+    uplifted binary, came from. Cargo copies it out of its copy's out/ (a clone,
+    not a link), so: the copies whose out/ file has the same bytes; failing
+    that, every copy whose fingerprint names it (``marker``), to keep too many
+    rather than too few."""
+    import filecmp
+
+    build = profile / "build"
+    if not build.is_dir() or _redirected(build):
+        return set()
+    name = glob.escape(Path(filename).name)
+    same = set()
+    try:
+        size = os.stat(filename).st_size
+        for unit_file in build.glob(f"*/*/out/{name}"):
+            unit = unit_file.parent.parent
+            if (_UNIT_HASH.fullmatch(unit.name) and unit_file.stat().st_size == size
+                    and filecmp.cmp(unit_file, filename, shallow=False)):
+                same.add(unit.name)
+    except OSError:
+        same = set()
+    return same or {fp.parent.parent.name for fp in build.glob(f"*/*/fingerprint/{glob.escape(marker)}")
+                    if _UNIT_HASH.fullmatch(fp.parent.parent.name)}
 
 
 def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> bool:
@@ -1228,6 +1265,7 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
         if not isinstance(filenames, list) or not all(isinstance(f, str) for f in filenames):
             return False
         hashes: dict[Path, set[str]] = {}
+        unhashed: dict[Path, list[str]] = {}
         for filename in filenames:
             artifact = _mark_artifact(target, filename)
             if artifact is None:
@@ -1236,6 +1274,8 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
             live = hashes.setdefault(profile, set())
             if digest:
                 live.add(digest)
+            else:
+                unhashed.setdefault(profile, []).append(filename)
         for profile, live in hashes.items():
             if not live:
                 # Cargo can report only a top-level binary or library path.
@@ -1245,6 +1285,9 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
                     return False
                 kind = next((k for k in ("bin", "example") if k in info.get("kind", [])), "lib")
                 marker = f"{kind}-{info['name']}"
+                # Cargo 1.100 has no .fingerprint/: find the copy the uplifted file came from.
+                for filename in unhashed.get(profile, []):
+                    live.update(_uplifted_units(profile, filename, marker))
                 fingerprints = profile / ".fingerprint"
                 if fingerprints.is_dir() and not _redirected(fingerprints):
                     for fp in _cache_dirs(fingerprints):
@@ -1274,7 +1317,8 @@ def _mark_cache(db, root: Path, target: Path, checkouts: set[Path]) -> dict[Path
         if not isinstance(commands, list) or not commands or not all(isinstance(c, str) for c in commands):
             return None
         if commands == _CACHE_MARK and (not (root / "Cargo.toml").is_file() or not any(
-                p.is_dir() for p in (*target.glob("debug/.fingerprint"), *target.glob("*/debug/.fingerprint")))):
+                p.is_dir() for built in ("debug/.fingerprint", "debug/build")   # older cargo, cargo 1.100
+                for p in (*target.glob(built), *target.glob(f"*/{built}")))):
             # The default mark builds the test profile of a root Cargo.toml. Without
             # one (a nested crate needs `cache_mark`), or with no test profile built,
             # there is nothing it can mark: sweep nothing, and the cap still applies.
@@ -1366,6 +1410,15 @@ def _unused_copies(profile: Path, marked: set[str]):
             yield fp, [*outputs.pop(digest, []), fp]
     for digest, paths in outputs.items():
         yield fingerprints / orphan_names[digest], paths
+    # Cargo 1.100 keeps each copy whole in build/<package>/<hash>/ (fingerprint/, out/, run/).
+    build = profile / "build"
+    if build.is_dir() and not _redirected(build):
+        for package in sorted(_cache_dirs(build)):
+            if _FINGERPRINT_HASH.search(package.name):
+                continue   # the older layout's build/<package>-<hash>, handled above
+            for unit in sorted(_cache_dirs(package)):
+                if _UNIT_HASH.fullmatch(unit.name) and unit.name not in marked and (unit / "fingerprint").is_dir():
+                    yield unit, [unit]
 
 
 def _delete_cache_paths(entries: list[Path]) -> bool:

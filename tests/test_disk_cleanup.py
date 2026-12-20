@@ -8,6 +8,7 @@ import errno
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -1437,6 +1438,38 @@ def test_shared_cache_sweeps_only_unmarked_copies_in_built_profiles(db, shared_c
     assert not any(p.exists() for p in stale + stale_triple + orphan + [deps_only, scratch])
     assert target.joinpath("tmp").is_dir()
     assert all(p.exists() for p in live + [simulated_executable])
+
+
+@pytestmark_shared_cache
+def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache):
+    # Cargo 1.100 keeps each copy in <profile>/build/<package>/<hash>/, with no .fingerprint/ or deps/.
+    root, worktree, target = shared_cache
+    build = target / "debug" / "build"
+
+    def copy(package, digest, built):
+        unit = build / package / (digest * 16)
+        (unit / "fingerprint").mkdir(parents=True)
+        (unit / "fingerprint" / "lib").write_text("fingerprint")
+        (unit / "out").mkdir()
+        (unit / "out" / built).write_text(f"built as {digest}")
+        return unit
+
+    lib, old_lib, script_run = copy("ring", "1", "libring.rlib"), copy("ring", "0", "libring.rlib"), copy("ring", "2", "x.o")
+    app, old_app = copy("app", "3", "app"), copy("app", "4", "app")
+    shutil.copy2(app / "out" / "app", target / "debug" / "app")   # cargo uplifts a binary by copying it
+    messages = [
+        {"reason": "compiler-artifact", "filenames": [f"@target@/debug/build/ring/{'1' * 16}/out/libring.rlib"]},
+        {"reason": "build-script-executed", "out_dir": f"@target@/debug/build/ring/{'2' * 16}/out"},
+        # The binary is reported by its uplifted path alone.
+        {"reason": "compiler-artifact", "filenames": ["@target@/debug/app"], "target": {"name": "app", "kind": ["bin"]}},
+    ]
+    for checkout in (root, worktree):
+        _shared_cache_messages(checkout, *messages)
+
+    disk.prune_caches(db, disk.GB)
+
+    assert all(p.is_dir() for p in (lib, script_run, app)) and (target / "debug" / "app").is_file()
+    assert not old_lib.exists() and not old_app.exists()
 
 
 @pytestmark_shared_cache
