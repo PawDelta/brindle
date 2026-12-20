@@ -45,22 +45,51 @@ def no_timing_backend(monkeypatch):
 
 
 def test_after_push_survives_handover(db, root, monkeypatch):
+    from contextlib import contextmanager
+    from dataclasses import replace
+
     from brindle import autopilot
 
     add(db, root, "old")
     db.add_autopilot("old")
     autopilot.set_goal(db, "old", "Ship", [("CI", "true", None, None, None, None, "733")])
     old, = db.milestones("old")
-    snapshot = '["abc", "before"]'
-    db.set_mark("old", f"push_snapshot:{old.id}", snapshot)
+    assert autopilot.wait_for_push(db, old, "733", "abc", "before")
+    old, = db.milestones("old")
+    snapshot = db.mark("old", f"push_snapshot:{old.id}")
     db.set_mark("old", f"push_failure:{old.id}", "previous run")
-    destination = add(db, root, "new")
-    monkeypatch.setattr(agents, "spawn", lambda *args, **kwargs: destination)
+    destination = add(db, root, "new", status="idle")
+    monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: destination)
+    monkeypatch.setattr(agents, "send_message", lambda *args: None)
     db.add_autopilot("new")
+    autopilot.set_goal(db, "new", "Prior goal", [("CI", "true", None)])
+    prior, = db.milestones("new")
+    db.record_check(prior.id, True, "Passed locally", "prior-sha")
+    db.update_autopilot("new", state="done")
 
-    new = sessions.handover(db, "old", root, pause_old=False)
+    reader = DB(db.path)
+    transaction = db.tx
+    observed = []
+
+    @contextmanager
+    def observe_commit():
+        with transaction() as conn:
+            yield conn
+        current, = reader.milestones("new")
+        if current.id != prior.id and not observed:
+            observed.append((current, autopilot.push_target(reader, current),
+                             reader.mark("new", f"push_snapshot:{current.id}"),
+                             reader.mark("new", f"push_failure:{current.id}")))
+
+    monkeypatch.setattr(db, "tx", observe_commit)
+    try:
+        new = sessions.handover(db, "old", root, pause_old=False)
+    finally:
+        reader.conn.close()
     carried, = db.milestones(new.id)
-    assert carried.status == "pending" and carried.id != old.id
+    expected = replace(old, id=carried.id, root_id=new.id)
+    assert observed == [(expected, "733", snapshot, "previous run")]
+    assert carried == expected
     assert autopilot.push_target(db, carried) == "733"
     assert db.mark(new.id, f"push_snapshot:{carried.id}") == snapshot
     assert db.mark(new.id, f"push_failure:{carried.id}") == "previous run"

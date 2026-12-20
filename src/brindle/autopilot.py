@@ -54,6 +54,7 @@ from pathlib import Path
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, config_root, load_repo_config, workspace_config
 from brindle import bus, escapes, knowledge, paths, pidctl, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
+from brindle.milestone_carry import carry_after_push
 from brindle.profiles import load_profile
 
 log = logging.getLogger(__name__)
@@ -860,7 +861,7 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
 def set_goal(db: DB, root_id: str, goal: str,
              milestones: list[tuple], detail: str | None = None, *,
              summary: str | None = None, replace: bool = False,
-             drop: list[str] | None = None, carried: bool = False) -> list[str]:
+             drop: list[str] | None = None, carried: bool = False, carry_from: str | None = None) -> list[str]:
     """Record the goal and its milestones, ``(title, check, detail[, profile[, repo[, phase]]])``.
     Append omitted milestones in their old order unless named in ``drop`` or
     replacing the goal. Return the titles removed from the goal in their old order.
@@ -963,6 +964,8 @@ def set_goal(db: DB, root_id: str, goal: str,
             c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?)",
                       (root_id, f"after_push:{m.id}", f"push_snapshot:{m.id}",
                        f"push_failure:{m.id}", f"push_follows:{m.id}"))
+        if carry_from is not None:
+            carry_after_push(db, carry_from, root_id)
         db.bump_progress(root_id)
     from brindle import visuals
 

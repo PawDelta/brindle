@@ -25,10 +25,19 @@ def restore_after_push_marks(db: DB, milestone: Milestone, marks: dict[str, str]
 
 
 def carry_after_push(db: DB, old_root: str, new_root: str) -> None:
-    with db.tx():
-        old_rows = defaultdict(deque)
-        for old in db.milestones(old_root):
-            old_rows[old.title].append(old)
-        for new in db.milestones(new_root):
-            if matches := old_rows.get(new.title):
-                restore_after_push_marks(db, new, after_push_marks(db, matches.popleft()))
+    """Bind marks and their check result inside the goal replacement transaction."""
+    old_rows = defaultdict(deque)
+    for old in db.milestones(old_root):
+        old_rows[old.title].append(old)
+    for new in db.milestones(new_root):
+        if not (matches := old_rows.get(new.title)):
+            continue
+        old = matches.popleft()
+        marks = after_push_marks(db, old)
+        if marks:
+            restore_after_push_marks(db, new, marks)
+            db.conn.execute(
+                "UPDATE milestones SET status=?, checked_at=?, output=?, checked_sha=?, passed_sha=?, "
+                "state=?, state_why=?, ever_passed=? WHERE id=?",
+                (old.status, old.checked_at, old.output, old.checked_sha, old.passed_sha,
+                 old.state, old.state_why, old.ever_passed, new.id))
