@@ -84,8 +84,11 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       )}
       {!compact && !plan && (
         <p className="text-xs text-ink-3">
-          Accepting starts a session under the restricted preset: its own worktree, local git and tests{request.allow?.write_files ? ", and writing files there" : ""}. It never pushes, merges, deploys, installs or fetches from the network; anything else asks you once.
+          Accepting starts a session under the restricted preset: its own worktree, local git and {request.allow?.write_files ? "permission to write files there" : "tests"}. It never pushes, merges, deploys, installs or fetches from the network; anything else asks you once.
         </p>
+      )}
+      {!plan && request.allow?.write_files && (
+        <p className="text-xs text-ink-3">Running the repository's configured checks requires your one-time approval.</p>
       )}
       {!compact && plan && <p className="text-xs text-ink-3">Accepting sends your answer. The plan's owner does not change.</p>}
       {request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
