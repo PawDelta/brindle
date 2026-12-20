@@ -597,17 +597,20 @@ def _question_before(db: DB, org: str, conv: str, root: int, thread_seq: int) ->
 
 
 def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None,
-                 fill: Callable[[int, int], Any] | None = None) -> int:
+                 fill: Callable[[int, int], Any] | None = None, live: Callable[[], bool] | None = None) -> int:
     """Newly applied events of a conversation: a message that mentions one of the person's own offered
     sessions is queued for that session's lead, and a reply in a thread answering a question a session
     asked there (its root, or a reply before it) is a notice to it; both through ``gates.tell_remote``, as a
     teammate's information. ``fill(root, through)`` first reads a thread's replies into the cache, through
-    reply ``through``, where a reply pointer may answer a question of the person's sessions. How many were
-    queued."""
+    reply ``through``, where a reply pointer may answer a question of the person's sessions. ``live()``
+    (``ChatLink.still_member`` for the membership the events were applied in) is checked before each
+    delivery: once the person left or was removed, nothing more is queued, though the cache may still
+    hold the conversation while it is dropped. How many were queued."""
     from brindle import gates
 
     if not me:
         return 0
+    still = live or (lambda: True)
     filled: set[int] = set()
     try:
         name = json.loads((chat_cache.conv_row(db, org, conv) or {}).get("row") or "{}").get("name") or None
@@ -624,6 +627,8 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
             for root_id in sorted(roots):
                 if not root_id or offered_channel(db, root_id) != (org, conv):
                     continue
+                if not still():
+                    return queued
                 kind, handle, tag = _who(by)
                 gates.tell_remote(db, root_id, e["text"], kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
                 queued += 1
@@ -639,6 +644,8 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
             if (asker.get("sub") == me and isinstance(root_id, str)
                     and not (by.get("sub") == me and by.get("session") == root_id)
                     and offered_channel(db, root_id) == (org, conv)):
+                if not still():         # left while the thread was read: its pages stopped short
+                    return queued
                 kind, handle, tag = _who(by)
                 gates.tell_remote(db, root_id, f"{handle} answered your question in its thread.", kind=kind,
                                   handle=handle, tag=tag, channel=name,

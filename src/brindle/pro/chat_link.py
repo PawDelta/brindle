@@ -1524,7 +1524,7 @@ class ChatLink:
                     log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
 
             try:
-                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill)
+                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill, live=live)
             except Exception:  # noqa: BLE001 - a delivery that fails is never retried as the person's word
                 log.debug("brindle: couldn't deliver a teammate's message", exc_info=True)
             finally:
