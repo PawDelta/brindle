@@ -1343,7 +1343,8 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
     return seen
 
 
-def _mark_cache(db, root: Path, target: Path, checkouts: set[Path]) -> dict[Path, set[str]] | None:
+def _mark_cache(db, root: Path, target: Path, checkouts: set[Path],
+                manifests: dict | None = None) -> dict[Path, set[str]] | None:
     from brindle import permissions, spawn
 
     try:
@@ -1381,6 +1382,18 @@ def _mark_cache(db, root: Path, target: Path, checkouts: set[Path]) -> dict[Path
             env["RUSTUP_HOME"] = rustup_home
         cargo_credentials = (cargo_home / "credentials", cargo_home / "credentials.toml")
         marked: dict[Path, set[str]] = {}
+
+        def as_snapshotted(checkout: Path) -> bool:
+            # Checked around each checkout's own builds: one that switched branch
+            # and back while another checkout built would look unchanged at the end.
+            if manifests is None:
+                return True
+            now = _manifests({checkout})
+            if all(manifests.get(key) == stamp for key, stamp in now.items()):
+                return True
+            log.info("brindle: %s changed while the cache was marked; the cache stays", checkout)
+            return False
+
         with ExitStack() as cleanup:
             scratch = private_file.make_temp_dir(target.parent, prefix=".mark-")
             cleanup.callback(shutil.rmtree, scratch)
@@ -1412,10 +1425,14 @@ def _mark_cache(db, root: Path, target: Path, checkouts: set[Path]) -> dict[Path
                     with _cargo_locks(target.parent) as locked:
                         if not locked or target.parent.name in _busy_caches(db):
                             return None
+                    if not as_snapshotted(checkout):
+                        return None
                     proc = spawn.action(sandboxed, cwd=checkout, env=env, no_terminal=True, timeout=_MARK_LIMIT)
                     if proc.returncode or not _mark_output(target, proc.stdout, marked):
                         log.info("brindle: no usable cache mark for %s (exit %s); the cache stays", checkout,
                                  proc.returncode)
+                        return None
+                    if not as_snapshotted(checkout):
                         return None
         return marked
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
@@ -1690,7 +1707,7 @@ def _prune_caches(db, top: Path, to: int, here: str | None, dry_run: bool) -> li
         if not target.is_dir() or _redirected(target):
             continue
         manifests = _manifests(checkouts)
-        marked = _mark_cache(db, root, target, checkouts)
+        marked = _mark_cache(db, root, target, checkouts, manifests)
         if marked is None:
             continue
         records, scratch = (_sweep_cache(db, root, target, checkouts, marked, dry_run, manifests) if marked

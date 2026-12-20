@@ -1818,6 +1818,7 @@ def test_cache_sweep_finishes_an_unknown_repos_interrupted_removal_unless_a_buil
         "a checkout whose manifests change after its mark may use copies it didn't mark")),
     pytest.param("the marked checkout moves to a commit changing a member crate", marks=pytest.mark.variant(
         "a member crate's manifest can change a checkout's copies with the root manifests untouched")),
+    "a checkout switches branch for its own mark and back",
 ])
 def test_shared_cache_keeps_copies_if_things_change_during_the_mark(db, shared_cache, monkeypatch, meanwhile):
     root, worktree, target = shared_cache
@@ -1826,6 +1827,8 @@ def test_shared_cache_keeps_copies_if_things_change_during_the_mark(db, shared_c
     _shared_cache_messages(root, message)
     _shared_cache_messages(worktree, message)
     (root / "Cargo.lock").write_text("version = 3\n")
+    (worktree / "Cargo.lock").write_text("version = 3\n")
+    before = (worktree / "Cargo.lock").stat()
     if meanwhile.endswith("member crate"):
         (root / ".git").rmdir()
         sh("git init -q && git add -A && git commit -qm base", root)
@@ -1833,7 +1836,13 @@ def test_shared_cache_keeps_copies_if_things_change_during_the_mark(db, shared_c
 
     def mark(*args, **kwargs):
         result = action(*args, **kwargs)
-        if kwargs["cwd"] == worktree:   # the main checkout was marked first
+        if meanwhile.endswith("and back"):
+            if kwargs["cwd"] == root:   # while the main checkout builds, the worktree moves to another branch
+                (worktree / "Cargo.lock").write_text("version = 4\n")
+            else:   # and back once its own mark has run: as it was when the sweep began
+                (worktree / "Cargo.lock").write_text("version = 3\n")
+                os.utime(worktree / "Cargo.lock", ns=(before.st_atime_ns, before.st_mtime_ns))
+        elif kwargs["cwd"] == worktree:   # the main checkout was marked first
             if meanwhile == "an agent starts":
                 db.add_agent(Agent("w1", "ws1", "developer", "claude", None, "assign", "starting", "%1", None, 50.0))
             elif meanwhile.endswith("member crate"):   # a dependency feature on: an existing copy goes live
