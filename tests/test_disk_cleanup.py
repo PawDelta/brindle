@@ -1492,7 +1492,8 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
         assert live.is_dir() and (target / "debug" / "examples" / name).is_file() and not old.exists(), name
 
 
-@pytest.mark.parametrize("how", ["a relative override, read from the build's own folder",
+@pytest.mark.parametrize("how", [pytest.param("a relative override, read from the build's own folder", marks=pytest.mark.variant(
+                                     "a relative target read from the sweep's folder names no cache, so nothing is leased")),
                                  pytest.param("the cache is removed and rebuilt while leased", marks=pytest.mark.variant(
                                      "a lease inside the cache would go with it, and a new one could be taken"))])
 def test_a_leased_cache_stays_out_of_the_sweeps_reach(db, tmp_path, how):
