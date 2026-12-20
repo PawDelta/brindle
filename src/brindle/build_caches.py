@@ -27,6 +27,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -113,12 +114,20 @@ def managed_cache(target: str | None, cwd: str | Path | None = None) -> Path | N
             continue
         # The managed cache as it is spelled on disk, so every user names it alike;
         # never a link beside it that leads there, which the sweep doesn't follow.
-        name = next((e.name for e in top.iterdir()
-                     if not (e.is_symlink() or getattr(e, "is_junction", bool)()) and same(e, child)),
-                    child.name) \
+        name = next((e.name for e in top.iterdir() if not _link(e) and same(e, child)), child.name) \
             if top.is_dir() else child.name
         return None if name == IN_USE else top / name
     return None
+
+
+def _link(path: Path) -> bool:
+    """A symlink, or on Windows a junction or other reparse point (which
+    Python 3.11's Path has no test for)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 @contextmanager

@@ -1500,11 +1500,18 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
                                      "a case alias on a case-insensitive volume names the same cache")),
                                  pytest.param("a link beside the cache leads to it", marks=[pytest.mark.skipif(
                                      sys.platform == "win32", reason="symlinks need privileges on Windows"),
-                                     pytest.mark.variant("a link that sorts first must not name the cache")])])
+                                     pytest.mark.variant("a link that sorts first must not name the cache")]),
+                                 pytest.param("a junction beside the cache, on a Python with no junction test",
+                                              marks=[pytest.mark.variant("3.11 Path has no junction test; lstat does"),
+                                                     pytest.mark.skipif(sys.platform == "win32",
+                                                                        reason="stands a symlink in for the junction")])])
 def test_a_leased_cache_stays_out_of_the_sweeps_reach(db, tmp_path, monkeypatch, how):
     cache = disk.cache_top() / "repo-0123456789ab"
     (cache / "cargo-target").mkdir(parents=True)
-    if how.startswith("a link beside"):
+    if how.startswith("a junction"):   # Path sees no link (3.11 has no is_junction); lstat still does
+        monkeypatch.setattr(Path, "is_symlink", lambda p: False)
+        monkeypatch.delattr(Path, "is_junction", raising=False)
+    if how.startswith(("a link beside", "a junction")):
         (cache.parent / "current").symlink_to(cache)
         listed = Path.iterdir
         # Listed first, as a directory listing may.
