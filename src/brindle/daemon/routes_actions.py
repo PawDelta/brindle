@@ -2946,10 +2946,9 @@ def scope_spec(scope: dict) -> str:
 def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[dict]:
     """GET ``path`` (a list the server answers per scope) in each scope of
     :func:`docs_scopes`: the answers that came back. A scope that refuses
-    (a team without the feature) is skipped unless every one does; one
-    the server can't answer for now (:func:`refused_for_now`: rate
-    limited, down) fails the whole list, which would otherwise look like
-    that scope's docs had stopped being shared."""
+    (a team without the feature) is skipped if any scope succeeded and
+    none failed transiently. A transient failure fails the whole list,
+    but a simultaneous denial takes precedence to prevent cached access."""
     from concurrent.futures import ThreadPoolExecutor
     from contextvars import copy_context
 
@@ -2965,11 +2964,9 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
         pending = [pool.submit(copy_context().run, ask, spec) for spec in specs]
         answers = [future.result() for future in pending]
     got = [a for a, e in answers if e is None]
-    if for_now := next((e for _, e in answers if e is not None and refused_for_now(e)), None):
-        raise for_now
-    refused = next((e for _, e in answers if e is not None), None)
-    if refused and not got:
-        raise refused
+    errors = [e for _, e in answers if e is not None]
+    if errors and (not got or any(refused_for_now(e) for e in errors)):
+        raise next((e for e in errors if not refused_for_now(e)), errors[0])
     return got
 
 
