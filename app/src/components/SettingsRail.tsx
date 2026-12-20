@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import { SETTINGS_TABS, type RailPage, type SettingsTab } from "../routes";
+import { SETTINGS_TABS, visibleSettingsTab, type RailPage, type SettingsTab } from "../routes";
 import { useAppState } from "../store/useStore";
 import { initials as personInitials } from "./PersonAvatar";
 
@@ -45,10 +45,11 @@ const AGENTS_ICON = "M12 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6M5 20v-1a5 5 0 0 1 5-5h4a5
 
 /* `tab`: the open Settings tab, null while Agents (`page`) is open. Agents is a page of its
    own, listed under "brindle" after General. */
-export function SettingsRail({ tab, page = null, onTab, onPage, onBack }: { tab: SettingsTab | null; page?: RailPage | null; onTab(tab: SettingsTab): void; onPage?(page: RailPage): void; onBack(): void }) {
+export function SettingsRail({ tab: requested, page = null, onTab, onPage, onBack }: { tab: SettingsTab | null; page?: RailPage | null; onTab(tab: SettingsTab): void; onPage?(page: RailPage): void; onBack(): void }) {
   const account = useAppState((s) => s.account);
   // Notifications are Team chat's (c2): shown while chat is on.
   const chat = useAppState((s) => s.chat.on);
+  const tab = requested && visibleSettingsTab(requested, chat);
   const tabs = SETTINGS_TABS.filter(item => (item.id !== "organization" || (account?.signed_in && (account.role === "owner" || account.role === "admin")))
     && (item.id !== "notifications" || chat));
   return (
