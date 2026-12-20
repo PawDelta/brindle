@@ -1049,6 +1049,7 @@ def test_after_push_stale_audit(db, pushed_ci, monkeypatch):
     assert not bus.tail(db, kinds=("autopilot.audit",))
 
 
+@pytest.mark.variant("A passing remote check at a cherry-picked SHA must not displace the local phase pin")
 def test_after_push_phase_pin(db, phase_landing_session, monkeypatch):
     monkeypatch.setattr(autopilot, "landing_on", lambda *args: True)
     autopilot.set_goal(db, "boss", "Publish", [
