@@ -1339,13 +1339,16 @@ class ChatLink:
             return any(r["seq"] == seq for r in chat_cache.messages(db, self.org, conv, seq - 1, 1, thread=root))
 
         if not await self._db(held):
-            def settle(db: DB) -> bool:
+            def settle(db: DB) -> bool | None:
                 if self._epoch_of(conv) != epoch or conv not in self.members:
                     return False
-                chat_cache.settle_reread(db, self.org, conv, root, seq)
-                return True
+                if chat_cache.settle_reread(db, self.org, conv, root, seq, unless_held=True):
+                    return True
+                return None         # its thread's page was applied meanwhile, maybe from before the edit
 
-            return await self._db(settle)
+            settled = await self._db(settle)
+            if settled is not None:
+                return settled
         try:
             page = await self._server(self.api.thread, conv, root, seq - 1, 1)
         except ChatError as e:

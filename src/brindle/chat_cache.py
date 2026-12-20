@@ -275,10 +275,17 @@ def pending_rereads(db: DB, org: str, conv: str) -> list[tuple[int, int]]:
         "SELECT root, target FROM chat_rereads WHERE org=? AND conv=? ORDER BY root, target", (org, conv))]
 
 
-def settle_reread(db: DB, org: str, conv: str, root: int, target: int) -> None:
+def settle_reread(db: DB, org: str, conv: str, root: int, target: int, *, unless_held: bool = False) -> bool:
+    """Drop the owed read. With ``unless_held``, only while the cache still holds no such message, in the
+    same write: a thread page applied since the caller found it absent may hold the text from before the
+    edit. Whether it was dropped."""
     with db.tx() as c:
+        if unless_held and c.execute("SELECT 1 FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq=?",
+                                     (org, conv, int(root), int(target))).fetchone():
+            return False
         c.execute("DELETE FROM chat_rereads WHERE org=? AND conv=? AND root=? AND target=?",
                   (org, conv, int(root), int(target)))
+    return True
 
 
 def _opened(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
