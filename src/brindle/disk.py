@@ -1694,9 +1694,12 @@ def _prune_caches(db, top: Path, to: int, here: str | None, dry_run: bool) -> li
                 if dry_run:
                     preview += size
             continue
+        # A CARGO_TARGET_DIR override into a managed cache sends every repo's
+        # builds there: it is no dead repo's, and no one repo's mark covers it.
+        overridden = cache == build_caches.managed_cache(os.environ.get("CARGO_TARGET_DIR"))
         if cache.name not in known:
-            if not _REPO_CACHE.fullmatch(cache.name):
-                continue   # not a repo cache brindle made: leave it be
+            if not _REPO_CACHE.fullmatch(cache.name) or overridden:
+                continue   # not a repo cache brindle made, or one every repo uses: leave it be
             with _cargo_locks(cache) as locked:
                 size = size_of(paths.extended(cache))
                 if not locked or cache.name in _busy_caches(db):
@@ -1719,7 +1722,7 @@ def _prune_caches(db, top: Path, to: int, here: str | None, dry_run: bool) -> li
         if not target.is_dir() or _redirected(target):
             continue
         manifests = _manifests(checkouts)
-        marked = _mark_cache(db, root, target, checkouts, manifests)
+        marked = {} if overridden else _mark_cache(db, root, target, checkouts, manifests)
         if marked is None:
             continue
         records, scratch = (_sweep_cache(db, root, target, checkouts, marked, dry_run, manifests) if marked

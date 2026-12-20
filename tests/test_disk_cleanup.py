@@ -1560,12 +1560,16 @@ def test_shared_cache_failed_mark_keeps_the_repo_even_over_cap(db, shared_cache,
     pytest.param("debug", False, False, id="no root Cargo.toml",
                  marks=pytest.mark.variant("a nested crate's failed mark must not exempt the cache from the cap")),
     pytest.param("debug", True, True, id="the repo stopped sharing its target"),
+    pytest.param("debug", True, "override", id="an override sends every repo's builds here",
+                 marks=pytest.mark.variant("one repo's mark can't vouch for copies other repos build in a shared target")),
 ])
 def test_shared_cache_default_mark_builds_nothing_when_it_has_nothing_to_mark(db, shared_cache, monkeypatch,
                                                                              profile, manifest, opted_out):
     root, worktree, target = shared_cache
     (root / ".brindle" / "config.json").unlink()
-    if opted_out:
+    if opted_out == "override":   # one repo's mark can't vouch for the copies other repos build here
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    elif opted_out:
         (root / ".brindle" / "config.json").write_text('{"shared_cargo_target": false}')
     if manifest:
         (root / "Cargo.toml").write_text("[workspace]\n")
