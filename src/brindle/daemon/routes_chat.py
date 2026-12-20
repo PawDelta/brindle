@@ -1031,18 +1031,27 @@ def stage_file(db: DB, org: str, sub: str, link: Any, conv: str, name: str, data
     key = uuid.uuid4().hex
     path = folder / f"{key}-{name}"
     type_ = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    made = False        # only a copy this call created is deleted on failure, never one already there
     with _cache_write(db, sub, link):
         try:
             with db.tx():
                 _conv(db, org, {"conv": conv})
                 private_file.make_dir(folder)
-                with os.fdopen(private_file.create(path), "wb") as out:  # a teammate's file: private to this user
+                made = True
+                try:
+                    fd = private_file.create(path)
+                except FileExistsError:
+                    made = False
+                    raise
+                with os.fdopen(fd, "wb") as out:      # a teammate's file: private to this user
                     out.write(data)
-                plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
-                    "name": name, "type": type_, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                    "path": str(path), "masked": masked}), kind="file")
+                if not plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
+                        "name": name, "type": type_, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                        "path": str(path), "masked": masked}), kind="file"):
+                    raise ServiceError("conflict", f"{name} was not queued: its key is taken; attach it again", 409)
         except BaseException:
-            path.unlink(missing_ok=True)
+            if made:
+                path.unlink(missing_ok=True)
             raise
     return ChatFileDTO(file=key, name=name, type=type_, size=len(data), state="queued", masked=masked).to_json()
 

@@ -149,27 +149,34 @@ def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeyp
         assert session_log.row(db, "boss") == before
 
 
-@pytest.mark.parametrize("race", [
-    "sign_out_during_read", "conv_dropped_during_read",
-    pytest.param("queue_fails", marks=pytest.mark.variant(
-        "the only row that writes the copy before failing: catches a cleanup that no longer deletes it")),
+@pytest.mark.parametrize("race, raised", [
+    ("sign_out_during_read", "chat_off"),
+    ("conv_dropped_during_read", "not_a_member"),
+    pytest.param("queue_fails", sqlite3.OperationalError, marks=pytest.mark.variant(
+        "the insert raises rather than answering False: catches a cleanup that no longer deletes the copy")),
+    ("row_exists", "conflict"),
+    ("file_exists", FileExistsError),
 ])
-def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race):
+def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race, raised):
     """An upload whose account or conversation is cleaned up while the file is read, or whose outbox row
-    cannot be written, refuses and leaves neither a private copy, a recreated folder nor a queued row."""
+    is not written, refuses and leaves neither a private copy, a recreated folder nor a new queued row;
+    a copy already at its path is someone else's and is kept."""
+    from types import SimpleNamespace
+
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
     api = ThreadApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
     read = routes_chat._attachment
+    doc, folder = f"{api.org}/c_general", chat_cache.files_dir(api.org, "c_general")
+    monkeypatch.setattr(routes_chat, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=K1)))
+    taken = folder / f"{K1}-note.txt"
 
     def cleaned_up_while_read(body):
         got = read(body)
-        if race == "sign_out_during_read":      # the account monitor's sign-out cleanup
+        if race == "sign_out_during_read":      # credentials changed; the monitor has not yet cleaned up
             monkeypatch.setattr(chat_link, "signed_in_account", lambda: None)
-            with chat_link.cache_lock:
-                chat_cache.forget_org(db, api.org)
         elif race == "conv_dropped_during_read":
             chat_cache.forget_conv(db, api.org, "c_general")
         return got
@@ -180,13 +187,25 @@ def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race):
     monkeypatch.setattr(routes_chat, "_attachment", cleaned_up_while_read)
     if race == "queue_fails":
         monkeypatch.setattr(plan_outbox, "queue_chat", queue_fails)
-    with pytest.raises((ServiceError, sqlite3.OperationalError)):
+    elif race == "row_exists":
+        plan_outbox.queue_chat(db, api.sub, doc, (K1, "/files", {"name": "earlier.txt"}), kind="file")
+    elif race == "file_exists":
+        folder.mkdir(parents=True)
+        taken.write_bytes(b"kept")
+    before = plan_outbox.chat_rows(db, api.sub, doc)
+    with pytest.raises((ServiceError, sqlite3.OperationalError, FileExistsError)) as got:
         routes_chat.chat_upload(db, {"conv": "c_general"}, {"name": "note.txt", "data_base64": "aGk="})
-    folder = chat_cache.files_dir(api.org, "c_general")
-    assert not folder.exists() or not list(folder.iterdir())
-    if race != "queue_fails":
-        assert not folder.exists()      # cleanup's folder removal is not undone
-    assert not plan_outbox.chat_rows(db, api.sub, f"{api.org}/c_general")
+    if isinstance(raised, str):
+        assert got.value.code == raised
+    else:
+        assert isinstance(got.value, raised)
+    if race == "file_exists":
+        assert taken.read_bytes() == b"kept"
+    else:
+        assert not folder.exists() or not list(folder.iterdir())
+    if race in ("sign_out_during_read", "conv_dropped_during_read"):
+        assert not folder.exists()      # no folder a cleanup removed (or never made) is made again
+    assert plan_outbox.chat_rows(db, api.sub, doc) == before
 
 
 def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatch):
