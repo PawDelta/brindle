@@ -44,8 +44,8 @@ import math
 import os
 import re
 import secrets
+import shutil
 import subprocess
-import tempfile
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace as _replace_plan
@@ -2111,13 +2111,14 @@ def _resolve_push_parts(path: str, parts: list) -> list | None:
 
 
 def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool:
-    from brindle import git
+    from brindle import git, private_file
 
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
     try:
         if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
             return False
-        with tempfile.TemporaryDirectory() as scratch:
+        scratch = private_file.make_temp_dir(prefix="brindle-after-push-")
+        try:
             env = {**os.environ, "GIT_INDEX_FILE": os.path.join(scratch, "index")}
             git.run_env(["read-tree", pushed], path, env)
             patch = os.path.join(scratch, "landing.patch")
@@ -2130,6 +2131,8 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
                 if result.returncode or result.stderr:
                     return False
             return True
+        finally:
+            shutil.rmtree(scratch)
     except (git.GitError, OSError):
         return False
 
