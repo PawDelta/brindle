@@ -865,7 +865,8 @@ class Team:
 
 
 def _team(db: DB, repo_root: str, api=None) -> Team | None:
-    """The repository's Team, or None: Team chat off or signed out here, or no address."""
+    """The repository's Team, or None: Team chat off or signed out here, no address, or no live channel of
+    the org that links the repository (findings and the index go only where the person linked it)."""
     from brindle import chat_cache
 
     try:
@@ -877,10 +878,12 @@ def _team(db: DB, repo_root: str, api=None) -> Team | None:
                 return None
             api = chat_link.ChatApi(org)
         address = chat_cache.repo_address(repo_root)
+        if not chat_cache.repo_linked(db, api.org, address):
+            return None
     except Exception:  # noqa: BLE001 -- sharing with the team never fails the local grouping
         log.debug("brindle: no Team chat for %s", repo_root, exc_info=True)
         return None
-    return Team(db, repo_root, address, api) if address else None
+    return Team(db, repo_root, address, api)
 
 
 def rules_index(repo_root: str, address: str) -> dict:

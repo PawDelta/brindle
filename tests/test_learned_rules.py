@@ -405,9 +405,10 @@ class FakeChat:
     org = TEAM_ORG
 
     def __init__(self, pooled=()):
-        self.pooled, self.uploads, self.indexes = list(pooled), [], []
+        self.pooled, self.uploads, self.indexes, self.reads = list(pooled), [], [], []
 
     def findings(self, repo):
+        self.reads.append(repo)
         return {"findings": self.pooled}
 
     def upload_findings(self, repo, rows):
@@ -419,9 +420,19 @@ class FakeChat:
         return {"stored": True}
 
 
+def _link_channel(db, org, links, conv="c_search"):
+    """Team chat on for ``org`` here, with a channel the person is in whose links are ``links``."""
+    from brindle import chat_cache
+
+    chat_cache.set_person(db, org, "me", {"sub": "u_me"})
+    chat_cache.set_person(db, org, "on_since", 1.0)
+    chat_cache.keep_created(db, org, {"conv": conv, "type": "channel", "links": list(links)})
+
+
 @pytest.fixture
 def team(db, monkeypatch):
-    """Team chat on for this machine's account, every repository at ADDRESS, the server faked."""
+    """Team chat on for this machine's account, every repository at ADDRESS and linked to a channel of the
+    org, the server faked."""
     from brindle import chat_cache
     from brindle.pro import chat_link
 
@@ -429,8 +440,30 @@ def team(db, monkeypatch):
     monkeypatch.setattr(chat_cache, "repo_address", lambda root: ADDRESS)
     monkeypatch.setattr(chat_link, "signed_in_org", lambda: TEAM_ORG)
     monkeypatch.setattr(chat_link, "ChatApi", lambda org: fake)
-    chat_cache.set_person(db, TEAM_ORG, "me", {"sub": "u_me"})
+    _link_channel(db, TEAM_ORG, [ADDRESS])
     return fake
+
+
+@pytest.mark.parametrize("link", ["unlinked_repo", "other_org"])
+def test_r2_a_repo_no_channel_of_the_org_links_shares_nothing(db, tmp_path, pro, team, link):
+    """Findings, the pool and the rules index go to the org only for a repository a live channel of that
+    org links: a channel linking another repository, or another org's channel, is no link. The grouping
+    itself goes on locally."""
+    from brindle import chat_cache
+
+    chat_cache.forget_conv(db, TEAM_ORG, "c_search")
+    if link == "unlinked_repo":
+        _link_channel(db, TEAM_ORG, ["github.com/acme/billing"], conv="c_billing")
+    else:
+        _link_channel(db, "org_other", [ADDRESS])
+    root = str(tmp_path)
+
+    s = suggest_one(db, root)
+    learned_rules.accept(db, root, s.key)
+
+    assert team.reads == [] and team.uploads == [] and team.indexes == []
+    assert not learned_rules.push_index_quietly(db, root)
+    assert f"rule {s.key}" in learned_pack_path(root).read_text()
 
 
 def test_r2_findings_upload_with_a_stable_key(db, tmp_path, pro, team):
@@ -609,6 +642,10 @@ def test_r2_team_rules_enter_only_through_load_rule_packs(db, tmp_path, monkeypa
     monkeypatch.setattr(profiles, "_org_entitled", lambda: True)
     monkeypatch.setattr(chat_cache, "repo_address", lambda root: ADDRESS)
     root = str(tmp_path)
+    _link_channel(db, TEAM_ORG, ["github.com/acme/billing"], conv="c_billing")
+    # unlinked_repo: the org's rules reach only a repository one of its live channels links
+    assert not [p for p in load_rule_packs(load_profile("developer", root), root) if p.source == "org team rules"]
+    _link_channel(db, TEAM_ORG, [ADDRESS])
     [team_pack] = [p for p in load_rule_packs(load_profile("developer", root), root) if p.source == "org team rules"]
     assert "Write the changelog entry." in team_pack.prompt and "idempotent" in team_pack.prompt
     assert "Round money" not in team_pack.prompt
