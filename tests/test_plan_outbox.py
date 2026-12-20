@@ -576,6 +576,8 @@ def test_retention_sweeps_abandoned_staged_files_and_keeps_referenced_ones(db, t
     assert sorted(k for k, path in copies.items() if path.exists()) == ["flight", "fresh", "refused"]
 
 
+@pytest.mark.variant("the prune is one SQL statement other retention tests run with no sent rows: only this test "
+                     "checks which delivered receipts it drops and which it must keep")
 def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db):
     from brindle import chat_cache
 
