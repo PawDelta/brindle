@@ -695,6 +695,7 @@ class ChatLink:
         self._numbered = 0
         self.subscribed: set[str] = set()           # conversations the socket confirmed
         self._joining: set[str] = set()             # joined while connected: read once when the socket confirms
+        self._refused: set[str] = set()             # conversations this connection's server refused to subscribe
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
         self._gen = 0                               # moves on when the whole cache is deleted
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
@@ -901,6 +902,7 @@ class ChatLink:
             self._subs.clear()
             self.subscribed.clear()
             self._joining.clear()
+            self._refused.clear()       # the next connection subscribes to them again
             await _shut(conn)
             pending = [t for t in (*self._catching.values(), self._person, *self._tasks) if t and not t.done()]
             await asyncio.gather(*pending, return_exceptions=True)
@@ -932,11 +934,17 @@ class ChatLink:
         await self._retain()
         if self._conn is not None:
             for row in await self._db(chat_cache.convs, self.org):
-                if row["conv"] in self.members and row["conv"] not in self._subs.values():
-                    self._joining.add(row["conv"])
-                    await self._subscribe(row["conv"], channel(self.org, row["conv"]))
+                if row["conv"] not in self.members or row["conv"] in self._subs.values():
+                    continue
+                if row["conv"] in self._refused:
+                    # No subscription tells this connection about it: the bootstrap's head is all it hears.
                     if int(row["head"]) > int(row["have"]):
                         self._kick(row["conv"])
+                    continue
+                self._joining.add(row["conv"])
+                await self._subscribe(row["conv"], channel(self.org, row["conv"]))
+                if int(row["head"]) > int(row["have"]):
+                    self._kick(row["conv"])
 
     def _save(self, db: DB, boot: dict, read_at: int,
               versions: dict[str, int | None]) -> tuple[list[str], set[str]]:
@@ -956,6 +964,7 @@ class ChatLink:
         """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15)."""
         self.off = code
         self.members.clear()
+        self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
 
         def forget(db: DB) -> None:
@@ -1057,6 +1066,11 @@ class ChatLink:
         elif kind == "subscribe_error" and sub in self._subs:
             conv = self._subs.pop(sub)
             self.subscribed.discard(conv)
+            if conv:
+                # Not subscribed again on this connection while the person stays a member: the refresh
+                # below would otherwise subscribe again, and a server refusing each time spins.
+                self._refused.add(conv)
+                self._joining.discard(conv)
             self._spawn(self._subscription_ended(conv))
 
     async def on_thin_event(self, event: dict) -> None:
@@ -1084,6 +1098,7 @@ class ChatLink:
 
     def _moved_on(self, conv: str) -> None:
         self.members.discard(conv)
+        self._refused.discard(conv)     # joining again subscribes again
         self._epoch[conv] = self._epoch.get(conv, 0) + 1
         self._again.discard(conv)
 
@@ -1511,7 +1526,9 @@ class ChatLink:
         the person is still a member, or that Team chat is off here. Without the person's subscription
         nothing here hears the person log, so the connection closes: ``run`` connects again on its growing
         backoff (it is not subscribed again on this connection, which a server refusing it each time would
-        turn into a spin), or after ``RECHECK`` while chat is off."""
+        turn into a spin), or after ``RECHECK`` while chat is off. A refused conversation is likewise not
+        subscribed again on this connection unless the person leaves and joins it again (``handle``): the
+        next connection tries it again."""
         await self.settings_changed()
         if conv or self._conn is None:
             return

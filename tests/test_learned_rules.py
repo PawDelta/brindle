@@ -448,17 +448,22 @@ def team(db, monkeypatch):
     pytest.param("unlinked_repo", marks=pytest.mark.variant(
         "the reported leak: the base uploads findings and pushes the index for a repository no channel links")),
     pytest.param("other_org", marks=pytest.mark.variant(
-        "a link in another org's channel must not count for the signed-in org's sharing"))])
+        "a link in another org's channel must not count for the signed-in org's sharing")),
+    pytest.param("archived_link", marks=pytest.mark.variant(
+        "an archived channel still caches its links: they must not authorize sharing"))])
 def test_r2_a_repo_no_channel_of_the_org_links_shares_nothing(db, tmp_path, pro, team, link):
-    """Findings, the pool and the rules index go to the org only for a repository a live channel of that
-    org links: a channel linking another repository, or another org's channel, is no link. The grouping
-    itself goes on locally."""
+    """Findings, the pool and the rules index go to the org only for a repository an active channel of
+    that org links: a channel linking another repository, another org's channel, or an archived channel
+    is no link. The grouping itself goes on locally."""
     from brindle import chat_cache
 
-    chat_cache.forget_conv(db, TEAM_ORG, "c_search")
-    if link == "unlinked_repo":
+    if link == "archived_link":         # the channel still links the repository, but is archived
+        chat_cache.keep_conv(db, TEAM_ORG, "c_search", {"state": "archived"})
+    elif link == "unlinked_repo":
+        chat_cache.forget_conv(db, TEAM_ORG, "c_search")
         _link_channel(db, TEAM_ORG, ["github.com/acme/billing"], conv="c_billing")
     else:
+        chat_cache.forget_conv(db, TEAM_ORG, "c_search")
         _link_channel(db, "org_other", [ADDRESS])
     root = str(tmp_path)
     _public_reviews(db, root)

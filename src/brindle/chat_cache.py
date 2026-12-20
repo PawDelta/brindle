@@ -577,14 +577,26 @@ def chat_on_orgs(db: DB) -> set[str]:
     return {r[0] for r in db.conn.execute("SELECT org FROM chat_person WHERE name='on_since'")}
 
 
+def active_channel(conv: dict[str, Any] | None) -> bool:
+    """Whether a cached conversation row is a channel the person is still in and that is not archived: the
+    only kind whose links authorize sharing and whose offer lets a lead in. A row that can't be read is no."""
+    if not conv or conv.get("ended_at") or conv.get("type") != "channel":
+        return False
+    try:
+        got = json.loads(conv.get("row") or "{}")
+    except (ValueError, TypeError):
+        return False
+    return isinstance(got, dict) and got.get("state", "active") == "active"
+
+
 def linked_channels(db: DB, org: str, address: str | None) -> list[str]:
-    """The live channels of ``org`` the person is in, as cached here, whose links name the repository at
-    ``address`` (sorted). Empty for no address, or one that isn't a repository address."""
+    """The active channels of ``org`` the person is in (:func:`active_channel`), as cached here, whose links
+    name the repository at ``address`` (sorted). Empty for no address, or one that isn't a repository address."""
     if not address or not ADDRESS.match(address):
         return []
     found = []
     for conv in convs(db, org):
-        if conv.get("ended_at") or conv.get("type") != "channel":
+        if not active_channel(conv):
             continue
         try:
             links = json.loads(conv.get("row") or "{}").get("links") or []
