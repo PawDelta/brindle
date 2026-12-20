@@ -13,7 +13,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from brindle import agents, permissions, plan_outbox, tmux
+from brindle import agents, chat_cache, git, permissions, plan_outbox, tmux
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
@@ -348,10 +348,16 @@ def existing_checkout(repo, monkeypatch):
         "A gate opened and used before the stop: a live CLI is kept, and opening again changes nothing")),
     pytest.param("running", marks=pytest.mark.variant(
         "A pane whose launch finished is the CLI: recovery resumes its root and starts no second one")),
+    pytest.param("released_origin_changed", marks=pytest.mark.variant(
+        "If the checkout origin changes after gate release was recorded, recovery must leave the gate closed")),
 ])
 def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accepting, monkeypatch, pane):
     api, launched, _, repo = accepting
     db = DB()
+    addresses = {repo: "github.com/acme/widgets"}
+    if pane == "released_origin_changed":     # a request about a repository, whose checkout is that one for now
+        api.requests["req_1"]["about"] = {"repo": "github.com/acme/widgets"}
+        monkeypatch.setattr(chat_cache, "repo_address", lambda root: addresses.get(root))
     _queue_accept(db, api, repo)
     panes: list[tmux.AgentPane] = []
     gate = TmuxGate()
@@ -378,10 +384,22 @@ def test_accept_crash_boundary_between_the_reserved_root_and_its_cli_start(accep
     if pane != "none":      # the window exists and is recorded; only the gated one never started its CLI
         db.update_agent(reserved, tmux_window="%9")
         panes.append(tmux.AgentPane("%9", reserved, True, pane == "running", "a" * 12))
-    if pane in ("released", "released_and_used"):   # the launch recorded the release, then was cut off
+    if pane in ("released", "released_and_used", "released_origin_changed"):   # release recorded, then cut off
         db.set_mark(reserved, agents.GATE_RELEASING, f"{'a' * 12}:chan-1")
         if pane == "released_and_used":     # after its gate opened and the shell started the CLI
             gate.open()
+    if pane == "released_origin_changed":
+        # The checkout's origin now names another repository: its pane is neither let through nor closed,
+        # it is given no work, and the request is failed.
+        addresses[repo] = "github.com/acme/other"
+        link = signed_in(monkeypatch, api)
+        asyncio.run(link.drain_outbox())
+        asyncio.run(link.drain_outbox())
+        assert not gate.passes() and gate.opened == 0 and panes and not launched
+        assert db.get_agent(reserved).status == "starting"
+        assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id=?", (reserved,)).fetchone()
+        assert session_log.session_for_request(db, "req_1") is None and api.requests["req_1"]["state"] == "failed"
+        return
     if pane == "gated_then_cut":
         settle = agents.settle_panes
 
@@ -444,6 +462,63 @@ def test_queued_accept_waits_if_sign_in_changes_during_setup(accepting, monkeypa
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     assert launched == [session_log.session_for_request(DB(), "req_1")]
     assert DB().conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND sender_id IS NOT NULL", (launched[0],)).fetchone()
+
+
+@pytest.mark.parametrize("picked", [pytest.param("other", marks=pytest.mark.variant(
+    "A picked checkout of another repository must be refused at Accept, before the server accepts anything")),
+    pytest.param("unaddressed", marks=pytest.mark.variant(
+    "A picked checkout with no address must be refused, not taken as matching for want of one"))])
+def test_request_repo_accept_refuses_a_picked_checkout_of_another_repository(accepting, monkeypatch, tmp_path, picked):
+    """A request about one repository starts only in this machine's checkout of it: a picked checkout of
+    another repository, or of one with no address, is refused before anything is sent or recorded."""
+    import shutil
+
+    api, launched, client, repo = accepting
+    api.requests["req_1"]["about"] = {"repo": "github.com/acme/widgets"}
+    wrong = tmp_path / "wrong"
+    shutil.copytree(repo, wrong, symlinks=True)
+    repo, wrong = git.main_repo_root(repo), git.main_repo_root(wrong)
+    addresses = {repo: "github.com/acme/widgets", wrong: "github.com/acme/other" if picked == "other" else None}
+    monkeypatch.setattr(DB, "repo_activity", lambda self: list(addresses))
+    monkeypatch.setattr(chat_cache, "repo_address", addresses.get)
+
+    refused = client.post("/v1/chat/requests/req_1/act",
+                          json={"action": "accept", "expect": "submitted", "repo": wrong})
+    assert refused.status_code == 422, refused.text
+    assert api.acts == [] and launched == [] and api.requests["req_1"]["state"] == "submitted"
+    assert not DB().conn.execute("SELECT 1 FROM plan_outbox WHERE kind='request'").fetchone()
+
+    # Untargeted, the request's own repository is found on this machine and started in.
+    accepted = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted"})
+    assert accepted.status_code == 200, accepted.text
+    root = accepted.json()["session"]
+    assert launched == [root] and DB().get_workspace(DB().get_agent(root).workspace_id).repo_root == repo
+
+
+@pytest.mark.variant("A queued accept with no reserved session must be checked again before its first start")
+def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer_matches(accepting, monkeypatch):
+    """The checkout recorded with an offline accept is checked again before the session starts: one whose
+    origin now names another repository starts nothing there, and the request is failed."""
+    api, launched, client, repo = accepting
+    api.requests["req_1"]["about"] = {"repo": "github.com/acme/widgets"}
+    repo = git.main_repo_root(repo)
+    addresses = {repo: "github.com/acme/widgets"}
+    monkeypatch.setattr(DB, "repo_activity", lambda self: list(addresses))
+    monkeypatch.setattr(chat_cache, "repo_address", lambda root: addresses.get(root))
+
+    def offline(*args):
+        raise chat_link.ChatError(503, "unavailable", "offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "act", offline)
+        assert client.post("/v1/chat/requests/req_1/act",
+                           json={"action": "accept", "expect": "submitted"}).status_code == 202
+    addresses[repo] = "github.com/acme/other"
+    link = signed_in(monkeypatch, api)
+    asyncio.run(link.drain_outbox())
+    asyncio.run(link.drain_outbox())
+    assert launched == [] and session_log.session_for_request(DB(), "req_1") is None
+    assert api.requests["req_1"]["state"] == "failed"
 
 
 @pytest.mark.variant("A repeated online Accept must return the original session without another server action")
