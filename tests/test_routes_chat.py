@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import sqlite3
@@ -156,6 +157,8 @@ def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeyp
         "the insert raises rather than answering False: catches a cleanup that no longer deletes the copy")),
     ("row_exists", "conflict"),
     ("file_exists", FileExistsError),
+    ("open_fails", OSError),        # before the path is checked: the copy there is not this call's
+    ("chmod_fails", OSError),       # after the open: the file this call made is removed
 ])
 def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race, raised):
     """An upload whose account or conversation is cleaned up while the file is read, or whose outbox row
@@ -189,17 +192,25 @@ def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race, ra
         monkeypatch.setattr(plan_outbox, "queue_chat", queue_fails)
     elif race == "row_exists":
         plan_outbox.queue_chat(db, api.sub, doc, (K1, "/files", {"name": "earlier.txt"}), kind="file")
-    elif race == "file_exists":
+    elif race in ("file_exists", "open_fails"):
         folder.mkdir(parents=True)
         taken.write_bytes(b"kept")
+    if race == "open_fails":
+        def too_many_open(path):
+            raise OSError(errno.EMFILE, "Too many open files")
+        monkeypatch.setattr(routes_chat.private_file, "create", too_many_open)
+    elif race == "chmod_fails":
+        def refused(fd, mode):
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        monkeypatch.setattr(os, "fchmod", refused)
     before = plan_outbox.chat_rows(db, api.sub, doc)
-    with pytest.raises((ServiceError, sqlite3.OperationalError, FileExistsError)) as got:
+    with pytest.raises((ServiceError, sqlite3.OperationalError, OSError)) as got:
         routes_chat.chat_upload(db, {"conv": "c_general"}, {"name": "note.txt", "data_base64": "aGk="})
     if isinstance(raised, str):
         assert got.value.code == raised
     else:
         assert isinstance(got.value, raised)
-    if race == "file_exists":
+    if race in ("file_exists", "open_fails"):
         assert taken.read_bytes() == b"kept"
     else:
         assert not folder.exists() or not list(folder.iterdir())

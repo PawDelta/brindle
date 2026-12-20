@@ -1037,12 +1037,8 @@ def stage_file(db: DB, org: str, sub: str, link: Any, conv: str, name: str, data
             with db.tx():
                 _conv(db, org, {"conv": conv})
                 private_file.make_dir(folder)
+                fd = private_file.create(path)      # ours only once it returns: it cleans up its own failures
                 made = True
-                try:
-                    fd = private_file.create(path)
-                except FileExistsError:
-                    made = False
-                    raise
                 with os.fdopen(fd, "wb") as out:      # a teammate's file: private to this user
                     out.write(data)
                 if not plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
