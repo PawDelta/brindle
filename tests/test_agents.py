@@ -746,6 +746,7 @@ def test_shell_provider_never_submits_remote_mail(db, ws, monkeypatch, route):
     assert db.pending_count(agent.id) == 0
 
 
+@pytest.mark.variant("A failed push leaves raw, non-held remote mail that must still render as one attributed entry")
 def test_queued_remote_mail_keeps_its_sender_and_cannot_add_another_inbox_entry(db, ws):
     fake_agent(db, ws)
     sender = "remote:person:jon"
