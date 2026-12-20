@@ -224,7 +224,7 @@ def test_a_stand_in_origin_whose_build_failed_is_built_again(tmp_path, monkeypat
 
 @pytest.mark.slow("a real daemon launches the session in tmux, and each of its hooks is a brindle process")
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in's launchers are shell scripts; no tmux")
-def test_the_scripted_owners_session_raises_a_local_hold_the_daemon_reports_and_takes_the_answer():
+def test_the_scripted_owners_session_raises_a_local_hold_the_daemon_reports_and_takes_the_answer(monkeypatch, tmp_path):
     """The owner's daemon, its socket on, launches a session whose Claude Code is the scripted stand-in;
     its Bash call's PermissionRequest hook holds the request with the daemon, which reports it in its
     Inbox, and the person's answer there reaches the stand-in, which runs the command."""
@@ -233,10 +233,12 @@ def test_the_scripted_owners_session_raises_a_local_hold_the_daemon_reports_and_
 
     work = Path(tempfile.mkdtemp(prefix="tcj-"))     # short: the daemon's socket path must fit
     server = os.environ["BRINDLE_TMUX_SOCKET"]       # the test's own tmux server, reaped after it too
+    monkeypatch.setenv("HOME", str(tmp_path))  # stand in for the person's home even if isolation regresses
     owner = scripted.ScriptedOwner("owner", None, work, "permission", tmux=server)
     try:
         owner.start()
         owner.ready()
+        assert not (tmp_path / ".claude.json").exists()
         with scripted.app_on_stream(owner):
             agent = scripted.claude_session(owner, {"prompt": "Run the migration on staging"})["agent"]
 

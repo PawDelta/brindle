@@ -243,6 +243,8 @@ class Daemon:
         # (PUT /v1/app/theme, which the browser journey's app sends) is written there, never the person's.
         env.update({f"BRINDLE_{cli.upper()}_CONFIG_HOME": str(self.home / "config" / cli)
                     for cli in ("claude", "codex", "opencode")})
+        # Before the first sign-in, onboarding uses Claude's own config location.
+        env["CLAUDE_CONFIG_DIR"] = env["BRINDLE_CLAUDE_CONFIG_HOME"]
         return env
 
     def sign_in(self) -> None:
