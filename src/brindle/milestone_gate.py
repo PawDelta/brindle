@@ -21,6 +21,7 @@ own checkout instead (``autopilot.check_in_background``)."""
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 
@@ -76,10 +77,10 @@ def for_branch(db: DB, ws: Workspace) -> Gate | None:
         root = autopilot.root_of(db, task.caller_id)
         with db.snapshot():
             m = next((m for m in db.milestones(root) if m.title == title), None)
-            if m is None or not m.check_cmd:
+            if m is None:
                 continue
             target = autopilot.push_target(db, m)
-        return Gate(root, m, not target and _same_repo(db, root, m, ws), task.id,
+        return Gate(root, m, bool(m.check_cmd) and not target and _same_repo(db, root, m, ws), task.id,
                     _parts_left(db, root, title, task.id), target)
     return None
 
@@ -221,8 +222,8 @@ def after_merge(db: DB, gate: Gate, outcome: Outcome | None, target: str, cfg: R
     home = _home(db, gate.root_id)
     if ap is None or home is None:
         return "", False
-    if gate.after_push:
-        return _wait_for_push(db, gate, home, target), False
+    if gate.after_push or not gate.milestone.check_cmd:
+        return "", False
     m = next((x for x in db.milestones(gate.root_id) if x.id == gate.milestone.id), None)
     if m is None or ap.state == "done":
         return "", False
@@ -261,23 +262,47 @@ def _dispatch(db: DB, gate: Gate, home: Workspace) -> str:
     return autopilot.check_in_background(db, gate.root_id, home, gate.milestone.position, queue=True)
 
 
-def _wait_for_push(db: DB, gate: Gate, home: Workspace, target: str) -> str:
-    m = gate.milestone
-    merged = git.head(target)
+def push_milestones(db: DB, gate: Gate) -> list[tuple[Milestone, str]]:
+    rows = db.milestones(gate.root_id)
+    source = next((m for m in rows if m.title == gate.milestone.title), None)
+    if source is None:
+        return []
+    direct = autopilot.push_target(db, source)
+    if direct:
+        return [(source, direct)]
+    result = []
+    for m in rows:
+        if target := autopilot.push_target(db, m):
+            follows = autopilot.push_follows(db, m)
+            if follows is None or source.title in follows:
+                result.append((m, target))
+    return result
+
+
+def observe_push(db: DB, m: Milestone, target: str, snapshot: str) -> str:
+    home = _home(db, m.root_id)
+    if home is None:
+        return ""
+    autopilot.settle_checked(db, m.root_id, autopilot.workspace_config(home, session=True), None,
+                             newly_passed=False, position=m.position, done=False)
+    checkout = home
     try:
-        checkout = home
         if m.repo:
-            attached = repos.resolve_attached(db, gate.root_id, m.repo)
-            checkout = repos.target_workspace(db, gate.root_id, attached.repo_root) if attached else None
-        baseline = autopilot.remote_head(checkout.path, gate.after_push) if checkout else None
+            attached = repos.resolve_attached(db, m.root_id, m.repo)
+            checkout = repos.target_workspace(db, m.root_id, attached.repo_root) if attached else None
+        baseline = autopilot.remote_head(checkout.path, target) if checkout else None
     except (git.GitError, workspaces.WorkspaceError):
         baseline = None
-    current = autopilot.wait_for_push(db, m, gate.after_push, merged, baseline)
-    if current is None:
-        return ""
-    autopilot.settle_checked(db, gate.root_id, autopilot.workspace_config(home, session=True), None,
-                             newly_passed=False, position=current.position, done=False)
-    return f" Milestone {current.position} ({current.title}): waiting for push to {gate.after_push}."
+    # Goal edits move retained snapshots to new rows. Update only the exact
+    # pending observation, never a later merge or an already observed baseline.
+    if baseline is not None:
+        parts, _ = json.loads(snapshot)
+        with db.tx() as c:
+            for current in db.milestones(m.root_id):
+                if current.title == m.title and autopilot.push_target(db, current) == target:
+                    c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind=? AND value=?",
+                              (json.dumps([parts, baseline]), m.root_id, f"push_snapshot:{current.id}", snapshot))
+    return f" Milestone {m.position} ({m.title}): waiting for push to {target}."
 
 
 def reconcile(db: DB, gate: Gate) -> str:
@@ -288,7 +313,8 @@ def reconcile(db: DB, gate: Gate) -> str:
     milestone's check starts in its checkout. Each part marks its task
     before it looks here, so of parts landing together the last to look
     always sees the rest merged."""
-    if gate.after_push or not gate.waiting or _parts_left(db, gate.root_id, gate.milestone.title, gate.task_id):
+    if (not gate.milestone.check_cmd or gate.after_push or not gate.waiting
+            or _parts_left(db, gate.root_id, gate.milestone.title, gate.task_id)):
         return ""
     home = _home(db, gate.root_id)
     ap = db.get_autopilot(gate.root_id)

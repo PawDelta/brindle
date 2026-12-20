@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
 from portable import append, py
-from brindle import autopilot, cli, gates, git, pipeline, repos, tasks, workspaces
+from brindle import autopilot, ci_client, cli, gates, git, pipeline, repos, tasks, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Task
 from brindle.pro import license
@@ -197,6 +197,64 @@ def test_integration_milestone_runs_only_when_its_last_part_merges(db, repo, ses
     assert runs(log) == 1 and milestone(db, "Both halves land").status == "passed"
 
 
+def test_after_push_arms_from_local_milestone_merge(db, session, monkeypatch):
+    _, part, log = session
+    items = autopilot.milestone_items(db, "boss", [
+        {"title": "Local", "check": "pytest"},
+        {"title": "Other", "check": "pytest"},
+        {"title": "CI", "check": "gh pr checks 678", "after_push": "678", "follows": ["Local"]},
+        {"title": "All", "check": "gh pr checks 679", "after_push": "679"},
+    ])
+    autopilot.set_goal(db, "boss", "Publish", items)
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "old")
+    for title in ("CI", "All"):
+        db.record_check(milestone(db, title).id, True, "green", "old")
+    boss = db.get_agent("boss")
+    other = part("other", {"b": "b"}, "Other")
+    assert pipeline.merge(db, boss, other).startswith("Merged")
+    assert milestone(db, "CI").status == "passed"
+    assert milestone(db, "All").status == "pending"
+    local = part("local", {"a": "a"}, "Local")
+    assert pipeline.merge(db, boss, local).startswith("Merged")
+    assert milestone(db, "CI").status == "pending"
+    assert runs(log) == 2 and milestone(db, "Local").status == "passed"
+
+
+def test_after_push_merge_record_recovers_after_interruption(db, session, monkeypatch):
+    _, part, _ = session
+    plan = autopilot.parse_goals("# Goal\n## CI\nafter_push: 678\ncheck: gh pr checks 678")
+    autopilot.set_goal(db, "boss", plan.goal, plan.milestones)
+    db.record_check(milestone(db, "CI").id, True, "green", "old")
+    ws = part("worker", {"a": "a"}, "CI")
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+
+    def interrupt(*args):
+        raise InterruptedError()
+
+    read_head = git.head
+    def missing_head(path):
+        if Path(path) == Path(home.path):
+            raise git.GitError("cannot read landing")
+        return read_head(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git, "head", missing_head)
+        patch.setattr(autopilot, "remote_head", interrupt)
+        with pytest.raises(InterruptedError):
+            pipeline.merge(db, boss, ws)
+    assert db.merged_sha(ws.id) and milestone(db, "CI").status == "pending"
+    head = "old"
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green"))
+    for head in ("old", git.head(home.path)):
+        autopilot.check_milestones(db, "boss", home, cfg=RepoConfig(goal_audit=False))
+    assert milestone(db, "CI").checked_sha == head
+
+
 def test_after_push_last_worker_merges(db, session, monkeypatch):
     _, part, _ = session
     plan = autopilot.parse_goals("# Goal\n## CI\nafter_push: 678\ncheck: gh pr checks 678")
@@ -221,7 +279,9 @@ def test_after_push_last_worker_merges(db, session, monkeypatch):
     m = milestone(db, "CI")
     assert m.status == "pending"
     home = db.get_workspace(boss.workspace_id)
-    assert json.loads(db.mark("boss", f"push_snapshot:{m.id}")) == [git.head(home.path), remote]
+    parts, baseline = json.loads(db.mark("boss", f"push_snapshot:{m.id}"))
+    assert parts[-1] == [git.out(["rev-parse", "HEAD^1"], home.path), git.head(home.path)]
+    assert baseline == remote
 
 
 @pytest.mark.parametrize("last", [

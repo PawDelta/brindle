@@ -2379,16 +2379,33 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
                     "Call merge_workspace again to check the new commits.")
         deliverables = _deliverables(db, ws)
         old_target = None
-        if home is not None:
+        if gate is not None or home is not None:
             try:
                 old_target = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
             except git.GitError:
+                if gate:
+                    raise  # recovery needs the base in case reading the landing also fails
                 log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
         # git.merge_into serializes merges into one checkout (checkout_lock).
         target = workspaces.merge_back(db, ws, squash=squash)
     except (git.GitError, workspaces.WorkspaceError) as e:
         return _settled(db, ws) or f"Not merged: {e}"
-    db.set_merged(ws.id, report.sha)
+    observations = []
+    with db.tx():
+        db.set_merged(ws.id, report.sha)
+        followers = milestone_gate.push_milestones(db, gate) if gate else []
+        if followers:
+            try:
+                landed = git.head(target)
+            except git.GitError:
+                landed = None
+            for m, push_target in followers:
+                snapshot = autopilot.wait_for_push(db, m, push_target, landed or report.sha, None,
+                                                   parent=old_target, unresolved_ref=None if landed else ws.base_branch)
+                observations.append((m, push_target, snapshot))
+            ap = db.get_autopilot(gate.root_id)
+            if ap and ap.state in ("done", "auditing"):
+                db.update_autopilot(gate.root_id, state="running")
     text = f"Merged {ws.branch} into {ws.base_branch} at {target} ({report.summary()})."
     recorded = False
     if gate is not None and (gate.after_push or not gate.waiting):
@@ -2411,6 +2428,8 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     tasks.on_merged(db, ws)
     if gate is not None and gate.waiting:   # after on_merged: this part now counts as merged
         text += milestone_gate.reconcile(db, gate)
+    for m, push_target, snapshot in observations:
+        text += milestone_gate.observe_push(db, m, push_target, snapshot)
     codemap.refresh_later(target, repo_root=ws.repo_root)
     doc_note = codemap_docs.docs_refresh_note(ws, target=target)
     if doc_note:

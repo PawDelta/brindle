@@ -94,7 +94,9 @@ to be asked each step.
   milestone promises, not just that the suite passes: name the tests that
   cover its acceptance criteria. For CI follow-ups, use an after-push milestone
   with `after_push` set to the PR number or remote/branch and a separate
-  local regression milestone. For a remote/branch, scope the CI query to
+  local regression milestone. Link workers to the local milestone. CI follows
+  all local milestones by default, or just the titles in its `follows` list.
+  For a remote/branch, scope the CI query to
   `$BRINDLE_PUSHED_SHA`. Tell the user the plan in a few lines, then
   start. If the session started with a goal, call `get_progress`.
 - A later request in this session becomes new milestones on this session's
@@ -258,13 +260,14 @@ class AutopilotError(RuntimeError):
 class Plan:
     goal: str
     detail: str | None
-    milestones: list[tuple]   # title, check, detail, then optional profile, repo, phase, after_push
+    milestones: list[tuple]   # title, check, detail, then optional profile, repo, phase, after_push, follows
     refused: str | None = field(default=None, compare=False)   # why set_goal refused it (enable)
 
 
 PROFILE_RE = re.compile(r"^\s*profile:\s*`?([\w.-]+)`?\s*$", re.I)
 PHASE_RE = re.compile(r"^\s*phase:\s*(\S.*?)\s*$", re.I)
 AFTER_PUSH_RE = re.compile(r"^\s*after_push:\s*(\S+)\s*$", re.I)
+FOLLOWS_RE = re.compile(r"^\s*follows:\s*(\[.*\])\s*$", re.I)
 REPO_RE = re.compile(r"^\s*repo:\s*`?([\w.-]+)`?\s*$", re.I)
 CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*`?(.+?)`?\s*$", re.I)
 FENCED_CHECK_RE = re.compile(r"^\s*check(?:@([\w.-]+))?:\s*$", re.I)   # the command is the fenced block below
@@ -314,12 +317,18 @@ def parse_goals(text: str) -> Plan | None:
                 goal = m.group(1)
             continue
         if m := re.match(r"^##\s+(.+?)\s*$", line):
-            milestones.append([m.group(1), None, [], None, None, None, None])
+            milestones.append([m.group(1), None, [], None, None, None, None, None])
             continue
         if milestones and STATUS_RE.match(line):
             continue   # written by sync_goals_file: information only, never read back
         if milestones and milestones[-1][6] is None and (m := AFTER_PUSH_RE.match(line)):
             milestones[-1][6] = m.group(1)
+            continue
+        if milestones and milestones[-1][7] is None and (m := FOLLOWS_RE.match(line)):
+            try:
+                milestones[-1][7] = json.loads(m.group(1))
+            except ValueError as e:
+                raise AutopilotError("follows needs a JSON list of milestone titles") from e
             continue
         if milestones and milestones[-1][3] is None and (m := PROFILE_RE.match(line)):
             milestones[-1][3] = m.group(1)
@@ -348,7 +357,10 @@ def parse_goals(text: str) -> Plan | None:
 
 
 def _item(title: str, check: str | None, detail: str | None,
-          profile: str | None, repo: str | None, phase: str | None = None, after_push: str | None = None) -> tuple:
+          profile: str | None, repo: str | None, phase: str | None = None, after_push: str | None = None,
+          follows: list[str] | None = None) -> tuple:
+    if follows is not None:
+        return (title, check or None, detail, profile, repo, phase, after_push, follows)
     if after_push:
         return (title, check or None, detail, profile, repo, phase, after_push)
     item: tuple = (title, check or None, detail)
@@ -366,7 +378,7 @@ def _escaped(detail: str) -> list[str]:
     other than detail text behind a backslash."""
     def special(line: str) -> bool:
         return (line.startswith(("\\", "#")) or any(r.match(line) for r in (
-            FENCE_RE, STATUS_RE, PROFILE_RE, PHASE_RE, REPO_RE, AFTER_PUSH_RE, CHECK_RE, FENCED_CHECK_RE)))
+            FENCE_RE, STATUS_RE, PROFILE_RE, PHASE_RE, REPO_RE, AFTER_PUSH_RE, FOLLOWS_RE, CHECK_RE, FENCED_CHECK_RE)))
     return ["\\" + line if special(line) else line for line in detail.splitlines()]
 
 
@@ -395,6 +407,8 @@ def render_goals(plan: Plan, statuses: list[str]) -> str:
         out += [f"## {title}", status]
         if len(item) > 6 and item[6]:
             out.append(f"after_push: {item[6]}")
+        if len(item) > 7 and item[7] is not None:
+            out.append(f"follows: {json.dumps(item[7], ensure_ascii=False)}")
         if phase:
             out.append(f"phase: {phase}")
         if check:
@@ -451,8 +465,12 @@ def _db_plan(db: DB, root_id: str) -> Plan | None:
     if not ap or not ap.goal:
         return None
     return Plan(ap.goal, (ap.detail or "").strip() or None,
-                [_item(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name, push_target(db, m))
-                 for m in db.milestones(root_id)])
+                [_stored_item(db, m) for m in db.milestones(root_id)])
+
+
+def _stored_item(db: DB, m: Milestone) -> tuple:
+    return _item(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name,
+                 push_target(db, m), push_follows(db, m))
 
 
 def write_goals_file(db: DB, root_id: str) -> None:
@@ -810,7 +828,7 @@ def set_enabled(db: DB, root_id: str, on: bool) -> None:
 
 def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]:
     """``set_goal``'s milestones from their JSON form, {"title", "check",
-    "detail", "profile", "repo", "phase", "after_push"}; checks may name a repo as "@<alias>: <command>"."""
+    "detail", "profile", "repo", "phase", "after_push", "follows"}; checks may name a repo as "@<alias>: <command>"."""
     from brindle import repos
 
     items = []
@@ -831,6 +849,10 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
             item += (phase or None,)
         if target:
             item += (target,)
+        if m.get("follows") is not None:
+            if not target:
+                raise AutopilotError("follows requires after_push")
+            item += (m["follows"],)
         items.append(item)
     return items
 
@@ -854,6 +876,11 @@ def set_goal(db: DB, root_id: str, goal: str,
     if not goal.strip():
         raise AutopilotError("the goal needs a title")
     for item in milestones:
+        if len(item) > 7 and item[7] is not None and (
+            not item[6] or not isinstance(item[7], list) or
+            not all(isinstance(t, str) and t.strip() for t in item[7])
+        ):
+            raise AutopilotError("follows requires after_push and a list of milestone titles")
         if len(item) <= 6 or not item[6]:
             continue
         if not re.fullmatch(r"[1-9]\d*|[\w.][\w.-]*/[^\s:*?\[\\]+", item[6]):
@@ -895,10 +922,7 @@ def set_goal(db: DB, root_id: str, goal: str,
         drop_titles = set(drop or ())
         dropped = list(dict.fromkeys(m.title for m in omitted if replace or m.title in drop_titles))
         if not replace:
-            milestones = milestones + [
-                (m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name, push_target(db, m))
-                for m in omitted if m.title not in drop_titles
-            ]
+            milestones = milestones + [_stored_item(db, m) for m in omitted if m.title not in drop_titles]
         if not milestones:
             raise AutopilotError("give at least one milestone")
         if ap is None or replace:
@@ -913,9 +937,14 @@ def set_goal(db: DB, root_id: str, goal: str,
         for m, item in zip(db.milestones(root_id), milestones):
             prev = old.get((m.title, m.check_cmd))
             target = item[6] if len(item) > 6 else None
-            if prev and (target != push_target(db, prev) or (target and m.repo != prev.repo)):
+            follows = item[7] if len(item) > 7 else None
+            if prev and (target != push_target(db, prev)
+                         or (target and (m.repo != prev.repo or follows != push_follows(db, prev)))):
                 prev = None
             if target:
+                if follows is not None:
+                    c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                              (root_id, f"push_follows:{m.id}", json.dumps(follows)))
                 c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
                           (root_id, f"after_push:{m.id}", target))
                 if prev:
@@ -930,8 +959,9 @@ def set_goal(db: DB, root_id: str, goal: str,
                 c.execute("UPDATE milestones SET output=?, state_why=?, passed_sha=?, ever_passed=? WHERE id=?",
                           (prev.output, prev.state_why, prev.passed_sha, prev.ever_passed, m.id))
         for m in previous:
-            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?)",
-                      (root_id, f"after_push:{m.id}", f"push_snapshot:{m.id}", f"push_failure:{m.id}"))
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?)",
+                      (root_id, f"after_push:{m.id}", f"push_snapshot:{m.id}",
+                       f"push_failure:{m.id}", f"push_follows:{m.id}"))
         db.bump_progress(root_id)
     from brindle import visuals
 
@@ -1986,6 +2016,11 @@ def push_target(db: DB, m: Milestone) -> str | None:
     return db.mark(m.root_id, f"after_push:{m.id}")
 
 
+def push_follows(db: DB, m: Milestone) -> list[str] | None:
+    value = db.mark(m.root_id, f"push_follows:{m.id}")
+    return json.loads(value) if value else None
+
+
 def remote_head(path: str, target: str) -> str | None:
     """The exact advertised ref, empty if absent, None if the remote couldn't be read."""
     from brindle import git
@@ -2009,18 +2044,29 @@ def _push_pending(db: DB, m: Milestone, why: str) -> None:
                     "checked_at=NULL, checked_sha=NULL WHERE id=?", (why, why, m.id))
 
 
-def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | None) -> Milestone | None:
-    # Editing the goal recreates its rows. Resolve the original check and target
-    # after the remote read, under the same write lock that invalidates its pass.
-    with db.tx() as c:
-        for current in db.milestones(m.root_id):
-            if ((current.title, current.check_cmd, current.repo) == (m.title, m.check_cmd, m.repo)
-                    and push_target(db, current) == target):
-                c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
-                          (m.root_id, f"push_snapshot:{current.id}", json.dumps([sha, baseline])))
-                _push_pending(db, current, f"waiting for push of {sha}")
-                return current
-    return None
+def _push_snapshot(value: str | None) -> tuple[list, str | None]:
+    parts, baseline = json.loads(value) if value else ([], None)
+    if isinstance(parts, str):  # goals armed by an earlier version
+        parts = [[f"{parts}^1", parts]]
+    return parts or [], baseline
+
+
+def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | None, *,
+                  parent: str | None = None, unresolved_ref: str | None = None) -> str:
+    key = f"push_snapshot:{m.id}"
+    with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
+        parts, _ = _push_snapshot(db.mark(m.root_id, key))
+        if m.status == "passed":
+            parts = []
+        end = {"branch": unresolved_ref, "worker": sha} if unresolved_ref else sha
+        part = [parent or f"{sha}^1", end]
+        if part not in parts:
+            parts.append(part)
+        snapshot = json.dumps([parts, baseline])
+        c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                  (m.root_id, key, snapshot))
+        _push_pending(db, m, f"waiting for push of {sha} to {target}")
+        return snapshot
 
 
 def _checks_pushed_head(db: DB, root_id: str, position: int | None) -> bool:
@@ -2033,22 +2079,47 @@ def _checks_pushed_sha(command: str | None) -> bool:
     return shell_references_variable(command or "", "BRINDLE_PUSHED_SHA")
 
 
-def _push_contains_merge(path: str, target: str, pushed: str, merged: str) -> bool:
+def _resolve_push_parts(path: str, parts: list) -> list | None:
+    """Recover a missing landing SHA from the saved base and worker tree."""
+    from brindle import git
+
+    resolved = []
+    try:
+        for parent, end in parts:
+            if isinstance(end, dict):
+                history = git.out_once(["rev-list", "--first-parent", "--parents",
+                                        f"{parent}..refs/heads/{end['branch']}"], path)
+                landed = next((row[0] for line in history.splitlines()
+                               if (row := line.split())[1:2] == [parent]), None)
+                if not landed:
+                    return None
+                trees = git.out_once(["rev-parse", f"{landed}^{{tree}}", f"{end['worker']}^{{tree}}"], path).splitlines()
+                if len(trees) != 2 or trees[0] != trees[1]:
+                    return None
+                end = landed
+            resolved.append([parent, end])
+    except git.GitError:
+        return None
+    return resolved
+
+
+def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool:
     from brindle import git
 
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
     try:
         if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
             return False
-        if git.is_ancestor(path, merged, pushed):
-            return True
-        # Exclude the merge's first-parent history. Git cherry skips merge
-        # commits and omits commits already reachable by identity from pushed.
-        parent = f"{merged}^1"
-        patches = git.out_once(["cherry", pushed, merged, parent], path)
-        if patches:
-            return all(line.startswith("- ") for line in patches.splitlines())
-        return bool(git.out_once(["rev-list", "--no-merges", "--max-count=1", f"{parent}..{merged}"], path))
+        for parent, merged in parts:
+            if git.is_ancestor(path, merged, pushed):
+                continue
+            patches = git.out_once(["cherry", pushed, merged, parent], path)
+            if patches:
+                if not all(line.startswith("- ") for line in patches.splitlines()):
+                    return False
+            elif not git.out_once(["rev-list", "--no-merges", "--max-count=1", f"{parent}..{merged}"], path):
+                return False
+        return True
     except git.GitError:
         return False
 
@@ -2060,17 +2131,25 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
 
     key = f"push_snapshot:{m.id}"
     snapshot = db.mark(m.root_id, key)
-    merged, baseline = json.loads(snapshot) if snapshot else (None, None)
+    parts, baseline = _push_snapshot(snapshot)
+    resolved = _resolve_push_parts(checkout.path, parts)
+    if resolved is None:
+        return False, False
+    if resolved != parts:
+        recovered = json.dumps([resolved, baseline])
+        if not db.swap_mark(m.root_id, key, snapshot, recovered):
+            return False, False
+        parts, snapshot = resolved, recovered
     pushed = remote_head(checkout.path, target)
-    if baseline is None and pushed is not None:
+    if parts and baseline is None and pushed is not None:
         # A missing merge-time reading can't prove this is a new push. Wait for
         # another change, preserving any newer baseline a merge recorded meanwhile.
-        observed = json.dumps([merged, pushed])
+        observed = json.dumps([parts, pushed])
         if not db.swap_mark(m.root_id, key, snapshot, observed):
             return False, False
         snapshot = observed
-    waiting = (not merged or not pushed or baseline is None or pushed == baseline
-               or not _push_contains_merge(checkout.path, target, pushed, merged))
+    waiting = (not parts or not pushed or baseline is None or pushed == baseline
+               or not _push_contains_merges(checkout.path, target, pushed, parts))
     env = {**workspaces.workspace_env(checkout, cfg), "BRINDLE_PUSHED_SHA": pushed}
 
     def ci_matches_push() -> bool:
@@ -2083,7 +2162,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         if db.mark(m.root_id, key) != snapshot:
             return False, False
         if waiting:
-            _push_pending(db, m, f"waiting for push of {merged}" if merged else "waiting for push")
+            _push_pending(db, m, "waiting for push")
         elif not ready or m.checked_sha != pushed:
             _push_pending(db, m, f"waiting for CI on {pushed}")
     if not ready:

@@ -6683,7 +6683,7 @@ class DB:
     # -- merges --------------------------------------------------------------
 
     def set_merged(self, workspace_id: str, sha: str) -> None:
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             c.execute(
                 "INSERT INTO merges (workspace_id, sha, merged_at) VALUES (?,?,?) "
                 "ON CONFLICT(workspace_id) DO UPDATE SET sha=excluded.sha, "

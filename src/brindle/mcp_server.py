@@ -2406,9 +2406,11 @@ def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = N
     milestones of one phase together.
     A check that reads remote CI (e.g. "gh pr checks 678") can only pass after
     a push: give "after_push" (a PR number or remote/branch) and add a separate
-    local regression milestone for the merge gate. Its check never gates a
-    local merge; it passes only on CI for a commit pushed after the last merge
-    (exported as BRINDLE_PUSHED_SHA), so set it before you push.
+    local regression milestone for the merge gate. Link workers to the local
+    milestone. By default, merges for every local milestone arm the CI check.
+    Set "follows" to a list of milestone titles to narrow that scope. A task
+    linked directly to the CI milestone also arms it. CI must pass on a later
+    push containing all armed merges (exported as BRINDLE_PUSHED_SHA).
     Milestones you don't send are kept (after the ones you send); to remove
     one, name its exact title in drop. Milestones that keep their title and
     check keep their last result. For a big goal brindle may ask the person whether to
