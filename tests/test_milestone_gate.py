@@ -369,14 +369,14 @@ def test_after_push_landing_intent_recovers(db, session, monkeypatch, landing):
     assert pushed != parent and db.merged_sha(ws.id) is None
     if squash:
         assert git.out(["show", f"{pushed}:generated.txt"], home.path) == "generated"
-    expected = [[parent, pushed, "CI"]]
+    expected = [[parent, pushed, "CI", parent]]
     baseline = parent
     if landing == "overlap":
         baseline = pushed
         second = part("second", {"a": "edited"}, "CI")
         assert pipeline.merge(db, boss, second).startswith("Merged")
         pushed = git.head(home.path)
-        expected.append([baseline, pushed, "CI"])
+        expected.append([baseline, pushed, "CI", baseline])
     pipeline.merge(db, boss, ws, squash=squash)
     assert db.merged_sha(ws.id) == worker
     ci = milestone(db, "CI")
@@ -387,7 +387,8 @@ def test_after_push_landing_intent_recovers(db, session, monkeypatch, landing):
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     assert autopilot._verify_push(db, ci, home, RepoConfig(), "678")[0]
-    assert json.loads(db.mark("boss", f"push_snapshot:{ci.id}")) == [expected, baseline]
+    parts, latest = json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))
+    assert ([part[:4] for part in parts], latest) == (expected, baseline)
     pipeline.merge(db, boss, ws)
     assert milestone(db, "CI").checked_sha == pushed
 
@@ -416,7 +417,8 @@ def test_after_push_refused_squash_can_merge_after_base_commit(db, session, monk
     parent = git.head(home.path)
     assert pipeline.merge(db, boss, ws, squash=True).startswith("Merged")
     ci = milestone(db, "CI")
-    assert json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))[0] == [[parent, git.head(home.path), "CI"]]
+    parts, _ = json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))
+    assert [part[:4] for part in parts] == [[parent, git.head(home.path), "CI", "old"]]
 
 
 def test_after_push_merge_record_recovers_after_interruption(db, session, monkeypatch):
