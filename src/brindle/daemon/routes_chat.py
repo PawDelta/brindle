@@ -2037,19 +2037,19 @@ def _slack_changed(db: DB, org: str, conv: str, got: dict) -> dict:
 
 
 def chat_slack(db: DB, params: Params, body: Body) -> dict:
-    _org, _sub, link = _account(db)
+    _org, _sub, link = _expected_account(db, params)
     return ChatSlackDTO.model_validate(_server(link.api.slack)).to_json()
 
 
 def chat_slack_connect(db: DB, params: Params, body: Body) -> dict:
-    _org, _sub, link = _account(db)
+    _org, _sub, link = _expected_account(db, params)
     return _open_address(_server(link.api.slack_connect))
 
 
 def chat_slack_disconnect(db: DB, params: Params, body: Body) -> dict:
     """Disconnecting removes every channel link on the server (server.md, "Settle 8"), so no cached
     channel is shown linked after it."""
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     got = _server(link.api.slack_disconnect)
     with _cache_write(db, sub, link):
         for cached in chat_cache.convs(db, org):
@@ -2061,7 +2061,7 @@ def chat_slack_disconnect(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_slack_link_channel(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     want = ChatSlackLinkDTO.model_validate(body)
     got = _server(link.api.slack_link_channel, conv, want.slack_channel.strip())
@@ -2070,7 +2070,7 @@ def chat_slack_link_channel(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_slack_unlink_channel(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     got = _server(link.api.slack_unlink_channel, conv)
     with _cache_write(db, sub, link):
@@ -2078,12 +2078,12 @@ def chat_slack_unlink_channel(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_slack_link_user(db: DB, params: Params, body: Body) -> dict:
-    _org, _sub, link = _account(db)
+    _org, _sub, link = _expected_account(db, params)
     return _open_address(_server(link.api.slack_link_user))
 
 
 def chat_slack_unlink_user(db: DB, params: Params, body: Body) -> dict:
-    _org, _sub, link = _account(db)
+    _org, _sub, link = _expected_account(db, params)
     return {"unlinked": bool(_server(link.api.slack_unlink_user).get("unlinked"))}
 
 

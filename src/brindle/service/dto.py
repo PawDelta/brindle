@@ -2242,6 +2242,7 @@ class ChatTellDTO(_DTO):
     seq: int = Field(ge=1)
     root: int | None = Field(None, ge=1)
     as_: Literal["information", "instruction"] = Field("information", alias="as")
+    expected_text: str | None = None
 
 
 # -- r2: the board order and rule suggestions ----------------------------------------------------------
