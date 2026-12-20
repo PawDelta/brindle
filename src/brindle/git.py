@@ -1679,8 +1679,12 @@ def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: b
             landed = out(["rev-parse", f"refs/heads/{base}"], target_path) if base else head(target_path)
         except GitError:
             return None
-        if expected and identify_landing(target_path, parent, worker, landed, squash) != landed:
-            raise GitError(f"cannot identify the landing of {worker} on {base}")
+        if expected:
+            # Git merged the pinned worker under this lock. A squash hook may
+            # rewrite its files, so verify the resulting commit's parents.
+            parents = out_once(["rev-list", "--parents", "-1", landed], target_path).split()[1:]
+            if parents != ([parent] if squash else [parent, worker]):
+                raise GitError(f"cannot identify the landing of {worker} on {base}")
         return landed
 
 

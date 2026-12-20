@@ -547,6 +547,48 @@ def test_after_push_squash_head_read_fails(db, landing_ci, monkeypatch):
     assert milestone(db, "CI").checked_sha == pushed[-1]
 
 
+@pytest.mark.variant("A witnessed squash may reformat the worker's own file")
+def test_after_push_witnessed_squash_hook_edits_worker(db, landing_ci):
+    boss, home, part, pushed = landing_ci
+    ws = part("worker", {"a": "unformatted"}, "CI")
+    git.install_attribution_hook(home.path)
+    hook = Path(home.path) / git.out(["config", "--get", "core.hooksPath"], home.path) / "pre-commit"
+    hook.write_text("#!/bin/sh\necho formatted > a\ngit add a\n", newline="\n")
+    hook.chmod(0o755)
+    pipeline.merge(db, boss, ws, squash=True)
+    landed = git.head(home.path)
+    assert git.out(["show", f"{landed}:a"], home.path) == "formatted"
+    hook.unlink()
+    second = part("second", {"b": "next"}, "CI")
+    assert pipeline.merge(db, boss, second).startswith("Merged")
+    ci = milestone(db, "CI")
+    parts, _ = json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))
+    assert [p[:2] for p in parts] == [[pushed[0], landed], [landed, git.head(home.path)]]
+
+
+@pytest.mark.variant("A landing saved during settlement invalidates an earlier all-passed decision")
+def test_after_push_intent_during_settlement(db, landing_ci, monkeypatch):
+    from brindle import milestone_gate
+
+    boss, home, part, pushed = landing_ci
+    ws = part("worker", {"a": "a"}, "CI")
+    intent = milestone_gate.LandingIntent.capture(db, milestone_gate.for_branch(db, ws), ws,
+                                                  pushed[0], git.head(ws.path), False)
+    db.record_check(milestone(db, "CI").id, True, "green", pushed[0])
+    done = all(m.status == "passed" for m in db.milestones(boss.id))
+    bump_progress = db.bump_progress
+
+    def save_during_settlement(root_id):
+        bump_progress(root_id)
+        intent.save(db, ws)
+
+    monkeypatch.setattr(db, "bump_progress", save_during_settlement)
+    rows, done, _, _ = autopilot.settle_checked(db, boss.id, RepoConfig(goal_audit=False), pushed[0],
+                                                newly_passed=True, done=done)
+    assert not done and rows[0].status == "pending"
+    assert db.get_autopilot(boss.id).state == "running"
+
+
 def test_after_push_merge_record_recovers_after_interruption(db, session, monkeypatch):
     _, part, _ = session
     plan = autopilot.parse_goals("# Goal\n## CI\nafter_push: 678\ncheck: gh pr checks 678")

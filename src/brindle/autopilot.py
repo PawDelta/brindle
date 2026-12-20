@@ -2502,24 +2502,23 @@ def settle_checked(db: DB, root_id: str, cfg: RepoConfig, head: str | None, *, n
     the merge gate, ``brindle.milestone_gate``): count progress, move the
     goal to done, auditing or running, queue a landing, tell the app and
     sync the goals file. ``head`` is the checked checkout's commit (None:
-    dirty); ``done`` overrides "every milestone passed". Returns the
+    dirty); ``done=False`` holds the goal open. Returns the
     milestones, whether the goal is done, the AUDIT_HOLD key that applies
     (None: reached) and the autopilot row."""
-    ms = db.milestones(root_id)
     if newly_passed:
         db.bump_progress(root_id)
-    if done is None:
-        done = all(m.status == "passed" for m in ms)
-    ap = db.get_autopilot(root_id)
-    audit = audit_due(ap, cfg, head) if done and ap else None
-    if done and audit is None:
-        db.update_autopilot(root_id, state="done", note=None)
-    elif done and audit == "start":
-        db.update_autopilot(root_id, state="auditing")
-    elif done:
-        db.update_autopilot(root_id, state="running")
-    elif ap and ap.state in ("done", "auditing"):
-        db.update_autopilot(root_id, state="running")
+    with db.tx():
+        # LandingIntent.save invalidates affected passes under the same write lock.
+        ms = db.milestones(root_id)
+        done = done is not False and bool(ms) and all(m.status == "passed" for m in ms)
+        ap = db.get_autopilot(root_id)
+        audit = audit_due(ap, cfg, head) if done and ap else None
+        if done and audit is None:
+            db.update_autopilot(root_id, state="done", note=None)
+        elif done and audit == "start":
+            db.update_autopilot(root_id, state="auditing")
+        elif done or (ap and ap.state in ("done", "auditing")):
+            db.update_autopilot(root_id, state="running")
     phase_landing(db, root_id, newly_passed=newly_passed)
     bus.publish_agent(db, "autopilot.checked", root_id, position=position,
                       passed=sum(m.status == "passed" for m in ms), total=len(ms),
