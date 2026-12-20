@@ -423,9 +423,21 @@ class ChatApi:
         ``decision``) so a teammate's search finds it: ``{"id": doc id}``. The row's key goes as the
         create's ``idempotency_key``, so a repeat whose answer was lost is answered with the first doc.
         An outside agent's Library proposal a person accepted (UC-84) is created the same way, named by
-        its ``name`` (``document.md``, ``backlog_item.md``)."""
+        its ``name`` (``document.md``, ``backlog_item.md``).
+
+        A repository's decision (no ``name``) goes only while a live channel of the org still links the
+        repository its ``repo`` names, read again now: the link can be lost after the row was queued, and
+        a row naming no repository has no link. Otherwise it is refused (409 ``unlinked_repo``)."""
         from brindle.pro import auth
 
+        if not body.get("name"):
+            db = DB()
+            try:
+                linked = chat_cache.repo_linked(db, self.org, body.get("repo"))
+            finally:
+                db.conn.close()
+            if not linked:
+                raise ChatError(409, "unlinked_repo", "no live channel of the organization links this repository", {})
         name = str(body.get("name") or "decision.md")
         made = self._request("POST", "/analysis-docs", auth.JSONBody({
             "scope": {"kind": "org", "id": self.org}, "title": str(body.get("title") or "Decision")[:120],
