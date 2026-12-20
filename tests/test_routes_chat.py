@@ -91,6 +91,34 @@ def test_rule_account_rejects_stale_reads_and_writes(monkeypatch):
         assert raised.value.code == "account_changed"
 
 
+@pytest.mark.variant("Sender routes can bypass the expected-account check even when the helper passes")
+def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeypatch, tmp_path):
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    api = ThreadApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    db = DB()
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    session_log.set_private(db, "boss", True)
+    before = session_log.row(db, "boss")
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    channel = "/v1/chat/conversations/c_general"
+    for org, sub in ((api.org, "usr_previous"), ("org_previous", api.sub)):
+        params = {"expected_org": org, "expected_sub": sub}
+        replies = [
+            client.post(f"{channel}/messages", params=params, json={"client_id": K1, "text": "hello"}),
+            client.post(f"{channel}/files", params=params, json={"name": "note.txt", "data_base64": "aGk="}),
+            client.put("/v1/chat/sessions/boss/private", params=params, json={"private": False}),
+        ]
+        assert [r.status_code for r in replies] == [409, 409, 409]
+        assert not plan_outbox.chat_rows(db, api.sub, f"{api.org}/c_general")
+        assert not list(chat_cache.files_dir(api.org, "c_general").glob("*"))
+        assert session_log.row(db, "boss") == before
+
+
 def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatch):
     api = ThreadApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
