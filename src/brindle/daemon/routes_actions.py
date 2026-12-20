@@ -1348,7 +1348,6 @@ def _end_pr_work(key: tuple[str, str]) -> None:
 
 def _record_pr(db: DB, key: tuple[str, str], url: str, pushed: str | None) -> None:
     with db.tx() as c:
-        previous = c.execute(f"SELECT url, pushed_sha FROM session_prs WHERE {_SESSION_PR}", key).fetchone()
         c.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
                   " VALUES (?, ?, ?, ?, ?) ON CONFLICT (root_id, branch) DO UPDATE SET"
                   " url = excluded.url, pushed_sha = excluded.pushed_sha,"
@@ -1357,7 +1356,7 @@ def _record_pr(db: DB, key: tuple[str, str], url: str, pushed: str | None) -> No
                   " opened_at = CASE WHEN url = excluded.url THEN opened_at ELSE excluded.opened_at END",
                   (*key, url, pushed, time.time()))
         c.execute(f"DELETE FROM session_pr_heads WHERE {_SESSION_PR}", key)  # brindle opened it on the session branch
-        if pushed and (previous is None or tuple(previous) != (url, pushed)):
+        if pushed:
             autopilot.invalidate_pushed_checks(db, key[0], url, key[1], pushed)
     bus.publish_agent(db, "session.pr_opened", key[0], url=url)
 

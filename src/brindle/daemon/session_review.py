@@ -718,9 +718,9 @@ INTERRUPTED_PUSH = ("A push to the PR was interrupted and its head isn't a commi
 
 def record_push(db: DB, root_id: str, branch: str, url: str, head_ref: str, sha: str) -> None:
     """Record the push and expire its CI verdicts in the caller's transaction."""
-    changed = db.conn.execute("UPDATE session_prs SET pushed_sha=? WHERE root_id=? AND branch=? AND url=? "
-                              "AND merged_at IS NULL AND pushed_sha IS NOT ?", (sha, root_id, branch, url, sha))
-    if changed.rowcount:
+    recorded = db.conn.execute("UPDATE session_prs SET pushed_sha=? WHERE root_id=? AND branch=? AND url=? "
+                               "AND merged_at IS NULL", (sha, root_id, branch, url))
+    if recorded.rowcount:
         autopilot.invalidate_pushed_checks(db, root_id, url, head_ref, sha)
 
 

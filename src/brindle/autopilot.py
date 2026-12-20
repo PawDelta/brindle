@@ -1087,9 +1087,9 @@ def set_goal(db: DB, root_id: str, goal: str,
                 c.execute("UPDATE milestones SET output=?, state_why=?, passed_sha=?, ever_passed=? WHERE id=?",
                           (prev.output, prev.state_why, prev.passed_sha, prev.ever_passed, m.id))
         for m in previous:
-            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?)",
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind IN (?,?,?,?,?)",
                       (root_id, f"after_push:{m.id}", f"push_snapshot:{m.id}",
-                       f"push_failure:{m.id}", f"push_follows:{m.id}"))
+                       f"push_failure:{m.id}", f"push_follows:{m.id}", f"push_generation:{m.id}"))
         if carry_from is not None:
             carry_after_push(db, carry_from, root_id)
         db.bump_progress(root_id)
@@ -2202,11 +2202,19 @@ def invalidate_pushed_checks(db: DB, root_id: str, url: str, head_ref: str, sha:
     targets = {f"origin/{head_ref}"}
     if number := re.search(r"/pull/(\d+)/?$", url):
         targets.add(number.group(1))
-    affected = [m for m in db.milestones(root_id)
-                if not m.repo and m.checked_sha != sha and push_target(db, m) in targets]
-    if affected:
-        for m in affected:
+    reopened = False
+    for m in db.milestones(root_id):
+        if m.repo or push_target(db, m) not in targets:
+            continue
+        # A push can restore the previously recorded head after an external reset.
+        # Fence every in-flight observation, even if this row already verifies sha.
+        db.conn.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES (?, ?, '1') "
+                        "ON CONFLICT(agent_id, kind) DO UPDATE SET value=value+1",
+                        (root_id, f"push_generation:{m.id}"))
+        if m.checked_sha != sha:
             _push_pending(db, m, f"waiting for CI on {sha}")
+            reopened = True
+    if reopened:
         db.conn.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state IN ('done','auditing')",
                         (root_id,))
 
@@ -2349,15 +2357,14 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
             return True
         return False
 
-    def recorded_push():
-        return db.conn.execute("SELECT pushed_sha FROM session_prs WHERE root_id=? AND branch=?",
-                               (m.root_id, checkout.branch)).fetchone()
+    def push_generation() -> str | None:
+        return db.mark(m.root_id, f"push_generation:{m.id}")
 
     with db.tx():
         if landing_pending():
             return False, False
         snapshot = db.mark(m.root_id, key)
-        push_before = recorded_push()
+        generation = push_generation()
     parts, baseline = _push_snapshot(snapshot)
     resolved = _resolve_push_parts(checkout.path, parts)
     if resolved is None:
@@ -2393,7 +2400,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
 
     ready = gh_env is not None and ci_matches_push()
     with db.tx():
-        if landing_pending() or db.mark(m.root_id, key) != snapshot or recorded_push() != push_before:
+        if landing_pending() or db.mark(m.root_id, key) != snapshot or push_generation() != generation:
             return False, False
         if pushed is None or contains is None:
             # An unreadable remote cannot clear a failure or prove that another push is needed.
@@ -2422,7 +2429,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
     out = prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
-        if landing_pending() or db.mark(m.root_id, key) != snapshot or recorded_push() != push_before:
+        if landing_pending() or db.mark(m.root_id, key) != snapshot or push_generation() != generation:
             return False, False
         if not confirmed:
             _push_pending(db, m, f"waiting for CI on {pushed}" if completed else out)

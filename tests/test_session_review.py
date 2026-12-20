@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from brindle import agents, autopilot, git
+from brindle import agents, autopilot, ci_client, git
 from test_daemon_actions import _commit, _send, lead
 from test_autopilot import add_agent
 
@@ -38,3 +38,39 @@ def test_after_push_brindle_push_invalidates(db, lead, monkeypatch):
     assert remote.status == "pending" and remote.checked_sha is None
     assert not autopilot.ready_to_publish(db, remote)
     assert db.get_autopilot("lead").state == "running"
+
+    # Someone resets the PR to the verified head. Brindle still has next_head on record.
+    git.run(["push", "--force", "origin", f"{head}:refs/heads/{lead.branch}"], lead.path)
+    db.record_check(remote.id, True, "green", head)
+    db.update_autopilot("lead", state="done")
+    remote = db.milestones("lead")[1]
+
+    def branch_head(*args):
+        return git.out(["ls-remote", "origin", lead.branch], lead.path).split()[0]
+
+    monkeypatch.setattr(autopilot, "remote_head", branch_head)
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+    confirmed = False
+
+    def green(*args):
+        nonlocal confirmed
+        confirmed = True
+        return "success"
+
+    def pr_head(*args):
+        observed = branch_head()
+        if confirmed:
+            # Push after the final head observation, before its CI result is committed.
+            code, body = _send("POST", route)
+            assert code == 202, body
+            assert branch_head() == next_head
+            assert db.milestones("lead")[1].status == "pending"
+            assert db.get_autopilot("lead").state == "running"
+        return observed
+
+    monkeypatch.setattr(ci_client, "commit_ci_state", green)
+    monkeypatch.setattr(ci_client, "pr_head_sha", pr_head)
+    autopilot._verify_push(db, remote, lead, autopilot.workspace_config(lead, session=True), "7")
+    assert confirmed
+    assert db.milestones("lead")[1].status == "pending"
