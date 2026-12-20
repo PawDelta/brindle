@@ -1459,13 +1459,14 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
     app_name = "app-0123456789abcdef"
     app, old_app = copy(app_name, "3", app_name), copy(app_name, "4", app_name)
     shutil.copy2(app / "out" / app_name, target / "debug" / app_name)   # cargo uplifts a binary by copying it
-    demo_name = "demo-0123456789abcdef"   # an example, uplifted to examples/
-    demo, old_demo = copy(app_name, "5", demo_name), copy(app_name, "6", demo_name)
     (target / "debug" / "examples").mkdir()
-    shutil.copy2(demo / "out" / demo_name, target / "debug" / "examples" / demo_name)
+    examples = {}   # examples, uplifted to examples/; one named like a library
+    for name, digest, old in (("demo-0123456789abcdef", "5", "6"), ("libdemo-fedcba9876543210", "7", "8")):
+        examples[name] = copy(app_name, digest, name), copy(app_name, old, name)
+        shutil.copy2(examples[name][0] / "out" / name, target / "debug" / "examples" / name)
     messages = [
-        {"reason": "compiler-artifact", "filenames": [f"@target@/debug/examples/{demo_name}"],
-         "target": {"name": demo_name, "kind": ["example"]}},
+        *({"reason": "compiler-artifact", "filenames": [f"@target@/debug/examples/{name}"],
+           "target": {"name": name, "kind": ["example"]}} for name in examples),
         {"reason": "compiler-artifact", "filenames": [f"@target@/debug/build/ring/{'1' * 16}/out/libring.rlib"]},
         {"reason": "build-script-executed", "out_dir": f"@target@/debug/build/ring/{'2' * 16}/out"},
         # The binary is reported by its uplifted path alone.
@@ -1477,8 +1478,10 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
 
     disk.prune_caches(db, disk.GB)
 
-    assert all(p.is_dir() for p in (lib, script_run, app, demo)) and (target / "debug" / app_name).is_file()
-    assert not old_lib.exists() and not old_app.exists() and not old_demo.exists()
+    assert all(p.is_dir() for p in (lib, script_run, app)) and (target / "debug" / app_name).is_file()
+    assert not old_lib.exists() and not old_app.exists()
+    for name, (live, old) in examples.items():
+        assert live.is_dir() and (target / "debug" / "examples" / name).is_file() and not old.exists(), name
 
 
 @pytestmark_shared_cache

@@ -1278,6 +1278,7 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
             return False
         hashes: dict[Path, set[str]] = {}
         unhashed: dict[Path, list[str]] = {}
+        named: dict[Path, set[str]] = {}
         info = message.get("target")
         target_name = info.get("name") if isinstance(info, dict) else None
         uplifted = ({target_name, target_name.replace("-", "_")} if isinstance(target_name, str) else set())
@@ -1287,8 +1288,12 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
                 continue
             profile, digest = artifact
             live = hashes.setdefault(profile, set())
-            if digest and Path(filename).name.split(".")[0].removeprefix("lib") in uplifted:
-                digest = None   # named after its target (an uplifted example), not by a hash
+            stem = Path(filename).name.split(".")[0]
+            if digest and {stem, stem.removeprefix("lib")} & uplifted:
+                # Named after its target (an uplifted example), not by a hash: find
+                # its copy below, and keep the file itself from the examples/ scan.
+                named.setdefault(profile, set()).add(digest)
+                digest = None
             if digest:
                 live.add(digest)
             else:
@@ -1313,7 +1318,7 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
                             live.add(match[1])
                 if not live:
                     return False
-            marked.setdefault(profile, set()).update(live)
+            marked.setdefault(profile, set()).update(live, named.get(profile, ()))
             seen = True
     return seen
 
