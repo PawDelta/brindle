@@ -132,18 +132,46 @@ def log_delete_state(db: DB, root_id: str) -> str | None:
     when the delete is queued and goes as soon as the server answers, ``unconfirmed`` when it is not known
     to be queued or the server refused it: switching private again queues it once more."""
     found = row(db, root_id)
-    if not found or not found["private"] or not found["org"] or not found["status_at"]:
+    if not found or not found["private"]:
         return None
-    owner = _owner(db, found["org"])
-    if not owner:
-        # The delete was owed to an account this machine can't name now, so set_private queued none: no
-        # one's rows can confirm it, and another account's must not.
-        return "unconfirmed"
-    last = db.conn.execute("SELECT state FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' AND tail=? "
-                           "ORDER BY seq DESC LIMIT 1", (doc(found["org"], root_id), owner, LOG_DELETE)).fetchone()
-    if last is None or last["state"] not in ("waiting", "sent"):
-        return "unconfirmed"
-    return "waiting" if last["state"] == "waiting" else None
+    states: list[str | None] = []
+    if found["org"] and found["status_at"]:
+        owner = _owner(db, found["org"])
+        if not owner:
+            # The delete was owed to an account this machine can't name now, so set_private queued none: no
+            # one's rows can confirm it, and another account's must not.
+            return "unconfirmed"
+        states.append(_last_delete(db.conn, found["org"], root_id, owner))
+    # A sign-out clears the row's organization, but the deletes its owner queued stay in the outbox: those of
+    # the account signed in to each organization now still owe what they owed (another account's say nothing).
+    for org, _owner_now, last in _recorded_deletes(db, root_id):
+        if last is not None and not (found["org"] == org and found["status_at"]):
+            states.append(last)
+    shown = ["unconfirmed" if s not in ("waiting", "sent") else s for s in states]
+    return "unconfirmed" if "unconfirmed" in shown else "waiting" if "waiting" in shown else None
+
+
+def _last_delete(c: sqlite3.Connection, org: str, root_id: str, owner: str) -> str | None:
+    """The state of ``owner``'s latest delete row of the session in ``org`` (None: they queued none)."""
+    last = c.execute("SELECT state FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' AND tail=? "
+                     "ORDER BY seq DESC LIMIT 1", (doc(org, root_id), owner, LOG_DELETE)).fetchone()
+    return last["state"] if last else None
+
+
+def _recorded_deletes(db: DB, root_id: str) -> list[tuple[str, str, str | None]]:
+    """``(org, owner, state)`` for each organization whose outbox holds a delete row of the session, with the
+    account signed in to it now and the state of that account's own latest one (None: only others queued
+    any). An organization whose signed-in account this machine can't name is left out."""
+    suffix = doc("", root_id)
+    docs = db.conn.execute("SELECT DISTINCT doc FROM plan_outbox WHERE kind='session' AND tail=? "
+                           "AND substr(doc, -?) = ?", (LOG_DELETE, len(suffix), suffix)).fetchall()
+    out = []
+    for (where,) in docs:
+        org = where[:-len(suffix)]
+        owner = _owner(db, org) if org else None
+        if owner:
+            out.append((org, owner, _last_delete(db.conn, org, root_id, owner)))
+    return out
 
 
 def tell_session_changed(db: DB, org: str, root_id: str) -> None:
@@ -373,7 +401,9 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
     """The person's switch. Private: nothing more is uploaded at once (every row still waiting is dropped,
     except a log delete), and a session that had sent a status sends ``finish``; when ``delete_log`` says
     so, the delete of the uploaded log is queued in the same transaction as the switch, so a cut-off or a
-    restart cannot leave a private session whose log is still there (``send_row`` delivers it). Returns
+    restart cannot leave a private session whose log is still there (``send_row`` delivers it). A delete the
+    signed-in account queued before a sign-out (which clears the row's organization) and that is not known
+    to have gone is queued again too. Returns
     ``{"private", "delete_log", "org", "delete_id"}`` (``delete_id``: the key of this person's delete row,
     or None). Not private, made in ``org``: that is the person's consent to share a session older than chat,
     for that organization and its current activation only."""
@@ -390,7 +420,18 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
                     finish = None
             owner = _owner(db, before["org"]) if before and before["org"] else None
             delete_id = None
+            # Deletes this machine's signed-in account queued before a sign-out cleared the row's organization:
+            # one not known to have gone (refused, or never answered) is owed again by this switch.
+            owed = [(o, who) for o, who, last in _recorded_deletes(db, root_id)
+                    if last not in (None, "sent") and not (delete_log and o == before["org"])]
             with db.tx() as c:
+                for o, who in owed:
+                    waiting = c.execute(
+                        "SELECT client_id FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
+                        "AND tail=? AND state='waiting' ORDER BY seq LIMIT 1",
+                        (doc(o, root_id), who, LOG_DELETE)).fetchone()
+                    key = waiting["client_id"] if waiting else _queue(db, o, who, root_id, LOG_DELETE, {})
+                    delete_id = delete_id or key
                 if before and before["org"]:
                     where = doc(before["org"], root_id)
                     c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (where,))
@@ -405,10 +446,11 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
                         delete_id = waiting["client_id"] if waiting else _queue(
                             db, before["org"], owner, root_id, LOG_DELETE, {})
                 _save(c, root_id, private=1, conv="", pending="[]")
+            org_now = (before["org"] if before else None) or (owed[0][0] if owed else None)
+            delete_log = delete_log or bool(owed)
             if finish is not None or delete_log:
                 _queued(root_id)
-            return {"private": True, "delete_log": delete_log, "org": before["org"] if before else None,
-                    "delete_id": delete_id}
+            return {"private": True, "delete_log": delete_log, "org": org_now, "delete_id": delete_id}
         # What was written while private is never uploaded: the transcript read from here on starts at its
         # end now. Kept in the row, so the uploader's cached follower and a restart both start there.
         boundary = max(int((before or {}).get("log_seq") or 0), _transcript_end(db, root_id))

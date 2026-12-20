@@ -428,6 +428,35 @@ def test_private_delete_delivery_survives_sign_out_and_waits_for_the_next_sign_i
     assert server.deleted == ["root_1", "root_1"] and waiting_deletes(db) == 0
 
 
+def test_private_delete_signout_same_owner_returns_after_refusal_and_can_switch_again(monkeypatch):
+    db = DB()
+    uploaded(db)
+    session_log.set_private(db, "root_1", True)         # offline: the delete waits
+    chat_cache.forget_org(db, "org_1")                  # signed out: the session's row forgets its organization
+
+    def signed_in_cache(sub: str) -> None:
+        chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": sub}, "conversations": []})
+
+    signed_in_cache("usr_me")                           # the same person signs in again
+    server = Deleting()
+    server.refuse = True
+    deliver_as(server)                                  # and the server refuses the delete
+    assert waiting_deletes(db) == 0
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"     # still owed, not gone
+
+    signed_in_cache("usr_b")                            # a colleague on this machine sees none of it
+    assert session_log.log_delete_state(db, "root_1") is None
+    assert session_log.set_private(db, "root_1", True)["delete_log"] is False and waiting_deletes(db) == 0
+
+    signed_in_cache("usr_me")
+    done = session_log.set_private(db, "root_1", True)  # switching again queues it once more, for its owner
+    assert done["delete_log"] and done["delete_id"] and waiting_deletes(db, "usr_me") == 1
+    assert session_log.log_delete_state(db, "root_1") == "waiting"
+    server.refuse, server.up = False, True
+    deliver_as(server)
+    assert server.deleted == ["root_1"] and session_log.log_delete_state(db, "root_1") is None
+
+
 def test_private_delete_delivery_through_the_switch_route_keeps_the_delete_when_offline(monkeypatch):
     from starlette.applications import Starlette
     from starlette.testclient import TestClient
