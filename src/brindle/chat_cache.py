@@ -474,6 +474,19 @@ def _mark_removed(c: sqlite3.Connection, org: str, conv: str) -> None:
     _set(c, org, "removed", {"gen": gen, "convs": {**convs, conv: gen}})
 
 
+def _pending_mutes(c: sqlite3.Connection, org: str, me: Any) -> dict[str, bool]:
+    """Reconnect saves the bootstrap before draining the outbox. Keep each conversation's
+    last queued mute or unmute, even when a thread follow was queued after it."""
+    owner = me.get("sub") if isinstance(me, dict) else None
+    if not owner:
+        return {}
+    prefix = f"{org}/"
+    rows = c.execute("SELECT doc, json_extract(payload, '$.muted') FROM plan_outbox "
+                     "WHERE owner=? AND kind='chat' AND state='waiting' AND tail='/prefs' "
+                     "AND substr(doc, 1, ?)=? ORDER BY seq", (owner, len(prefix), prefix))
+    return {doc[len(prefix):]: bool(muted) for doc, muted in rows if muted is not None}
+
+
 def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                    versions: dict[str, int | None] | None = None) -> tuple[list[str], set[str]]:
     """The bootstrap's settings, person, delivery and every ``ConvRow``, in one transaction that first
@@ -508,7 +521,10 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                     continue
                 _forget(c, org, conv)
                 gone.append(conv)
+        pending_mutes = _pending_mutes(c, org, boot.get("me"))
         for conv, r in live.items():
+            if conv in pending_mutes:
+                r = {**r, "muted": pending_mutes[conv]}
             current = json.loads(cached[conv]) if conv in cached else {}
             version, incoming = current.get("version"), r.get("version")
             if version is not None:

@@ -120,6 +120,45 @@ def cached(db: DB, conv: str) -> list[int]:
     return [row["seq"] for row in chat_cache.messages(db, ORG, conv)]
 
 
+def test_offline_mute_survives_reconnect_and_delivery(monkeypatch):
+    from brindle import plan_outbox
+    from brindle.daemon import routes_chat
+
+    class Server(FakeApi):
+        muted = False
+
+        def bootstrap(self):
+            boot = super().bootstrap()
+            boot["conversations"][0]["muted"] = self.muted
+            return boot
+
+        def outbox_send(self, conv, tail, body):
+            if "muted" in body:
+                self.muted = body["muted"]
+            return {"prefs": {"muted": self.muted}}
+
+    db = DB()
+    api = Server(convs={"c_general": []})
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+    monkeypatch.setattr(chat_link, "active", lambda: link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (ORG, api.sub))
+    asyncio.run(link.refresh())
+    for muted in (False, True):
+        routes_chat.chat_prefs(db, {"conv": "c_general"}, {"muted": muted})
+    doc = f"{ORG}/c_general"
+    plan_outbox.queue_chat(db, api.sub, doc, ("follow", "/prefs", {"follow": {"root": 1, "on": True}}))
+    plan_outbox.queue_chat(db, "usr_other", doc, ("other", "/prefs", {"muted": False}))
+    assert chat_cache.conv_row(db, ORG, "c_general")["muted"]
+
+    asyncio.run(link.resume())
+    assert api.muted and not plan_outbox.chat_rows(db, api.sub, doc)
+    assert chat_cache.conv_row(db, ORG, "c_general")["muted"]
+
+    api.muted = False  # Another device changes it after delivery.
+    asyncio.run(link.refresh())
+    assert not chat_cache.conv_row(db, ORG, "c_general")["muted"]
+
+
 def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     log = [message("c_general", n, f"line {n}") for n in range(1, 6)]
     api = FakeApi(convs={"c_general": log})
