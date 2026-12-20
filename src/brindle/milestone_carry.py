@@ -30,11 +30,19 @@ def capture_milestones(db: DB, root_id: str) -> list[tuple[Milestone, dict[str, 
         return [(m, after_push_marks(db, m)) for m in db.milestones(root_id)]
 
 
+def transfer_landing_intents(db: DB, old_root: str, new_root: str) -> None:
+    db.conn.execute("UPDATE agent_marks SET value=json_set(value, '$.root_id', ?) "
+                    "WHERE kind='landing_intent' AND json_extract(value, '$.root_id')=?",
+                    (new_root, old_root))
+
+
 def carry_after_push(db: DB, source: str | list[tuple[Milestone, dict[str, str]]], new_root: str) -> None:
     """Bind marks and their check result inside the goal replacement transaction."""
     old_rows = defaultdict(deque)
     if isinstance(source, str):
         source = capture_milestones(db, source)
+    if source:
+        transfer_landing_intents(db, source[0][0].root_id, new_root)
     for old, marks in source:
         old_rows[old.title].append((old, marks))
     for new in db.milestones(new_root):

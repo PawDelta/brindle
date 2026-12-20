@@ -2287,12 +2287,19 @@ def _deliverables(db: DB, ws: Workspace) -> list:
         return []
 
 
-def _upload_deliverables(db: DB, ws: Workspace, docs: list) -> None:
+def _upload_deliverables(db: DB, ws: Workspace, docs: list, intent: milestone_gate.LandingIntent | None = None) -> None:
     from brindle.pro import analysis_docs
 
     if docs:
         analysis_docs.on_merged(ws.repo_root, docs)
-    analysis_docs.publish_drafts(db, ws)
+        if intent:
+            intent.docs = []
+            intent.delivery_progress(db, ws)
+    if not intent or not intent.drafts_published:
+        analysis_docs.publish_drafts(db, ws)
+        if intent:
+            intent.drafts_published = True
+            intent.delivery_progress(db, ws)
 
 
 def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
@@ -2362,50 +2369,58 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             sha = gates.head(ws)
             if any(not (c := db.get_check(ws.id, sha, cmd)) or not c.ok for cmd in cfg.checks):
                 waiting_on_checks(sha)
-        report = gates.run(db, ws, cfg, review_required=review)
-        if not report.ok:
-            return _settled(db, ws) or f"Not merged. {report.problem}"
-        # Looked up again under the lock: an integration milestone's other
-        # part may have merged while this one waited for it.
-        gate = milestone_gate.for_branch(db, ws)
-        if gate is not None and gate.here and not gate.waiting:
-            if why := milestone_gate.untracked(ws):
-                return _settled(db, ws) or f"Not merged: {why}"
-            outcome = milestone_gate.check(db, ws, cfg, gate, early)
-            if not outcome.ok:
-                return _settled(db, ws) or f"Not merged. {milestone_gate.failure(ws, gate, outcome.out)}"
-            if outcome.tree is None:   # the pass may rest on files the check left, which don't merge
-                return _settled(db, ws) or f"Not merged: {milestone_gate.unverified(ws, gate)}"
-            # A verdict recorded while the milestone ran counts too (#216).
-            if review and (problem := gates.review_problem(db, ws, report.sha)):
-                return _settled(db, ws) or f"Not merged. {problem}"
-            report.passed.append(f"milestone {gate.milestone.position} `{gate.milestone.check_cmd}` passed")
-        deliverables = _deliverables(db, ws)
-        old_target = None
-        if gate is not None or home is not None:
-            try:
-                old_target = git.out(["rev-parse", workspaces.require_base(ws)], ws.path)
-            except git.GitError:
-                if gate:
-                    raise  # recovery needs the base in case reading the landing also fails
-                log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
-        intent = None
-        if gate:
-            intent = milestone_gate.LandingIntent.capture(db, gate, ws, old_target, report.sha, squash)
-        if gates.head(ws) != report.sha:
-            return (f"Not merged: {ws.branch} got new commits while the gates ran. "
-                    "Call merge_workspace again to check the new commits.")
-        # git.merge_into serializes merges into one checkout (checkout_lock).
+        baselines = {}
+        while True:
+            report = gates.run(db, ws, cfg, review_required=review)
+            if not report.ok:
+                return _settled(db, ws) or f"Not merged. {report.problem}"
+            # Looked up again under the lock: an integration milestone's other
+            # part may have merged while this one waited for it.
+            gate = milestone_gate.for_branch(db, ws)
+            if gate is not None and gate.here and not gate.waiting:
+                if why := milestone_gate.untracked(ws):
+                    return _settled(db, ws) or f"Not merged: {why}"
+                outcome = milestone_gate.check(db, ws, cfg, gate, early)
+                if not outcome.ok:
+                    return _settled(db, ws) or f"Not merged. {milestone_gate.failure(ws, gate, outcome.out)}"
+                if outcome.tree is None:   # the pass may rest on files the check left, which don't merge
+                    return _settled(db, ws) or f"Not merged: {milestone_gate.unverified(ws, gate)}"
+                # A verdict recorded while the milestone ran counts too (#216).
+                if review and (problem := gates.review_problem(db, ws, report.sha)):
+                    return _settled(db, ws) or f"Not merged. {problem}"
+                report.passed.append(f"milestone {gate.milestone.position} `{gate.milestone.check_cmd}` passed")
+            deliverables = _deliverables(db, ws)
+            old_target = None
+            if gate is not None or home is not None:
+                try:
+                    old_target = git.out(["rev-parse", f"refs/heads/{workspaces.require_base(ws)}"], ws.path)
+                except git.GitError:
+                    if gate:
+                        raise  # recovery needs the base in case reading the landing also fails
+                    log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
+            intent = None
+            if gate:
+                intent = milestone_gate.LandingIntent.capture(db, gate, ws, old_target, report.sha, squash, baselines)
+                intent.docs = [doc.landing_snapshot() for doc in deliverables]
+            if gates.head(ws) != report.sha:
+                return (f"Not merged: {ws.branch} got new commits while the gates ran. "
+                        "Call merge_workspace again to check the new commits.")
+            if not intent:
+                break
+            saved_intent = intent.save(db, ws, gate)
+            if saved_intent:
+                break
+            early = outcome = None
         if intent:
-            saved_intent = intent.save(db, ws)
-            target, landed = workspaces.merge_back(db, ws, squash=squash, expected=(intent.parent, intent.worker))
+            target, landed = workspaces.merge_back(db, ws, squash=squash, expected=(intent.parent, intent.worker),
+                                                   intent_id=intent.intent_id)
         else:
             target = workspaces.merge_back(db, ws, squash=squash)
     except (git.GitError, workspaces.WorkspaceError) as e:
         if saved_intent:
             try:
                 if intent.base_head(ws) == intent.parent:
-                    db.clear_mark_if(ws.id, "landing_intent", saved_intent)
+                    intent.clear(db, ws)
             except git.GitError as probe_error:
                 return f"Not merged: {e}. Could not reconcile landing: {probe_error}"
         return _settled(db, ws) or f"Not merged: {e}"
@@ -2422,7 +2437,7 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             text += note
         except git.GitError:
             pass   # merged all the same; check_milestone records it instead
-    _upload_deliverables(db, ws, deliverables)
+    _upload_deliverables(db, ws, deliverables, intent)
     if home is not None and old_target is not None:
         try:
             autopilot.recheck_after_merge(db, home, old_target, git.head(target))

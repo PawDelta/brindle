@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from dataclasses import asdict, dataclass
 
 from brindle import autopilot, gates, git, repos, workspaces
@@ -303,21 +304,33 @@ class LandingIntent:
     squash: bool
     followers: list[tuple[int, str | None, str, str | None]]
     recorded: bool = False
+    intent_id: str | None = None
+    already_merged: bool = False
+    docs: list[dict] | None = None
+    drafts_published: bool = False
 
     @classmethod
-    def capture(cls, db: DB, gate: Gate, ws: Workspace, parent: str, worker: str, squash: bool) -> LandingIntent:
-        baselines = {}
-        followers = []
+    def capture(cls, db: DB, gate: Gate, ws: Workspace, parent: str, worker: str, squash: bool,
+                baselines: dict | None = None) -> LandingIntent:
+        if baselines is None:
+            baselines = {}
+        already_merged = not squash and git.is_ancestor(ws.path, worker, parent)
+        intent = cls(gate.root_id, gate.milestone.title, parent, worker, workspaces.require_base(ws), squash, [],
+                     intent_id=uuid.uuid4().hex, already_merged=already_merged)
+        if already_merged:
+            return intent
         for m, target in push_milestones(db, gate.root_id, gate.milestone.title, ws):
-            key = (m.repo, target)
+            key = (gate.root_id, m.repo, target)
             if key not in baselines:
                 baselines[key] = push_baseline(db, m, target)
-            followers.append((m.id, m.repo, target, baselines[key]))
-        return cls(gate.root_id, gate.milestone.title, parent, worker, workspaces.require_base(ws), squash, followers)
+            intent.followers.append((m.id, m.repo, target, baselines[key]))
+        return intent
 
-    def save(self, db: DB, ws: Workspace) -> str:
+    def save(self, db: DB, ws: Workspace, gate: Gate | None = None) -> str | None:
         saved = json.dumps(asdict(self))
-        with db.tx() as c:
+        with landing_owner_lock(), db.tx() as c:
+            if gate is not None and gate != for_branch(db, ws):
+                return None
             c.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?, 'landing_intent', ?)",
                       (ws.id, saved))
             for m, _ in self._pending_followers(db, ws):
@@ -329,6 +342,8 @@ class LandingIntent:
 
     def _pending_followers(self, db: DB, ws: Workspace) -> list[tuple[Milestone, str]]:
         # Goal edits can replace milestone rows while the probe or Git merge runs.
+        if self.already_merged:
+            return []
         followers = push_milestones(db, self.root_id, self.source, ws)
         ap = db.get_autopilot(self.root_id)
         if followers and ap and ap.state in ("done", "auditing"):
@@ -337,7 +352,8 @@ class LandingIntent:
 
     def record(self, db: DB, ws: Workspace, landed: str | None) -> list[tuple[Milestone, str]]:
         baselines = {(repo, target): baseline for _, repo, target, baseline in self.followers}
-        with db.tx() as c:
+        with landing_owner_lock(), db.tx() as c:
+            self.root_id = json.loads(db.mark(ws.id, "landing_intent"))["root_id"]
             db.set_merged(ws.id, self.worker)
             followers = self._pending_followers(db, ws)
             for m, target in followers:
@@ -349,13 +365,32 @@ class LandingIntent:
                       (json.dumps(asdict(self)), ws.id))
         return followers
 
+    def delivery_progress(self, db: DB, ws: Workspace) -> None:
+        with db.tx() as c:
+            c.execute("UPDATE agent_marks SET value=json_set(value, '$.docs', json(?), '$.drafts_published', json(?)) "
+                      "WHERE agent_id=? AND kind='landing_intent'",
+                      (json.dumps(self.docs), json.dumps(self.drafts_published), ws.id))
+
+    def clear(self, db: DB, ws: Workspace) -> None:
+        with db.tx() as c:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='landing_intent' "
+                      "AND json_extract(value, '$.intent_id') IS ? AND json_extract(value, '$.parent')=? "
+                      "AND json_extract(value, '$.worker')=?", (ws.id, self.intent_id, self.parent, self.worker))
+
+
+def landing_owner_lock():
+    """Keep landing claims and records out of the handover's snapshot-to-transfer window."""
+    from brindle import pipeline
+
+    return pipeline._reentrant_lock("landing-handover")
+
 
 def landing_pending(db: DB, m: Milestone) -> bool:
     rows = db.conn.execute("SELECT agent_id, value FROM agent_marks WHERE kind='landing_intent' "
                            "AND json_extract(value, '$.root_id')=?", (m.root_id,))
     for workspace_id, saved in rows:
         intent = LandingIntent(**json.loads(saved))
-        if not intent.recorded and (ws := db.get_workspace(workspace_id)):
+        if not intent.recorded and not intent.already_merged and (ws := db.get_workspace(workspace_id)):
             if any(row.id == m.id for row, _ in push_milestones(db, m.root_id, intent.source, ws)):
                 return True
     return False
@@ -365,17 +400,24 @@ def finish_landing_task(db: DB, ws: Workspace, intent: LandingIntent) -> None:
     from brindle import tasks
 
     tasks.on_merged(db, ws)
-    db.clear_mark_if(ws.id, "landing_intent", json.dumps(asdict(intent)))
+    intent.clear(db, ws)
 
 
 def recover_landing(db: DB, ws: Workspace, saved: str) -> None:
+    from brindle import pipeline
+    from brindle.pro.analysis_docs import Doc
+
     intent = LandingIntent(**json.loads(saved))
     if not intent.recorded:
-        landed = git.identify_landing(ws.repo_root, intent.parent, intent.worker, intent.base_head(ws), intent.squash)
+        landed = git.identify_landing(ws.repo_root, intent.parent, intent.worker, intent.base_head(ws), intent.squash,
+                                      intent.intent_id)
         if not landed:
-            db.clear_mark_if(ws.id, "landing_intent", saved)
+            intent.clear(db, ws)
             return
         intent.record(db, ws, landed)
+    docs = (pipeline._deliverables(db, ws) if intent.docs is None
+            else [Doc.from_landing_snapshot(doc) for doc in intent.docs])
+    pipeline._upload_deliverables(db, ws, docs, intent)
     finish_landing_task(db, ws, intent)
 
 

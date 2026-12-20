@@ -75,6 +75,15 @@ class Doc:
     paths: list[tuple[Path, bytes]] = field(default_factory=list)   # each local copy and what was sent
     plan: bool = False      # an approved plan: kept in the library on this Mac when it isn't uploaded
 
+    def landing_snapshot(self) -> dict:
+        return dict(files=self.files, source=self.source, paths=[str(path) for path, _ in self.paths],
+                    plan=self.plan)
+
+    @classmethod
+    def from_landing_snapshot(cls, saved: dict) -> Doc:
+        paths = [(Path(path), file["md"].encode("utf-8")) for path, file in zip(saved["paths"], saved["files"])]
+        return cls(saved["files"], saved["source"], paths, saved["plan"])
+
 
 def _read(path: Path) -> bytes | None:
     """The whole file, or None when it is over MAX_FILE or isn't UTF-8 text."""

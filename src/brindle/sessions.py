@@ -281,14 +281,12 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     (not when the old supervisor itself is calling: it ends its own turn).
     A live supervisor with an unfinished goal of its own keeps it: a new
     supervisor is started beside it, and ``why`` says so."""
-    from brindle import autopilot as pilot
-    from brindle.milestone_carry import capture_milestones
+    from brindle import milestone_gate
 
     old = db.get_agent(old_root_id)
     if old is None:
         raise agents.AgentError(f"no session {old_root_id}")
     provider = old.provider if provider is None else provider
-    ap = db.get_autopilot(old_root_id)
     prompt = handover_prompt(db, old, note)
     # A live supervisor already in ``dest`` takes the session over: a second
     # one there would split the work. Only with none (or a dead or paused
@@ -315,6 +313,40 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
                            claim_goals=False)
     elif db.get_autopilot(new.id) is None:
         db.add_autopilot(new.id)
+    with milestone_gate.landing_owner_lock():
+        moved = _transfer_session(db, old_root_id, new, dest)
+    if not moved and plans_clash(db, old_root_id, new.id):
+        # A supervisor up there proposed a plan of its own since it was checked: neither is dropped.
+        stayed = (f"{new.id} now has an unapproved plan of its own, so this session's plans stay with {old_root_id}: "
+                  "approve, cancel or carry it on from there")
+        log.warning("brindle: handover %s -> %s: %s", old_root_id, new.id, stayed)
+        why = f"{why}; {stayed}" if why else stayed
+    _repoint_orphaned_tasks(db, new.id)
+    # The goal is the new supervisor's now: the old session stops announcing
+    # it to the repo's other sessions (who_is_working), paused or not.
+    knowledge.note(db, old_root_id, knowledge.END)
+    for plan_id, repo_root in moved:
+        bus.publish(db, "visual.removed", repo_root=repo_root, root_id=old_root_id, visual=plan_id)
+        bus.publish_agent(db, "visual.plan_changed", new.id, visual=plan_id)
+    if moved:
+        bus.publish_agent(db, "autopilot.goal", new.id)   # an offer the move settled leaves the Inbox
+    if took_over:
+        # Told once everything is its own, so get_progress shows the goal.
+        try:
+            agents.send_message(db, new.id, prompt)
+        except Exception:   # any failed delivery (tmux too): the move is saved, so finish it
+            db.enqueue(new.id, prompt, None)   # kept for delivery when it can take it
+    bus.publish_agent(db, "session.handover", new.id, from_root=old_root_id)
+    if pause_old:
+        agents.pause(db, old_root_id, stop_local_models=False)
+    return Handover(new, why)
+
+
+def _transfer_session(db: DB, old_root_id: str, new: Agent, dest: Workspace) -> list[tuple[str, str]]:
+    from brindle import autopilot as pilot
+    from brindle.milestone_carry import capture_milestones
+
+    ap = db.get_autopilot(old_root_id)
     if ap and ap.goal:
         snapshot = capture_milestones(db, old_root_id)
         old_ms = [m for m, _ in snapshot]
@@ -344,36 +376,11 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         db.update_autopilot(old_root_id, state="blocked", note=f"{HANDED_AWAY}{new.id}", question=None)
     pages: list[tuple[Path, Path]] = []
     try:
-        moved = _hand_over_rows(db, old_root_id, new, dest, pages)
+        return _hand_over_rows(db, old_root_id, new, dest, pages)
     except BaseException:
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
         raise
-    if not moved and plans_clash(db, old_root_id, new.id):
-        # A supervisor up there proposed a plan of its own since it was checked: neither is dropped.
-        stayed = (f"{new.id} now has an unapproved plan of its own, so this session's plans stay with {old_root_id}: "
-                  "approve, cancel or carry it on from there")
-        log.warning("brindle: handover %s -> %s: %s", old_root_id, new.id, stayed)
-        why = f"{why}; {stayed}" if why else stayed
-    _repoint_orphaned_tasks(db, new.id)
-    # The goal is the new supervisor's now: the old session stops announcing
-    # it to the repo's other sessions (who_is_working), paused or not.
-    knowledge.note(db, old_root_id, knowledge.END)
-    for plan_id, repo_root in moved:
-        bus.publish(db, "visual.removed", repo_root=repo_root, root_id=old_root_id, visual=plan_id)
-        bus.publish_agent(db, "visual.plan_changed", new.id, visual=plan_id)
-    if moved:
-        bus.publish_agent(db, "autopilot.goal", new.id)   # an offer the move settled leaves the Inbox
-    if took_over:
-        # Told once everything is its own, so get_progress shows the goal.
-        try:
-            agents.send_message(db, new.id, prompt)
-        except Exception:   # any failed delivery (tmux too): the move is saved, so finish it
-            db.enqueue(new.id, prompt, None)   # kept for delivery when it can take it
-    bus.publish_agent(db, "session.handover", new.id, from_root=old_root_id)
-    if pause_old:
-        agents.pause(db, old_root_id, stop_local_models=False)
-    return Handover(new, why)
 
 
 def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
@@ -383,8 +390,11 @@ def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
     plans (whose pages it moves, noting each in ``pages``). Returns the moved
     plans' (id, repo_root)."""
     from brindle import autopilot as pilot
+    from brindle.milestone_carry import transfer_landing_intents
 
     with db.tx() as c:
+        # A cleared goal has no milestone rows to carry its outstanding landings.
+        transfer_landing_intents(db, old_root_id, new.id)
         # Preserve only messages this supervisor sent while it still owned
         # these descendants. A sender-wide alias would also trust unrelated
         # messages it sends after handover, or messages to workers it never

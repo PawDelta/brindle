@@ -1617,7 +1617,7 @@ def _identity_hint(proc: subprocess.CompletedProcess) -> str:
 
 
 def identify_landing(path: str | Path, parent: str, worker: str, base: str,
-                     squash: bool | None) -> str | None:
+                     squash: bool | None, intent_id: str | None = None) -> str | None:
     """Identify the direct child of parent that landed worker. Older snapshots lack the merge mode."""
     if parent == base:
         return None
@@ -1628,6 +1628,12 @@ def identify_landing(path: str | Path, parent: str, worker: str, base: str,
     landed, _, *others = row
     if squash is False or others:
         return landed if squash is not True and others == [worker] else None
+    trailers = out_once(["show", "-s", "--format=%(trailers:key=Brindle-Landing,valueonly)", landed], path)
+    prefix = f"{parent} {worker} "
+    if intent_id:
+        return landed if prefix + intent_id in trailers.splitlines() else None
+    if any(line.startswith(prefix) for line in trailers.splitlines()):
+        return landed
     trees = out_once(["rev-parse", f"{landed}^{{tree}}", f"{worker}^{{tree}}"], path).splitlines()
     if trees[0] == trees[1]:
         return landed
@@ -1642,7 +1648,8 @@ def identify_landing(path: str | Path, parent: str, worker: str, base: str,
 
 
 def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: bool, *,
-               base: str | None = None, expected: tuple[str, str] | None = None) -> str | None:
+               base: str | None = None, expected: tuple[str, str] | None = None,
+               intent_id: str | None = None) -> str | None:
     """Merge ``branch`` into whatever is checked out at ``target_path``.
 
     Only tracked changes block this: stray untracked files (build output,
@@ -1664,8 +1671,11 @@ def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: b
         if squash:
             proc = _retry_transient(["merge", "--squash", branch], target_path)
             if proc.returncode == 0:
+                message = f"Squash merge {source_branch}"
+                if expected and intent_id:
+                    message += f"\n\nBrindle-Landing: {parent} {worker} {intent_id}"
                 proc = _retry_transient(
-                    ["commit", "--no-edit", "-m", f"Squash merge {source_branch}"], target_path
+                    ["commit", "--no-edit", "-m", message], target_path
                 )
         else:
             proc = _retry_transient(["merge", "--no-ff", "--no-edit", branch], target_path)
@@ -1680,6 +1690,8 @@ def merge_into(root: str | Path, target_path: str | Path, branch: str, squash: b
         except GitError:
             return None
         if expected:
+            if not squash and landed == parent and is_ancestor(target_path, worker, parent):
+                return parent
             # Git merged the pinned worker under this lock. A squash hook may
             # rewrite its files, so verify the resulting commit's parents.
             parents = out_once(["rev-list", "--parents", "-1", landed], target_path).split()[1:]
