@@ -1005,10 +1005,15 @@ def _attachment(body: Body) -> tuple[str, bytes]:
     return name, data
 
 
-def stage_file(db: DB, org: str, sub: str, conv: str, name: str, data: bytes) -> dict:
+def stage_file(db: DB, org: str, sub: str, link: Any, conv: str, name: str, data: bytes) -> dict:
     """``data`` masked, kept in the conversation's folder and queued as a ``file`` row: its
     ``ChatFileDTO``, whose ``file`` (the row's key) a message names in ``files``. Refused over the
-    server's size limit, before anything is written."""
+    server's size limit, before anything is written.
+
+    The account, the conversation, the copy and the row are checked and written together: under the
+    cache lock (sign-out cleanup takes it) and in one transaction with the conversation's check (leaving
+    it deletes the row first). A cleanup that ran while the file was read refuses it, so no folder it
+    removed is made again; a copy whose row is not written is deleted."""
     import hashlib
     import mimetypes
 
@@ -1024,14 +1029,21 @@ def stage_file(db: DB, org: str, sub: str, conv: str, name: str, data: bytes) ->
         raise ServiceError("invalid", "that conversation id can't hold files")
     data, masked = redact.mask_file(data)
     key = uuid.uuid4().hex
-    private_file.make_dir(folder)
     path = folder / f"{key}-{name}"
-    with os.fdopen(private_file.create(path), "wb") as out:      # a teammate's file: private to this user
-        out.write(data)
     type_ = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
-        "name": name, "type": type_, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-        "path": str(path), "masked": masked}), kind="file")
+    with _cache_write(db, sub, link):
+        try:
+            with db.tx():
+                _conv(db, org, {"conv": conv})
+                private_file.make_dir(folder)
+                with os.fdopen(private_file.create(path), "wb") as out:  # a teammate's file: private to this user
+                    out.write(data)
+                plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
+                    "name": name, "type": type_, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                    "path": str(path), "masked": masked}), kind="file")
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
     return ChatFileDTO(file=key, name=name, type=type_, size=len(data), state="queued", masked=masked).to_json()
 
 
@@ -1039,7 +1051,7 @@ def chat_upload(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     name, data = _attachment(body)
-    staged = stage_file(db, org, sub, conv, name, data)
+    staged = stage_file(db, org, sub, link, conv, name, data)
     _publish(db, org, "pending", conv=conv, client_id=staged["file"])
     link.wake(conv)
     return staged

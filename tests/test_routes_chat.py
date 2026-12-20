@@ -149,6 +149,42 @@ def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeyp
         assert session_log.row(db, "boss") == before
 
 
+@pytest.mark.parametrize("race", ["sign_out_during_read", "conv_dropped_during_read", "queue_fails"])
+def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race):
+    """An upload whose account or conversation is cleaned up while the file is read, or whose outbox row
+    cannot be written, refuses and leaves neither a private copy, a recreated folder nor a queued row."""
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api = ThreadApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    read = routes_chat._attachment
+
+    def cleaned_up_while_read(body):
+        got = read(body)
+        if race == "sign_out_during_read":      # the account monitor's sign-out cleanup
+            monkeypatch.setattr(chat_link, "signed_in_account", lambda: None)
+            with chat_link.cache_lock:
+                chat_cache.forget_org(db, api.org)
+        elif race == "conv_dropped_during_read":
+            chat_cache.forget_conv(db, api.org, "c_general")
+        return got
+
+    def queue_fails(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(routes_chat, "_attachment", cleaned_up_while_read)
+    if race == "queue_fails":
+        monkeypatch.setattr(plan_outbox, "queue_chat", queue_fails)
+    with pytest.raises((ServiceError, sqlite3.OperationalError)):
+        routes_chat.chat_upload(db, {"conv": "c_general"}, {"name": "note.txt", "data_base64": "aGk="})
+    folder = chat_cache.files_dir(api.org, "c_general")
+    assert not folder.exists() or not list(folder.iterdir())
+    if race != "queue_fails":
+        assert not folder.exists()      # cleanup's folder removal is not undone
+    assert not plan_outbox.chat_rows(db, api.sub, f"{api.org}/c_general")
+
+
 def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatch):
     api = ThreadApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
