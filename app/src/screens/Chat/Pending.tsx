@@ -6,6 +6,7 @@ import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { button, quiet } from "../../components/ui";
 import { chatWindow, type ChatPendingDTO } from "../../store/chat";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import type { ComposerSend } from "../Session/Chat/Composer";
 
@@ -32,7 +33,7 @@ export function useAccountGuard(): () => () => boolean {
    rides with the message; the daemon uploads the files before the message that names them. */
 export function useChatSend(client: DaemonClient, conv: string, root?: number, library?: () => string | null) {
   const store = useStore();
-  const begin = useAccountGuard();
+  const account = verifiedChatAccount(useAppState((s) => s.chat));
   return async ({ text, mentions, here, files }: ComposerSend) => {
     // ChatSendDTO counts Unicode code points in the full body, including expanded pastes.
     // Validate before staging any files, since a rejected post would leave them in the outbox.
@@ -42,20 +43,21 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
       if (++length > 16384) throw new Error("Shorten your message to 16,384 characters or fewer.");
       if (/^[\uD800-\uDFFF]$/u.test(character)) throw new Error("Remove invalid Unicode characters before sending.");
     }
-    const stale = begin();
     // Before the post nothing was sent: refuse, so the composer keeps the draft (it stays under the
     // account it was typed under) instead of clearing text that went nowhere.
     const changed = () => new Error("The account changed before this was sent.");
+    if (!account) throw changed();
+    const stale = () => !chatAccountFresh(store.getState().chat, account);
     const keys: string[] = [];
     for (const f of files ?? []) {
       if (stale()) throw changed();
-      keys.push((await client.chatUpload(conv, f)).file);
+      keys.push((await client.chatUpload(conv, f, account)).file);
     }
     if (stale()) throw changed();
     const doc = library?.() ?? null;
     const pending = await client.chatPost(conv, { text, client_id: newClientId(), ...(root ? { root } : {}),
       ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}),
-      ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) });
+      ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) }, account);
     if (stale()) return;
     store.dispatch({ type: "chat_pending", pending: { ...pending, conv: pending.conv ?? conv, root: pending.root ?? root ?? null } });
   };
