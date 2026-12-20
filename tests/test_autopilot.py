@@ -651,6 +651,7 @@ def test_after_push_keeps_parts_across_pass(db, pushed_ci, monkeypatch):
     assert db.milestones("boss")[0].status == "pending"
 
 
+@pytest.mark.variant("Only a cherry-pick of the resolved merge carries the conflict fix missing from the worker commit")
 def test_after_push_merge_resolution(repo, monkeypatch):
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     base = git.head(repo)
