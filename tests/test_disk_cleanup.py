@@ -1490,6 +1490,25 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
         assert live.is_dir() and (target / "debug" / "examples" / name).is_file() and not old.exists(), name
 
 
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a file its owner can't read")
+def test_uplifted_binary_keeps_every_copy_it_could_not_compare(tmp_path):
+    profile = tmp_path / "debug"
+    for digest, marker in (("a", True), ("b", False)):
+        unit = profile / "build" / "app" / (digest * 16)
+        (unit / "fingerprint").mkdir(parents=True)
+        if marker:
+            (unit / "fingerprint" / "bin-app").write_text("fingerprint")
+        (unit / "out").mkdir()
+        (unit / "out" / "app").write_text("built")
+    uplifted = profile / "app"
+    uplifted.write_text("built")
+    uplifted.chmod(0)
+    try:
+        assert disk._uplifted_units(profile, str(uplifted), "bin-app") == {"a" * 16, "b" * 16}
+    finally:
+        uplifted.chmod(0o644)
+
+
 @pytestmark_shared_cache
 def test_shared_cache_failed_mark_keeps_the_repo_even_over_cap(db, shared_cache):
     root, worktree, target = shared_cache

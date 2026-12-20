@@ -1251,13 +1251,19 @@ def _uplifted_units(profile: Path, filename: str, marker: str) -> set[str]:
              if _UNIT_HASH.fullmatch(fp.parent.parent.name)}
     try:
         size = os.stat(filename).st_size
-        for unit_file in build.glob(f"*/*/out/{glob.escape(Path(filename).name)}"):
-            unit = unit_file.parent.parent
-            if (_UNIT_HASH.fullmatch(unit.name) and unit_file.stat().st_size == size
-                    and filecmp.cmp(unit_file, filename, shallow=False)):
-                units.add(unit.name)
     except OSError:
-        pass
+        size = None   # can't compare: keep every copy of that name
+    for unit_file in build.glob(f"*/*/out/{glob.escape(Path(filename).name)}"):
+        unit = unit_file.parent.parent
+        if not _UNIT_HASH.fullmatch(unit.name):
+            continue
+        try:
+            same = size is None or (unit_file.stat().st_size == size
+                                    and filecmp.cmp(unit_file, filename, shallow=False))
+        except OSError:
+            same = True   # a copy that can't be compared is kept
+        if same:
+            units.add(unit.name)
     return units
 
 
