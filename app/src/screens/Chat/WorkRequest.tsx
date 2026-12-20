@@ -104,7 +104,9 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       )}
       {!compact && !plan && (
         <p className="text-xs text-ink-3">
-          Accepting starts a session under the restricted preset: its own worktree, local git and {request.allow?.write_files ? "permission to write files there" : "tests"}. It never pushes, merges, deploys, installs or fetches from the network; anything else asks you once.
+          Accepting starts a restricted session in its own worktree. {request.allow?.write_files
+            ? "It can write files and stage changes. Each commit or configured check needs your one-time approval."
+            : "It can use local Git and run configured checks."} It never pushes, merges, deploys, installs or fetches from the network. Other actions require one-time approval.
         </p>
       )}
       {!plan && request.allow?.write_files && (
