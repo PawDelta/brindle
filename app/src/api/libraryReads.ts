@@ -14,6 +14,7 @@
    asks (the rail asks with none). */
 
 import type { ChatOrderDTO } from "../store/chat";
+import type { ChatAccount } from "../store/chatAccount";
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DocScope, DocsQuery, FolderGroup } from "./client";
 
 const inFlight = new WeakMap<object, Map<string, Promise<unknown>>>();
@@ -54,11 +55,11 @@ export const sharedWorkItems = (client: Pick<DaemonClient, "libraryWorkItems">, 
 export const sharedScopes = (client: Pick<DaemonClient, "docScopes">, repo: string | undefined): Promise<{ scopes: DocScope[] }> =>
   shared(client, `scopes|${repo ?? ""}`, () => client.docScopes(repo));
 
-export const sharedOrder = (client: Pick<DaemonClient, "chatOrder">, conv: string): Promise<ChatOrderDTO> =>
-  shared(client, `order|${conv}`, () => client.chatOrder(conv));
+export const sharedOrder = (client: Pick<DaemonClient, "chatOrder">, conv: string, account: ChatAccount): Promise<ChatOrderDTO> =>
+  shared(client, JSON.stringify(["order", account, conv]), () => client.chatOrder(conv, account));
 
-export const sharedChatWork = (client: Pick<DaemonClient, "chatWork">, conv: string): ReturnType<DaemonClient["chatWork"]> =>
-  shared(client, `chat-work|${conv}`, () => client.chatWork(conv));
+export const sharedChatWork = (client: Pick<DaemonClient, "chatWork">, conv: string, account: ChatAccount): ReturnType<DaemonClient["chatWork"]> =>
+  shared(client, JSON.stringify(["chat-work", account, conv]), () => client.chatWork(conv, account));
 
 export const sharedChatLibraryLinks = (client: Pick<DaemonClient, "chatLibraryLinks">, doc: string, generation: number): ReturnType<DaemonClient["chatLibraryLinks"]> =>
   shared(client, `chat-library-links|${generation}|${doc}`, () => client.chatLibraryLinks(doc));

@@ -16,6 +16,7 @@ import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, builderRoute, buildersOf, cardMove, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type Builder, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
 import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
 import { ProposalCard } from "./ProposalCard";
+import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
 import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
 const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
@@ -148,31 +149,37 @@ export type BoardOrderProps = { conv: string; client: Pick<DaemonClient, "chatOr
 type OrderBoard = { show(order: ChatOrderDTO): void; tell(note: string): void };
 /* A channel's moves not saved yet, on top of the order last read or saved (`saved`), whether a save is on its way,
    and the board showing them now, if any. */
-type Unsaved = { conv: string; saved: ChatOrderDTO; moves: CardMove[]; saving: boolean; board?: OrderBoard };
+type Unsaved = { conv: string; chat: LibraryChat; saved: ChatOrderDTO; moves: CardMove[]; saving: boolean; board?: OrderBoard };
 /* How many saves another member may beat in a row before the board shows their order and stops. */
 const BEATEN_AT_MOST = 2;
 /* The unsaved moves of each client's channels, kept past the board that made them: a board that closes before they
    are saved leaves them saving, and a board opened on the channel meanwhile shows them and adds its moves after
    them, so a newer move is never saved before an older one. A channel's entry goes once its moves are saved. */
 const unsavedOrders = new WeakMap<object, Map<string, Unsaved>>();
+const orderKey = (chat: LibraryChat, conv: string) => JSON.stringify([chat.account, conv]);
 
 const unsavedShown = (u: Unsaved) => u.moves.reduce(applyMove, u.saved);
 
 /* Saves ``u``'s moves in turn, to the channel and client they were made for, whether or not a board still shows
    them; a board that does is told what was saved. */
 async function flushOrder(u: Unsaved, put: BoardOrderProps["client"]) {
+  const { account, fresh } = u.chat;
   u.saving = true;
   let beaten = 0;                                                         // saves of this batch another member beat
   try {
-    while (u.moves.length > 0) {
+    while (u.moves.length > 0 && fresh()) {
       const sent = u.moves.length;
       try {
-        u.saved = await put.chatPutOrder(u.conv, unsavedShown(u));
+        const saved = await put.chatPutOrder(u.conv, unsavedShown(u), account);
+        if (!fresh()) return;
+        u.saved = saved;
         u.moves.splice(0, sent);
         beaten = 0;
       } catch (e) {
+        if (!fresh()) return;
         const lost = e instanceof DaemonError && e.status === 409;
-        const theirs = lost ? await put.chatOrder(u.conv).catch(() => null) : null;
+        const theirs = lost ? await put.chatOrder(u.conv, account).catch(() => null) : null;
+        if (!fresh()) return;
         if (theirs) u.saved = theirs;
         if (theirs && beaten++ < BEATEN_AT_MOST) {
           u.board?.tell("Someone moved a card first; your move was made on their order.");
@@ -185,15 +192,16 @@ async function flushOrder(u: Unsaved, put: BoardOrderProps["client"]) {
         return;
       }
     }
-    u.board?.show(unsavedShown(u));
+    if (fresh()) u.board?.show(unsavedShown(u));
   } finally {
     u.saving = false;
     const byConv = unsavedOrders.get(put);
-    if (u.moves.length === 0 && byConv?.get(u.conv) === u) byConv.delete(u.conv);
+    const key = orderKey(u.chat, u.conv);
+    if (byConv?.get(key) === u) byConv.delete(key);
   }
 }
 
-function useBoardOrder(order?: BoardOrderProps | null) {
+function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null) {
   const [state, setState] = useState<{ conv: string; order: ChatOrderDTO } | null>(null);
   const [work, setWork] = useState<{ conv: string; builders: Map<string, Builder> } | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -201,39 +209,43 @@ function useBoardOrder(order?: BoardOrderProps | null) {
   const board = useRef<OrderBoard | undefined>(undefined);
   const conv = order?.conv, client = order?.client;
   useEffect(() => {
-    if (!conv || !client) return;
+    if (!conv || !client || !chat?.fresh()) return;
+    const key = orderKey(chat, conv);
     const n = ++asked.current;
     let live = true;
     const me: OrderBoard = { show: (got) => setState({ conv, order: got }), tell: setNote };
     board.current = me;
-    const busy = unsavedOrders.get(client)?.get(conv);
+    const busy = unsavedOrders.get(client)?.get(key);
     // Moves of this channel still saving (from a board closed since) are shown and joined, not read over.
     if (busy) {
       busy.board = me;
       me.show(unsavedShown(busy));
-    } else sharedOrder(client, conv).then((got) => {
-      if (n !== asked.current) return;
-      const joined = unsavedOrders.get(client)?.get(conv);
+    } else sharedOrder(client, conv, chat.account).then((got) => {
+      if (n !== asked.current || !chat.fresh()) return;
+      const joined = unsavedOrders.get(client)?.get(key);
       me.show(joined ? unsavedShown(joined) : got);
     }, () => undefined);
-    (client.chatWork ? sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv) : undefined)?.then((got) => live && setWork({ conv, builders: buildersOf([{ conv, work: got }]) }), () => undefined);
+    if (client.chatWork) sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv, chat.account).then((got) => {
+      if (live && chat.fresh()) setWork({ conv, builders: buildersOf([{ conv, work: got }]) });
+    }, () => undefined);
     return () => {
       asked.current++;
       live = false;
       board.current = undefined;
-      const mine = unsavedOrders.get(client)?.get(conv);
+      const mine = unsavedOrders.get(client)?.get(key);
       if (mine?.board === me) mine.board = undefined;
     };
-  }, [conv, client]);
+  }, [conv, client, chat]);
   const builders = work && work.conv === conv ? work.builders : undefined;
   const current = state && state.conv === conv ? state.order : null;
   const save = (move: CardMove) => {
-    if (!conv || !client || !current) return;
+    if (!conv || !client || !current || !chat?.fresh()) return;
     asked.current++;                                                      // a read still on its way no longer counts
     let byConv = unsavedOrders.get(client);
     if (!byConv) unsavedOrders.set(client, (byConv = new Map()));
-    let u = byConv.get(conv);
-    if (!u) byConv.set(conv, (u = { conv, saved: current, moves: [], saving: false }));
+    const key = orderKey(chat, conv);
+    let u = byConv.get(key);
+    if (!u) byConv.set(key, (u = { conv, chat, saved: current, moves: [], saving: false }));
     u.board = board.current;
     u.moves.push(move);
     setState({ conv, order: unsavedShown(u) });
@@ -247,15 +259,17 @@ function useBoardOrder(order?: BoardOrderProps | null) {
    person's without one). A decided card stays where it was, saying what was decided, until the board is read again. */
 export type BoardProposalsProps = { conv?: string | null; client: Pick<DaemonClient, "chatProposals" | "chatDecide"> };
 
-function useProposals(props?: BoardProposalsProps | null): ChatProposalDTO[] {
+function useProposals(chat: LibraryChat | null, props?: BoardProposalsProps | null): ChatProposalDTO[] {
   const [got, setGot] = useState<{ conv: string; list: ChatProposalDTO[] } | null>(null);
   const conv = props?.conv ?? "", client = props?.client;
   useEffect(() => {
-    if (!client) return;
+    if (!client || !chat?.fresh()) return;
     let live = true;
-    client.chatProposals(conv || undefined).then((r) => live && setGot({ conv, list: r.proposals ?? [] }), () => undefined);
+    client.chatProposals(conv || undefined, chat.account).then((r) => {
+      if (live && chat.fresh()) setGot({ conv, list: r.proposals ?? [] });
+    }, () => undefined);
     return () => { live = false; };
-  }, [client, conv]);
+  }, [client, conv, chat]);
   return got && got.conv === conv ? got.list : [];
 }
 
@@ -286,7 +300,7 @@ function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
   );
 }
 
-export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
   /* r2: the channel the order is, with its switcher (absent without one, or while Team chat is off). */
   channel?: BoardChannelProps | null;
   /* UC-84: outside agents' proposals, Drafting cards marked with the agent's name (absent while Team chat is off). */
@@ -297,10 +311,18 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
   ask?: Omit<AskTeammateProps, "docId" | "title"> | null;
   /* r2: the channel's stored order (absent without a channel: newest first); who builds each plan, from Active
      work; a card to bring into view. */
-  order?: BoardOrderProps | null; builders?: Map<string, Builder>; navigate?(route: Route): void; card?: string }) {
+  order?: BoardOrderProps | null; builders?: Map<string, Builder>; navigate?(route: Route): void; card?: string };
+
+export function LibraryBoard(props: LibraryBoardProps) {
+  const chat = useLibraryChat();
+  // Reset the displayed order, builders, notes, drag and proposals together, even on a return to the same account.
+  return <Board key={JSON.stringify([chat?.account, props.order?.conv, props.proposals?.conv])} {...props} chat={chat} />;
+}
+
+function Board({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
-  const board = useBoardOrder(ordering);
-  const proposed = useProposals(proposing);
+  const board = useBoardOrder(chat, ordering);
+  const proposed = useProposals(chat, proposing);
   const [dragging, setDragging] = useState<{ id: string; column: string } | null>(null);
   useEffect(() => {
     if (focus) document.querySelector(`[data-doc="${CSS.escape(focus)}"]`)?.scrollIntoView?.({ block: "nearest" });

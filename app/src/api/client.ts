@@ -2506,8 +2506,8 @@ export class DaemonClient {
      a session's tag and private switch are the person's own sessions on this machine (`root`: its root
      agent's id); `tell` passes a message of a conversation to one of them, as information or as the
      person's instruction. Telling a teammate's supervisor is a message that mentions its session (chatPost). */
-  chatWork(conv: string) {
-    return this.get<ChatWorkDTO>(`${chatConvPath(conv)}/work`);
+  chatWork(conv: string, account?: ChatAccount) {
+    return this.get<ChatWorkDTO>(`${chatConvPath(conv)}/work`, expectedAccount(account));
   }
 
   chatSessionLog(owner: string, device: string, session: string, query: { via: string; after?: number }) {
