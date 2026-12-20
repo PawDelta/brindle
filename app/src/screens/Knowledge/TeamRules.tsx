@@ -9,7 +9,8 @@ import type { DaemonClient, TeamRuleDTO, TeamRulesDTO, TeamRuleScope } from "../
 import { plain } from "../../api/wording";
 import { alert, button, card, field, h2, main, notice, quiet } from "../../components/ui";
 import { chatConvs } from "../../store/chat";
-import { StoreContext } from "../../store/useStore";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { StoreContext, useStore } from "../../store/useStore";
 import { DecisionCard } from "./KnowledgeScreen";
 
 export interface TeamRulesProps {
@@ -75,7 +76,18 @@ function RuleForm({ rule, repos, busy, onSave, onCancel }: { rule?: TeamRuleDTO;
   );
 }
 
-export function TeamRules({ client, repos, canEdit }: TeamRulesProps): ReactElement {
+export function TeamRules(props: TeamRulesProps): ReactElement {
+  const store = useContext(StoreContext);
+  const chat = useSyncExternalStore(store?.subscribe ?? none, () => store?.getState().chat ?? null);
+  const account = chat && verifiedChatAccount(chat);
+  if (!account) return <p className="text-sm text-ink-2">Sign in to Team chat to see team rules.</p>;
+  // Discard the editor and Undo even when a reset returns to the same person.
+  return <AccountRules key={JSON.stringify([account.org, account.sub, account.gen])} {...props} account={account} />;
+}
+
+function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { account: ChatAccount }): ReactElement {
+  const store = useStore();
+  const fresh = useCallback(() => chatAccountFresh(store.getState().chat, account), [store, account]);
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [editing, setEditing] = useState<string | null>(null);   // a rule's name, or "" for a new one
   const [busy, setBusy] = useState(false);
@@ -83,10 +95,11 @@ export function TeamRules({ client, repos, canEdit }: TeamRulesProps): ReactElem
   const [undo, setUndo] = useState<Undo | null>(null);
   const asked = useRef(0);
   const read = useCallback(() => {
+    if (!fresh()) return;
     const n = ++asked.current;
-    client.chatRules().then((got) => n === asked.current && setLoad({ state: "loaded", got }),
-      (e: unknown) => n === asked.current && setLoad({ state: "failed", error: plain(String(e)) }));
-  }, [client]);
+    client.chatRules(account).then((got) => n === asked.current && fresh() && setLoad({ state: "loaded", got }),
+      (e: unknown) => n === asked.current && fresh() && setLoad({ state: "failed", error: plain(String(e)) }));
+  }, [client, account, fresh]);
   // One read per open: Strict Mode (the development build) replays this effect, and two reads at once
   // were one more than the screen keeps.
   const readFor = useRef<TeamRulesProps["client"] | null>(null);
@@ -98,29 +111,30 @@ export function TeamRules({ client, repos, canEdit }: TeamRulesProps): ReactElem
 
   const rules = load.state === "loaded" ? load.got.rules : [];
   const change = async (run: () => Promise<TeamRulesDTO>, then: Undo | null) => {
+    if (!fresh()) return;
     const n = ++asked.current;
     setBusy(true);
     setError(null);
     try {
       const got = await run();
-      if (n !== asked.current) return;
+      if (n !== asked.current || !fresh()) return;
       setLoad({ state: "loaded", got });
       setEditing(null);
       setUndo(then);
     } catch (e) {
-      if (n === asked.current) setError(plain(e instanceof Error ? e.message : String(e)));
+      if (n === asked.current && fresh()) setError(plain(e instanceof Error ? e.message : String(e)));
     } finally {
-      if (n === asked.current) setBusy(false);
+      if (n === asked.current && fresh()) setBusy(false);
     }
   };
-  const restore = (before: TeamRuleDTO): Undo["run"] => () => client.chatPutRule(before.name, { text: before.text, scope: before.scope });
+  const restore = (before: TeamRuleDTO): Undo["run"] => () => client.chatPutRule(before.name, { text: before.text, scope: before.scope }, account);
   const save = (before: TeamRuleDTO | undefined, text: string, scope: TeamRuleScope) => {
     let name = before?.name ?? ruleName(text);
     while (!before && rules.some((r) => r.name === name)) name = `${name.slice(0, 44)}-${Math.floor(Math.random() * 900 + 100)}`;
-    void change(() => client.chatPutRule(name, { text, scope }),
-      before ? { label: `Edited ${name}`, run: restore(before) } : { label: `Added ${name}`, run: () => client.chatDeleteRule(name) });
+    void change(() => client.chatPutRule(name, { text, scope }, account),
+      before ? { label: `Edited ${name}`, run: restore(before) } : { label: `Added ${name}`, run: () => client.chatDeleteRule(name, account) });
   };
-  const remove = (rule: TeamRuleDTO) => void change(() => client.chatDeleteRule(rule.name), { label: `Removed ${rule.name}`, run: restore(rule) });
+  const remove = (rule: TeamRuleDTO) => void change(() => client.chatDeleteRule(rule.name, account), { label: `Removed ${rule.name}`, run: restore(rule) });
 
   return (
     <section className="flex flex-col gap-s1" aria-label="Team rules" data-testid="team-rules" data-state={load.state}>
