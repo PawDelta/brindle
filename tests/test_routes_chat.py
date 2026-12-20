@@ -553,7 +553,8 @@ def test_uc23_instruction_replay_reaches_each_session_once_after_lost_replies_an
                               "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
     client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
     tell = lambda root, seq: client.post(f"/v1/chat/sessions/{root}/tell",  # noqa: E731
-                                         json={"conv": "c_general", "seq": seq, "as": "instruction"})
+                                         json={"conv": "c_general", "seq": seq, "as": "instruction",
+                                               "expected_text": f"ship it {seq}"})
     inbox = lambda root: [r[0] for r in db.conn.execute(  # noqa: E731
         "SELECT body FROM inbox WHERE agent_id=? ORDER BY id", (root,))]
 
@@ -626,8 +627,22 @@ def pane_session(db: DB, tmp_path: Path, monkeypatch, provider: str, failing: li
                               "by": {"kind": "person", "sub": "usr_jon"}, "text": f"ship it {s}"} for s in (1, 2)])
     client = TestClient(Starlette(routes=CHAT_ROUTES), raise_server_exceptions=False)
     tell = lambda seq: client.post("/v1/chat/sessions/boss/tell",  # noqa: E731
-                                   json={"conv": "c_general", "seq": seq, "as": "instruction"})
+                                   json={"conv": "c_general", "seq": seq, "as": "instruction",
+                                         "expected_text": f"ship it {seq}"})
     return tell, ran, link, api
+
+
+def test_uc23_instruction_text_must_match_the_cached_message(db, tmp_path, monkeypatch):
+    _, ran, link, api = pane_session(db, tmp_path, monkeypatch, "shell", failing=[])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    body = {"conv": "c_general", "seq": 1, "as": "instruction"}
+    for request in ({**body, "expected_text": "ship it 1 "}, body):
+        response = client.post("/v1/chat/sessions/boss/tell", json=request)
+        assert response.status_code == 409
+    assert "paste-buffer" not in ran
+    assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id='boss'").fetchone()
+    asyncio.run(link.deliver("c_general"))
+    assert not [c for c in api.calls if c[0] == "call"]
 
 
 def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp_path, monkeypatch):
@@ -637,7 +652,7 @@ def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp
 
     _, _, _, api = pane_session(db, tmp_path, monkeypatch, "claude", failing=[])
     mine = {"root": "boss", "expected_org": api.org, "expected_sub": api.sub}
-    body = {"conv": "c_general", "seq": 1, "as": "instruction"}
+    body = {"conv": "c_general", "seq": 1, "as": "instruction", "expected_text": "ship it 1"}
     with pytest.raises(ServiceError) as stale:
         chat_session_tell(db, {**mine, "expected_sub": "usr_other"}, body)
     assert stale.value.code == "account_changed"
@@ -711,7 +726,7 @@ def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_del
     pasted = lambda: ran.count("paste-buffer")  # noqa: E731
     monkeypatch.setattr(agents, "_hand_over", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
     monkeypatch.setattr(DB, "enqueue_held", lambda *a, **kw: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O")))
-    body = lambda seq: {"conv": "c_general", "seq": seq, "as": "instruction"}  # noqa: E731
+    body = {"conv": "c_general", "seq": 2, "as": "instruction", "expected_text": "ship it 2"}
     queued = lambda: db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0]  # noqa: E731
 
     # Before anything is dispatched, an overlapping attempt finds this one still delivering, and this one fails.
@@ -719,7 +734,7 @@ def test_uc23_instruction_replay_after_a_pane_dispatch_failed_part_way_never_del
 
     def spoke(*a, **kw):
         try:
-            routes_chat.chat_session_tell(DB(), {"root": "boss"}, body(2))
+            routes_chat.chat_session_tell(DB(), {"root": "boss"}, body)
         except ServiceError as e:
             overlapping.append(e.code)
         raise OSError("disk full")

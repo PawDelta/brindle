@@ -925,6 +925,8 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
         raise ServiceError("not_found", "that message isn't on this machine", 404)
     key = None
     if tell.as_ == "instruction":
+        if tell.expected_text != text:
+            raise ServiceError("message_changed", "Review the current message before passing it as an instruction.", 409)
         mark = f"{PASS_ON_MARK}{org}:{sub}:{cached['conv']}:{tell.root or 0}:{tell.seq}"
         _pass_instruction(db, root_id, mark, text)
         # One record however often it is passed: the next attempt after a failed write queues the same row.
