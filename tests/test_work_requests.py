@@ -804,6 +804,7 @@ def test_request_authority_a_restricted_lead_posts_only_in_its_accepted_request_
     assert len(_message_rows(db, api)) == 2
 
 
+@pytest.mark.variant("An answered question must disappear even when an earlier question remains in the exchange")
 def test_request_status_shows_only_the_outstanding_question(accepting):
     from brindle import chat_verbs
 

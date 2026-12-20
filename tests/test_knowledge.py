@@ -226,7 +226,8 @@ def _mcp_process(monkeypatch, account):
 
 
 @pytest.mark.parametrize("account, cached, private, queued", [
-    (("org_a", "usr_me"), True, False, True),                    # on here, a public session: queued for the daemon
+    pytest.param(("org_a", "usr_me"), True, False, True, marks=pytest.mark.variant(
+        "An MCP process without a daemon link must still queue a public decision for a linked repository")),
     pytest.param(("org_a", "usr_me"), "unlinked_repo", False, False, id="unlinked_repo", marks=pytest.mark.variant(
         "the no-link path must also require a live channel of the org linking the repository")),
     pytest.param(("org_a", "usr_me"), True, True, False, id="private", marks=pytest.mark.variant(

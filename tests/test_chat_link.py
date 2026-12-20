@@ -1297,6 +1297,7 @@ def test_account_switch_io_library_request_is_never_sent_with_the_new_accounts_c
     assert raised.value.http_status == 503 and sent == []
 
 
+@pytest.mark.variant("A busy keychain must preserve the running link until the next check confirms sign-out")
 def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
     db = DB()
     rechecks = Rechecks()

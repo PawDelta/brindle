@@ -789,7 +789,8 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     pytest.param("team_read", {"id": "chat:{conv}:1"}, "window", marks=pytest.mark.variant(
         "a direct message lookup must discard the cached root if the account changes during the read")),
     ("team_list", {"area": "chat", "channel": "shared"}, "window"),
-    ("team_list", {"area": "chat"}, "convs"),
+    pytest.param("team_list", {"area": "chat"}, "convs", marks=pytest.mark.variant(
+        "An account switch during channel enumeration must discard the list even without a channel argument")),
     pytest.param("team_search", {"area": "chat", "query": "secret"}, "search", marks=pytest.mark.variant(
         "search must discard matches from the previous account even when both accounts share the channel")),
     ("team_post_message", {"channel": "shared", "kind": "update", "text": "hi"}, "convs"),
