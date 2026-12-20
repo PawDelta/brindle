@@ -68,6 +68,7 @@ export interface Transcript {
   messages: TranscriptMessage[];
   cursor: string;
   reset: boolean;
+  provider_switch?: { provider: string; workers_moved: number };
 }
 
 /* PUT /routing (routes_actions.put_routing): what to write and where. The
@@ -1757,6 +1758,18 @@ export interface Rewound {
   workspace_id: string;
 }
 
+export interface SwitchProviderTarget {
+  billing_revision?: string;
+  workers: number;
+  provider: string;
+  installed: boolean;
+  signed_in: boolean;
+  percent_left: number | null;
+  per_token: boolean;
+  current: boolean;
+  available: boolean;
+}
+
 /* POST /sessions/{root}/handover (routes_actions.handover_session): `to` is a
    branch name or a worktree path (workspaces.checkout_for_target); `note`
    becomes the new supervisor's first message. */
@@ -2081,6 +2094,14 @@ export class DaemonClient {
      that were running. Closing twice closes nothing more. */
   closeSession(root: string) {
     return this.post<{ closed: string[]; stopped: string[] }>(`/sessions/${encodeURIComponent(root)}/close`);
+  }
+
+  switchProviderTargets(root: string) {
+    return this.get<{ targets: SwitchProviderTarget[]; workers: number }>(`/sessions/${encodeURIComponent(root)}/switch-provider`);
+  }
+
+  switchProvider(root: string, provider: string, per_token: boolean, billing_revision?: string) {
+    return this.post<{ root_id: string; workers_moved: number }>(`/sessions/${encodeURIComponent(root)}/switch-provider`, { provider, per_token, billing_revision });
   }
 
   /* The new supervisor's session: the goal, milestones, workers and queued

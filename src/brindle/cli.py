@@ -961,6 +961,32 @@ def transfer(
     _do_transfer(db, s, dest, branch)
 
 
+@app.command()
+def switch(provider: str) -> None:
+    """Move this session and its workers to PROVIDER."""
+    from brindle import session_switch
+    from brindle.service import sessions as svc
+
+    provider = provider.strip()
+    if not provider:
+        _fail("give a provider to switch to")
+    db = DB()
+    if caller_id := os.environ.get("BRINDLE_AGENT_ID"):
+        from brindle import spawn
+
+        command = _run(session_switch.self_switch_command, db, caller_id, provider, time.time())
+        typer.echo(f"Session {caller_id} will pause and switch to {provider}.")
+        if _run(spawn.orphan, command):
+            _fail("could not start the provider switch")
+        return
+    root_id = _run(svc.session_root, db, os.getcwd())
+    now = time.time()
+    revision = _run(session_switch.recovery_billing_revision, db, root_id, provider, now)
+    consent = {"billing_revision": revision} if revision is not None else {}
+    result = _run(session_switch.switch, db, root_id, provider, now, **consent)
+    typer.echo(f"Session {result['root_id']} · {result['workers_moved']} worker(s) moved")
+
+
 @app.command(cls=_WorkCommand)
 def handover(
     to: str = typer.Option(..., "--to", help="Branch or worktree path for the new supervisor (created if needed)."),
@@ -3874,6 +3900,22 @@ def quit_cmd(root_id: str) -> None:
     root = db.get_agent(root_id)
     if root is not None and root.status not in ("paused", "done"):
         agents.pause(db, root_id)
+
+
+@app.command("_switch-session", hidden=True)
+def switch_session_cmd(root_id: str, provider: str, billing_revision: str) -> None:
+    """Complete a supervisor's switch outside the pane the pause will close."""
+    from brindle import session_switch
+    from brindle.redact import mask
+
+    _outlive_terminal()
+    db = _helper_db()
+    try:
+        session_switch.switch(db, root_id, provider, time.time(), billing_revision=billing_revision)
+    except Exception as exc:
+        db.enqueue(root_id, f"Provider switch failed: {mask(str(exc))}", None)
+    finally:
+        db.conn.close()
 
 
 @app.command("_close", hidden=True)

@@ -41,7 +41,7 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 
-from brindle import identity_lock, quota
+from brindle import identity_lock, quota, session_switch
 from brindle.db import DB, Agent
 from brindle.service.dto import InboxActionDTO, InboxChoiceDTO, InboxItemDTO
 
@@ -154,30 +154,61 @@ def usable(provider: str, repo_root: str | None) -> bool:
     return provider in SUPERVISOR_PROVIDERS and not preflight.check(provider, repo_root)
 
 
-def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
-    """Eligible targets, ordered by headroom with a stable provider tie break."""
-    from brindle import agents, airgap, autopilot, policy
+def target_policy(repo_root: str | None):
+    from brindle import airgap
     from brindle.config import load_repo_config
-    from brindle.pro import managed_models
     from brindle.service.routing import RoutingPolicy
 
     cfg = load_repo_config(repo_root) if repo_root else None
     gate = RoutingPolicy.load(repo_root or "")
-    if gate.access.error or (cfg and airgap.enabled(cfg)):
+    return cfg, gate, not (gate.access.error or (cfg and airgap.enabled(cfg)))
+
+
+def target_allowed(provider: str, cfg, gate) -> bool:
+    return not (cfg and provider in cfg.exclude_providers) and gate.access.allows(provider)
+
+
+def target_profile(provider: str, repo_root: str | None, gate, *, name=None, agent_name=None):
+    from brindle import agents
+    from brindle.pro import managed_models
+
+    profile = agents.supervisor_launch_profile(provider, repo_root, name, agent_name=agent_name)
+    if gate.managed is not None:
+        if managed_models.refusal(gate.managed, profile):
+            return None
+        profile = managed_models.apply_profile(gate.managed, profile)
+    return profile
+
+
+def target_model_allowed(profile, model: str | None, repo_root: str | None, cfg, gate) -> bool:
+    from brindle import policy
+
+    if not gate.access.allows_profile(profile.name, profile.provider, model):
+        return False
+    if cfg is None:
+        return True
+    info = policy.AssignInfo(repo_root=repo_root, profile=profile.name,
+                             provider=profile.provider, model=model, mode="handoff")
+    return policy._decide("delegation", cfg, repo_root, lambda p: p.check_assign(info)).allowed
+
+
+def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: bool = False) -> list[str]:
+    """Eligible targets, ordered by headroom with a stable provider tie break."""
+    from brindle import autopilot
+    from brindle.pro import managed_models
+
+    cfg, gate, allowed = target_policy(repo_root)
+    if not allowed:
         return []
     targets = []
     for provider in SUPERVISOR_PROVIDERS:
-        if (provider == current or (cfg and provider in cfg.exclude_providers)
-                or not gate.access.allows(provider)
-                or not usable(provider, repo_root)):
+        if provider == current or not target_allowed(provider, cfg, gate) or not usable(provider, repo_root):
             continue
         # Judge the identity a supervisor launched with this provider would use,
         # including a configured supervisor choice and the org's managed route.
-        profile = agents.supervisor_launch_profile(provider, repo_root)
-        if gate.managed is not None:
-            if managed_models.refusal(gate.managed, profile):
-                continue
-            profile = managed_models.apply_profile(gate.managed, profile)
+        profile = target_profile(provider, repo_root, gate)
+        if profile is None:
+            continue
         route_env = dict(profile.env) if profile.env else None
         route = {"repo_root": repo_root, "env": route_env, "auth": profile.auth}
         if not allow_limited and limited_until(provider, now, **route) is not None:
@@ -186,16 +217,10 @@ def _targets(current: str, repo_root: str | None, now: float, *, allow_limited: 
                                           or _key_billed(profile)):
             continue
         model = autopilot.effective_profile_model(profile, repo_root) or None
-        if not gate.access.allows_profile(profile.name, provider, model):
+        if not target_model_allowed(profile, model, repo_root, cfg, gate):
             continue
         if not allow_limited and model and limited_until(provider, now, model, **route) is not None:
             continue    # a cap on the model this supervisor would run
-        if cfg is not None:
-            info = policy.AssignInfo(repo_root=repo_root, profile=profile.name,
-                                     provider=provider, model=model, mode="handoff")
-            decision = policy._decide("delegation", cfg, repo_root, lambda p: p.check_assign(info))
-            if not decision.allowed:
-                continue
         if quota._non_subscription_route(provider, **route):
             q = None
         else:
@@ -324,6 +349,8 @@ def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
     """Offer to switch ``root_id`` when its provider is out of quota and
     ``pick_target`` finds another. Idempotent: an offer already open for the
     session is returned as is. None (and no row) when there is nothing to offer."""
+    if session_switch.pinned_provider(db, root_id):
+        return None
     if existing := open_offer(db, root_id):
         return existing
     until = out_of_quota(db, root_id, now)
@@ -340,6 +367,8 @@ def maybe_offer(db: DB, root_id: str, now: float) -> Offer | None:
         return None
     offer_id = uuid.uuid4().hex
     with db.tx() as c:
+        if session_switch.pinned_provider(db, root_id):
+            return None
         # Serialize the history check and insert: dismissals and failed starts
         # consume this limit, and concurrent detections share the active offer.
         # Follow handovers so an early switch back cannot repeat this limit.
@@ -373,7 +402,8 @@ def maybe_offer_back(db: DB, now: float, *, switch_id: str | None = None) -> lis
             continue
         root = db.get_agent(original.new_root_id) if original.new_root_id else None
         if (root is None or not _active_root(root)
-                or root.provider != original.to_provider or identity_lock.locked_by(root.id)):
+                or root.provider != original.to_provider or identity_lock.locked_by(root.id)
+                or session_switch.pinned_provider(db, root.id)):
             continue
         ap = db.get_autopilot(root.id)
         if (ap and sessions.handed_away(ap)) or open_offer(db, root.id) is not None:
@@ -384,6 +414,8 @@ def maybe_offer_back(db: DB, now: float, *, switch_id: str | None = None) -> lis
             continue
         offer_id = uuid.uuid4().hex
         with db.tx() as c:
+            if session_switch.pinned_provider(db, root.id):
+                continue
             # Check history inside the write transaction too: concurrent sweeps
             # share one offer, and every terminal state consumes the back offer.
             inserted = c.execute(
@@ -539,6 +571,7 @@ def sweep(db: DB, now: float) -> list[Offer]:
         "SELECT a.id, a.provider, a.profile, w.repo_root FROM agents AS a "
         "LEFT JOIN workspaces AS w ON w.id=a.workspace_id "
         "WHERE a.parent_id IS NULL AND a.mode='interactive' "
+        "AND NOT EXISTS (SELECT 1 FROM session_provider_pins WHERE agent_id=a.id) "
         "AND a.status NOT IN ('paused', 'done') AND a.dismissed_at IS NULL "
         "ORDER BY a.created_at, a.id"))
     paths = {quota.path(), provider_health.path(), signin_pause._path()}
@@ -619,7 +652,7 @@ def _run_sweep(db: DB, current: _Sweep, roots: tuple, automatic: bool) -> list[O
 # -- handoff ---------------------------------------------------------------------
 
 
-def handoff_note(db: DB, root_id: str, now: float) -> str:
+def handoff_note(db: DB, root_id: str, now: float, *, moving_inbox: bool = False) -> str:
     """What the new supervisor is told, from brindle's records only: the
     goal and each milestone with its last result, the workers it inherits
     (id, profile, status, branch), queued tasks, the last RECENT_MESSAGES
@@ -650,8 +683,9 @@ def handoff_note(db: DB, root_id: str, now: float) -> str:
             lines.append(f"- {task.id} ({task.profile}): {task.task_text}")
     lines.append("\nRecent inbox messages:")
     messages = db.conn.execute("SELECT sender_id, agent_id, body FROM inbox "
-                               "WHERE agent_id=? OR sender_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
-                               (root_id, root_id, RECENT_MESSAGES)).fetchall()
+                               "WHERE (agent_id=? OR sender_id=?) AND (NOT ? OR agent_id!=? OR delivered_at IS NOT NULL) "
+                               "ORDER BY created_at DESC, id DESC LIMIT ?",
+                               (root_id, root_id, moving_inbox, root_id, RECENT_MESSAGES)).fetchall()
     for msg in reversed(messages):
         lines.append(f"- {msg['sender_id'] or 'brindle'} → {msg['agent_id']}: {msg['body']}")
     lines.append("\nRecent conversation:")
@@ -725,6 +759,45 @@ def _transcript_tail(db: DB, root: Agent) -> list[str]:
     return list(tail) or omitted
 
 
+def switch_lock(db: DB, root_id: str):
+    from brindle import pipeline
+
+    key = hashlib.sha256(f"{Path(db.path).resolve()}\0{root_id}".encode()).hexdigest()
+    return pipeline._file_lock("provider-switch-" + key)
+
+
+def switch_source(db: DB, root_id: str, *, fresh: bool = False, allow_paused: bool = False):
+    from brindle import agents
+
+    root = db.get_agent(root_id)
+    paused = (root and allow_paused and root.status == "paused" and root.parent_id is None
+              and root.mode == "interactive" and root.dismissed_at is None)
+    if root is None or not (_active_root(root) or paused):
+        raise agents.AgentError("the session can no longer switch providers")
+    identity_lock.ensure(root, fresh=fresh)
+    ws = db.get_workspace(root.workspace_id)
+    if ws is None:
+        raise agents.AgentError("the session's worktree no longer exists")
+    return root, ws
+
+
+def handover_supervisor(db: DB, root: Agent, ws, provider: str, now: float, *,
+                        automatic: bool = False, pause_old: bool = True, fresh: bool = False,
+                        before_release=None, worker_routes=None) -> Agent:
+    from brindle import active_ping, sessions
+
+    # A sweep continues the original launch. A manual switch uses the
+    # surface that requested it.
+    surface = active_ping.launch_surface(db, root.id if automatic else None)
+    with active_ping.app_session_launch(surface == "app"):
+        release = {"fresh": fresh, "before_release": before_release} if fresh or before_release is not None else {}
+        if worker_routes is not None:
+            release["worker_routes"] = worker_routes
+        note = handoff_note(db, root.id, now, moving_inbox=worker_routes is not None)
+        return sessions.handover_to(db, root.id, ws, note,
+                                    provider=provider, pause_old=pause_old, **release).agent
+
+
 def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Agent:
     """Carry out a switch or back offer: claim it (open -> switching in one
     UPDATE), then ``sessions.handover_to`` with ``dest`` the old root's own
@@ -733,15 +806,14 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
     row already switching or done returns that supervisor (waiting for an
     in-flight one) and starts nothing. A failed start marks it failed and
     reopens nothing: the person sees the failure on the card."""
-    from brindle import active_ping, agents, bus, pipeline, sessions
+    from brindle import agents, bus, session_switch
 
     offer = get(db, offer_id)
     if offer is None:
         raise agents.AgentError(f"no provider switch offer {offer_id}")
-    key = hashlib.sha256(f"{db.path}\0{offer.id}".encode()).hexdigest()
     # Keep the lock until the result is durable. Other presses wait here,
     # without holding a database transaction or interrupting the first start.
-    with pipeline._file_lock("provider-switch-" + key):
+    with switch_lock(db, offer.root_id):
         offer = get(db, offer_id)
         if offer is None:
             raise agents.AgentError(f"no provider switch offer {offer_id}")
@@ -775,26 +847,22 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
                           (target, now, offer.id))
             offer = replace(offer, to_provider=target)
         with db.tx() as c:
+            session_switch.check_incoming_claim(db, offer.root_id)
+            if session_switch.pinned_provider(db, offer.root_id):
+                raise agents.AgentError("the session is pinned to its provider")
             claimed = c.execute("UPDATE provider_switches SET state='switching', updated_at=? "
                                 "WHERE id=? AND state='open'", (now, offer_id)).rowcount
         if not claimed:
             raise agents.AgentError(f"provider switch offer is {offer.state}")
         try:
-            root = db.get_agent(offer.root_id)
-            if (root is None or root.parent_id is not None or root.mode != "interactive"
-                    or root.status in ("paused", "done") or root.dismissed_at is not None
-                    or root.provider != offer.from_provider or identity_lock.locked_by(root.id)):
+            root, ws = switch_source(db, offer.root_id)
+            if root.provider != offer.from_provider:
                 raise agents.AgentError("the session can no longer switch providers")
-            ws = db.get_workspace(root.workspace_id)
-            if ws is None or offer.to_provider not in _targets(
+            session_switch.check_transfer_source(db, root.id)
+            if offer.to_provider not in _targets(
                     root.provider, ws.repo_root, now, allow_limited=offer.kind == "back"):
                 raise agents.AgentError("the target provider is no longer available for this session")
-            # A sweep continues the original launch. A manual switch uses the
-            # surface that requested it.
-            surface = active_ping.launch_surface(db, root.id if automatic else None)
-            with active_ping.app_session_launch(surface == "app"):
-                new = sessions.handover_to(db, root.id, ws, handoff_note(db, root.id, now),
-                                           provider=offer.to_provider, pause_old=True).agent
+            new = handover_supervisor(db, root, ws, offer.to_provider, now, automatic=automatic)
             with db.tx() as c:
                 c.execute("UPDATE provider_switches SET state='done', new_root_id=?, updated_at=? WHERE id=?",
                           (new.id, now, offer_id))
@@ -872,7 +940,8 @@ def _alerts(db: DB, now: float) -> list[_Alert]:
         ws = db.get_workspace(root.workspace_id) if root else None
         if (root is None or ws is None or root.status in ("paused", "done")
                 or root.parent_id is not None or root.mode != "interactive" or root.dismissed_at is not None
-                or root.provider != offer.to_provider or identity_lock.locked_by(root.id)):
+                or root.provider != offer.to_provider or identity_lock.locked_by(root.id)
+                or session_switch.pinned_provider(db, root.id)):
             continue
         ap = db.get_autopilot(root.id)
         if ap and sessions.handed_away(ap):
@@ -883,6 +952,8 @@ def _alerts(db: DB, now: float) -> list[_Alert]:
         root = db.get_agent(offer.root_id)
         ws = db.get_workspace(root.workspace_id) if root else None
         if root is None or ws is None or identity_lock.locked_by(root.id):
+            continue
+        if offer.state == "open" and session_switch.pinned_provider(db, root.id):
             continue
         if offer.state != "failed" and offer.kind == "switch" and (root.provider != offer.from_provider
                                        or out_of_quota(db, root.id, now) is None):
@@ -896,12 +967,9 @@ def _alerts(db: DB, now: float) -> list[_Alert]:
             alert(("back", offer.to_provider, offer.limited_until)).offers.append((offer, root, ws))
         else:
             alert(("limit", offer.from_provider, offer.limited_until)).offers.append((offer, root, ws))
-    for card in handover.inbox_items(db, None):
-        h = handover.get(db, card.request_id)
-        worker = db.get_agent(h.from_agent) if h else None
-        ws = db.get_workspace(worker.workspace_id) if worker else None
-        if h is not None and worker is not None and ws is not None:
-            alert(("limit", worker.provider, h.until_ts)).workers.append((h, worker, ws, card))
+    for h, worker, ws, card in handover.inbox_workers(db, None):
+        key = ("limit", worker.provider, h.until_ts)
+        alert(key).workers.append((h, worker, ws, card))
     return list(alerts.values())
 
 
@@ -966,7 +1034,7 @@ def _worker_entry(h, worker: Agent, ws) -> str:
 
     cost = " (billed per token)" if _bills(h, ws) else ""
     if h.state == handover.ASKING:
-        return f"{worker.id} → {h.to_profile}{cost}"
+        return f"{worker.id} → {h.to_profile}{cost}" if h.to_profile else f"{worker.id} (paused)"
     return (f"{worker.id} (out of handovers" + (f"; could continue on {h.to_profile}" if h.to_profile else "")
             + ("; billed per token" if cost else "") + ")")
 
@@ -994,6 +1062,9 @@ def inbox_items(db: DB, repo_root: str | None, *, now: float | None = None) -> l
     items = []
     for a in _alerts(db, now):
         if repo_root is not None and repo_root not in a.repos():
+            continue
+        if a.kind == "manual":
+            items.append(a.workers[0][3])
             continue
         workers = (f" · {len(a.workers)}{WORKERS_MARK}" + ", ".join(_worker_entry(h, w, ws) for h, w, ws, _ in a.workers)
                    if a.workers else "")

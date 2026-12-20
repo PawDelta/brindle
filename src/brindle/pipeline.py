@@ -62,8 +62,8 @@ from contextlib import contextmanager
 from pathlib import PurePosixPath
 
 from brindle import (
-    agents, autopilot, bus, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
-    learning, milestone_gate, policy, savings, session_sync, tasks, workspaces,
+    agents, autopilot, bus, cascade, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
+    learning, milestone_gate, policy, savings, session_switch, session_sync, tasks, workspaces,
 )
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
@@ -1210,6 +1210,7 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
     model. Also return the reasons other candidates could not run."""
     from brindle import cascade, review_scope
     from brindle.profiles import existing_profiles, load_profile
+    from brindle import session_switch
 
     taken = {a.profile for a in db.list_agents(ws.id) if a.mode == "review" and a.id != reviewer.id
              and a.review_sha == sha and a.result is None and agents.alive_or_starting(a)}
@@ -1225,7 +1226,11 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
         if configured is not None:
             pool = configured
             locked = size in cfg.agent_models["reviewer"] or bool(cfg.routing_locked.get(size))
-    pool, same_model = review_scope.writer_model_last(existing_profiles(pool, ws.repo_root), worker, ws.repo_root,
+    pin = session_switch.routing_pin(db, reviewer.parent_id or (worker.id if worker else None))
+    pool = cascade.on_provider(existing_profiles(pool, ws.repo_root), ws.repo_root, pin)
+    if pin and not pool:
+        return [], f"no replacement reviewer on pinned provider {pin}"
+    pool, same_model = review_scope.writer_model_last(pool, worker, ws.repo_root,
                                                       db=db, workspace=ws,
                                                       parent_id=worker.parent_id if worker else None)
 
@@ -2040,6 +2045,9 @@ def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: 
         return False
     if ESCALATION_PROFILE not in cfg.routing.get("heavy", []):
         return False
+    pin = session_switch.routing_pin(db, worker.id)
+    if not cascade.on_provider([ESCALATION_PROFILE], ws.repo_root, pin):
+        return False
     weight = next((t.weight for t in db.list_tasks(ws.repo_root) if t.agent_id == worker.id), None)
     if weight != "heavy":
         return False
@@ -2155,6 +2163,9 @@ def _resolve_conflict(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,
                  "markers left, the tests covering the conflicting files pass, and report_result "
                  "was called")
     try:
+        pin = session_switch.routing_pin(db, worker.id)
+        if not cascade.on_provider([profile], ws.repo_root, pin):
+            raise agents.AgentError(f"cannot use {profile!r}: session is pinned to {pin}")
         problem = autopilot._unavailable(profile, cfg, ws.repo_root)
         if problem:
             raise agents.AgentError(problem)

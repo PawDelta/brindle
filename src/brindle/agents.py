@@ -29,7 +29,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
-from brindle import model_names
+from brindle import model_names, session_switch
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
@@ -683,8 +683,12 @@ def spawn(
     weight: str | None = None,
     detached: bool = False,
     milestone: str | None = None,
+    infer_milestone: bool = True,
+    start_paused: bool = False,
     defer_launch: bool = False,
     launched: Callable[[], None] | None = None,
+    on_insert: Callable[[Agent], None] | None = None,
+    before_launch: Callable[[Agent], None] | None = None,
     agent_name: str | None = None,
     review_launch: ReviewLaunch | None = None,
     task_id: str | None = None,
@@ -698,9 +702,13 @@ def spawn(
     pane (in memory only). ``defer_launch``: return once the agent's row
     exists and start its CLI on a thread of its own (a launch that fails marks
     the agent failed and says why, see _launch_deferred, instead of raising: the
-    caller has answered by then). ``milestone``: the title of the goal milestone a
-    worker works on (None: the session's first unfinished one without a live worker,
-    falling back to the first unfinished). ``detached``: a handoff nobody waits on (a
+    caller has answered by then). ``before_launch`` receives the recorded
+    agent before its CLI can start, including on the deferred path.
+    ``on_insert`` links the new row within its insert transaction, before it is visible to resume.
+    ``milestone``: the title of the goal milestone a
+    worker works on. With ``infer_milestone``, an unassigned worker claims the first
+    unfinished one without a live worker, falling back to the first unfinished.
+    ``detached``: a handoff nobody waits on (a
     queued one) is recorded as 'handoff_detached' from the start, so a
     result it reports at once is forwarded; it is briefed as a handoff.
     ``weight`` is the weight its task was routed
@@ -733,6 +741,13 @@ def spawn(
         profile = (compose(agent_name, hosted, ws.repo_root) if agent_name
                    else load_profile(hosted, ws.repo_root))
     provider = get_provider(provider_name or profile.provider)
+    pin_owner = parent_id
+    if not pin_owner and mode == "review":
+        worker = workspace_worker(db, ws)
+        pin_owner = worker.id if worker else None
+    pin = session_switch.routing_pin(db, pin_owner)
+    if pin and provider.name != pin:
+        raise AgentError(f"cannot launch on {provider.name}: session is pinned to {pin}")
     agent_id = new_id()
     # Headless is a Claude Code mode; other CLIs ignore the profile field.
     # brindle's own loop (native) has no TUI at all, so it always runs that way.
@@ -782,7 +797,7 @@ def spawn(
     agent = Agent(
         id=agent_id, workspace_id=ws.id, profile=profile.name, provider=provider.name,
         parent_id=parent_id, mode="handoff_detached" if detached and mode == "handoff" else mode,
-        status="starting", tmux_window="",
+        status="paused" if start_paused else "starting", tmux_window="",
         result=None, created_at=time.time(), task=raw_task, headless=int(headless) or None,
         done_when=done_when, review_sha=review_sha,
         # Its CLI's config home, decided once here: every later check, its
@@ -801,7 +816,13 @@ def spawn(
         why = model_problem(profile_name, ws, agent=agent, **composed)
     if why:
         raise AgentError(why)
-    db.add_agent(agent, task_id=task_id)
+    db.add_agent(agent, task_id=task_id, on_insert=on_insert)
+    if before_launch is not None:
+        try:
+            before_launch(agent)
+        except BaseException:
+            db.delete_agent(agent.id, opened=False)
+            raise
     if route is not None:
         from brindle.native import supervisor as native_supervisor
 
@@ -816,7 +837,7 @@ def spawn(
         # before another process looks for an unclaimed one in this session.
         with milestone_claim_lock(session_root):
             current = milestone
-            if not current:
+            if not current and infer_milestone:
                 unfinished = [m.title for m in db.milestones(session_root) if m.status != "passed"]
                 claimed = {db.agent_milestone(a.id) for a in tree(db, session_root)[1:]
                            if a.id != agent_id and a.mode in REPORTING_MODES
@@ -848,6 +869,8 @@ def spawn(
     if mode == "interactive":
         from brindle import codemap
         codemap.seed_session(ws.path, ws.repo_root)
+    if start_paused:
+        return agent
     if defer_launch and db.path != ":memory:":
         # The deferred launch runs after the request has answered and Deadlines
         # has stopped its spawn deadline, so never bind the launch thread to it.
@@ -1396,6 +1419,7 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
                 db.set_mark(agent.id, _REVIEW_STARTUP_FAILURE, _review_startup_record(target, server))
             _record_env_drops(agent, ws, env, credentials, allow, deny, agent_env, enforce)
         agent.__dict__.pop("_pane_environment", None)
+        agent.__dict__.pop("_switch_pane_environment", None)
         # The pane id only means anything on the server that issued it (a
         # resumed agent may come back on a different one), so record both.
         with delivery_lock(agent.id):   # no flush reads the pane, or types, while it changes
@@ -1478,6 +1502,8 @@ def _record_env_drops(agent: Agent, ws: Workspace, env, credentials, allow, deny
 
 
 def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
+    if prepared := getattr(agent, "_switch_pane_environment", None):
+        return prepared
     if m is _UNREAD:
         m = managed(ws.repo_root)
     cache_key = m, _reading_environment.get() is not None
@@ -1553,6 +1579,20 @@ def _effective_window_env(agent: Agent, ws: Workspace, m=_UNREAD) -> dict[str, s
                                    deny=secrets.pane_deny(deny, env), agent_env=agent_env,
                                    enforce=enforce)
     return {k: v for k, v in {**inherited, **env}.items() if k not in unset}
+
+
+def _switch_billing_environment(agent: Agent, ws: Workspace, m, *, pin: bool = False) -> dict[str, str]:
+    names = session_switch.billing_selectors(agent.provider)
+    effective = _effective_window_env(agent, ws, m)
+    if pin:
+        # tmux can change between this check and new-window. Supply checked
+        # values explicitly and scrub selectors that were absent at the check.
+        env, keep, allow, deny, org_env = _window_environment(agent, ws, m)
+        missing = names - effective.keys()
+        pinned = {**{k: v for k, v in env.items() if k not in missing},
+                  **{k: effective[k] for k in names if k in effective}}
+        agent._switch_pane_environment = pinned, keep, allow, (*deny, *missing), org_env
+    return {k: effective.get(k, "") for k in names}
 
 
 def login_shell_additions(agent: Agent, ws: Workspace) -> dict[str, str]:
@@ -2290,9 +2330,21 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
         if agent.config_home is not None:
             db.update_agent(agent.id, config_home=agent.config_home)
     with update_gate(agent.provider), provider_homes.using(agent.provider, agent.config_home), ExitStack() as hold:
+        from brindle.tasks import session_queue_lock
+
+        owner = root_of(db, agent.id)
+        hold.enter_context(session_queue_lock(db, owner))
+        session_switch.check_launch_owner(db, owner, agent)
+        approved = db.mark(agent.id, session_switch.LAUNCH_BILLING)
+        if approved:
+            agent._switch_billing = session_switch.ApprovedBilling(**json.loads(approved))
+            if agent.parent_id:
+                agent._policy_source_id = agent.id
         _launch_resolved(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
                          background_setup=background_setup, model_checked=model_checked, hold=hold,
                          prompt_sender=prompt_sender)
+        if approved:
+            db.clear_mark_if(agent.id, session_switch.LAUNCH_BILLING, approved)
 
 
 def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
@@ -2318,6 +2370,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             raise AgentError(why)
     if not provider.launches_process:
         # Nothing to start: the caller's own subagent does the work.
+        if getattr(agent, "_switch_billing", None):
+            raise AgentError("the switch destination no longer launches a CLI")
         _gate_commit(hold)
         status = "done" if agent.result is not None else "processing"
         db.set_status(agent.id, status)
@@ -2364,6 +2418,27 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     if warning:
         print(f"brindle: {warning}", file=sys.stderr)
     with _launch_step("gate_commit_s"):
+        from brindle import identity_lock, session_switch
+
+        billing = agent.__dict__.pop("_switch_billing", None)
+        if billing:
+            identity_lock.ensure(agent, fresh=True)
+            if who := identity_lock.workspace_locked(db, ws, fresh=True):
+                raise AgentError(identity_lock.message(who))
+            billing_env = _switch_billing_environment(agent, ws, m, pin=True)
+            billing.check(provider.name, profile, ws, billing_env, org_key)
+            if getattr(agent, "_policy_source_id", None):
+                from brindle import policy
+                from brindle.config import load_repo_config
+
+                decision = policy.check_launch(load_repo_config(ws.repo_root), ws, agent,
+                                               _effective_window_env(agent, ws, m),
+                                               resolved=(provider.name, model) if model else None)
+                if not decision.allowed:
+                    raise AgentError(decision.reason)
+            session_switch.ensure_launch_source(db, root_of(db, agent.id))
+        if agent.mode == "interactive" and (owner := db.mark(agent.id, session_switch.HANDOVER_OWNER)):
+            identity_lock.ensure_owner(owner)
         _gate_commit(hold)     # what follows changes what runs
     # Background tasks belong to the old process. Declared file and time
     # conditions can outlive it, and their wait clock starts again here.
@@ -3043,7 +3118,7 @@ def latest_paused(db: DB, ws: Workspace) -> Agent | None:
 
 
 @contextmanager
-def resume_lock(root_id: str):
+def resume_lock(root_id: str, *, wait: bool = True):
     """One resume of session ``root_id`` at a time, across processes (a
     start's recovery, `brindle continue`, the sign-in sweep), and for the whole
     of a recovery's reconcile. Reentrant in a thread.
@@ -3051,7 +3126,7 @@ def resume_lock(root_id: str):
     from brindle import pipeline
 
     try:
-        with pipeline._reentrant_lock(f"resume-{root_id}", timeout=RESUME_LOCK_WAIT):
+        with pipeline._reentrant_lock(f"resume-{root_id}", wait=wait, timeout=RESUME_LOCK_WAIT):
             yield
     except pipeline.LockTimeout as e:
         raise AgentError(f"session {root_id} is still being resumed elsewhere") from e
@@ -3267,6 +3342,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             prompts: dict[str, str] | None = None, on_chat_up=None) -> list[Agent]:
     from brindle import identity_lock
 
+    session_switch.check_ready_to_resume(db, root_id)
     _gate_check()
     began = time.monotonic()
     timing = _ResumeTiming(_launch_gate.get() is not None)
@@ -3326,15 +3402,22 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
 
     keys_took = time.monotonic() - began
 
+    switch_resume = db.mark(root_id, session_switch.RESUME_MEMBERS) is not None
+
+    def selected(a: Agent) -> bool:
+        return ((only is None or a.id in only)
+                and (not switch_resume or (a.dismissed_at is None and a.status != "done")))
+
     def restartable(a: Agent) -> bool:
         # One back at work left done: paused by a daemon from before finished_reporting
         # knew of it (the update itself), or its pane died during the round.
         return ((a.status in ("paused", "failed")
                  or (a.status == "done" and a.pipeline in BACK_AT_WORK and not finished_reporting(a))
                  or (settle and a.status != "done" and runs_process(a)))
-                and (only is None or a.id in only))
+                and selected(a))
 
-    candidates = [a for a in tree(db, root_id) if restartable(a)]
+    members = tree(db, root_id)
+    candidates = [a for a in members if restartable(a)]
     for a in candidates:   # all or nothing: a session never half-resumes under another identity
         timing.call("identity_s", identity_lock.ensure, a)
     _gate_check()
@@ -3346,7 +3429,7 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         from brindle import procs
 
         timing.call("procs_stop_s", procs.stop,
-                    [a.id for a in tree(db, root_id) if a.id not in running and (only is None or a.id in only)],
+                    [a.id for a in tree(db, root_id) if a.id not in running and selected(a)],
                     grace=2.0)
     if any(a.id == root_id for a in candidates):
         from brindle import autopilot as pilot
@@ -3409,7 +3492,11 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             if prompts and a.id in prompts:
                 ref, prompt = None, prompts[a.id]   # a fresh session, seeded by the caller
         _gate_check()
-        if a.dismissed_at is not None:
+        if switch_resume:
+            current = db.get_agent(a.id)
+            if current is None or not restartable(current):
+                return
+        elif a.dismissed_at is not None:
             db.update_agent(a.id, dismissed_at=None)  # running again: show it again
         plan_reopen = None
         if a.id == root_id:
@@ -3481,7 +3568,14 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         bring_back(db, candidates[0])
     if on_chat_up is not None and (root_id in running or any(a.id == root_id for a in resumed)):
         on_chat_up()    # its workers below may take a while: the chat isn't held behind them
-    _side_by_side(db, [a for a in candidates if a.id != root_id], bring_back)
+
+    def resume_worker(db: DB, a: Agent) -> None:
+        current = db.get_agent(a.id)
+        if (current and restartable(current) and current.parent_id == a.parent_id
+                and root_of(db, current.id) == root_id):
+            bring_back(db, current)
+
+    _side_by_side(db, [a for a in candidates if a.id != root_id], resume_worker)
     if any(a.id == root_id for a in resumed):
         knowledge.note(db, root_id, knowledge.RESUME)
         from brindle import pipeline, tasks
@@ -3525,6 +3619,11 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         if launch_steps:
             detail["launch_steps"] = launch_steps
         debuglog.recovery_timing(log, "brindle: session %s resume detail: %s", root_id, detail)
+    missing = session_switch.finish_resume(db, root_id, running | {a.id for a in resumed})
+    if unstarted is not None:
+        unstarted.update(missing)
+    elif missing:
+        raise AgentError(f"Could not resume {', '.join(sorted(missing))} after the provider switch.")
     return resumed
 
 
@@ -4155,7 +4254,7 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             sender_id = PERSON_SENDER
         db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
                    fold_visuals=fold_visuals or not person)
-        return "delivered" if agent.status == "idle" else "queued"
+        return "delivered" if agent.status == "idle" and not db.queue_held(agent.id) else "queued"
     if not provider.uses_hooks:
         _paste_message(db, agent, text, message_lead(db, agent, sender_id))
         if not (condensed or notice):
@@ -4175,12 +4274,8 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
 
 def _hand_over(db: DB, agent: Agent, message_id: int, text: str, sender_id: str | None) -> str:
     """Try to get a message just queued for ``agent`` to it now."""
-    from brindle import login_pause
-
-    if login_pause.holding(db, agent.id):
-        return "queued"  # its session waits on an expired cloud login
-    if db.restart_holding(agent.id):
-        return "queued"  # a supervisor restart: it goes to the fresh session
+    if _delivery_held(db, agent, waiter=False):
+        return "queued"
     from brindle import wake
 
     if wake.enabled(agent) or wake.pokeable(agent):
@@ -4872,13 +4967,12 @@ def _delivery_held(db: DB, agent: Agent | None, waiter: bool = True) -> bool:
     """Whether ``flush`` must leave the queue alone: the agent is gone or
     headless (its runner takes messages from the inbox itself), its session
     waits on an expired cloud login (resuming flushes it), a supervisor
-    restart holds its queue for the fresh session (brindle.supervisor_state),
+    restart or a pending provider switch holds its queue for the fresh session,
     or, with ``waiter``, a live waiter hands the queue over (brindle.wake)."""
-    from brindle import login_pause
-    from brindle import wake
+    from brindle import login_pause, wake
 
     return (agent is None or agent.headless or login_pause.holding(db, agent.id)
-            or db.restart_holding(agent.id)
+            or db.queue_held(agent.id)
             or (waiter and wake.enabled(agent) and wake.live(agent)))
 
 
@@ -6089,13 +6183,16 @@ def default_review_profile(cfg: RepoConfig, worker: Agent | None, db: DB | None 
     Existing configurations retain Sonnet-high and the optional learner. An
     explicit reviewer map follows the shared table for its missing sizes.
     """
+    from brindle import cascade
     from brindle.profiles import existing_profiles
 
+    pin = session_switch.routing_pin(db, parent_id or (worker.id if worker else None)) if db and repo_root else None
     if cfg.review_profile and (repo_root is None or existing_profiles([cfg.review_profile], repo_root)):
-        return cfg.review_profile
+        return cfg.review_profile if not pin or cascade.on_provider([cfg.review_profile], repo_root, pin) else None
     reviewer = cfg.reviewer
     if repo_root is not None:
-        reviewer = next(iter(existing_profiles([reviewer, *cfg.reviewer_fallbacks], repo_root)), None)
+        configured = existing_profiles([reviewer, *cfg.reviewer_fallbacks], repo_root)
+        reviewer = next(iter(cascade.on_provider(configured, repo_root, pin)), None)
     if "reviewer" in cfg.agent_models and not cfg.reviewer_models_inherited:
         from brindle import review_scope
 
@@ -6104,7 +6201,8 @@ def default_review_profile(cfg: RepoConfig, worker: Agent | None, db: DB | None 
             return _review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
         size = review_scope.review_size(worker, db, repo_root or "", None, cfg)
         pool = review_scope.model_order(cfg, size)
-        names, _ = review_scope.writer_model_last(existing_profiles(pool, repo_root), worker, repo_root or "", db=db)
+        eligible = cascade.on_provider(existing_profiles(pool, repo_root), repo_root, pin)
+        names, _ = review_scope.writer_model_last(eligible, worker, repo_root or "", db=db)
         return names[0] if names else reviewer
     if reviewer != "review.claude-sonnet.high" or reviewer != cfg.reviewer:
         return reviewer
@@ -6129,14 +6227,16 @@ def default_review_profile(cfg: RepoConfig, worker: Agent | None, db: DB | None 
             pass
     if _local_reviewer_available():
         candidates.append("review.qwen3-coder")
-    candidates = list(dict.fromkeys(candidates))
+    candidates = cascade.on_provider(list(dict.fromkeys(candidates)), repo_root, pin)
+    if not candidates:
+        return None
     files, weight = learning._task_files(db, worker, repo_root) if worker else ((), None)
     if worker and worker.weight:
         weight = worker.weight
     pick, _ = learning.choose_why(db, cfg, repo_root, task, candidates=candidates,
-                                  default=reviewer, files=list(files) or None,
+                                  default=candidates[0], files=list(files) or None,
                                   weight=weight)
-    return pick or reviewer
+    return pick or candidates[0]
 
 
 def _local_reviewer_available() -> bool:
@@ -6225,7 +6325,7 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
                    cfg: RepoConfig, *, parent_id: str | None = None,
                    launches: dict[str, ReviewLaunch] | None = None,
                    different_from: str | None = None,
-                   preferred_profile: str | None = None) -> tuple[str, str | None]:
+                   preferred_profile: str | None = None, provider: str | None = None) -> tuple[str, str | None]:
     """The reviewer profile to use, checked to be one that can run, rather than
     spawning a reviewer doomed to fail in a dead pane, and why any earlier
     candidate was passed over (None when the first could run). ``profile`` asked for by
@@ -6244,7 +6344,8 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     from brindle.profiles import existing_profiles
 
     pinned = profile is not None or bool(cfg.routing_locked.get("reviewer"))
-    worker = workspace_worker(db, ws) if profile is None else None
+    worker = workspace_worker(db, ws) if profile is None or not parent_id else None
+    pin = provider or session_switch.routing_pin(db, parent_id or (worker.id if worker else None))
     size_pool = None
     review_pin = existing_profiles([cfg.review_profile], ws.repo_root)
     if profile is None and not review_pin and "reviewer" in cfg.agent_models and not cfg.reviewer_models_inherited:
@@ -6257,7 +6358,8 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     elif size_pool is not None:
         candidates = existing_profiles(dict.fromkeys(size_pool), ws.repo_root)
     else:
-        pick = default_review_profile(cfg, worker, db, ws.repo_root, worker.task if worker else None)
+        pick = default_review_profile(cfg, worker, db, ws.repo_root, worker.task if worker else None,
+                                      **({"parent_id": parent_id} if parent_id else {}))
         candidates = existing_profiles(dict.fromkeys([pick, *cfg.reviewer_fallbacks]), ws.repo_root)
         automatic = pick and not review_pin and not pinned and existing_profiles([cfg.reviewer], ws.repo_root)
         if automatic and pick == "review.claude-sonnet.high":
@@ -6270,12 +6372,16 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
                 cheap = _sized_review_profile(pick, worker, ws.repo_root)
                 if cheap:
                     candidates.insert(0, cheap)
+    candidates = cascade.on_provider(candidates, ws.repo_root, pin)
     pool = candidates if pinned or size_pool is not None else [*candidates, *cascade.REVIEWERS]
     if different_from and not pinned:
         pool = [*pool, different_from]
     if profile is None:
         pool = existing_profiles(dict.fromkeys([preferred_profile, *pool]), ws.repo_root)
+    pool = cascade.on_provider(pool, ws.repo_root, pin)
     if not pool:
+        if pin:
+            raise AgentError(f"No reviewer available on pinned provider {pin}")
         raise AgentError("No reviewer models configured for this task size")
     same_model = set()
     launches = launches if launches is not None else {}
@@ -8663,7 +8769,9 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):
                 _acknowledge_submitted(db, agent_id, "\n".join(str(m) for m in inputs))
-            db.set_status(agent_id, "idle")
+            if agent.dismissed_at is not None:
+                return None
+            db.set_status(agent_id, "idle", only_if=agent.status)
             snapshot_turn(db, agent)
             analysis_docs_turn(db, agent)
             if agent.mode == "interactive" and not db.pending_count(agent_id):

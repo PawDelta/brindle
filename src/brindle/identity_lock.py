@@ -31,13 +31,22 @@ def locked_by(agent_id: str, fresh: bool = False) -> str | None:
     fails closed: a session with a recorded owner stays locked unless the
     identity signed in now is verified to be that owner (signed out midway
     through a switch, an unreadable answer or an error all lock)."""
-    was = None
     try:
-        from brindle import company_identity, signin_pause
+        from brindle import signin_pause
 
         was = signin_pause.recorded_identity(agent_id)
+    except Exception:  # an agent without a known owner is not locked
+        return None
+    return locked_owner(was, fresh=fresh)
+
+
+def locked_owner(was: str | None, *, fresh: bool) -> str | None:
+    """Check an owner retained with work that can outlive its source session."""
+    try:
         if not was:
             return None
+        from brindle import company_identity, signin_pause
+
         got = signin_pause.check("claude", cache=not fresh)
         if got is None or got[0].kind != "ok" or not got[0].ident:
             return was if fresh else None
@@ -46,6 +55,13 @@ def locked_by(agent_id: str, fresh: bool = False) -> str | None:
         return was
     except Exception:  # noqa: BLE001 - an unreadable answer never locks anyone, except before a write
         return was if fresh else None
+
+
+def ensure_owner(owner: str) -> None:
+    if locked_owner(owner, fresh=True):
+        from brindle.agents import AgentError
+
+        raise AgentError(message(owner))
 
 
 def ensure(agent, fresh: bool = False) -> None:
@@ -59,13 +75,13 @@ def ensure(agent, fresh: bool = False) -> None:
         raise AgentError(message(who))
 
 
-def workspace_locked(db, ws) -> str | None:
+def workspace_locked(db, ws, *, fresh: bool = False) -> str | None:
     """Who a worktree belongs to when an agent that ran in it is locked. Only
     an agent's own worktree counts, never the repo's main checkout."""
     if ws is None or ws.kind != "worktree":
         return None
     for a in db.list_agents(ws.id):
-        who = locked_by(a.id)
+        who = locked_by(a.id, fresh=True) if fresh else locked_by(a.id)
         if who:
             return who
     return None

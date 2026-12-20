@@ -1,0 +1,410 @@
+"""Acceptance contracts for the manual switch milestones."""
+
+import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
+import pytest
+from typer.testing import CliRunner
+
+from brindle import agents, autopilot, cli, handover, session_switch
+from brindle.db import DB
+from test_daemon_actions import _send
+from test_handover import REAL_SPAWN, setup  # noqa: F401 - worker worktree and fake launcher
+from test_provider_switch import NOW, _session, spawned, world  # noqa: F401 - supervisor launch fakes
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    monkeypatch.setattr("time.time", lambda: NOW)
+
+
+@pytest.mark.parametrize("survivor", ["pane", pytest.param("process", marks=pytest.mark.variant(
+    "A worker process can outlive its pane")), pytest.param("external", marks=pytest.mark.variant(
+    "An external subagent has no pane, even while its caller is still running its task"))])
+def test_switch_refuses_worker_still_running_after_pause(db, repo, world, monkeypatch, survivor):
+    from dataclasses import replace
+
+    from brindle import tmux
+
+    _session(db, repo)
+    root = db.get_agent("root")
+    worker = replace(root, id="worker", mode="assign", parent_id=root.id, tmux_window="@worker",
+                     provider="subagent" if survivor == "external" else root.provider)
+    db.add_agent(worker)
+
+    def partial_pause(db, root_id, **kwargs):
+        for agent in agents.tree(db, root_id):
+            db.set_status(agent.id, "paused")
+
+    monkeypatch.setattr(agents, "pause", partial_pause)
+    panes = tmux.PaneSnapshot()
+    if survivor == "pane":
+        panes["@worker"] = True
+        panes.tags["@worker"] = {tmux.AGENT_TAG: worker.id}
+    monkeypatch.setattr(agents, "own_panes", lambda agent: panes)
+    monkeypatch.setattr("brindle.procs.agent_pids", lambda ids, **kw: {worker.id: {1}} if survivor == "process" else {})
+    monkeypatch.setattr(agents, "_launch", lambda *args, **kwargs: pytest.fail("launched with an old worker running"))
+    with pytest.raises(agents.AgentError, match="worker"):
+        session_switch.switch(db, root.id, "codex", NOW)
+    assert db.get_agent(root.id).status == "paused"
+    assert db.get_agent(worker.id).parent_id == root.id
+    assert not db.conn.execute("SELECT 1 FROM session_switches").fetchone()
+    assert not db.conn.execute("SELECT 1 FROM session_provider_pins").fetchone()
+
+
+@pytest.mark.parametrize("scenario", [
+    pytest.param("overlap", marks=pytest.mark.variant("Two overlapping switch requests could start two successors")),
+    pytest.param("pin", marks=pytest.mark.variant("A supervisor can dispatch from its first turn")),
+    "provisioning",
+])
+def test_supervisor_moves_in_place_once(db, repo, world, monkeypatch, scenario):
+    from brindle import config, connections, providers
+    from brindle.db import Agent
+
+    ws = _session(db, repo)
+    db.add_agent(Agent("worker", ws.id, "developer-sonnet", "claude", "root", "assign", "processing",
+                       "@worker", None, NOW))
+    config.set_user("quota_switch", "auto")
+    config.set_user(connections.KEY, {"codex": {"method": "api_key"}})
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-test-key")
+    monkeypatch.setattr(providers, "codex_chatgpt_login", lambda: False)
+    choices = {item["provider"]: item for item in session_switch.targets(db, "root", NOW)}
+    assert choices["codex"]["per_token"] and choices["codex"]["available"]
+    assert choices["claude"]["current"] and not choices["claude"]["available"]
+    assert not choices["opencode"]["installed"] and not choices["opencode"]["available"]
+    with pytest.raises(agents.AgentError):
+        session_switch.switch(db, "root", "opencode", NOW)
+
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr("brindle.procs.stop", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "_launch", launch)
+    if scenario == "provisioning":
+        with monkeypatch.context() as m:
+            m.setattr(agents, "model_problem", lambda *args, **kwargs: "Model is unavailable")
+            with pytest.raises(agents.AgentError):
+                session_switch.switch(db, "root", "codex", NOW)
+        assert {a.id for a in db.list_agents(ws.id)} == {"root", "worker"}
+        assert db.get_agent("worker").parent_id == "root"
+        agents.resume(db, "root")
+        first = session_switch.switch(db, "root", "codex", NOW)
+    elif scenario == "pin":
+        def first_dispatch(connection, agent, workspace, **kwargs):
+            if agent.parent_id:
+                return
+            other_connection = DB(db.path)
+            try:
+                assert other_connection.conn.execute(
+                    "SELECT 1 FROM session_switches AS s JOIN session_provider_pins AS p ON p.agent_id=s.new_root_id "
+                    "WHERE s.root_id='root' AND s.new_root_id=? AND p.provider='codex'", (agent.id,)).fetchone()
+            finally:
+                other_connection.conn.close()
+
+        monkeypatch.setattr(agents, "_launch", first_dispatch)
+        first = session_switch.switch(db, "root", "codex", NOW)
+    else:
+        db.add_agent(Agent("existing", ws.id, "supervisor", "codex", None, "interactive", "idle", "@existing", None, NOW))
+        db.add_agent(Agent("unrelated", ws.id, "developer-sonnet", "claude", "existing", "assign", "running",
+                           "@unrelated", None, NOW))
+        monkeypatch.setattr(agents, "is_alive", lambda agent, panes=None: agent.id == "existing")
+        monkeypatch.setattr(agents, "owns_pane", lambda *args, **kwargs: True)
+        # Start the other request during launch. Each request opens its own connection.
+        entered = Event()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            def second_request():
+                connection = DB(db.path)
+                try:
+                    class RequestDB:
+                        def __getattr__(self, name):
+                            entered.set()
+                            return getattr(connection, name)
+
+                    return session_switch.switch(RequestDB(), "root", "antigravity", NOW + 1)
+                finally:
+                    connection.conn.close()
+
+            other = None
+
+            def overlapping_launch(*args, **kwargs):
+                nonlocal other
+                if other is None:
+                    other = executor.submit(second_request)
+                    assert entered.wait(5)
+
+            monkeypatch.setattr(agents, "_launch", overlapping_launch)
+            first = session_switch.switch(db, "root", "codex", NOW)
+            assert first["root_id"] != "existing"
+            assert other is not None and other.result() == first
+        assert db.get_agent("unrelated").parent_id == "existing"
+        assert db.get_agent("unrelated").provider == "claude"
+    [successor] = [a for a in db.list_agents(ws.id) if a.id not in ("root", "existing") and a.parent_id is None]
+    assert successor.provider == "codex"
+    assert first == {"root_id": successor.id, "workers_moved": 1}
+    row = db.conn.execute("SELECT workers_moved FROM session_switches WHERE root_id='root'").fetchone()
+    assert row["workers_moved"] == 1
+    assert db.get_agent("worker").provider == "codex"
+    assert db.conn.execute("SELECT 1 FROM provider_switches").fetchone() is None
+
+
+def launch(db, agent, ws, **kwargs):
+    db.set_status(agent.id, "processing")
+
+
+def move_paused_workers(db, *, paid_workers=()):
+    from dataclasses import replace
+
+    new = replace(db.get_agent("boss"), id="successor", provider="codex", status="paused", tmux_window="")
+    db.add_agent(new)
+    for agent in agents.tree(db, "boss"):
+        db.set_status(agent.id, "paused")
+    routes = session_switch._worker_routes(db, "boss", new.provider, set(paid_workers))
+    with db.tx() as c:
+        c.execute("INSERT INTO session_provider_pins VALUES (?, ?)", (new.id, new.provider))
+        c.execute("INSERT INTO session_switches (root_id, to_provider, new_root_id, state, created_at, paid_workers) "
+                  "VALUES ('boss', ?, ?, 'handed_over', ?, ?)", (new.provider, new.id, NOW, json.dumps(list(paid_workers))))
+        session_switch.move_paused_workers(db, "boss", new.provider, routes)
+        c.execute("UPDATE agents SET parent_id=? WHERE parent_id='boss'", (new.id,))
+    return session_switch._complete(db, "boss", new)
+
+
+def test_named_worker_keeps_role_route_and_milestone(db, setup, repo, monkeypatch):
+    ws, _, task, _ = setup
+    roles = repo / ".brindle" / "agents"
+    roles.mkdir(exist_ok=True)
+    (roles / "auditor.md").write_text("---\nextends: reviewer\n---\nAudit the implementation.\n")
+    (repo / ".brindle" / "config.local.json").write_text(json.dumps({
+        "agent_models": {"auditor": {"medium": ["dev.gpt", "review.gpt"]}},
+    }))
+    autopilot.set_goal(db, "boss", "Ship", [("First", None, None), ("Second", None, None)])
+    db.set_agent_milestone("w1", "Second")
+    db.update_agent("w1", agent="auditor")
+    db.set_status("w1", "idle")
+
+    def model_problem(name, workspace, *, profile=None, **kwargs):
+        if name == "dev.gpt" and profile and "Audit the implementation." in profile.prompt:
+            return "unavailable for this role"
+
+    monkeypatch.setattr(agents, "model_problem", model_problem)
+    monkeypatch.setattr(agents, "spawn", REAL_SPAWN)
+    monkeypatch.setattr(agents, "_launch", lambda db, a, ws, **kw: db.set_status(a.id, "processing"))
+    move_paused_workers(db)
+    fresh = db.get_agent(db.get_task(task.id).agent_id)
+    assert fresh.id == "w1"
+    assert (fresh.agent, fresh.profile, db.agent_milestone(fresh.id)) == ("auditor", "review.gpt", "Second")
+    assert "Audit the implementation." in agents._profile_for(db, fresh, ws).prompt
+
+
+@pytest.mark.variant("A quota replacement for a worker must stay on the session's pinned provider, not the profile's own")
+def test_worker_quota_replacement_obeys_session_pin(db, setup, monkeypatch):
+    from brindle.profiles import load_profile
+
+    ws, _, _, _ = setup
+    monkeypatch.setattr(session_switch, "PIN_ROUTING", True)
+    monkeypatch.setattr(session_switch, "pinned_provider", lambda db, root: "codex" if root == "boss" else None)
+    worker = db.get_agent("w1")
+    pick = handover.replacement(db, worker, ws, [worker.profile])
+    assert load_profile(pick, ws.repo_root).provider == "codex"
+
+
+@pytest.mark.variant("An explicit profile on another provider could bypass the session pin during assignment")
+def test_pin_refuses_explicit_profile_from_another_provider(db, repo):
+    _session(db, repo, provider="codex")
+    db.conn.execute("INSERT INTO session_provider_pins (agent_id, provider) VALUES ('root', 'codex')")
+    with pytest.raises(autopilot.AutopilotError, match="codex"):
+        autopilot.choose_profile(db, "root", str(repo), requested="developer-sonnet")
+
+
+def test_pin_routes_both_review_slots_in_worker_workspace(db, setup):
+    from brindle.config import RepoConfig
+    from brindle.profiles import load_profile
+
+    ws, _, _, _ = setup
+    db.conn.execute("INSERT INTO session_provider_pins VALUES ('boss', 'codex')")
+    cfg = RepoConfig(review_profile="review.claude-sonnet.high", reviewer_fallbacks=["review.gpt"])
+    primary = agents._review_slot_profile(db, ws, cfg, None, parent_id=None)
+    second = agents._review_slot_profile(db, ws, cfg, "review.claude-sonnet.high",
+                                         parent_id="w1", different_from=primary)
+    assert [load_profile(name, ws.repo_root).provider for name in (primary, second)] == ["codex", "codex"]
+
+
+def test_route_lists_and_switches_to_selected_target(db, repo, monkeypatch):
+    from dataclasses import replace
+
+    _session(db, repo)
+    root = db.get_agent("root")
+    db.add_agent(replace(root, id="worker", parent_id=root.id, mode="assign", status="paused"))
+    db.add_agent(replace(root, id="finished", parent_id=root.id, mode="assign", status="done"))
+    monkeypatch.setattr(session_switch, "targets", lambda *_: [
+        dict(provider="codex", installed=True, signed_in=True, percent_left=62,
+             per_token=False, current=False, available=True),
+    ])
+
+    def move(db, root_id, provider, now, *, expected_per_token, billing_revision):
+        successor = replace(db.get_agent(root_id), id="successor", provider=provider)
+        db.add_agent(successor)
+        db.conn.execute("INSERT INTO session_switches (root_id, to_provider, state, new_root_id, workers_moved, "
+                        "created_at) VALUES (?, ?, 'done', ?, ?, ?)",
+                        (root_id, provider, successor.id, 1, now))
+        return {"root_id": successor.id, "workers_moved": 1}
+
+    monkeypatch.setattr(session_switch, "switch", move)
+    path = "/v1/sessions/root/switch-provider"
+    status, choices = _send("GET", path)
+    assert status == 200
+    assert choices["workers"] == 1
+    target = next(t for t in choices["targets"] if t["provider"] == "codex")
+    assert target["available"]
+    assert _send("POST", path, {"provider": " "})[0] == 400
+    assert _send("POST", "/v1/sessions/worker/switch-provider", {"provider": "codex"})[0] == 400
+    status, result = _send("POST", path, {"provider": target["provider"], "per_token": target["per_token"]})
+    assert status == 200
+    assert result["workers_moved"] == 1 and db.get_agent(result["root_id"]).provider == "codex"
+    transcript = f"/v1/agents/{result['root_id']}/transcript"
+    status, history = _send("GET", transcript)
+    assert status == 200 and history["provider_switch"] == {"provider": "codex", "workers_moved": 1}
+    assert _send("GET", f"{transcript}?after={history['cursor']}")[1]["provider_switch"] == history["provider_switch"]
+
+
+@pytest.mark.variant("The POST must reparent a live worker before its Stop and route the next assign and review")
+@pytest.mark.slow("The feature's one end-to-end test drives real git worktrees and spawns (~250 subprocesses)")
+def test_session_switch_round_trip(db, repo, setup, world, monkeypatch):
+    from dataclasses import replace
+
+    from brindle import mcp_server, procs, tasks, workspaces
+
+    busy_ws, _, busy_task, _ = setup
+    old = db.get_agent("boss")
+    root_ws = db.get_workspace(old.workspace_id)
+    idle_ws = workspaces.create(db, str(repo), "feat/usage").workspace
+    idle = replace(db.get_agent("w1"), id="idle", workspace_id=idle_ws.id, tmux_window="@idle",
+                   status="idle", task="Describe flag usage")
+    db.add_agent(idle)
+    idle_task = tasks.record_started(db, root_ws, idle, idle.profile, idle.task, "assign",
+                                     isolate=True, branch=idle_ws.branch, done_when=None, files=None,
+                                     depends_on=None, weight="medium")
+    _session(db, repo, root_id="other")
+    db.add_agent(replace(idle, id="other-idle", parent_id="other", workspace_id=root_ws.id, tmux_window="@other-idle"))
+    db.add_agent(replace(idle, id="other-busy", parent_id="other", workspace_id=root_ws.id,
+                         status="processing", tmux_window="@other-busy"))
+    unrelated = agents.tree(db, "other")
+
+    # Keep a Claude reviewer eligible so the review launch exercises the session pin.
+    (repo / ".brindle" / "config.local.json").write_text(json.dumps({
+        "review_profile": "review.claude-sonnet.high", "reviewer_fallbacks": ["review.gpt"],
+    }))
+    world["installed"] = {"claude", "codex"}
+    monkeypatch.setattr(agents, "spawn", REAL_SPAWN)
+    launched = []
+    processes = {a.id: a.provider for a in agents.tree(db, old.id)}
+
+    def launch(db, agent, ws, **kw):
+        if not launched:
+            assert not processes
+            assert all(db.get_agent(a.id).status == "paused" for a in (old, idle, db.get_agent("w1")))
+        launched.append(agent.provider)
+        processes[agent.id] = agent.provider
+        db.set_status(agent.id, "processing")
+
+    def stop(ids, **kwargs):
+        for agent_id in ids:
+            processes.pop(agent_id, None)
+
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr(procs, "stop", stop)
+    monkeypatch.setattr(procs, "agent_pids", lambda ids, **kw: {aid: {1} for aid in ids if aid in processes})
+    monkeypatch.setattr("brindle.quota.refresh_codex", lambda: False)
+
+    def worker_for(task):
+        return db.get_agent(db.get_task(task.id).agent_id)
+
+    def assert_isolated():
+        assert agents.tree(db, "other") == unrelated
+        assert session_switch.routing_pin(db, "other") is None
+
+
+    busy_id = worker_for(busy_task).id
+    switch_path = f"/v1/sessions/{old.id}/switch-provider"
+    body = {"provider": "codex", "per_token": False}
+    status, result = _send("POST", switch_path, body)
+    assert status == 200, result
+    successor = db.get_agent(result["root_id"])
+    assert successor.id != old.id and successor.parent_id is None
+    assert (successor.provider, successor.workspace_id) == ("codex", root_ws.id)
+    assert db.get_agent(old.id).status == "paused"
+    assert result["workers_moved"] == 2
+    assert launched == ["codex"] * 3
+
+    moved_idle = worker_for(idle_task)
+    assert moved_idle.id == idle.id
+    assert (moved_idle.provider, moved_idle.parent_id, moved_idle.workspace_id) == ("codex", successor.id, idle_ws.id)
+    moved_busy = worker_for(busy_task)
+    assert moved_busy.id == busy_id
+    assert (moved_busy.provider, moved_busy.parent_id, moved_busy.workspace_id) == ("codex", successor.id, busy_ws.id)
+
+    transcript = f"/v1/agents/{successor.id}/transcript"
+    status, history = _send("GET", transcript)
+    assert status == 200 and history["provider_switch"] == {"provider": "codex", "workers_moved": 2}
+    before_repeat = db.list_agents()
+    assert _send("POST", switch_path, body) == (200, result)
+    assert _send("GET", transcript) == (200, history)
+    status, delta = _send("GET", f"{transcript}?after={history['cursor']}")
+    assert status == 200 and delta["messages"] == [] and delta["cursor"] == history["cursor"]
+    assert db.list_agents() == before_repeat
+
+    monkeypatch.setenv("BRINDLE_AGENT_ID", successor.id)
+    reply = asyncio.run(mcp_server.assign(task="Validate flag examples", branch="feat/examples", weight="medium"))
+    [assigned] = [t for t in db.list_tasks(str(repo)) if t.branch == "feat/examples"]
+    assert assigned.state == "started", reply
+    assert (worker_for(assigned).provider, assigned.caller_id) == ("codex", successor.id)
+
+    status, review = _send("POST", f"/v1/workspaces/{busy_ws.id}/review")
+    assert status == 200, review
+    reviewer = db.get_agent(review["reviewer"])
+    assert (reviewer.provider, reviewer.workspace_id) == ("codex", busy_ws.id)
+
+    db.set_status(moved_idle.id, "idle")
+    db.set_status(worker_for(assigned).id, "idle")
+    status, result = _send("POST", f"/v1/sessions/{successor.id}/switch-provider",
+                           {"provider": "claude", "per_token": False})
+    assert status == 200, result
+    returned = db.get_agent(result["root_id"])
+    assert returned.id not in (old.id, successor.id)
+    assert (returned.provider, returned.workspace_id, result["workers_moved"]) == ("claude", root_ws.id, 3)
+    assert db.get_agent(successor.id).status == "paused"
+    for task in (idle_task, assigned):
+        worker = worker_for(task)
+        assert (worker.provider, worker.parent_id) == ("claude", returned.id)
+    worker = worker_for(busy_task)
+    assert (worker.provider, worker.parent_id, worker.workspace_id) == ("claude", returned.id, busy_ws.id)
+    assert_isolated()
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_cli_moves_the_current_session(db, repo, monkeypatch, inside):
+    from dataclasses import replace
+
+    ws = _session(db, repo)
+    def move(db, root_id, provider, now, *, billing_revision=None):
+        old = db.get_agent(root_id)
+        successor = replace(old, id=f"{old.id}-next", provider=provider)
+        db.add_agent(successor)
+        return {"root_id": successor.id, "workers_moved": 0}
+
+    monkeypatch.setattr(session_switch, "switch", move)
+    monkeypatch.chdir(repo)
+    if inside:
+        _session(db, repo, root_id="other")
+        monkeypatch.setenv("BRINDLE_AGENT_ID", "root")
+        monkeypatch.setattr(session_switch, "targets", lambda *args: [
+            {"provider": "codex", "available": True, "billing_revision": "free"}])
+        monkeypatch.setattr(cli, "_outlive_terminal", lambda: None)
+        monkeypatch.setattr("brindle.spawn.orphan", lambda argv: cli.switch_session_cmd(*argv[-3:]) or 0)
+    else:
+        monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+        monkeypatch.setattr(agents, "find_running", lambda db, ws, profile: db.get_agent("root"))
+    result = CliRunner().invoke(cli.app, ["switch", "codex"])
+    assert result.exit_code == 0, result.output
+    assert {a.id: a.provider for a in db.list_agents(ws.id)} == {
+        "root": "claude", **({"other": "claude"} if inside else {}), "root-next": "codex",
+    }

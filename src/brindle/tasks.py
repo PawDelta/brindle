@@ -1661,7 +1661,11 @@ def _notify_interrupted(db: DB, t: Task) -> None:
 
 def _release_failed_start(db: DB, t: Task, *, forced: bool = False) -> str | None:
     """Warn only on a new interruption, without masking the launch error."""
-    state = db.release_failed_start(t.id, forced=forced)
+    with session_queue_lock(db, t.caller_id):
+        current = db.get_task(t.id)
+        if not current or current.caller_id != t.caller_id:
+            return None
+        state = db.release_failed_start(t.id, forced=forced)
     if state == "interrupted":
         with contextlib.suppress(Exception):
             _notify_interrupted(db, t)
@@ -1730,7 +1734,10 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     with contextlib.ExitStack() as slot:
         if not _take_forced_slot(db, slot):
             raise ForcedStartBusy()
-        claimed, refused = _claim_admitted(db, t, lambda key: db.claim_forced_task(key, guarded=True))
+        try:
+            claimed, refused = _claim_admitted(db, t, lambda key: db.claim_forced_task(key, guarded=True))
+        except autopilot.RouteUnavailable as exc:
+            raise ValueError(str(exc)) from exc
         if refused:
             raise ValueError(f"Task {task_id} can't start now: the repo's policy refused it: {refused}")
         if not claimed:
@@ -1881,12 +1888,31 @@ def held(db: DB, t: Task) -> bool:
     return _consent_holds(db, t) or session_paused(db, t) or plan_holds(db, t)
 
 
+def _queued_consent(db: DB, t: Task):
+    from brindle import session_switch
+
+    if t.waiting != CLAUDE_CONSENT_WAIT:
+        return None
+    with db.tx() as c:
+        row = c.execute("SELECT item FROM task_worker_consents WHERE task_id=?", (t.id,)).fetchone()
+        current = db.get_task(t.id)
+        if row is None or current is None or current.state != "pending":
+            return row
+        pin = session_switch.routing_pin(db, current.caller_id)
+        provider = json.loads(row["item"]).get("provider")
+        if not pin or not provider or provider == pin:
+            return row
+        c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (t.id,))
+        c.execute("UPDATE tasks SET waiting=NULL, waiting_since=NULL WHERE id=? AND waiting=?",
+                  (t.id, CLAUDE_CONSENT_WAIT))
+    bus.publish(db, "inbox.changed", repo_root=t.repo_root, task_id=t.id)
+    return None
+
+
 def _consent_holds(db: DB, t: Task) -> bool:
     from brindle import preflight, providers
 
-    if t.waiting != CLAUDE_CONSENT_WAIT:
-        return False
-    row = db.conn.execute("SELECT item FROM task_worker_consents WHERE task_id=?", (t.id,)).fetchone()
+    row = _queued_consent(db, t)
     return row is not None and (json.loads(row["item"])["id"] != preflight.CLAUDE_ONBOARDING
                                 or not providers.claude_onboarded())
 
@@ -1926,7 +1952,7 @@ def _reconcile_key_consent(db: DB, t: Task, caller_ws: Workspace) -> None:
 
     if t.waiting != CLAUDE_CONSENT_WAIT or t.state != "pending":
         return
-    row = db.conn.execute("SELECT item FROM task_worker_consents WHERE task_id=?", (t.id,)).fetchone()
+    row = _queued_consent(db, t)
     if row is None or (item := json.loads(row["item"]))["id"] != preflight.CLAUDE_API_KEY:
         return
     try:
@@ -2090,44 +2116,67 @@ def _queued_branch(task: Task, profile: str) -> str | None:
     return task.branch
 
 
-def start_queued(db: DB, task: Task) -> Agent | None:
-    """Start a queued task now that its dependencies are met, cutting its
-    branch from the caller workspace's current (updated) base, or from a
-    merge commit of its own session's dependency that base lacks
-    (``_holder_start``); never from another session's branch. Returns None
-    when the launch is held for Claude Code's first-run consent."""
-    from brindle import preflight
+def _queued_route(db: DB, task: Task, pin: str | None) -> Task:
+    """Resolve the queued model before the policy checks its launch."""
+    from brindle import cascade
+    from brindle.autopilot import choose_profile, profile_weight
     from brindle.config import load_repo_config
 
+    profile = task.profile
+    cfg = load_repo_config(task.repo_root)
+    weight_order = {"light": 0, "medium": 1, "heavy": 2, "advanced": 3, "reasoning": 3, "complex": 3}
+    ceiling = cfg.max_weight if (cfg.max_weight and cfg.max_weight in weight_order) else None
+    off_provider = pin and not cascade.on_provider([profile], task.repo_root, pin)
+    over_ceiling = (ceiling and profile
+                    and weight_order.get(profile_weight(profile, cfg, task.repo_root), 0) > weight_order[ceiling])
+    if not off_provider and not over_ceiling:
+        return task
+    weight = task.weight
+    if ceiling and weight_order.get(weight, 0) > weight_order[ceiling]:
+        weight = ceiling
+    profile, _ = choose_profile(db, task.caller_id or "", task.repo_root, task=task.task_text,
+                                requested=profile if not weight and not off_provider else None,
+                                files=_loads(task.files), weight=weight, agent=task_agent(db, task.id),
+                                require_available=bool(off_provider),
+                                policy={"mode": task.mode, "branch": task.branch})
+    return replace(task, profile=profile, weight=weight)
+
+
+def session_queue_lock(db: DB, caller_id: str | None, *, transfer: bool = False):
+    """Launches may run together, but ownership cannot move during delegation."""
+    owner = hashlib.sha256((caller_id or "").encode()).hexdigest()[:16]
+    return filelock.locked(os.path.realpath(db.path) + f".queue-{owner}.lock", shared=not transfer)
+
+
+def start_queued(db: DB, task: Task) -> Agent | None:
+    with session_queue_lock(db, task.caller_id):
+        return _start_owned_task(db, task)
+
+
+def _start_owned_task(db: DB, task: Task) -> Agent | None:
+    """Launch the admitted profile, including normal provider preflight."""
+    from brindle import cascade, preflight, session_switch
+
+    current = db.get_task(task.id)
+    # Direct starts use the same policy and model resolution as a queue sweep.
+    if current and current.state == "pending":
+        claimed, refusal = _claim_admitted(db, task, db.claim_task)
+        if not claimed:
+            raise agents.AgentError(refusal or "Queued task is no longer available to launch")
+        current = db.get_task(task.id)
+    if not current or current.state != "starting" or current.caller_id != task.caller_id:
+        raise agents.AgentError("Queued task ownership changed before launch")
+    task = current
     caller_ws = db.get_workspace(task.caller_ws_id)
     if caller_ws is None:
         raise agents.AgentError(f"workspace {task.caller_ws_id} for queued task {task.id} is gone")
     caller = db.get_agent(task.caller_id) if task.caller_id else None
+    pin = session_switch.routing_pin(db, task.caller_id)
+    if pin and not cascade.on_provider([task.profile], task.repo_root, pin):
+        raise agents.AgentError(f"session is now pinned to {pin}")
     profile = task.profile
     launch_weight = task.weight
     agent_name = task_agent(db, task.id)
-    cfg = load_repo_config(caller_ws.repo_root)
-    weight_order = {"light": 0, "medium": 1, "heavy": 2, "advanced": 3, "reasoning": 3, "complex": 3}
-    ceiling = cfg.max_weight if (cfg.max_weight and cfg.max_weight in weight_order) else None
-    if ceiling and profile:
-        from brindle.autopilot import profile_weight, choose_profile
-        pw = profile_weight(profile, cfg, caller_ws.repo_root)
-        if weight_order.get(pw, 0) > weight_order[ceiling]:
-            if task.weight:
-                effective_weight = ceiling if weight_order.get(task.weight, 0) > weight_order[ceiling] else task.weight
-                routed_profile, _learned = choose_profile(
-                    db, task.caller_id or "", caller_ws.repo_root,
-                    requested=None,
-                    weight=effective_weight,
-                    task=task.task_text,
-                    files=_loads(task.files),
-                    agent=agent_name,
-                )
-                profile = routed_profile
-                launch_weight = effective_weight
-                db.update_task(task.id, profile=profile, weight=effective_weight)
-            else:
-                choose_profile(db, task.caller_id or "", caller_ws.repo_root, requested=profile, weight=None)
 
     branch = _queued_branch(task, profile)
     try:
@@ -2317,7 +2366,7 @@ def _launch_refusal(db: DB, t: Task) -> str | None:
         files=_loads(t.files) or None, weight=t.weight, branch=t.branch, actor=caller,
         running_workers=running, **({"resolved": resolved} if resolved else {}),
     )
-    return None if d.allowed else d.reason
+    return None if d.allowed else (d.reason or "assignment denied")
 
 
 def _claim_admitted(db: DB, t: Task, claim) -> tuple[bool, str | None]:
@@ -2325,16 +2374,33 @@ def _claim_admitted(db: DB, t: Task, claim) -> tuple[bool, str | None]:
     ``db.claim_forced_task``) if the repo's policy lets it start now:
     (claimed, the policy's refusal). Under ``_launch_lock``, so the slot it
     takes counts for the next start's decision."""
+    from brindle import autopilot, session_switch
+
     with _launch_lock(t.repo_root):
         now = db.get_task(t.id)
-        if now is None or now.state != "pending" or _consent_holds(db, now):
+        if (now is None or now.state != "pending" or now.caller_id != t.caller_id
+                or now.caller_ws_id != t.caller_ws_id or _consent_holds(db, now)):
             return False, None
-        refused = _launch_refusal(db, now)
-        if refused:
-            return False, refused
-        if not claim(t.id):
-            return False, None
-        return True, None
+        pin = session_switch.routing_pin(db, now.caller_id)
+        try:
+            routed = _queued_route(db, now, pin)
+            refused = _launch_refusal(db, routed)
+        except autopilot.RouteUnavailable:
+            raise
+        except autopilot.AutopilotError as exc:
+            refused = str(exc) or "no eligible worker profile"
+        # Policy and model selection can take time. Commit their exact inputs
+        # with the claim only if a handover or queue edit hasn't superseded them.
+        with db.tx() as c:
+            if db.get_task(t.id) != now or session_switch.routing_pin(db, now.caller_id) != pin:
+                return False, None
+            if refused:
+                return False, refused
+            if not claim(t.id):
+                return False, None
+            if routed != now:
+                c.execute("UPDATE tasks SET profile=?, weight=? WHERE id=?", (routed.profile, routed.weight, t.id))
+            return True, None
 
 
 _start_guard: contextvars.ContextVar[str | None] = contextvars.ContextVar("start_guard", default=None)
@@ -2430,13 +2496,16 @@ def _claim_fair(db: DB, t: Task) -> tuple[bool, str | None, str | None]:
     so the check and the slot it allows are one step across every repo:
     (claimed, the policy's refusal, why it must wait its turn instead). A
     task told to wait stays pending."""
-    from brindle import fair_share
+    from brindle import autopilot, fair_share
 
     with fair_share.machine_lock():
         why = fair_share.wait_reason(db, t) if agents.launches_process(t.profile, t.repo_root) else None
         if why:
             return False, None, why
-        claimed, refused = _claim_admitted(db, t, lambda tid: db.claim_task(tid, guard=_start_guard.get()))
+        try:
+            claimed, refused = _claim_admitted(db, t, lambda tid: db.claim_task(tid, guard=_start_guard.get()))
+        except autopilot.RouteUnavailable as exc:
+            return False, None, str(exc)
         return claimed, refused, None
 
 
@@ -2558,10 +2627,12 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
     if t.caller_id and not _replying.get():
         try:
             new_ws = db.get_workspace(new_worker.workspace_id)
-            if t.waiting == CLAUDE_CONSENT_WAIT:
+            started = db.get_task(t.id)
+            waiting = started.waiting if started else None
+            if waiting == CLAUDE_CONSENT_WAIT:
                 text = f"Started {new_worker.id} for task {t.id} after Claude Code consent."
-            elif t.waiting:
-                text = f"Started {new_worker.id} for task {t.id} (was waiting for room: {t.waiting})."
+            elif waiting:
+                text = f"Started {new_worker.id} for task {t.id} (was waiting for room: {waiting})."
             elif _loads(t.depends_on):
                 text = f"Started {new_worker.id} (was waiting on {dep_ref})."
             else:   # just queued by assign/handoff, which replied with the task id
@@ -2762,7 +2833,12 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
         if why:
             return wait(why)
         if not claimed:
-            reason = f"the repo's policy refused it: {refused}" if refused else "it was started or cancelled meanwhile"
+            if not refused:
+                current = db.get_task(new.id)
+                if current and current.state == "pending":
+                    return f"Requeued {label} as {new.id}. It is pending dispatch."
+                raise ValueError(f"Requeued {label} as {new.id}, but it was started or cancelled meanwhile.")
+            reason = f"the repo's policy refused it: {refused}"
             _cancel(db, new.id, reason)
             raise ValueError(f"Requeued {label} as {new.id}, but it didn't start: {reason}.")
         try:
