@@ -867,7 +867,8 @@ class Team:
 
     def push_index(self) -> bool:
         """Push the repository's read-only rules index when its content changed and the repository is
-        still linked: True when sent."""
+        still linked when it is sent (read after the index is built, which can outlast the link): True
+        when sent."""
         from brindle import chat_cache
 
         if not self.linked():
@@ -875,6 +876,8 @@ class Team:
         index = rules_index(self.repo_root, self.address)
         org = self.api.org
         if chat_cache.person(self.db, org, f"index:{self.address}") == index["hash"]:
+            return False
+        if not self.linked():
             return False
         self.api.push_index(index)
         chat_cache.set_person(self.db, org, f"index:{self.address}", index["hash"])

@@ -504,6 +504,26 @@ def test_r2_a_link_lost_during_the_grouping_stops_the_sends(db, tmp_path, pro, t
     assert s.title == "bare except"
 
 
+def test_r2_a_link_lost_while_the_index_is_built_stops_the_push(db, tmp_path, pro, team, monkeypatch):
+    """The channel is left while a changed rules index is read and masked: it is not pushed."""
+    from brindle import chat_cache
+
+    root = str(tmp_path)
+    pack = tmp_path / ".brindle" / "rules" / "style.md"
+    pack.parent.mkdir(parents=True)
+    pack.write_text("---\nname: style\n---\nUse snake_case.\n")
+    build = learned_rules.rules_index
+
+    def unlinking(repo_root, address):
+        chat_cache.forget_conv(db, TEAM_ORG, "c_search")
+        return build(repo_root, address)
+
+    monkeypatch.setattr(learned_rules, "rules_index", unlinking)
+
+    assert not learned_rules.push_index_quietly(db, root)
+    assert team.indexes == []
+
+
 def test_r2_findings_upload_with_a_stable_key(db, tmp_path, pro, team):
     from brindle.db import Agent, Workspace
     from brindle.pro import session_log
