@@ -182,14 +182,16 @@ def test_l2_a_recorded_decision_is_queued_for_the_library(db, monkeypatch):
 
 def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_is_gone(db, monkeypatch):
     """The outbox sends later: a decision whose repository no live channel links by then, or a row that
-    names no repository, is refused (``unlinked_repo``) without a server call. An accepted proposal is
-    not a repository's decision and still goes."""
+    names no repository, is refused (``unlinked_repo``) without a server call. A decision whose
+    repository is still linked goes, and so does an accepted proposal, which is not a repository's."""
     from brindle import chat_cache, plan_outbox
     from brindle.pro import chat_link
 
     _mcp_process(monkeypatch, ("org_a", "usr_me"))
     _link_channel(db, "org_a", ["github.com/acme/search"])
+    _link_channel(db, "org_a", ["github.com/acme/billing"], conv="c_billing")
     made, _ = knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis", session="lead")
+    still, _ = knowledge.record_decision(db, "github.com/acme/billing", "ledger", "Use Postgres", session="lead")
     plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("legacy", "/library", {"title": "Decision: old",
                                                                                "text": "# old"}), kind="decision")
     plan_outbox.queue_chat(db, "usr_me", "org_a/library", ("proposal-r1", "/library", {
@@ -198,14 +200,14 @@ def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_
 
     api = chat_link.ChatApi("org_a")
     sent = []
-    monkeypatch.setattr(api, "_request", lambda method, path, form: sent.append(path) or {"id": "doc_1"})
+    monkeypatch.setattr(api, "_request", lambda method, path, form: sent.append(form["title"]) or {"id": "doc_1"})
     plan_outbox.deliver_chat(db, "usr_me", "org_a/library", lambda tail, body: api.outbox_send("library", tail, body))
 
     states = {r["client_id"]: (r["state"], r["code"]) for r in db.conn.execute(
         "SELECT client_id, state, code FROM plan_outbox WHERE doc='org_a/library'")}
-    assert states == {made["id"]: ("refused", "unlinked_repo"), "legacy": ("refused", "unlinked_repo"),
-                      "proposal-r1": ("sent", None)}
-    assert sent == ["/analysis-docs"]
+    assert states == {made["id"]: ("refused", "unlinked_repo"), still["id"]: ("sent", None),
+                      "legacy": ("refused", "unlinked_repo"), "proposal-r1": ("sent", None)}
+    assert sent == ["Decision: ledger", "Backlog"]
 
 
 def _mcp_process(monkeypatch, account):
@@ -259,7 +261,7 @@ def test_mcp_decisions_are_rechecked_when_the_daemon_changes_state_during_the_si
     from brindle import chat_cache, plan_outbox
     from brindle.pro import chat_link, session_log
 
-    chat_cache.set_person(db, "org_a", "on_since", 1)
+    _link_channel(db, "org_a", ["github.com/acme/search"])     # eligible until the daemon changes state
     _mcp_process(monkeypatch, None)
 
     def read():
