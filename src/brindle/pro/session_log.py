@@ -9,7 +9,7 @@ refused row never leaves a gap that would stop every later batch. ``send_row`` i
 for these rows; the chat link runs it.
 
 Whether a session is offered is decided in one place. The uploader makes the full check each tick
-(``_context``: not private, not scratch, a repository address, a channel linked to it that the person is
+(``_context``: not shell, not private, not scratch, a repository address, a channel linked to it that the person is
 in, not started while chat was off) and records the channel in the session's row; ``offered`` reads that
 row and the cache, and answers "not offered" whenever it cannot tell.
 """
@@ -27,7 +27,7 @@ from collections.abc import Callable
 from typing import Any
 
 from brindle import bus, chat_cache, plan_outbox
-from brindle.db import DB
+from brindle.db import DB, Agent
 from brindle.redact import mask_data
 
 RENEW_SECONDS = 60          # a running session's status is renewed this often (section 5.11)
@@ -87,6 +87,10 @@ def _owner(db: DB, org: str) -> str | None:
     return str(sub) if sub else None
 
 
+def _is_shell(root: Agent | None) -> bool:
+    return root is not None and root.provider == "shell"
+
+
 def offered(db: DB, root_id: str) -> bool:
     """Whether a session is offered to the team: not private, a repository with an address, linked to
     an active channel the person is in. The channel recorded with the offer is read again from the cache,
@@ -95,6 +99,8 @@ def offered(db: DB, root_id: str) -> bool:
     try:
         found = row(db, root_id)
         if found is None or found["private"] or not found["org"] or not found["conv"]:
+            return False
+        if _is_shell(db.get_agent(root_id)):
             return False
         conv = chat_cache.conv_row(db, found["org"], found["conv"])
         return bool(chat_cache.active_channel(conv) and _owner(db, found["org"]))
@@ -138,6 +144,8 @@ def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
     finishes that offer first, so a return to it is a new start too, never a resumption over the gap."""
     with _lock(root_id):
         with db.tx() as c:
+            if _is_shell(db.get_agent(root_id)):
+                return False
             before = c.execute("SELECT org, conv, private, log_seq FROM chat_sessions WHERE root_id=?",
                                (root_id,)).fetchone()
             if before is not None and before["private"]:
@@ -244,6 +252,8 @@ def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
 
     found = row(db, root_id) or {}
     root = db.get_agent(root_id)
+    if _is_shell(root):
+        raise ValueError("shell sessions have no Team chat status")
     ws = db.get_workspace(root.workspace_id) if root else None
     address = chat_cache.repo_address(ws.repo_root) if ws else None
     if root is None or ws is None or not address:
@@ -290,6 +300,8 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
         found = row(db, root_id)
         if found is None or not found["org"] or not found["conv"] or found["private"]:
             return None
+        if _is_shell(db.get_agent(root_id)):
+            return None
         owner = _owner(db, found["org"])
         return (found, owner) if owner is not None else None
 
@@ -323,6 +335,8 @@ def _queue_events(db: DB, root_id: str, events: list[dict]) -> int:
     transaction. How many were queued (the caller wakes the link once it commits)."""
     found = row(db, root_id)
     if not events or found is None or found["private"] or not found["org"] or not found["conv"]:
+        return 0
+    if _is_shell(db.get_agent(root_id)):
         return 0
     owner = _owner(db, found["org"])
     if owner is None:
@@ -689,7 +703,7 @@ def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -
 
     root = db.get_agent(root_id)
     found = row(db, root_id)
-    if root is None or root.parent_id is not None or (found and found["private"]):
+    if root is None or _is_shell(root) or root.parent_id is not None or (found and found["private"]):
         return None
     ws = db.get_workspace(root.workspace_id)
     if ws is None or scratch.is_scratch(ws.repo_root):
@@ -722,6 +736,16 @@ def _live_roots(db: DB) -> dict[str, Any]:
         for s in sessions.live(db, repo_root, panes, owners):
             out[s.root.id] = s.root
     return out
+
+
+def _finish_offer(db: DB, root_id: str, now: float) -> None:
+    # Retire a stale shell offer locally without publishing even a finish.
+    with _lock(root_id):
+        if _is_shell(db.get_agent(root_id)):
+            with db.tx() as c:
+                c.execute("UPDATE chat_sessions SET conv='' WHERE root_id=?", (root_id,))
+            return
+    queue_status(db, root_id, "finish", now)
 
 
 class Uploader:
@@ -763,7 +787,7 @@ class Uploader:
                                           (org,)).fetchall():
             if root_id not in live:        # it ended (or paused): finished, until it is offered again
                 try:
-                    queue_status(db, root_id, "finish", now)
+                    _finish_offer(db, root_id, now)
                 except ValueError:
                     with db.tx() as c:
                         _save(c, root_id, conv="")
@@ -775,7 +799,7 @@ class Uploader:
         found = row(db, root_id)
         if conv is None:
             if found and found["conv"]:
-                queue_status(db, root_id, "finish", now)
+                _finish_offer(db, root_id, now)
                 tell_session_changed(db, org, root_id)       # no longer offered
             return
         if note_offered(db, root_id, org, conv):
