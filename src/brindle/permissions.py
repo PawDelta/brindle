@@ -797,9 +797,12 @@ def restricted_never(req: Request, write_files: bool) -> Decision | None:
         return None if _restricted_tool(req.tool) else never("an MCP tool other than brindle's own read-only ones")
     if req.kind != "bash" or not req.command:
         return None
-    from brindle import permission_groups
+    from brindle import permission_groups, restricted_shell
 
     command = req.command
+    # Forms that move or multiply what the operand check reads, or change what git or another program runs.
+    if (what := restricted_shell.refusal(command, cwd=req.cwd or req.worktree, worktree=req.worktree)) is not None:
+        return never(what)
     if _shell_reads_outside(req):
         return never("a file outside its worktree")
     for sub, args in _git_calls(command, loose=True):

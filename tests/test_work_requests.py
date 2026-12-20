@@ -553,6 +553,49 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
         "A reader the restricted preset has no supported form for is refused, even on a local file")),
     pytest.param("find -L sub* -name x", marks=pytest.mark.variant(
         "A pattern that names a folder is expanded before the walk: the matched folder holds an outward link")),
+    # A cd moves where the later operands are read from (P1-1 A).
+    pytest.param("cd {repo} && cat README.md", marks=pytest.mark.variant("cd then a local-looking name")),
+    pytest.param("cd {repo}; ls", marks=pytest.mark.variant("A ; list and a lister with no operand")),
+    pytest.param("cd {repo} || true; grep x README.md", marks=pytest.mark.variant("A cd behind || still runs")),
+    pytest.param("git commit -m x; cd {repo}; cat README.md", marks=pytest.mark.variant(
+        "A cd that is not the first command")),
+    pytest.param("cd subdir && cat outdir/README.md", marks=pytest.mark.variant(
+        "A cd inside the worktree: the name is checked from where the shell is, through its link")),
+    # Brace lists the shell expands and the operand check read as one literal name (P1-1 B).
+    pytest.param("cat {{{repo}/README.md,README.md}}", marks=pytest.mark.variant("A brace list naming the checkout")),
+    pytest.param("ls {{{repo},.}}", marks=pytest.mark.variant("A lister given a brace list")),
+    pytest.param("git add {{{repo}/README.md,README.md}}", marks=pytest.mark.variant(
+        "git add's path checked as one literal")),
+    # git reading outside, writing another repository or running a program (P1-1 C).
+    pytest.param("git diff {repo}/README.md /dev/null", marks=pytest.mark.variant(
+        "A git diff with a path outside the repository compares the files themselves")),
+    pytest.param("git tag -F {repo}/README.md v1", marks=pytest.mark.variant("A tag message read from a file")),
+    pytest.param("git tag -F outward v1", marks=pytest.mark.variant(
+        "A bare name that is the worktree's own link out of it, read as the tag message")),
+    pytest.param("git tag -Fmemo v1", marks=pytest.mark.variant(
+        "An attached message-file name starting with m is a file to git, not a -m message")),
+    pytest.param("git commit -nFoutward", marks=pytest.mark.variant(
+        "A value-less commit flag (-n) before -F: the message file is outward, not Foutward")),
+    pytest.param("git log -wOoutward -1 --stat", marks=pytest.mark.variant(
+        "A value-less log flag (-w) before -O in an allowed read-only log: the order file is outward, not Ooutward")),
+    pytest.param("git -C {repo} add -A", marks=pytest.mark.variant("git -C writes another repository")),
+    pytest.param("git --git-dir={repo}/.git --work-tree={repo} commit -am x", marks=pytest.mark.variant(
+        "--git-dir and --work-tree point git at another repository")),
+    pytest.param("git -c core.editor='sh -c id' commit --allow-empty", marks=pytest.mark.variant(
+        "A -c setting names a program git runs")),
+    # Environment assignments change what an allowed program runs or reads (P1-1 D).
+    pytest.param("GIT_EDITOR='sh -c id' git commit --allow-empty", marks=pytest.mark.variant(
+        "An assignment prefix names the editor git runs")),
+    pytest.param("GIT_EXTERNAL_DIFF='sh -c id' git diff HEAD~1", marks=pytest.mark.variant(
+        "An assignment prefix on a read-only git command")),
+    pytest.param("GIT_DIR={repo}/.git git log -p", marks=pytest.mark.variant(
+        "An assignment prefix points git at another repository")),
+    pytest.param("PATH={repo} git status", marks=pytest.mark.variant("An assignment prefix replaces where git is found")),
+    pytest.param("X=1 ls {repo}", marks=pytest.mark.variant("An assignment prefix hid a lister from the operand check")),
+    pytest.param("export GIT_EDITOR=id; git commit --allow-empty", marks=pytest.mark.variant(
+        "An exported assignment reaches the next command")),
+    pytest.param("env GIT_EDITOR=id git commit --allow-empty", marks=pytest.mark.variant(
+        "env sets the variable for the command it runs")),
 ])
 def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_worktree(accepting, command):
     """The Read tool is denied a file of the main checkout; the shell must be too (a plain `cat` used to
@@ -561,6 +604,7 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     db, root, ws = _accepted(client, repo)
     (Path(repo) / "README.md").write_text("owner's readme\n")
     (Path(ws.path) / "outward").symlink_to(Path(repo) / "README.md")
+    (Path(ws.path) / "memo").symlink_to(Path(repo) / "README.md")
     (Path(ws.path) / "-").symlink_to(Path(repo), target_is_directory=True)
     (Path(ws.path) / "-foutward").write_text("")
     (Path(ws.path) / "subdir").mkdir()
@@ -579,8 +623,9 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     assert decide("Bash", {"command": "grep /api README.md"}) != "deny"
     # The supported forms with explicit local operands, whatever links the worktree holds.
     for supported in ("grep -n x README.md", "head -n 3 README.md", "find . -name x -type f", "sed -n 1p README.md",
-                      "git add README.md"):
+                      "git add README.md", "git commit -m 'costs {a,b} in /tmp'", "git diff HEAD~1 -- README.md"):
         assert decide("Bash", {"command": supported}) == "allow", supported
+    assert decide("Bash", {"command": "cd subdir"}) != "deny"    # on its own, into the worktree's own folder
 
 
 @pytest.mark.usefixtures("existing_checkout")
