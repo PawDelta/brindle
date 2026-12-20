@@ -262,19 +262,19 @@ def _dispatch(db: DB, gate: Gate, home: Workspace) -> str:
     return autopilot.check_in_background(db, gate.root_id, home, gate.milestone.position, queue=True)
 
 
-def push_milestones(db: DB, gate: Gate) -> list[tuple[Milestone, str]]:
+def push_milestones(db: DB, gate: Gate, ws: Workspace) -> list[tuple[Milestone, str]]:
     rows = db.milestones(gate.root_id)
     source = next((m for m in rows if m.title == gate.milestone.title), None)
     if source is None:
         return []
     direct = autopilot.push_target(db, source)
     if direct:
-        return [(source, direct)]
+        return [(source, direct)] if _same_repo(db, gate.root_id, source, ws) else []
     result = []
     for m in rows:
         if target := autopilot.push_target(db, m):
             follows = autopilot.push_follows(db, m)
-            if follows is None or source.title in follows:
+            if (follows is None or source.title in follows) and _same_repo(db, gate.root_id, m, ws):
                 result.append((m, target))
     return result
 

@@ -608,23 +608,69 @@ def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_sessio
 def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     _, ws = root
     git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], ws.path)
+    base = git.head(ws.path)
     for worker, follows in (("a", ["A", "B"]), ("b", ["B", "A"])):
         autopilot.set_goal(db, "boss", "Publish", [
             ("A", "true", None), ("B", "true", None),
             ("CI", "gh pr checks 678", None, None, None, None, "678", follows)])
         m = db.milestones("boss")[2]
-        autopilot.wait_for_push(db, m, "678", worker, "old")
-    pushed = "only-b"
+        (Path(ws.path) / worker).write_text(worker)
+        git.run(["add", worker], ws.path)
+        git.run(["commit", "-qm", worker], ws.path)
+        autopilot.wait_for_push(db, m, "678", git.head(ws.path), base)
+    both = git.head(ws.path)
+    git.run(["checkout", "-qb", "only-b", base], ws.path)
+    git.run(["cherry-pick", both], ws.path)
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(git, "is_ancestor", lambda *args: False)
-    monkeypatch.setattr(git, "out_once", lambda args, path: "+ a" if args[2] == "a" and pushed == "only-b" else "- part")
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green"))
-    for pushed, expected in (("only-b", "pending"), ("both", "passed")):
+    for pushed, expected in ((git.head(ws.path), "pending"), (both, "passed")):
         autopilot.check_milestones(db, "boss", ws, position=m.position, cfg=RepoConfig(goal_audit=False))
         assert db.milestones("boss")[2].status == expected
+
+
+@pytest.mark.variant("Arming after a verified push must retain the previously verified range")
+def test_after_push_keeps_parts_across_pass(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci()
+    head = "first"
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green"))
+    contents = {"first": {"merge"}, "only-b": {"b"}}
+    monkeypatch.setattr(autopilot, "_push_contains_merges",
+                        lambda path, target, pushed, parts: all(end in contents[pushed] for _, end in parts))
+    autopilot._verify_push(db, m, ws, RepoConfig(), "678")
+    m, = db.milestones("boss")
+    assert m.status == "passed"
+    autopilot.wait_for_push(db, m, "678", "b", head)
+    head = "only-b"
+    autopilot._verify_push(db, m, ws, RepoConfig(), "678")
+    assert db.milestones("boss")[0].status == "pending"
+
+
+def test_after_push_merge_resolution(repo, monkeypatch):
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    base = git.head(repo)
+    git.run(["checkout", "-qb", "worker"], repo)
+    (repo / "app.py").write_text("worker fix\n")
+    git.run(["commit", "-qam", "worker fix"], repo)
+    worker = git.head(repo)
+    git.run(["checkout", "-qb", "session", base], repo)
+    (repo / "app.py").write_text("session change\n")
+    git.run(["commit", "-qam", "session change"], repo)
+    parent = git.head(repo)
+    assert git.run(["merge", "worker"], repo, check=False).returncode == 1
+    (repo / "app.py").write_text("resolved fix\n")
+    git.run(["commit", "-qam", "resolve conflict"], repo)
+    landed = git.head(repo)
+    git.run(["checkout", "-qb", "pr", parent], repo)
+    git.run(["cherry-pick", "-m", "1", landed], repo)
+    parts = [[parent, landed]]
+    assert [autopilot._push_contains_merges(str(repo), "678", head, parts)
+            for head in (worker, git.head(repo))] == [False, True]
 
 
 @pytest.fixture
@@ -633,8 +679,7 @@ def pushed_ci(db, root, monkeypatch):
     git.run(["remote", "set-url", "origin", "https://github.com/fork/project.git"], ws.path)
     git.run(["remote", "add", "upstream", "git@code.example:team/project.git"], ws.path)
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: "shared")
-    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(git, "is_ancestor", lambda *args: True)
+    monkeypatch.setattr(autopilot, "_push_contains_merges", lambda *args: True)
 
     def arm(target="678"):
         command = "gh pr checks 678" if target.isdecimal() else 'gh api "commits/$BRINDLE_PUSHED_SHA/status"'
@@ -757,14 +802,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
     monkeypatch.setattr(ci_client, "_gh", gh)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head, raising=False)
-    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(git, "is_ancestor", lambda path, old, new: new not in {"unrelated", "pushed"})
-
-    def cherry(args, path):
-        return {("cherry", "unrelated", "merge", "merge^1"): "- fix1\n+ fix2",
-                ("cherry", "pushed", "merge", "merge^1"): "- fix1\n- fix2"}[tuple(args)]
-
-    monkeypatch.setattr(git, "out_once", cherry)
+    monkeypatch.setattr(autopilot, "_push_contains_merges", lambda path, target, pushed, parts: pushed != "unrelated")
     real_run_check = autopilot.run_check
     monkeypatch.setattr(autopilot, "run_check", ci)
     cfg = RepoConfig(goal_audit=False)
@@ -822,8 +860,7 @@ def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch)
     milestone, = db.milestones("boss")
     autopilot.wait_for_push(db, milestone, "678", "merge", "old")
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: "new")
-    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(git, "is_ancestor", lambda *args: True)
+    monkeypatch.setattr(autopilot, "_push_contains_merges", lambda *args: True)
     results = []
     for green, readings in [(False, ["old", "new"]), (True, ["new", "old"])]:
         heads = iter(readings)

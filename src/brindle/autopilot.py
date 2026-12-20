@@ -45,6 +45,7 @@ import os
 import re
 import secrets
 import subprocess
+import tempfile
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace as _replace_plan
@@ -2064,8 +2065,6 @@ def wait_for_push(db: DB, m: Milestone, target: str, sha: str, baseline: str | N
     key = f"push_snapshot:{m.id}"
     with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         parts, _ = _push_snapshot(db.mark(m.root_id, key))
-        if m.status == "passed":
-            parts = []
         end = {"branch": unresolved_ref, "worker": sha} if unresolved_ref else sha
         part = [parent or f"{sha}^1", end]
         if part not in parts:
@@ -2118,17 +2117,20 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
     try:
         if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
             return False
-        for parent, merged in parts:
-            if git.is_ancestor(path, merged, pushed):
-                continue
-            patches = git.out_once(["cherry", pushed, merged, parent], path)
-            if patches:
-                if not all(line.startswith("- ") for line in patches.splitlines()):
+        with tempfile.TemporaryDirectory() as scratch:
+            env = {**os.environ, "GIT_INDEX_FILE": os.path.join(scratch, "index")}
+            git.run_env(["read-tree", pushed], path, env)
+            patch = os.path.join(scratch, "landing.patch")
+            for parent, merged in parts:
+                # Git writes the patch directly to preserve arbitrary blob bytes.
+                git.run(["diff", "--binary", "--no-textconv", "--no-ext-diff", "--no-renames",
+                         "--src-prefix=a/", "--dst-prefix=b/", "--output", patch, parent, merged, "--"], path)
+                result = git.run_env(["apply", "--cached", "--check", "-R", "-p1", "--whitespace=nowarn",
+                                      patch], path, env, check=False)
+                if result.returncode or result.stderr:
                     return False
-            elif not git.out_once(["rev-list", "--no-merges", "--max-count=1", f"{parent}..{merged}"], path):
-                return False
-        return True
-    except git.GitError:
+            return True
+    except (git.GitError, OSError):
         return False
 
 

@@ -2393,7 +2393,7 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
     observations = []
     with db.tx():
         db.set_merged(ws.id, report.sha)
-        followers = milestone_gate.push_milestones(db, gate) if gate else []
+        followers = milestone_gate.push_milestones(db, gate, ws) if gate else []
         if followers:
             try:
                 landed = git.head(target)

@@ -221,6 +221,25 @@ def test_after_push_arms_from_local_milestone_merge(db, session, monkeypatch):
     assert runs(log) == 2 and milestone(db, "Local").status == "passed"
 
 
+def test_after_push_scoped_to_repo(db, session, tmp_path, monkeypatch):
+    _, part, _ = session
+    web, branch = attach_web(db, tmp_path, monkeypatch)
+    autopilot.set_goal(db, "boss", "Publish", [
+        ("Web", "pytest", None, None, "web"),
+        ("Home CI", "gh pr checks 678", None, None, None, None, "678"),
+        ("Web CI", "gh pr checks 679", None, None, "web", None, "679")])
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "old")
+    ws = part("web-change", {"a": "a"}, "Web", in_repo=web, base=branch)
+    boss = db.get_agent("boss")
+    assert pipeline.merge(db, boss, ws).startswith("Merged")
+    assert db.mark("boss", f"push_snapshot:{milestone(db, 'Web CI').id}")
+    home_key = f"push_snapshot:{milestone(db, 'Home CI').id}"
+    assert db.mark("boss", home_key) is None
+    direct = part("web-direct", {"b": "b"}, "Home CI", in_repo=web, base=branch)
+    assert pipeline.merge(db, boss, direct).startswith("Merged")
+    assert db.mark("boss", home_key) is None
+
+
 def test_after_push_merge_record_recovers_after_interruption(db, session, monkeypatch):
     _, part, _ = session
     plan = autopilot.parse_goals("# Goal\n## CI\nafter_push: 678\ncheck: gh pr checks 678")
