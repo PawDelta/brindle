@@ -222,7 +222,8 @@ def test_after_push_arms_from_local_milestone_merge(db, session, monkeypatch):
 
 
 @pytest.mark.parametrize("initial,expanded,last", [
-    ([["A"]], [["A", "B"]], "B"),
+    pytest.param([["A"]], [["A", "B"]], "B", id="single",
+                 marks=pytest.mark.variant("Expanding one CI row must keep A pending on a B-only push")),
     pytest.param([["A"], ["B"]], [["B", "C"], ["A", "C"]], "C", id="reordered",
                  marks=pytest.mark.variant("Reordered duplicate CI rows retain their own landings")),
 ])
