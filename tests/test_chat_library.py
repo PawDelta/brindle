@@ -166,7 +166,7 @@ def test_sent_expiry_removes_a_sent_upload_offline_though_its_thread_was_never_o
     assert client.get(f"/v1/chat/files/{file}").status_code == 404
 
 
-@pytest.mark.variant("after upload the message must still name only the masked file in a mixed batch")
+@pytest.mark.variant("staged files stay local until their message, which must name only the masked file of a mixed batch")
 def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_file_is_uploaded(monkeypatch):
     api = LibraryApi(convs={CONV: []})
     signed_in(monkeypatch, api)
@@ -183,11 +183,15 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
     def deliver() -> None:
         plan_outbox.deliver_chat(db, "usr_me", f"{ORG}/{CONV}", lambda tail, body: api.outbox_send(CONV, tail, body))
 
-    deliver()       # as the link does while the person still types: the files are uploaded before the send
+    deliver()       # as the link does while the person still types, or after their post or next file failed
+    # No queued message names the staged files yet: none of their bytes leave, and no pass is owed for them.
+    assert api.uploads == {}
+    assert plan_outbox.chat_docs_waiting(db, "usr_me", f"{ORG}/") == []
     client.post(f"/v1/chat/conversations/{CONV}/messages",
                 json={"text": "the env", "client_id": "1" * 32, "files": files})
     deliver()
     (sent,) = api.sent
+    assert sent["files"] == list(api.uploads)      # both uploaded in the same pass, ahead of the message
     assert sent["text"].startswith("the env")
     assert "env.txt" in sent["text"] and "notes.txt" not in sent["text"]
 

@@ -490,10 +490,20 @@ def confirmed_launches(db, owner, doc):
     return [json.loads(row["launch"])["request"] for row in rows]
 
 
+# A staged ``file`` row (alias ``o``) leaves only once a waiting message of its doc names it: until then
+# (the person still types, their post failed, or a later file of the same attachment was refused) its
+# bytes stay on this machine and no delivery pass is owed for it.
+_STAGED = ("(o.kind='file' AND NOT EXISTS(SELECT 1 FROM plan_outbox m, "
+           "json_each(CASE WHEN json_valid(m.payload) THEN m.payload END, '$.files') f "
+           "WHERE m.owner=o.owner AND m.doc=o.doc AND m.kind NOT IN ('plan','file') AND m.state='waiting' "
+           "AND f.value=o.client_id))")
+
+
 def chat_docs_waiting(db, owner, prefix):
-    """The docs under ``prefix`` (``<org>/``) with a waiting chat row, oldest first."""
-    rows = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind!='plan' "
-                           "AND (state='waiting' OR (state='sent' AND launch IS NOT NULL)) "
+    """The docs under ``prefix`` (``<org>/``) with a waiting chat row, oldest first; a staged file
+    that no waiting message names yet does not count."""
+    rows = db.conn.execute("SELECT doc FROM plan_outbox o WHERE owner=? AND kind!='plan' "
+                           f"AND ((state='waiting' AND NOT {_STAGED}) OR (state='sent' AND launch IS NOT NULL)) "
                            "AND substr(doc, 1, ?)=? GROUP BY doc ORDER BY min(seq)",
                            (owner, len(prefix), prefix)).fetchall()
     return [r["doc"] for r in rows]
@@ -528,8 +538,8 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
         files = {r["client_id"]: (r["state"], json.loads(r["payload"]).get("id")) for r in conn.execute(
             "SELECT client_id,state,payload FROM plan_outbox WHERE owner=? AND doc=? AND kind='file' "
             "AND state IN ('sent','refused')", (owner, doc))}
-        for row in conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND doc=? AND kind!='plan' "
-                                "AND state='waiting' ORDER BY seq", (owner, doc)).fetchall():
+        for row in conn.execute("SELECT * FROM plan_outbox o WHERE owner=? AND doc=? AND kind!='plan' "
+                                f"AND state='waiting' AND NOT {_STAGED} ORDER BY seq", (owner, doc)).fetchall():
             if airgap.enabled():
                 break
             body = mask_data(json.loads(row["payload"]))
