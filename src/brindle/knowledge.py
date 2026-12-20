@@ -378,8 +378,15 @@ def share_decision(db: DB, decision: dict, session: str | None = None) -> bool:
         # The daemon can make the session private, switch chat off and drop the cache, or drop the
         # channel that links the repository, while the sign-in was read: what the checks above saw is
         # stale, so they are read again with the write.
-        if session and (session_log.row(db, session) or {}).get("private"):
-            return False
+        if session:
+            found = session_log.row(db, session)
+            if found and found["private"]:
+                return False
+            # The uploader may not have marked a pre-activation root private yet.
+            root = db.get_agent(session)
+            if root and session_log.started_before_chat(
+                    found, org, chat_cache.person(db, org, "on_since"), root.created_at):
+                return False
         if link is None and org not in chat_cache.chat_on_orgs(db):
             return False
         if not chat_cache.repo_linked(db, org, address):

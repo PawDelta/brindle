@@ -482,12 +482,19 @@ function markStale(state: ChatState, conv: string | null, seq: number): ChatStat
     threads: mark(state.threads, threads, 0) };
 }
 
-/* Every open window (conversations and threads) emptied and opened anew, so each is read again from the
-   daemon's cache and a read still in flight for the old opening is dropped (it may carry expired rows). */
-function replaceWindows(state: ChatState): ChatState {
+/* Reopen affected windows so the screen rereads the cache and drops in-flight pages. A sweep affects
+   every window. With previous rows, only an advancing floor and roots below it need replacement. */
+function replaceWindows(state: ChatState, previous?: ChatState["convs"]): ChatState {
   let opened = state.opened;
   const fresh = (table: Record<string, ChatWindow>) =>
-    Object.fromEntries(Object.keys(table).map((k) => [k, { ...EMPTY, opened: ++opened }]));
+    Object.fromEntries(Object.entries(table).map(([key, window]) => {
+      if (previous) {
+        const [conv, root] = key.split(":");
+        const floor = state.convs[conv].floor ?? 0;
+        if (floor <= (previous[conv]?.floor ?? 0) || (root !== undefined && Number(root) >= floor)) return [key, window];
+      }
+      return [key, { ...EMPTY, opened: ++opened }];
+    }));
   const open = fresh(state.open);
   const threads = fresh(state.threads);
   return opened === state.opened ? state : { ...state, open, threads, opened };
@@ -504,11 +511,12 @@ function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
    the daemon's pending rows less any whose key a message now carries, and `more` from the read that
    reached the window's oldest row. */
-function merge(w: ChatWindow, { page, asked, root, changed, through }: Extract<ChatAction, { type: "chat_page" }>): ChatWindow {
+function merge(w: ChatWindow, { page, asked, root, changed, through }: Extract<ChatAction, { type: "chat_page" }>,
+  knownFloor = 0): ChatWindow {
   const bySeq = new Map(w.messages.map((m) => [m.seq, m]));
   for (const m of page.messages ?? []) bySeq.set(m.seq, m);
   // A thread's floor applies to its root, not the reply sequence.
-  const floor = page.floor ?? 0;
+  const floor = Math.max(knownFloor, page.floor ?? 0);
   const messages = [...bySeq.values()].filter((m) => (root ?? m.seq) >= floor).sort((a, b) => a.seq - b.seq);
   const carried = new Set(messages.map((m) => m.client_id).filter((k): k is string => !!k));
   const pending = (page.pending ?? []).filter((p) => !carried.has(p.client_id));
@@ -555,9 +563,9 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
         || (state.me?.sub != null && sub !== state.me.sub);
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
-      return { ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
+      return replaceWindows({ ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
         me: s.me ?? null, settings: s.settings ?? null, convs, order: sidebarOrder(rows),
-        open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) };
+        open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) }, state.convs);
     }
     case "chat_conv": {
       if (action.row === null || action.row.ended_at) {
@@ -567,7 +575,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
         return { ...state, convs, order: state.order.filter((c) => c !== action.conv), ...withoutConv(state, action.conv) };
       }
       const convs = { ...state.convs, [action.conv]: action.row };
-      return { ...state, convs, order: sidebarOrder(Object.values(convs)) };
+      return replaceWindows({ ...state, convs, order: sidebarOrder(Object.values(convs)) }, state.convs);
     }
     case "chat_open": {
       if (!state.convs[action.conv] || chatWindow(state, action.conv, action.root)) return state;
@@ -582,7 +590,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       if (action.gen !== state.gen || !state.convs[action.conv]) return state;
       const w = chatWindow(state, action.conv, action.root);
       if (!w || w.opened !== action.opened) return state;
-      const next = merge(w, action);
+      const next = merge(w, action, state.convs[action.conv].floor);
       return action.root
         ? { ...state, threads: { ...state.threads, [threadKey(action.conv, action.root)]: next } }
         : { ...state, open: { ...state.open, [action.conv]: next } };
