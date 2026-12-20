@@ -680,11 +680,13 @@ def test_late_link_shares_only_what_is_written_after_each_new_offer(tmp_path, mo
 
 
 @pytest.mark.parametrize(("moved", "finish_fails"), [
-    pytest.param(False, False, marks=pytest.mark.variant("The first offer waits until its boundary can be read")),
-    pytest.param(True, False, marks=pytest.mark.variant("A failed move must not leave the old channel's offer "
-                                                        "standing")),
-    pytest.param(True, True, marks=pytest.mark.variant("The old offer is closed even when its finish can't be "
-                                                       "queued")),
+    pytest.param(False, "", marks=pytest.mark.variant("The first offer waits until its boundary can be read")),
+    pytest.param(True, "", marks=pytest.mark.variant("A failed move must not leave the old channel's offer "
+                                                     "standing")),
+    pytest.param(True, "ABORT", marks=pytest.mark.variant("The old offer is closed even when its finish can't "
+                                                          "be queued")),
+    pytest.param(True, "ROLLBACK", marks=pytest.mark.variant("The old offer stays closed when the finish's "
+                                                             "failure rolls back its whole transaction")),
 ])
 def test_late_link_private_boundary_an_unreadable_transcript_at_a_new_offer_leaves_it_unoffered(
         tmp_path, monkeypatch, moved, finish_fails):
@@ -712,7 +714,7 @@ def test_late_link_private_boundary_an_unreadable_transcript_at_a_new_offer_leav
 
     if finish_fails:
         db.conn.execute("CREATE TEMP TRIGGER fail_status BEFORE INSERT ON plan_outbox WHEN NEW.tail='/status' "
-                        "BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END")
+                        f"BEGIN SELECT RAISE({finish_fails}, 'outbox unavailable'); END")
     with monkeypatch.context() as m:
         m.setattr(Path, "stat", stat)
         uploader.tick(3)

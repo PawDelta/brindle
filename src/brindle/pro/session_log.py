@@ -154,32 +154,35 @@ def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
             if failed is None:
                 _save(c, root_id, **fields)
                 return start
+            old_org = before["org"] if standing else None
+            finish = _finish_body(db, root_id, old_org) if standing else None
             if standing:
-                # In this transaction, under the lock: the old offer is closed whatever its finish does.
-                _finish_old_offer(db, c, root_id, before["org"])
+                # Committed on its own, before the optional finish: the old offer is closed whatever happens
+                # to that write, so a return to it is a new start.
                 _save(c, root_id, conv="")
-    if standing:
+        if finish is not None:
+            # Still under the lock, so no switch or new offer lands between the clear and this write.
+            try:
+                with db.tx():
+                    _queue(db, old_org, finish[0], root_id, "/status", finish[1])
+            except sqlite3.Error:
+                log.debug("brindle: couldn't queue a session's finish", exc_info=True)
+                finish = None
+    if finish is not None:
         _queued(root_id)
     raise failed
 
 
-def _finish_old_offer(db: DB, c: sqlite3.Connection, root_id: str, org: str) -> None:
-    """Queue the standing offer's ``finish`` inside the caller's transaction. Best effort: a body that can't
-    be built or a row that can't be written is undone on its own, leaving the caller's transaction whole."""
+def _finish_body(db: DB, root_id: str, org: str) -> tuple[str, dict[str, Any]] | None:
+    """The owner and ``finish`` body of the offer the session stands in now, or None when either can't be
+    had (no account, no repository address)."""
     owner = _owner(db, org)
     if owner is None:
-        return
+        return None
     try:
-        body = status_body(db, root_id, "finish")
+        return owner, status_body(db, root_id, "finish")
     except ValueError:
-        return
-    c.execute("SAVEPOINT finish_old_offer")
-    try:
-        _queue(db, org, owner, root_id, "/status", body)
-    except sqlite3.Error:
-        log.debug("brindle: couldn't queue a session's finish", exc_info=True)
-        c.execute("ROLLBACK TO finish_old_offer")
-    c.execute("RELEASE finish_old_offer")
+        return None
 
 
 # -- what the session is doing ----------------------------------------------------------------------
