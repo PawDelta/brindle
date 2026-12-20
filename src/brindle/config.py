@@ -146,7 +146,7 @@ class RepoConfig:
     check_timeout: int = 900           # seconds allowed for each check command
     wait_for_room: bool = True         # a new worker or check run waits while the machine is busy; false starts it at once
     room_wait_max: int = 300           # seconds a worker waits for room before its supervisor is told once (it never starts early)
-    check_concurrency: int = 4         # check runs at once on this machine, across branches; the rest queue (0: no cap)
+    check_concurrency: int = 4         # check runs at once on this machine, across branches; the rest queue (0, or more than the host's pool: the host's shared pool)
     recheck: str = "touched"           # after a merge, re-run passed milestones whose tests use the changed files (capped); "merge": all of them
     usage_limit: int = 100             # legacy routing setting kept for config compatibility
     limit_headroom: float = 0          # legacy routing setting kept for config compatibility

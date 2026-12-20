@@ -41,10 +41,16 @@ DEFAULT_DAYS = 7
 TOP_CAUSES = 10
 DAY_SECONDS = 86400
 _TIMESTAMP = struct.Struct("<d")
-_ADD_DECISIONS = (
-    "INSERT INTO permission_decision_counts (day, repo_root, kind, cause, outcome, count, timestamps) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(day, repo_root, kind, cause, outcome) DO UPDATE SET "
-    "count = count + excluded.count, timestamps = CAST(timestamps || excluded.timestamps AS BLOB)"
+# A bucket's timestamps are split into chunks of at most CHUNK_DECISIONS, so
+# recording one decision rewrites a small row, not the whole day's blob.
+CHUNK_DECISIONS = 512
+_BUCKET = "day = ?1 AND repo_root = ?2 AND kind = ?3 AND cause = ?4 AND outcome = ?5"
+_ADD_DECISION = (
+    "INSERT INTO permission_decision_counts (day, repo_root, kind, cause, outcome, chunk, count, timestamps) "
+    "SELECT ?1, ?2, ?3, ?4, ?5, COALESCE((SELECT chunk + (count >= ?6) FROM permission_decision_counts "
+    f"WHERE {_BUCKET} ORDER BY chunk DESC LIMIT 1), 0), 1, ?7 WHERE true "
+    "ON CONFLICT(day, repo_root, kind, cause, outcome, chunk) DO UPDATE SET "
+    "count = count + 1, timestamps = CAST(timestamps || excluded.timestamps AS BLOB)"
 )
 
 
@@ -75,8 +81,8 @@ def record_decision(db: DB, agent_id: str, repo_root: str, kind: str, summary: s
         ts = time.time()
         root = paths.native(repo_root)
         with db.tx() as c:
-            c.execute(_ADD_DECISIONS, (int(ts // DAY_SECONDS), root, kind, _cause(reason), decision, 1,
-                                       _TIMESTAMP.pack(ts)))
+            c.execute(_ADD_DECISION, (int(ts // DAY_SECONDS), root, kind, _cause(reason), decision,
+                                      CHUNK_DECISIONS, _TIMESTAMP.pack(ts)))
     except Exception:  # noqa: BLE001 - measuring must never break the hook
         log.exception("brindle: couldn't record a permission decision")
 
@@ -142,7 +148,8 @@ def _cause(reason: str) -> str:
 
 def migrate_decisions(db: DB) -> None:
     """Fold policy rows in one transaction, leaving individual asks untouched."""
-    if db.conn.execute("SELECT 1 FROM permission_asks WHERE asked = 0 LIMIT 1").fetchone() is None:
+    if db.conn.execute("SELECT 1 FROM permission_asks INDEXED BY permission_asks_policy "
+                       "WHERE asked = 0 LIMIT 1").fetchone() is None:
         return
     with db.tx() as c:
         buckets: dict[tuple[int, str, str, str, str], bytearray] = defaultdict(bytearray)
@@ -151,8 +158,17 @@ def migrate_decisions(db: DB) -> None:
         ):
             key = (int(ts // DAY_SECONDS), root, kind, _cause(reason), outcome)
             buckets[key].extend(_TIMESTAMP.pack(ts))
-        c.executemany(_ADD_DECISIONS, ((*key, len(stamps) // _TIMESTAMP.size, stamps)
-                                       for key, stamps in buckets.items()))
+        size = CHUNK_DECISIONS * _TIMESTAMP.size
+        for key, stamps in buckets.items():
+            # After any chunks the bucket already has (a newer hook's decisions).
+            (last,) = c.execute(f"SELECT MAX(chunk) FROM permission_decision_counts WHERE {_BUCKET}",
+                                key).fetchone()
+            first = 0 if last is None else last + 1
+            parts = (bytes(stamps[i:i + size]) for i in range(0, len(stamps), size))
+            c.executemany(
+                "INSERT INTO permission_decision_counts (day, repo_root, kind, cause, outcome, chunk, count, "
+                "timestamps) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ((*key, first + n, len(part) // _TIMESTAMP.size, part) for n, part in enumerate(parts)))
         c.execute("DELETE FROM permission_asks WHERE asked = 0")
 
 

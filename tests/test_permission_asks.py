@@ -181,7 +181,8 @@ def test_report_covers_the_window_and_leaves_pending_asks_unanswered(db, clock):
         "person": 1, "saved_action": 1, "unheld": 1}
 
 
-def test_policy_decisions_roll_up_without_changing_reports(db, clock):
+def test_policy_decisions_roll_up_without_changing_reports(db, clock, monkeypatch):
+    monkeypatch.setattr(permission_asks, "CHUNK_DECISIONS", 2)
     cutoff = 86400 + 1000.5
     repo, other = paths.native("/r"), paths.native("/other")
     clock.now = cutoff
@@ -220,13 +221,16 @@ def test_policy_decisions_roll_up_without_changing_reports(db, clock):
     assert response.json() == before[0]
     clock.now = cutoff + 0.5
     permission_asks.record_decision(migrated, "w2", repo, "bash", "other command", "allow", "rule")
+    permission_asks.record_decision(migrated, "w2", repo, "bash", "other command", "allow", "rule")
     clock.now = cutoff + 86400
     assert migrated.conn.execute("SELECT * FROM permission_asks ORDER BY id").fetchall() == asks
-    assert [r["decisions"] for r in reports(migrated)] == [7, 8, 8]
+    assert [r["decisions"] for r in reports(migrated)] == [8, 9, 9]
+    # Each row holds at most CHUNK_DECISIONS timestamps, so one decision rewrites a small row.
     assert [tuple(r) for r in migrated.conn.execute(
-        "SELECT day, repo_root, kind, cause, outcome, count FROM permission_decision_counts "
-        "ORDER BY day, repo_root, outcome"
-    )] == [(1, other, "bash", "rule", "allow", 1), (1, repo, "bash", "rule", "allow", 4),
-           (1, repo, "bash", "rule", "deny", 1), (2, repo, "bash", "rule", "allow", 1)]
+        "SELECT day, repo_root, kind, cause, outcome, chunk, count FROM permission_decision_counts "
+        "ORDER BY day, repo_root, outcome, chunk"
+    )] == [(1, other, "bash", "rule", "allow", 0, 1), (1, repo, "bash", "rule", "allow", 0, 2),
+           (1, repo, "bash", "rule", "allow", 1, 2), (1, repo, "bash", "rule", "allow", 2, 1),
+           (1, repo, "bash", "rule", "deny", 0, 1), (2, repo, "bash", "rule", "allow", 0, 1)]
     migrated.conn.close()
 

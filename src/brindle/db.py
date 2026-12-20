@@ -844,10 +844,13 @@ CREATE TABLE IF NOT EXISTS permission_decision_counts (
     kind TEXT NOT NULL,
     cause TEXT NOT NULL,
     outcome TEXT NOT NULL,
+    chunk INTEGER NOT NULL,         -- 0, 1, ...: the bucket's timestamps, a bounded number per row
     count INTEGER NOT NULL,
     timestamps BLOB NOT NULL,       -- packed doubles for exact partial-day windows
-    PRIMARY KEY (day, repo_root, kind, cause, outcome)
+    PRIMARY KEY (day, repo_root, kind, cause, outcome, chunk)
 ) WITHOUT ROWID;
+-- Finds policy rows an older hook wrote, for permission_asks.migrate_decisions.
+CREATE INDEX IF NOT EXISTS permission_asks_policy ON permission_asks(ts) WHERE asked = 0;
 -- One row per delegation: which profile brindle would have used without
 -- learning, which it used, and how the task went (see brindle.savings). Local
 -- only, and like history it has no foreign keys, so it survives session
