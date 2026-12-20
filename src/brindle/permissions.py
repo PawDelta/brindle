@@ -868,8 +868,14 @@ def restricted_decision(req: Request, *, checks: list[str] | None, write_files: 
     # to them, so the preset's unmatched ask does. Its rules (denies) and every other request keep the
     # preset's groups.
     groups = {} if _team_chat_ask(req) else permission_groups.preset_groups(RESTRICTED)
-    return _decide(req, checks=checks, rules=restricted_rules(write_files), unmatched="ask", session=None,
-                   saved=[], spend=False, groups=groups)
+    answer = _decide(req, checks=checks, rules=restricted_rules(write_files), unmatched="ask", session=None,
+                     saved=[], spend=False, groups=groups)
+    # A commit can run hooks the session wrote. Inspect every invocation since an
+    # allowed prefix such as git add can cover the whole compound command.
+    if (write_files and answer.decision == "allow" and req.kind == "bash"
+            and any(sub == "commit" for sub, _ in _git_calls(req.command, loose=True))):
+        return Decision("ask", "git commit can run hooks from the writable worktree", RESTRICTED_ASK)
+    return answer
 
 
 def _team_chat_ask(req: Request) -> bool:
