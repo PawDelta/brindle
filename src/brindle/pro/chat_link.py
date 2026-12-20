@@ -1507,6 +1507,9 @@ class ChatLink:
                 await self.settings_changed()
                 if self.off is not None:
                     return
+            # A page read before a switch-off is dropped where the switch finds it: its cursor would go
+            # into the cache the switch deleted, and a bootstrap that brings chat back reads from its head.
+            gen = self._gen
             cursor = int(await self._db(chat_cache.person, self.org, "cursor") or 0)
             try:
                 page = await self._server(self.api.person_events, cursor)
@@ -1521,10 +1524,21 @@ class ChatLink:
                              if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
                             key=lambda e: e["seq"])
             for event in events:
+                if self._gen != gen:
+                    return
                 await self.on_person_event(event)
-                await self._db(chat_cache.set_person, self.org, "cursor", int(event["seq"]))
+                if not await self._db(self._move_cursor, gen, int(event["seq"])):
+                    return
             if not (page.get("more") and events) and not self._person_again:
                 return
+
+    def _move_cursor(self, db: DB, gen: int, seq: int) -> bool:
+        """The person log's cursor past ``seq``, unless Team chat was switched off since its page was
+        read (``switched_off`` moves the generation before it queues the deletion on this thread)."""
+        if self._gen != gen:
+            return False
+        chat_cache.set_person(db, self.org, "cursor", seq)
+        return True
 
     def _read_inbox(self) -> None:
         """inbox_team.poll, which publishes inbox.changed when the feed changed; when it read nothing

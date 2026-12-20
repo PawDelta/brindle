@@ -750,6 +750,7 @@ class GatedBootstrapApi(SettingsApi):
         super().__init__(**kw)
         self.gates: list[tuple[threading.Event, threading.Event]] = []
         self.made: list[threading.Event] = []
+        self.head = 0                               # the person log's head, as the bootstrap's `me` gives it
 
     def gate(self) -> tuple[threading.Event, threading.Event]:
         """The next bootstrap's gate: (it has read the settings, let it answer)."""
@@ -766,7 +767,8 @@ class GatedBootstrapApi(SettingsApi):
     def bootstrap(self) -> dict:
         gate = self.gates.pop(0) if self.gates else None
         try:
-            return super().bootstrap()
+            boot = super().bootstrap()
+            return {**boot, "me": {**boot["me"], "head": self.head}}
         finally:
             if gate:
                 gate[0].set()
@@ -810,6 +812,44 @@ def test_stale_bootstrap_read_before_chat_off_answers_while_a_newer_one_brings_c
         await fresh
         assert link.off is None and link.members == {"c_general"}
         assert chat_cache.conv_row(db, ORG, "c_general") is not None
+        await link.stop()
+
+    asyncio.run(run())
+
+
+def test_stale_bootstrap_under_a_person_log_page_moves_no_cursor_and_reactivation_reads_from_the_new_head():
+    api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def run() -> None:
+        try:
+            await scenario()
+        finally:
+            api.open_all()
+
+    async def scenario() -> None:
+        await link.refresh()
+        assert chat_cache.person(db, ORG, "cursor") == 0
+        # The person log's page: added to c_new (its refresh's bootstrap answers late), then a read marker.
+        api.log["c_new"], api.members["c_new"] = [message("c_new", 1, "new")], True
+        api.person = [{"seq": 1, "t": "member", "conv": "c_new", "change": "added"},
+                      {"seq": 2, "t": "read", "conv": "c_general", "read_seq": 1}]
+        read_a, answer_a = api.gate()
+        log_page = asyncio.create_task(link.read_person_log())
+        await asyncio.to_thread(read_a.wait)
+        # Team chat is switched off meanwhile; the switch deletes the cache, cursor included.
+        api.settings["team_chat"] = False
+        await link.settings_changed()
+
+        answer_a.set()
+        await log_page
+        assert chat_cache.person(db, ORG, "cursor") is None
+
+        # Switched on again later: the person log is read from the head the new bootstrap gives.
+        api.settings["team_chat"], api.head = True, 7
+        await link.settings_changed()
+        assert link.off is None and chat_cache.person(db, ORG, "cursor") == 7
         await link.stop()
 
     asyncio.run(run())
