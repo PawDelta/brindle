@@ -21,8 +21,9 @@ own checkout instead (``autopilot.check_in_background``)."""
 
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from brindle import autopilot, gates, git, repos, workspaces
 from brindle.config import RepoConfig, load_repo_config
@@ -261,19 +262,19 @@ def _dispatch(db: DB, gate: Gate, home: Workspace) -> str:
     return autopilot.check_in_background(db, gate.root_id, home, gate.milestone.position, queue=True)
 
 
-def push_milestones(db: DB, gate: Gate, ws: Workspace) -> list[tuple[Milestone, str]]:
-    rows = db.milestones(gate.root_id)
-    source = next((m for m in rows if m.title == gate.milestone.title), None)
+def push_milestones(db: DB, root_id: str, title: str, ws: Workspace) -> list[tuple[Milestone, str]]:
+    rows = db.milestones(root_id)
+    source = next((m for m in rows if m.title == title), None)
     if source is None:
         return []
     direct = autopilot.push_target(db, source)
     if direct:
-        return [(source, direct)] if _same_repo(db, gate.root_id, source, ws) else []
+        return [(source, direct)] if _same_repo(db, root_id, source, ws) else []
     result = []
     for m in rows:
         if target := autopilot.push_target(db, m):
             follows = autopilot.push_follows(db, m)
-            if (follows is None or source.title in follows) and _same_repo(db, gate.root_id, m, ws):
+            if (follows is None or source.title in follows) and _same_repo(db, root_id, m, ws):
                 result.append((m, target))
     return result
 
@@ -288,6 +289,69 @@ def push_baseline(db: DB, m: Milestone, target: str) -> str | None:
         return autopilot.remote_head(checkout.path, target) if checkout else None
     except (git.GitError, workspaces.WorkspaceError):
         return None
+
+
+@dataclass
+class LandingIntent:
+    """The gate inputs that cannot be reconstructed after Git moves the base."""
+
+    root_id: str
+    source: str
+    parent: str
+    worker: str
+    branch: str
+    squash: bool
+    followers: list[tuple[int, str | None, str, str | None]]
+
+    @classmethod
+    def capture(cls, db: DB, gate: Gate, ws: Workspace, parent: str, worker: str, squash: bool) -> LandingIntent:
+        baselines = {}
+        followers = []
+        for m, target in push_milestones(db, gate.root_id, gate.milestone.title, ws):
+            key = (m.repo, target)
+            if key not in baselines:
+                baselines[key] = push_baseline(db, m, target)
+            followers.append((m.id, m.repo, target, baselines[key]))
+        return cls(gate.root_id, gate.milestone.title, parent, worker, workspaces.require_base(ws), squash, followers)
+
+    def save(self, db: DB, ws: Workspace) -> None:
+        db.set_mark(ws.id, "landing_intent", json.dumps(asdict(self)))
+
+    def record(self, db: DB, ws: Workspace, landed: str | None) -> list[tuple[Milestone, str]]:
+        baselines = {(repo, target): baseline for _, repo, target, baseline in self.followers}
+        with db.tx() as c:
+            db.set_merged(ws.id, self.worker)
+            # Goal edits can replace milestone rows while the probe or Git merge runs.
+            followers = push_milestones(db, self.root_id, self.source, ws)
+            for m, target in followers:
+                autopilot.wait_for_push(db, m, target, landed or self.worker, baselines.get((m.repo, target)),
+                                        parent=self.parent, source=self.source,
+                                        unresolved_ref=None if landed else self.branch)
+            ap = db.get_autopilot(self.root_id)
+            if followers and ap and ap.state in ("done", "auditing"):
+                db.update_autopilot(self.root_id, state="running")
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='landing_intent'", (ws.id,))
+        return followers
+
+
+def recover_landing(db: DB, ws: Workspace, saved: str) -> None:
+    intent = LandingIntent(**json.loads(saved))
+    base = git.out(["rev-parse", f"refs/heads/{intent.branch}"], ws.repo_root)
+    if base == intent.parent:
+        db.clear_mark_if(ws.id, "landing_intent", saved)
+        return
+    if not intent.squash:
+        contains = git.run(["merge-base", "--is-ancestor", intent.worker, base], ws.repo_root, check=False)
+        if contains.returncode == 1:  # a different merge moved the base before this one ran
+            db.clear_mark_if(ws.id, "landing_intent", saved)
+            return
+        if contains.returncode:
+            raise git.GitError(contains.stderr.strip())
+    parts = [[intent.parent, {"branch": intent.branch, "worker": intent.worker}]]
+    resolved = autopilot._resolve_push_parts(ws.repo_root, parts)
+    if not resolved:
+        raise git.GitError(f"cannot identify the landing of {intent.worker} on {intent.branch}")
+    intent.record(db, ws, resolved[0][1])
 
 
 def observe_push(db: DB, m: Milestone, target: str) -> str:

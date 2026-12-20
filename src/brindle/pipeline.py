@@ -2259,7 +2259,7 @@ def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
     from brindle import tasks
 
     with merge_lock(ws.id):
-        gate = None if _settled(db, ws) else milestone_gate.for_branch(db, ws)
+        gate = None if db.mark(ws.id, "landing_intent") or _settled(db, ws) else milestone_gate.for_branch(db, ws)
         early = milestone_gate.early(db, ws, gate) if gate else None
         with base_lock(ws.repo_root, ws.base_branch):
             drift = tasks.merge_hunk_warning(db, ws)
@@ -2298,6 +2298,11 @@ def _upload_deliverables(db: DB, ws: Workspace, docs: list) -> None:
 def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
            conflicts_out: list[str] | None = None, waiting_on_checks=None,
            early: milestone_gate.Early | None = None) -> str:
+    if saved := db.mark(ws.id, "landing_intent"):
+        try:
+            milestone_gate.recover_landing(db, ws, saved)
+        except git.GitError as e:
+            return f"Not merged: {e}"
     settled = _settled(db, ws)
     if settled:
         return settled
@@ -2383,35 +2388,27 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
                 if gate:
                     raise  # recovery needs the base in case reading the landing also fails
                 log.debug("couldn't read the session commit before merging %s", ws.branch, exc_info=True)
-        baselines = {}
+        intent = None
         if gate:
-            for m, push_target in milestone_gate.push_milestones(db, gate, ws):
-                key = (m.repo, push_target)
-                if key not in baselines:
-                    baselines[key] = milestone_gate.push_baseline(db, m, push_target)
+            intent = milestone_gate.LandingIntent.capture(db, gate, ws, old_target, report.sha, squash)
         if gates.head(ws) != report.sha:
             return (f"Not merged: {ws.branch} got new commits while the gates ran. "
                     "Call merge_workspace again to check the new commits.")
         # git.merge_into serializes merges into one checkout (checkout_lock).
+        if intent:
+            intent.save(db, ws)
         target = workspaces.merge_back(db, ws, squash=squash)
     except (git.GitError, workspaces.WorkspaceError) as e:
         return _settled(db, ws) or f"Not merged: {e}"
-    with db.tx():
+    followers = []
+    if intent:
+        try:
+            landed = git.head(target)
+        except git.GitError:
+            landed = None
+        followers = intent.record(db, ws, landed)
+    else:
         db.set_merged(ws.id, report.sha)
-        # Re-read followers after landing in case a goal changed during the probe or merge.
-        followers = milestone_gate.push_milestones(db, gate, ws) if gate else []
-        if followers:
-            try:
-                landed = git.head(target)
-            except git.GitError:
-                landed = None
-            for m, push_target in followers:
-                autopilot.wait_for_push(db, m, push_target, landed or report.sha, baselines.get((m.repo, push_target)),
-                                        parent=old_target, source=gate.milestone.title,
-                                        unresolved_ref=None if landed else ws.base_branch)
-            ap = db.get_autopilot(gate.root_id)
-            if ap and ap.state in ("done", "auditing"):
-                db.update_autopilot(gate.root_id, state="running")
     text = f"Merged {ws.branch} into {ws.base_branch} at {target} ({report.summary()})."
     recorded = False
     if gate is not None and (gate.after_push or not gate.waiting):

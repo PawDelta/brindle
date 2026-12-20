@@ -330,6 +330,40 @@ def test_after_push_worker_changes_during_baseline(db, session, monkeypatch):
     assert db.merged_sha(ws.id) is None
 
 
+def test_after_push_landing_intent_recovers(db, session, monkeypatch):
+    _, part, _ = session
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+    parent = git.head(home.path)
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    ci = milestone(db, "CI")
+    db.record_check(ci.id, True, "green", parent)
+    ws = part("worker", {"a": "a"}, "CI")
+    worker = git.head(ws.path)
+    merge_back = workspaces.merge_back
+
+    def interrupt(*args, **kwargs):
+        merge_back(*args, **kwargs)
+        raise InterruptedError()
+
+    pushed = parent
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
+    with monkeypatch.context() as patch:
+        patch.setattr(workspaces, "merge_back", interrupt)
+        with pytest.raises(InterruptedError):
+            pipeline.merge(db, boss, ws)
+    pushed = git.head(home.path)
+    assert pushed != parent and db.merged_sha(ws.id) is None
+    pipeline.merge(db, boss, ws)
+    assert json.loads(db.mark("boss", f"push_snapshot:{ci.id}")) == [[[parent, pushed, "CI"]], parent]
+    assert db.merged_sha(ws.id) == worker
+    ci = milestone(db, "CI")
+    assert (ci.status, ci.checked_sha) == ("pending", None)
+    db.record_check(ci.id, True, "green", pushed)
+    pipeline.merge(db, boss, ws)
+    assert milestone(db, "CI").checked_sha == pushed
+
+
 def test_after_push_merge_record_recovers_after_interruption(db, session, monkeypatch):
     _, part, _ = session
     plan = autopilot.parse_goals("# Goal\n## CI\nafter_push: 678\ncheck: gh pr checks 678")
