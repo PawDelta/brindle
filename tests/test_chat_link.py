@@ -337,7 +337,10 @@ class ConfirmingConnection(FakeConnection):
             self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
 
 
-@pytest.mark.parametrize("in_flight", [False, True])
+@pytest.mark.parametrize("in_flight", [
+    pytest.param(False, marks=pytest.mark.variant("without a thin event, confirmation alone must start the reader")),
+    True,
+])
 def test_person_confirmation_catches_a_read_marker_missed_before_subscription(in_flight):
     api = FakeApi(convs={"c_general": []})
     db = DB()
