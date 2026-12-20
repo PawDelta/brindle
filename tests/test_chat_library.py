@@ -279,6 +279,8 @@ def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_
     assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["chat"]
 
 
+@pytest.mark.variant("the archived check in session_log.offered and chat_verbs._linked, not repo sharing: a stale "
+                     "offer lets the lead in though the sharing test passes")
 def test_archived_link_a_stale_offer_gives_its_lead_no_team_chat_and_an_unlinked_work_request_still_reports(
         db, tmp_path, monkeypatch):
     """The linked channel is archived after the session was offered in it: the cached offer no longer lets
