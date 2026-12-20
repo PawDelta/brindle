@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import time
 import uuid
 from contextlib import contextmanager
@@ -47,13 +46,7 @@ def running_ticket(lock_dir: Path, *, width: int, session_id: str | None, kind: 
     """Publish one ticket for the lifetime of the acquired slot."""
     ticket = RunningTicket(os.getpid(), width, time.time(), session_id, kind)
     path = lock_dir / f"check-running-{uuid.uuid4().hex}.json"
-    fd, tmp = tempfile.mkstemp(dir=lock_dir, prefix=path.stem + "-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(asdict(ticket), f)
-        os.replace(tmp, path)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
+    private_file.write_text(path, json.dumps(asdict(ticket)))
     try:
         yield
     finally:
