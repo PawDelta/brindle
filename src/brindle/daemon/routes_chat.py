@@ -1475,11 +1475,29 @@ def _rules_reply(lib: Any) -> dict:
 def chat_rules(db: DB, params: Params, body: Body) -> dict:
     from brindle.pro import org_profiles
 
-    org, _sub, _link = _account(db)
+    org, sub, link = _expected_account(db, params)
+    with _cache_read(db, sub, link):
+        pin = _rule_pin(link)
+        try:
+            return _rules_reply(org_profiles.fetch_library(org, **pin))
+        except org_profiles.LibraryUnavailable as e:
+            if str(e) == "record_changed":
+                raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
+            return _rules_reply(org_profiles.load_cached(org))
+
+
+def _rule_pin(link: Any) -> dict:
+    from brindle.pro import auth
+    from brindle.pro.chat_link import ChatError
+
     try:
-        return _rules_reply(org_profiles.fetch_library(org))
-    except org_profiles.LibraryUnavailable:
-        return _rules_reply(org_profiles.load_cached(org))
+        return link.api.library_pin()
+    except ChatError as e:
+        raise _refusal(e) from None
+    except auth.AuthError as e:
+        if e.code == "record_changed":
+            raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
+        raise ServiceError(e.code or "library_refused", str(e), 502) from None
 
 
 def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict]) -> dict:
@@ -1487,16 +1505,9 @@ def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict]) ->
     both calls take the link's own credentials and go only with a record that is that subject's, or
     not at all (the sign-in may have changed to another member's since the route began)."""
     from brindle.pro import auth, credentials, org_profiles
-    from brindle.pro.chat_link import ChatError
 
     connecting = ServiceError("chat_connecting", "Team chat is still connecting", 503)
-    try:
-        pin = link.api.library_pin()
-    except ChatError as e:      # the sign-in is no longer the link's person's
-        raise _refusal(e) from None
-    except auth.AuthError as e:
-        raise (connecting if e.code == "record_changed" else ServiceError(
-            e.code or "library_refused", str(e), 502)) from None
+    pin = _rule_pin(link)
     if pin:
         client, store, expect = pin["client"], pin["store"], pin["expect"]
     else:
@@ -1519,7 +1530,7 @@ def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict]) ->
 def chat_put_rule(db: DB, params: Params, body: Body) -> dict:
     from brindle.pro import auth, org_profiles
 
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     want = ChatTeamRuleDTO.model_validate({**body, "name": params.get("name", "")})
     try:
         item = org_profiles.team_rule_item(want.name, want.text, want.scope)
@@ -1529,7 +1540,7 @@ def chat_put_rule(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_delete_rule(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     return _push_rules(org, link, [], [{"kind": "team_rule", "name": params.get("name", "")}])
 
 
