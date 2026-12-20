@@ -219,3 +219,32 @@ it("c2 pause holds a notification and raises it when the pause ends", () => {
     vi.useRealTimers();
   }
 });
+
+it.each<[string, { on: boolean; why_off?: string; org?: string; me?: { sub: string; notify: "all"; pause_until: number } }]>([
+  ["sign-out", { on: false, why_off: "signed_out" }],
+  ["chat turned off", { on: false, why_off: "disabled", org: "o_acme" }],
+  // Another person, paused longer: the old wake would raise the first person's excerpt when it ends.
+  ["account switch", { on: true, org: "o_acme", me: { sub: "u_other", notify: "all", pause_until: 1_000 + 120 } }],
+])("c2 pause drops what it held on %s before the Inbox is read again", (_, next) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  try {
+    const store = createAppStore();
+    const notify = vi.fn();
+    const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+    const mention: InboxItemDTO = {
+      kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
+      excerpt: "@david the private plan", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4 },
+    };
+    store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 } } });
+    const stop = watchInbox(store, { notify, count: () => {} });
+    snapshot();
+    snapshot(mention);
+    store.dispatch({ type: "chat_state", state: next });   // the Inbox still holds the old row
+    vi.advanceTimersByTime(180_000);
+    expect(notify).not.toHaveBeenCalled();
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
