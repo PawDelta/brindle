@@ -105,7 +105,9 @@ _LOCATE = frozenset({"locate", "mlocate", "plocate", "slocate", "glocate"})
 _FILE_TESTS = frozenset({"-a", "-b", "-c", "-d", "-e", "-f", "-g", "-h", "-k", "-p", "-r", "-s", "-u", "-w", "-x",
                          "-G", "-L", "-N", "-O", "-S"})
 _FILE_COMPARISONS = frozenset({"-nt", "-ot", "-ef"})
-_UNQUOTED_PLAIN = re.compile(r"[^*?\[]")
+# Private-use characters that stand in for the unquoted *, ? and [ of a command (_mark_patterns).
+_MARK = {"*": "\ue000", "?": "\ue001", "[": "\ue002"}
+_MARKS = frozenset(_MARK.values())
 
 
 def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | None:
@@ -124,26 +126,33 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
     # With no worktree recorded nothing is inside it: every cd and every path-like git argument is refused.
     root = os.path.realpath(worktree) if worktree else ""
     cwd = cwd or worktree or os.sep
-    globbed = _has_unquoted_pattern(command)
-    for words, _after in parsed:
+    # The same commands with each unquoted, unescaped *, ? and [ marked: a word the shell expands.
+    marked = _simple_commands(_mark_patterns(command)) if not _MARKS & set(command) else None
+    if not marked or len(marked) != len(parsed):
+        return UNREAD
+    for (words, _after), (marks, _) in zip(parsed, marked, strict=True):
         # Some shells include the parent directory in dot-pattern expansion.
         # scandir never enumerates that entry, so it cannot verify the matches.
         if any(part.startswith(".") and any(c in part for c in "*?[")
                for word in words for part in re.split(r"[/\\]", word)):
             return OUTSIDE
+        patterns = [bool(_MARKS & set(mark)) for mark in marks]
         # The shell expands a pattern for every program, name-only ones (echo, printf) included,
         # whose operands the preset's read check never looks at: each match must be inside.
-        if globbed and not all(_names_inside(word, cwd, root) for word in words if any(c in word for c in "*?[")):
+        if len(patterns) != len(words) or not all(
+                _names_inside(word, cwd, root) for word, pattern in zip(words, patterns) if pattern):
             return OUTSIDE
+        whole = len(words)
         words = _program_words(words)
         if words is None or words and "=" in words[0]:    # PATH[0]=x assigns too
             return ENVIRONMENT
         if not words:
             continue
+        patterns = patterns[whole - len(words):]    # the program's words are a suffix of the command's
         program = os.path.basename(words[0])
         if program in _LOCATE:
             return LOCATE
-        if program in ("test", "[") and not all(_names_inside(word, cwd, root) for word in _predicate_files(words)):
+        if program in ("test", "[") and not _predicate_inside(words, patterns, cwd, root):
             return OUTSIDE
         if program in _CD:
             if len(parsed) != 1 or program != "cd" or len(words) != 2 or not _inside_folder(words[1], cwd, root):
@@ -157,12 +166,42 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
     return None
 
 
-def _has_unquoted_pattern(command: str) -> bool:
-    """Whether a word of ``command`` (one _simple_commands reads) has an unquoted, unescaped
-    *, ? or [ the shell may expand into file names. A quoted pattern (grep 'a*') is plain text."""
-    from brindle.native.permissions import _tokens
+def _mark_patterns(command: str) -> str:
+    """``command`` with each unquoted, unescaped *, ? and [ (one the shell may expand into file
+    names) replaced by its mark (_MARK): a quoted pattern (grep 'a*') stays plain text."""
+    out, i, quote = [], 0, ""
+    while i < len(command):
+        c = command[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif quote == '"':
+            if c == "\\":
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            quote = "" if c == '"' else quote
+        elif c == "\\":
+            out.append(command[i:i + 2])
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+        elif c in _MARK:
+            c = _MARK[c]
+        out.append(c)
+        i += 1
+    return "".join(out)
 
-    return _tokens(command, _UNQUOTED_PLAIN) is None
+
+def _predicate_inside(words: list[str], patterns: list[bool], cwd: str, root: str) -> bool:
+    """Whether a test or [ command (``words``, its program first; ``patterns`` marks the words the
+    shell expands) looks at no file outside the worktree. A pattern may expand into an operator
+    (a file named -e) and shift every operand, so with one among its arguments each argument must
+    name only what is inside (_names_inside covers every match); otherwise only the files the
+    operators name (_predicate_files)."""
+    if any(patterns[1:]):
+        return all(_names_inside(word, cwd, root) for word in words[1:] if word != "]")
+    return all(_names_inside(word, cwd, root) for word in _predicate_files(words))
 
 
 def _predicate_files(words: list[str]) -> list[str]:

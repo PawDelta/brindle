@@ -721,6 +721,8 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
                  marks=pytest.mark.variant("A file predicate tells whether a file outside the worktree exists")),
     pytest.param("[ -f {rel}/README.md ]", id="shell_boundary_bracket_file_predicate",
                  marks=pytest.mark.variant("The [ form of test probes a file through a relative path out")),
+    pytest.param("test -? /brindle-fake/owner/secret.txt", id="shell_boundary_test_operator_from_a_pattern",
+                 marks=pytest.mark.variant("A local pattern expands to the worktree's file -e, an operator")),
     pytest.param("locate secret.txt", id="shell_boundary_locate",
                  marks=pytest.mark.variant("locate searches names across the whole disk, never just the worktree")),
 ])
@@ -734,6 +736,7 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     (Path(ws.path) / "memo").symlink_to(Path(repo) / "README.md")
     (Path(ws.path) / "-").symlink_to(Path(repo), target_is_directory=True)
     (Path(ws.path) / "-foutward").write_text("")
+    (Path(ws.path) / "-e").write_text("")
     (Path(ws.path) / "subdir").mkdir()
     (Path(ws.path) / "subdir" / "outdir").symlink_to(Path(repo), target_is_directory=True)
     rel = os.path.relpath(repo, ws.path)
@@ -752,7 +755,7 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     for supported in ("grep -n x README.md", "head -n 3 README.md", "find . -name x -type f", "sed -n 1p README.md",
                       "git add README.md", "git commit -m 'costs {a,b} in /tmp'", "git diff HEAD~1 -- README.md",
                       "git add README.md >/dev/null 2>&1", "echo *.md", "test -f README.md", "[ -d subdir ]",
-                      "grep -n 'a*' README.md"):
+                      "echo '/brindle-fake/*' *.md"):
         assert decide("Bash", {"command": supported}) == "allow", supported
     assert decide("Bash", {"command": "cd subdir"}) != "deny"    # on its own, into the worktree's own folder
 
