@@ -68,6 +68,8 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   let counted: number | null = null;
   // Team chat's pause (card c2): the chat rows that arrived while paused, by key, raised when it ends.
   const held = new Set<string>();
+  // The chat generation (store/chat.ts gen) they were held under.
+  let heldGen = store.getState().chat.gen;
   let wake: ReturnType<typeof setTimeout> | undefined;
   let wakeFor = 0;
 
@@ -78,6 +80,12 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     const state = store.getState();
     const { inbox, synced } = state;
     if (!synced) return;
+    // Signed out, chat turned off or another account: what was held was the previous one's, and the Inbox can
+    // still show its rows until it is read again, so none of it is raised, now or when that pause would end.
+    if (state.chat.gen !== heldGen) {
+      heldGen = state.chat.gen;
+      held.clear();
+    }
     const prefs = chatPrefs(state);
     const paused = chatPaused(prefs);
     if (inbox !== last) {
