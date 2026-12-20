@@ -463,7 +463,9 @@ def test_queued_accept_waits_if_sign_in_changes_during_setup(accepting, monkeypa
     assert DB().conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND sender_id IS NOT NULL", (launched[0],)).fetchone()
 
 
-@pytest.mark.parametrize("picked", ["other", pytest.param("unaddressed", marks=pytest.mark.variant(
+@pytest.mark.parametrize("picked", [pytest.param("other", marks=pytest.mark.variant(
+    "A picked checkout of another repository must be refused at Accept, before the server accepts anything")),
+    pytest.param("unaddressed", marks=pytest.mark.variant(
     "A picked checkout with no address must be refused, not taken as matching for want of one"))])
 def test_request_repo_accept_refuses_a_picked_checkout_of_another_repository(accepting, monkeypatch, tmp_path, picked):
     """A request about one repository starts only in this machine's checkout of it: a picked checkout of
@@ -492,6 +494,7 @@ def test_request_repo_accept_refuses_a_picked_checkout_of_another_repository(acc
     assert launched == [root] and DB().get_workspace(DB().get_agent(root).workspace_id).repo_root == repo
 
 
+@pytest.mark.variant("A queued accept with no reserved session must be checked again before its first start")
 def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer_matches(accepting, monkeypatch):
     """The checkout recorded with an offline accept is checked again before the session starts: one whose
     origin now names another repository starts nothing there, and the request is failed."""
