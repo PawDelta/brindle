@@ -97,6 +97,23 @@ def _offered_session(tmp_path, monkeypatch) -> DB:
     return db
 
 
+def test_shell_provider_cannot_keep_or_reopen_a_team_chat_offer(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
+    with db.tx() as c:
+        c.execute("UPDATE agents SET provider='shell' WHERE id='root_1'")
+    assert not session_log.offered(db, "root_1")  # stale offer before the uploader runs
+    assert not session_log.queue_status(db, "root_1", "renew")
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")})
+    uploader.org = "org_1"
+    uploader.tick(1)
+    assert not session_log.row(db, "root_1")["conv"]
+    assert session_log._context(db, "org_1", "root_1", {}) is None
+    assert not session_log.note_offered(db, "root_1", "org_1", CONV)
+    uploader.tick(2)
+    assert not session_log.row(db, "root_1")["conv"]
+    assert not _waiting_status_events(db)
+
+
 def _waiting_status_events(db: DB) -> list[str]:
     rows = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind='session' AND state='waiting' "
                            "AND tail='/status' ORDER BY seq").fetchall()
