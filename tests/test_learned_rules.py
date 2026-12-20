@@ -444,7 +444,11 @@ def team(db, monkeypatch):
     return fake
 
 
-@pytest.mark.parametrize("link", ["unlinked_repo", "other_org"])
+@pytest.mark.parametrize("link", [
+    pytest.param("unlinked_repo", marks=pytest.mark.variant(
+        "the reported leak: the base uploads findings and pushes the index for a repository no channel links")),
+    pytest.param("other_org", marks=pytest.mark.variant(
+        "a link in another org's channel must not count for the signed-in org's sharing"))])
 def test_r2_a_repo_no_channel_of_the_org_links_shares_nothing(db, tmp_path, pro, team, link):
     """Findings, the pool and the rules index go to the org only for a repository a live channel of that
     org links: a channel linking another repository, or another org's channel, is no link. The grouping
