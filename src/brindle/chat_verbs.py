@@ -158,15 +158,15 @@ LINKED_ONLY = "this session's Team chat is its repository's linked channel only"
 
 
 def _linked(db: Any, org: str, root_id: str) -> str:
-    """The channel ``root_id`` is offered in, for ``org``: a live channel (never a DM) the person is in.
-    Raises when it can't be told."""
+    """The channel ``root_id`` is offered in, for ``org``: an active channel (never a DM, never archived)
+    the person is in. Raises when it can't be told."""
     from brindle import chat_cache
     from brindle.pro import session_log
 
     found = session_log.row(db, root_id) or {}
     conv = found.get("conv")
     row = chat_cache.conv_row(db, org, conv) if conv and found.get("org") == org else None
-    if not row or row.get("ended_at") or row.get("type") != "channel":
+    if not chat_cache.active_channel(row):
         raise VerbError(LINKED_ONLY + ", and it isn't known here")
     return conv
 
