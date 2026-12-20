@@ -541,20 +541,80 @@ class ChatApi:
 # -- the delivery socket -----------------------------------------------------------------------------
 
 
+# The delivery socket's protocol (AppSync Events' message names, which the server's local socket speaks
+# too): the auth frame, then ``connection_ack`` naming ``connectionTimeoutMs``, the longest the socket
+# may go without a frame; the server sends a ``ka`` frame every half of that.
+ACK_WAIT = 10.0         # seconds to open the socket and hear connection_ack: the server's own auth deadline
+QUIET_DEFAULT = 300.0   # seconds of silence allowed when an ack names no limit: AppSync Events' own
+CLOSE_WAIT = 5.0        # seconds a close frame may take before the socket is dropped regardless
+
+
+class DeliverySocket:
+    """An open delivery socket and ``quiet``, the seconds it may go without a frame before it is taken
+    as dead (the ack's ``connectionTimeoutMs``)."""
+
+    def __init__(self, conn: live_docs.Connection, quiet: float) -> None:
+        self._conn, self.quiet = conn, quiet
+
+    @property
+    def closed_code(self) -> int | None:
+        return getattr(self._conn, "closed_code", None)
+
+    async def send(self, text: str) -> None:
+        await self._conn.send(text)
+
+    async def recv(self) -> str | None:
+        return await self._conn.recv()
+
+    async def close(self, code: int) -> None:
+        await self._conn.close(code)
+
+
+def _quiet(said: dict) -> float:
+    ms = said.get("connectionTimeoutMs")
+    if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms > 0:
+        return ms / 1000
+    return QUIET_DEFAULT
+
+
+async def _shut(conn: Any) -> None:
+    """Close a delivery socket however it stands: its close frame gets ``CLOSE_WAIT``, and a socket
+    that is gone already or will not take one is dropped all the same."""
+    try:
+        async with asyncio.timeout(CLOSE_WAIT):
+            await conn.close(live_docs.CLOSE_CLEAN)
+    except Exception:  # noqa: BLE001 - closing is the last thing done with it
+        log.debug("brindle: the delivery socket did not close cleanly", exc_info=True)
+
+
 class ChatTransport:
     """Opens the address the bootstrap's ``delivery`` gives, presents the token in the first frame and
-    waits for ``connection_ack``. One code path for both delivery modes (section 5.3)."""
+    waits for ``connection_ack``. One code path for both delivery modes (section 5.3). Opening, the
+    upgrade and the ack together take at most ``ACK_WAIT``; a socket that fails on the way is closed."""
 
     def __init__(self, bearer: Callable[[], tuple[str, str]] = live_docs._bearer) -> None:
         self._bearer = bearer
 
-    async def connect(self, url: str) -> live_docs.Connection:
+    async def connect(self, url: str) -> DeliverySocket:
         from brindle import airgap
         from brindle.pro import auth
 
         _base, token = await asyncio.to_thread(self._bearer)
         auth.check_url(url.replace("ws://", "http://", 1).replace("wss://", "https://", 1))
         airgap.guard(url, "Team chat")
+        opened: list[asyncio.StreamWriter] = []
+        try:
+            async with asyncio.timeout(ACK_WAIT):
+                return await self._open(url, token, opened)
+        except BaseException as e:
+            for writer in opened:
+                writer.close()
+            if isinstance(e, TimeoutError):
+                raise ChatError(504, "connection_ack_timeout", "the delivery socket did not acknowledge") from None
+            raise
+
+    @staticmethod
+    async def _open(url: str, token: str, opened: list[asyncio.StreamWriter]) -> DeliverySocket:
         parts = urllib.parse.urlsplit(url)
         secure = parts.scheme in ("https", "wss")
         context = None
@@ -565,13 +625,15 @@ class ChatTransport:
             context.minimum_version = ssl.TLSVersion.TLSv1_2
         reader, writer = await asyncio.open_connection(parts.hostname, parts.port or (443 if secure else 80),
                                                        ssl=context)
+        opened.append(writer)
         conn = await live_docs.WsConnection.open(reader, writer, parts.netloc, parts.path, "")
         await conn.send(json.dumps({"type": "auth", "token": token}))
         said = json.loads(await conn.recv() or "{}")
-        if said.get("type") != "connection_ack":
+        if not isinstance(said, dict) or said.get("type") != "connection_ack":
             await conn.close(live_docs.CLOSE_CLEAN)
-            raise ChatError(401, str(said.get("type") or "refused"), "the delivery socket refused the token")
-        return conn
+            kind = said.get("type") if isinstance(said, dict) else None
+            raise ChatError(401, str(kind or "refused"), "the delivery socket refused the token")
+        return DeliverySocket(conn, _quiet(said))
 
 
 # -- the link ---------------------------------------------------------------------------------------
@@ -778,11 +840,12 @@ class ChatLink:
     async def resume(self) -> int | None:
         """One connection's life: the bootstrap (removals first), the socket and its subscriptions, a
         catch-up for each conversation behind its head, the person log and the outbox; then thin events
-        until the socket closes. Returns the socket's close code."""
+        until the socket closes or goes quiet for longer than its ack allows. Returns the socket's close
+        code. The socket is closed however this ends; the reconnect backoff starts again only once the
+        server answered on it, so a connection whose set-up fails keeps the backoff growing."""
         await self.refresh()
         conn = await self.transport.connect(self._address(self._delivery))
         self._conn = conn
-        self._connected = True
         try:
             if self.me.get("sub"):
                 await self._subscribe("", person_channel(self.org, str(self.me["sub"])))
@@ -802,14 +865,24 @@ class ChatLink:
             await self.drain_outbox()
             if self._upload:
                 self._spawn(self.upload_sessions())
-            while (text := await conn.recv()) is not None:
+            quiet = getattr(conn, "quiet", None)
+            while True:
+                try:
+                    async with asyncio.timeout(quiet):
+                        text = await conn.recv()
+                except TimeoutError:
+                    log.debug("brindle: the delivery socket was quiet past its limit: connecting again")
+                    return None
+                if text is None:
+                    return getattr(conn, "closed_code", None)
+                self._connected = True      # the server answered the set-up
                 await self.handle(text)
-            return getattr(conn, "closed_code", None)
         finally:
             self._conn, self.live = None, False
             self._subs.clear()
             self.subscribed.clear()
             self._joining.clear()
+            await _shut(conn)
             pending = [t for t in (*self._catching.values(), self._person, *self._tasks) if t and not t.done()]
             await asyncio.gather(*pending, return_exceptions=True)
 
@@ -1418,10 +1491,7 @@ class ChatLink:
         if conv or self._conn is None:
             return
         self._dropped = True
-        try:
-            await self._conn.close(live_docs.CLOSE_CLEAN)
-        except OSError:
-            pass
+        await _shut(self._conn)
 
     # the outbox (section 5.5)
     async def drain_outbox(self) -> None:
@@ -1546,10 +1616,7 @@ class ChatLink:
         self._stopping = True
         conn, self._conn = self._conn, None
         if conn is not None:
-            try:
-                await conn.close(live_docs.CLOSE_CLEAN)
-            except OSError:
-                pass
+            await _shut(conn)
         tasks = [t for t in (self._task, self._person, self._retention, *self._catching.values(), *self._tasks)
                  if t and not t.done()]
         for task in tasks:
