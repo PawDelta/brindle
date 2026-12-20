@@ -571,7 +571,10 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
         "A git diff with a path outside the repository compares the files themselves")),
     pytest.param("git tag -F {repo}/README.md v1", marks=pytest.mark.variant("A tag message read from a file")),
     pytest.param("git tag -F outward v1", marks=pytest.mark.variant(
-        "A bare name that is the worktree's own link out of it, read as the tag message")),    pytest.param("git -C {repo} add -A", marks=pytest.mark.variant("git -C writes another repository")),
+        "A bare name that is the worktree's own link out of it, read as the tag message")),
+    pytest.param("git tag -Fmemo v1", marks=pytest.mark.variant(
+        "An attached message-file name starting with m is a file to git, not a -m message")),
+    pytest.param("git -C {repo} add -A", marks=pytest.mark.variant("git -C writes another repository")),
     pytest.param("git --git-dir={repo}/.git --work-tree={repo} commit -am x", marks=pytest.mark.variant(
         "--git-dir and --work-tree point git at another repository")),
     pytest.param("git -c core.editor='sh -c id' commit --allow-empty", marks=pytest.mark.variant(
@@ -597,6 +600,7 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     db, root, ws = _accepted(client, repo)
     (Path(repo) / "README.md").write_text("owner's readme\n")
     (Path(ws.path) / "outward").symlink_to(Path(repo) / "README.md")
+    (Path(ws.path) / "memo").symlink_to(Path(repo) / "README.md")
     (Path(ws.path) / "-").symlink_to(Path(repo), target_is_directory=True)
     (Path(ws.path) / "-foutward").write_text("")
     (Path(ws.path) / "subdir").mkdir()

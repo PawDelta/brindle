@@ -39,9 +39,11 @@ _SET_FLAGS = re.compile(r"[-+][eufvxnhmBCEHPT]*(o?)(?<=[^-+])")
 _SET_OPTIONS = frozenset({"errexit", "nounset", "pipefail", "xtrace", "verbose", "noclobber", "noglob"})
 _CD = frozenset({"cd", "pushd", "popd", "chdir"})
 _GIT_SAFE_GLOBALS = frozenset({"--no-pager", "-P", "--no-optional-locks"})
-# The git commands whose -m (alone or ending a flag cluster) takes a message, never a path.
+# The git commands whose -m takes a message, never a path.
 _MESSAGE_COMMANDS = frozenset({"commit", "tag", "stash", "notes"})
-_MESSAGE = re.compile(r"-[A-Za-z]*m")
+# Short git options that take no value in commit, tag, stash and notes (and none that takes one in
+# any of them: not -u, -n, -S, -F, -C, -c, -t): a cluster is read past these only.
+_GIT_FLAGS = frozenset("aAsqvepfdkz")
 
 
 def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | None:
@@ -190,28 +192,41 @@ def _git_refusal(args: list[str], cwd: str, root: str) -> str | None:
         if args[0] not in _GIT_SAFE_GLOBALS:
             return GIT_GLOBAL
         args = args[1:]
-    messages, i = bool(args) and args[0] in _MESSAGE_COMMANDS, 1
+    messages, i, ended = bool(args) and args[0] in _MESSAGE_COMMANDS, 1, False
     while i < len(args):
         arg = args[i]
         i += 1
-        if arg == "--":
+        if ended or arg == "-" or not arg.startswith("-"):
+            value = arg
+        elif arg == "--":
+            ended = True
             continue
-        if messages and (arg == "--message" or _MESSAGE.fullmatch(arg)):
-            i += 1    # the message is the next word
-            continue
-        if messages and (arg.startswith("--message=") or re.fullmatch(r"-[A-Za-z]*m.+", arg)):
-            continue
-        if arg.startswith("--"):
-            values = [arg.partition("=")[2]]
-        elif arg.startswith("-"):
-            # A value attached to a short option may follow any letter of a cluster (-aFfile): each tail.
-            values = [arg[k:] for k in range(2, len(arg))]
+        elif arg.startswith("--"):
+            name, _eq, value = arg.partition("=")
+            if messages and name == "--message":
+                i += 0 if _eq else 1    # the message, attached or the next word, is no path
+                continue
         else:
-            values = [arg]
-        # Every word may be a file git reads (a ref named like a link out is refused too).
-        if not all(_names_inside(value, cwd, root) for value in values if value):
+            value, message = _short_value(arg)
+            if messages and message:
+                i += 0 if value else 1
+                continue
+        # Every word may be a file git reads (a ref named like a link out is refused too). A value
+        # in the next word is checked as that word.
+        if value and not _names_inside(value, cwd, root):
             return OUTSIDE
     return None
+
+
+def _short_value(arg: str) -> tuple[str, bool]:
+    """The value attached to a git short-option cluster (-aFfile: "file"), read letter by letter up to
+    the first letter that isn't a known flag, and whether that letter is -m. Anything after an unknown
+    letter is its value, so it is checked as a file rather than skipped."""
+    for k, letter in enumerate(arg[1:], 1):
+        if letter in _GIT_FLAGS:
+            continue
+        return arg[k + 1:], letter == "m"
+    return "", False
 
 
 def _names_inside(word: str, cwd: str, root: str) -> bool:
