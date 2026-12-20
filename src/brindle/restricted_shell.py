@@ -41,9 +41,29 @@ _CD = frozenset({"cd", "pushd", "popd", "chdir"})
 _GIT_SAFE_GLOBALS = frozenset({"--no-pager", "-P", "--no-optional-locks"})
 # The git commands whose -m takes a message, never a path.
 _MESSAGE_COMMANDS = frozenset({"commit", "tag", "stash", "notes"})
-# Short git options that take no value in commit, tag, stash and notes (and none that takes one in
-# any of them: not -u, -n, -S, -F, -C, -c, -t): a cluster is read past these only.
-_GIT_FLAGS = frozenset("aAsqvepfdkz")
+# git subcommand -> (its short options that never take a value, those that take one, attached or as
+# the next word, optional ones included). A short-option cluster is read letter by letter: past the
+# first, every letter but the last must be one of these, or brindle can't tell where a value
+# attached to it starts and refuses the cluster (CLUSTER). A letter listed as taking a value when it
+# doesn't only makes more of the word checked as a file.
+_DIFF_FLAGS, _DIFF_VALUES = "abcgimprstuwzDEFPRW", "nlCMBSGOULIX"
+_GIT_SHORT: dict[str, tuple[str, str]] = {
+    "commit": ("aeinopqsvz", "mFCctuS"),
+    "tag": ("adeflsv", "mFunS"),
+    "stash": ("akpquS", "m"),
+    "notes": ("f", "mFCc"),
+    "add": ("AefinNpuv", ""),
+    "status": ("sbvz", "u"),
+    "grep": ("acEFGhHiIlLnoPqrvwWz", "efABCmO"),
+    "log": (_DIFF_FLAGS, _DIFF_VALUES),
+    "show": (_DIFF_FLAGS, _DIFF_VALUES),
+    "diff": (_DIFF_FLAGS, _DIFF_VALUES),
+    "branch": ("acCdDfilmMqrv", "tu"),
+    "shortlog": ("cens", "w"),
+    "ls-files": ("cdikmostuvz", "xX"),
+    "blame": ("bcefhlnpstw", "LSCMO"),
+}
+CLUSTER = "a git short-option cluster it can't read exactly: give each option on its own"
 
 
 def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | None:
@@ -207,9 +227,12 @@ def _git_refusal(args: list[str], cwd: str, root: str) -> str | None:
                 i += 0 if _eq else 1    # the message, attached or the next word, is no path
                 continue
         else:
-            value, message = _short_value(arg)
-            if messages and message:
-                i += 0 if value else 1
+            read = _short_value(arg, args[0])
+            if read is None:
+                return CLUSTER
+            value, letter = read
+            if messages and letter == "m":
+                i += 0 if value else 1    # the message, attached or the next word, is no path
                 continue
         # Every word may be a file git reads (a ref named like a link out is refused too). A value
         # in the next word is checked as that word.
@@ -218,15 +241,22 @@ def _git_refusal(args: list[str], cwd: str, root: str) -> str | None:
     return None
 
 
-def _short_value(arg: str) -> tuple[str, bool]:
-    """The value attached to a git short-option cluster (-aFfile: "file"), read letter by letter up to
-    the first letter that isn't a known flag, and whether that letter is -m. Anything after an unknown
-    letter is its value, so it is checked as a file rather than skipped."""
+def _short_value(arg: str, sub: str) -> tuple[str, str] | None:
+    """The value attached to a short-option cluster of git ``sub`` (-aFfile: "file") and the option
+    letter it belongs to, read by the subcommand's own table (_GIT_SHORT): ("", "") when nothing is
+    attached. None when a letter that is neither a flag nor a value option of ``sub`` has more after
+    it, so the value's start can't be known."""
+    if arg[1:].isdigit():    # git log -5
+        return "", ""
+    flags, values = _GIT_SHORT.get(sub, ("", ""))
     for k, letter in enumerate(arg[1:], 1):
-        if letter in _GIT_FLAGS:
+        if letter in flags:
             continue
-        return arg[k + 1:], letter == "m"
-    return "", False
+        rest = arg[k + 1:]
+        if letter in values or not rest:
+            return rest, letter
+        return None
+    return "", ""
 
 
 def _names_inside(word: str, cwd: str, root: str) -> bool:

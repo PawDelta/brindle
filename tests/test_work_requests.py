@@ -574,6 +574,8 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
         "A bare name that is the worktree's own link out of it, read as the tag message")),
     pytest.param("git tag -Fmemo v1", marks=pytest.mark.variant(
         "An attached message-file name starting with m is a file to git, not a -m message")),
+    pytest.param("git log -wOoutward", marks=pytest.mark.variant(
+        "A flag the cluster reader doesn't know (-w) before -O: the order file is outward, not Ooutward")),
     pytest.param("git -C {repo} add -A", marks=pytest.mark.variant("git -C writes another repository")),
     pytest.param("git --git-dir={repo}/.git --work-tree={repo} commit -am x", marks=pytest.mark.variant(
         "--git-dir and --work-tree point git at another repository")),
