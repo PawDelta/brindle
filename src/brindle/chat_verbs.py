@@ -275,7 +275,10 @@ def _cache_write(db: Any, sub: str, link: Any):
 
 
 def _data(lines: list[str]) -> str:
-    return "\n".join([DATA_OPEN, *lines, DATA_CLOSE])
+    """``lines`` that others wrote, inside the data wrapper. Each is escaped (``&``, ``<``, ``>``), so no
+    teammate's text can close the wrapper or open another, whatever its case or spacing."""
+    escaped = (line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") for line in lines)
+    return "\n".join([DATA_OPEN, *escaped, DATA_CLOSE])
 
 
 def _channel(ctx: _Ctx, name: Any) -> dict:
