@@ -11,8 +11,9 @@ takes shell only in a small positive grammar, and refuses everything else outrig
 - no redirection but output to /dev/null and an fd duplication (2>&1): every redirection to or
   from a file is refused, whatever the session may write.
 - a program that is not a shell keyword (if, for, while, [[ ...: a compound command) and not a
-  builtin other than echo, printf (without -v), pwd, true, false, test, [, : and a plain set:
-  every other builtin may change the shell's state (read, unset, builtin, shopt, trap ...).
+  builtin other than echo, pwd, true, false, test, [, : and a plain set: every other builtin
+  may change the shell's state (read, unset, builtin, shopt, trap; printf with -v or a %n
+  in its format ...).
 
 Within that grammar, four forms still break the operand reading:
 
@@ -40,7 +41,7 @@ OUTSIDE = "a file outside its worktree"
 UNREAD = ("shell it can't read as plain commands (a $(...) or backtick substitution, a subshell, a { } group, "
           "a heredoc or a $ expansion)")
 REDIRECT = "a redirection to or from a file (only >/dev/null and 2>&1 are)"
-SHELL_WORD = ("a shell keyword or builtin other than echo, printf, pwd, true, false, test and set "
+SHELL_WORD = ("a shell keyword or builtin other than echo, pwd, true, false, test and set "
               "(if, for, while, read, unset, builtin ...)")
 
 # Shell reserved words (bash and zsh): a program word that is one starts or continues a compound command.
@@ -57,7 +58,7 @@ _BUILTINS = frozenset({
     "autoload", "bindkey", "emulate", "functions", "setopt", "unsetopt", "zmodload", "vared", "print", "float",
     "integer", "zle", "zstyle", "zparseopts", "sched", "limit", "unlimit", "unhash", "rehash", "whence", "unfunction",
     "disable", "pushln", "getln", "zformat", "zregexparse", "ttyctl", "noglob"})
-_PLAIN_BUILTINS = frozenset({"echo", "printf", "pwd", "true", "false", "test", "[", ":", "set"})
+_PLAIN_BUILTINS = frozenset({"echo", "pwd", "true", "false", "test", "[", ":", "set"})
 
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 # Builtins and programs that set, export or load variables, or run text as commands.
@@ -121,7 +122,7 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
         if program in _CD:
             if len(parsed) != 1 or program != "cd" or len(words) != 2 or not _inside_folder(words[1], cwd, root):
                 return CD
-        elif words[0] in _KEYWORDS or program in _BUILTINS and not _plain_builtin(program, words[1:]):
+        elif words[0] in _KEYWORDS or program in _BUILTINS - _PLAIN_BUILTINS:
             return SHELL_WORD
         elif program == "git":
             found = _git_refusal(words[1:], cwd, root)
@@ -172,14 +173,6 @@ def _redirects_a_file(command: str) -> bool:
             continue
         return True
     return False
-
-
-def _plain_builtin(program: str, args: list[str]) -> bool:
-    """Whether builtin ``program`` with ``args`` is one of _PLAIN_BUILTINS used so that it changes
-    no shell state: printf only with no option first (printf -v NAME assigns)."""
-    if program not in _PLAIN_BUILTINS:
-        return False
-    return program != "printf" or not args or not args[0].startswith("-")
 
 
 def has_brace_list(command: str) -> bool:

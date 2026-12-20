@@ -605,6 +605,11 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
                  marks=pytest.mark.variant("A reserved word hid git behind 'do' from the git option check")),
     pytest.param("printf -v PATH %s {repo}; git status", id="shell_boundary_printf_assigns",
                  marks=pytest.mark.variant("printf -v assigns a variable without an assignment word")),
+    pytest.param("printf '%s%n' x PATH; git status", id="shell_boundary_printf_format_assigns",
+                 marks=pytest.mark.variant("A %n conversion in printf's format assigns a variable with no option")),
+    pytest.param("cat < README.md", id="shell_boundary_input_redirection",
+                 marks=pytest.mark.variant(
+                     "Input from a file, which the parser drops as harmless, is refused like any file redirection")),
     pytest.param("builtin export GIT_EDITOR=id; git commit --allow-empty", id="shell_boundary_unlisted_builtin",
                  marks=pytest.mark.variant("A builtin the setter list missed runs export for it")),
 ])
