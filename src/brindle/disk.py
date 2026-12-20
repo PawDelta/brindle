@@ -1236,12 +1236,13 @@ def _copy_folders(package: Path) -> list[Path]:
             if _UNIT_HASH.fullmatch(unit.name) and (unit / "fingerprint").is_dir()]
 
 
-def _uplifted_units(profile: Path, filename: str, marker: str) -> set[str]:
+def _uplifted_units(profile: Path, filename: str, marker: str, reused: bool = False) -> set[str]:
     """The copies (cargo 1.100's build/<package>/<hash>) that ``filename``, an
     uplifted binary, came from. Cargo copies it out of its copy's out/ (a clone,
     not a link), so: the copies whose out/ file has the same bytes; failing
-    that, every copy whose fingerprint names it (``marker``), to keep too many
-    rather than too few."""
+    that, or when the mark reported ``filename`` more than once (``reused``: only
+    the last build's bytes are left there), every copy whose fingerprint names
+    it (``marker``), to keep too many rather than too few."""
     import filecmp
 
     build = profile / "build"
@@ -1250,6 +1251,8 @@ def _uplifted_units(profile: Path, filename: str, marker: str) -> set[str]:
     name = glob.escape(Path(filename).name)
     same = set()
     try:
+        if reused:
+            raise FileNotFoundError(filename)
         size = os.stat(filename).st_size
         for unit_file in build.glob(f"*/*/out/{name}"):
             unit = unit_file.parent.parent
@@ -1264,6 +1267,14 @@ def _uplifted_units(profile: Path, filename: str, marker: str) -> set[str]:
 
 def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> bool:
     seen = False
+    reported: dict[str, int] = {}
+    for line in output.splitlines():
+        if line.lstrip().startswith("{"):
+            message = json.loads(line)
+            if message.get("reason") == "compiler-artifact" and isinstance(message.get("filenames"), list):
+                for filename in message["filenames"]:
+                    if isinstance(filename, str):
+                        reported[filename] = reported.get(filename, 0) + 1
     for line in output.splitlines():
         if not line.lstrip().startswith("{"):
             continue
@@ -1289,7 +1300,8 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
             profile, digest = artifact
             live = hashes.setdefault(profile, set())
             stem = Path(filename).name.split(".")[0]
-            if digest and {stem, stem.removeprefix("lib")} & uplifted:
+            if (digest and Path(filename).parent in (profile, profile / "examples")
+                    and {stem, stem.removeprefix("lib")} & uplifted):
                 # Named after its target (an uplifted example), not by a hash: find
                 # its copy below, and keep the file itself from the examples/ scan.
                 named.setdefault(profile, set()).add(digest)
@@ -1309,7 +1321,7 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
                 marker = f"{kind}-{info['name']}"
                 # Cargo 1.100 has no .fingerprint/: find the copy the uplifted file came from.
                 for filename in unhashed.get(profile, []):
-                    live.update(_uplifted_units(profile, filename, marker))
+                    live.update(_uplifted_units(profile, filename, marker, reported.get(filename, 0) > 1))
                 fingerprints = profile / ".fingerprint"
                 if fingerprints.is_dir() and not _redirected(fingerprints):
                     for fp in _cache_dirs(fingerprints):
