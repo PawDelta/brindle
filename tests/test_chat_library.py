@@ -166,7 +166,7 @@ def test_sent_expiry_removes_a_sent_upload_offline_though_its_thread_was_never_o
     assert client.get(f"/v1/chat/files/{file}").status_code == 404
 
 
-@pytest.mark.variant("after upload the message must still name only the masked file in a mixed batch")
+@pytest.mark.variant("staged files stay local until their message, which must name only the masked file of a mixed batch")
 def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_file_is_uploaded(monkeypatch):
     api = LibraryApi(convs={CONV: []})
     signed_in(monkeypatch, api)
@@ -183,11 +183,15 @@ def test_a_persons_message_says_which_of_its_files_were_masked_also_once_the_fil
     def deliver() -> None:
         plan_outbox.deliver_chat(db, "usr_me", f"{ORG}/{CONV}", lambda tail, body: api.outbox_send(CONV, tail, body))
 
-    deliver()       # as the link does while the person still types: the files are uploaded before the send
+    deliver()       # as the link does while the person still types, or after their post or next file failed
+    # No queued message names the staged files yet: none of their bytes leave, and no pass is owed for them.
+    assert api.uploads == {}
+    assert plan_outbox.chat_docs_waiting(db, "usr_me", f"{ORG}/") == []
     client.post(f"/v1/chat/conversations/{CONV}/messages",
                 json={"text": "the env", "client_id": "1" * 32, "files": files})
     deliver()
     (sent,) = api.sent
+    assert sent["files"] == list(api.uploads)      # both uploaded in the same pass, ahead of the message
     assert sent["text"].startswith("the env")
     assert "env.txt" in sent["text"] and "notes.txt" not in sent["text"]
 
@@ -277,6 +281,42 @@ def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_
     assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
     chat_verbs.run(db, "boss", "team_post_message", {"channel": CONV, "kind": "update", "text": "hi"})
     assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["chat"]
+
+
+@pytest.mark.variant("the archived check in session_log.offered and chat_verbs._linked, not repo sharing: a stale "
+                     "offer lets the lead in though the sharing test passes")
+def test_archived_link_a_stale_offer_gives_its_lead_no_team_chat_and_an_unlinked_work_request_still_reports(
+        db, tmp_path, monkeypatch):
+    """The linked channel is archived after the session was offered in it: the cached offer no longer lets
+    its lead read or post anywhere. A session started for a work request in another, active channel keeps
+    its request's verbs though its checkout's link is archived too."""
+    other = "d" * 32
+    said = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "text": "billing"}
+    api = LibraryApi(convs={CONV: [said], other: [said]})
+    signed_in(monkeypatch, api)
+    for conv in (CONV, other):
+        synced(db, conv, [said])
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    for lead in ("boss", "req"):
+        db.add_agent(Agent(lead, ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+        session_log.note_offered(db, lead, ORG, CONV)
+    session_log.record_request(db, "req", "wr_1", other, ORG, "restricted", seq=1, sub=ME["sub"])
+    monkeypatch.setattr(api, "request", lambda ident: {"request": {
+        "request": ident, "kind": "task", "state": "accepted", "title": "the work", "session": "req",
+        "conv": other}}, raising=False)
+    assert chat_verbs.verbs(db, "boss") == chat_verbs.VERBS
+
+    chat_cache.keep_conv(db, ORG, CONV, {"state": "archived"})
+
+    assert chat_verbs.verbs(db, "boss") == ()
+    for verb, args in (("team_list", {}), ("team_read", {"id": f"chat:{CONV}:1"}),
+                       ("team_post_message", {"channel": CONV, "kind": "update", "text": "hi"})):
+        with pytest.raises(chat_verbs.VerbError):
+            chat_verbs.run(db, "boss", verb, args)
+    assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []
+    assert chat_verbs.verbs(db, "req") == chat_verbs.REQUEST_SCOPE_VERBS
+    assert "the work" in chat_verbs.run(db, "req", "team_request_status", {"id": "request:wr_1"})
 
 
 def test_teammates_text_cannot_close_the_data_wrapper_of_a_library_search_request_or_chat_answer(
