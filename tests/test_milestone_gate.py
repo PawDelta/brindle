@@ -307,6 +307,29 @@ def test_after_push_baseline_before_landing(db, session, monkeypatch):
     assert (observed.status, observed.checked_sha) == ("passed", pushed)
 
 
+@pytest.mark.variant("A worker commit during the baseline probe invalidates the merge gates")
+def test_after_push_worker_changes_during_baseline(db, session, monkeypatch):
+    _, part, _ = session
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+    target = git.head(home.path)
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    ws = part("worker", {"a": "checked"}, "CI")
+    checked = git.head(ws.path)
+
+    def commit_during_probe(*args):
+        (Path(ws.path) / "a").write_text("unchecked")
+        git.run(["commit", "-qam", "Change worker after gates"], ws.path)
+        return target
+
+    monkeypatch.setattr(autopilot, "remote_head", commit_during_probe)
+    result = pipeline.merge(db, boss, ws)
+    assert git.head(ws.path) != checked
+    assert result.startswith("Not merged")
+    assert git.head(home.path) == target
+    assert db.merged_sha(ws.id) is None
+
+
 def test_after_push_merge_record_recovers_after_interruption(db, session, monkeypatch):
     _, part, _ = session
     plan = autopilot.parse_goals("# Goal\n## CI\nafter_push: 678\ncheck: gh pr checks 678")

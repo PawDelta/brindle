@@ -2374,9 +2374,6 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             if review and (problem := gates.review_problem(db, ws, report.sha)):
                 return _settled(db, ws) or f"Not merged. {problem}"
             report.passed.append(f"milestone {gate.milestone.position} `{gate.milestone.check_cmd}` passed")
-        if gates.head(ws) != report.sha:
-            return (f"Not merged: {ws.branch} got new commits while the gates ran. "
-                    "Call merge_workspace again to check the new commits.")
         deliverables = _deliverables(db, ws)
         old_target = None
         if gate is not None or home is not None:
@@ -2392,6 +2389,9 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
                 key = (m.repo, push_target)
                 if key not in baselines:
                     baselines[key] = milestone_gate.push_baseline(db, m, push_target)
+        if gates.head(ws) != report.sha:
+            return (f"Not merged: {ws.branch} got new commits while the gates ran. "
+                    "Call merge_workspace again to check the new commits.")
         # git.merge_into serializes merges into one checkout (checkout_lock).
         target = workspaces.merge_back(db, ws, squash=squash)
     except (git.GitError, workspaces.WorkspaceError) as e:
