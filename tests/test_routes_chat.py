@@ -51,6 +51,13 @@ def signed_in(monkeypatch, api: FakeApi) -> chat_link.ChatLink:
     return link
 
 
+def link_repo(db: DB, monkeypatch, conv: str) -> None:
+    """Give the test checkout an origin and link it to the offered channel."""
+    address = "github.com/acme/search"
+    monkeypatch.setattr(chat_cache, "repo_address", lambda root: address)
+    assert chat_cache.keep_conv(db, ORG, conv, {"links": [address]})
+
+
 def synced(db: DB, conv: str, events: list[dict]) -> None:
     """What the chat link writes when the server's events arrive (card f3)."""
     chat_cache.apply_events(db, ORG, conv, events)
@@ -819,6 +826,7 @@ def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, t
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
     api = FakeApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
+    link_repo(db, monkeypatch, "c_general")
     session_log.note_offered(db, "boss", ORG, "c_general")
     folder = analysis_brief.docs_dir(ws.repo_root, ws.branch)
 
@@ -885,6 +893,7 @@ def test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable(db, tmp_path, 
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
     link = signed_in(monkeypatch, FakeApi(convs={conv: []}))
+    link_repo(db, monkeypatch, conv)
     session_log.note_offered(db, "boss", ORG, conv)
     assert chat_verbs.allowed(db, "boss") == "boss"             # on: the lead's verbs are offered
 
@@ -945,6 +954,7 @@ def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_
     signed_in(monkeypatch, api_a)
     synced(db, conv, [root])
     chat_cache.keep_conv(db, ORG, conv, {"conv": conv, "type": "channel", "name": "shared"})
+    link_repo(db, monkeypatch, conv)
     session_log.note_offered(db, "boss", ORG, conv)
 
     def switch() -> None:
@@ -953,6 +963,7 @@ def test_verb_ownership_a_verb_never_answers_or_writes_for_another_account_that_
         synced(db, conv, api_b.log[conv])
         chat_cache.keep_conv(db, ORG, conv, {"conv": conv, "type": "channel", "name": "shared"})
         if hook != "allowed":       # B never offered this session
+            link_repo(db, monkeypatch, conv)
             session_log.note_offered(db, "boss", ORG, conv)
 
     def then_switch(read):
@@ -1021,6 +1032,7 @@ def test_attachment_approval_binds_to_the_validated_file_and_is_rechecked_before
     ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
     started = []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
@@ -1077,6 +1089,7 @@ def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monk
     ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
     session_log.record_request(db, "boss", "req1", CONV, ORG, "restricted", seq=1, sub="usr_me")
     if case != "preset_gone":
@@ -1135,6 +1148,7 @@ def test_attachment_allow_always_binds_to_the_repository_and_path(db, tmp_path, 
 
     signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
     synced(db, CONV, [])
+    link_repo(db, monkeypatch, CONV)
     for lead, repo in (("boss", "repo"), ("boss2", "other-repo")):
         worktree = tmp_path / f"wt-{lead}"
         for folder in ("docs", "notes"):
@@ -1205,6 +1219,7 @@ def test_attachment_approval_refuses_a_parent_swapped_for_a_symlink_just_before_
     ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    link_repo(db, monkeypatch, CONV)
     session_log.note_offered(db, "boss", ORG, CONV)
     started, asked = [], []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
@@ -1239,6 +1254,7 @@ def _verb_session(db, tmp_path, monkeypatch, events, thread=(), cached=None):
     signed_in(monkeypatch, api)
     synced(db, conv, events if cached is None else cached)
     chat_cache.keep_conv(db, ORG, conv, {"conv": conv, "type": "channel", "name": "shared"})
+    link_repo(db, monkeypatch, conv)
     session_log.note_offered(db, "boss", ORG, conv)
     return conv
 
