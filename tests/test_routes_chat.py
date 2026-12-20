@@ -149,7 +149,11 @@ def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeyp
         assert session_log.row(db, "boss") == before
 
 
-@pytest.mark.parametrize("race", ["sign_out_during_read", "conv_dropped_during_read", "queue_fails"])
+@pytest.mark.parametrize("race", [
+    "sign_out_during_read", "conv_dropped_during_read",
+    pytest.param("queue_fails", marks=pytest.mark.variant(
+        "the only row that writes the copy before failing: catches a cleanup that no longer deletes it")),
+])
 def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race):
     """An upload whose account or conversation is cleaned up while the file is read, or whose outbox row
     cannot be written, refuses and leaves neither a private copy, a recreated folder nor a queued row."""
