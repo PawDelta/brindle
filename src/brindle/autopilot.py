@@ -859,6 +859,38 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
     return items
 
 
+def _previous_milestones(db: DB, previous: list[Milestone], current: list[Milestone],
+                         items: list[tuple]) -> dict[int, Milestone]:
+    def identity(row, target, follows):
+        return row.title, target, row.repo if target else None, None if follows is None else frozenset(follows)
+
+    groups = {}
+    for row in previous:
+        target = push_target(db, row)
+        key = identity(row, target, push_follows(db, row) if target else None)
+        groups.setdefault(key, []).append(row)
+
+    matches = {}
+    edited = []
+    for row, item in zip(current, items):
+        target = item[6] if len(item) > 6 else None
+        key = identity(row, target, item[7] if len(item) > 7 else None)
+        candidates = groups.get(key, [])
+        for index, candidate in enumerate(candidates):
+            if candidate.check_cmd == row.check_cmd:
+                matches[row.id] = candidates.pop(index)
+                break
+        else:
+            if target:
+                edited.append((row, candidates))
+
+    # Reserve all unchanged commands before giving an edited row a snapshot.
+    for row, candidates in edited:
+        if candidates:
+            matches[row.id] = candidates.pop(0)
+    return matches
+
+
 def set_goal(db: DB, root_id: str, goal: str,
              milestones: list[tuple], detail: str | None = None, *,
              summary: str | None = None, replace: bool = False,
@@ -920,8 +952,6 @@ def set_goal(db: DB, root_id: str, goal: str,
     # replacement. Preserved check results belong to the same transaction.
     with db.tx() as c:
         previous = db.milestones(root_id)
-        old = {(m.title, m.check_cmd): m for m in previous}
-        old_by_title = {m.title: m for m in previous}
         sent = {m[0] for m in milestones}
         omitted = [m for m in previous if m.title not in sent]
         drop_titles = set(drop or ())
@@ -939,14 +969,12 @@ def set_goal(db: DB, root_id: str, goal: str,
         db.set_milestones(root_id, milestones)
         # Row ids change on every edit. Bind their marks in the goal transaction:
         # a gate seeing a new row must already see its after-push designation.
-        for m, item in zip(db.milestones(root_id), milestones):
-            prev = old.get((m.title, m.check_cmd), old_by_title.get(m.title))
+        current = db.milestones(root_id)
+        matches = _previous_milestones(db, previous, current, milestones)
+        for m, item in zip(current, milestones):
+            prev = matches.get(m.id)
             target = item[6] if len(item) > 6 else None
             follows = item[7] if len(item) > 7 else None
-            if prev and (target != push_target(db, prev)
-                         or (target and m.repo != prev.repo)
-                         or (target and _follow_set(follows) != _follow_set(push_follows(db, prev)))):
-                prev = None
             if target:
                 if follows is not None:
                     c.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
@@ -2045,10 +2073,6 @@ def push_target(db: DB, m: Milestone) -> str | None:
 def push_follows(db: DB, m: Milestone) -> list[str] | None:
     value = db.mark(m.root_id, f"push_follows:{m.id}")
     return json.loads(value) if value else None
-
-
-def _follow_set(titles: list[str] | None) -> set[str] | None:
-    return None if titles is None else set(titles)
 
 
 def remote_head(path: str, target: str) -> str | None:

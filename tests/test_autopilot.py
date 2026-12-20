@@ -735,10 +735,20 @@ def test_after_push_small_fix(db, root, monkeypatch):
 @pytest.mark.variant("Editing only the CI command must clear its verdict and allow verification without another merge")
 def test_after_push_check_edit_keeps_snapshot(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
-    db.record_check(m.id, True, "green", "shared")
-    autopilot.set_goal(db, "boss", "Publish", [(m.title, "gh pr checks 678 --required", None, None, None, None, "678")])
-    current, = db.milestones("boss")
+    first = (m.title, m.check_cmd, None, None, None, None, "678")
+    second = (m.title, "gh pr checks 679", None, None, None, None, "679")
+    autopilot.set_goal(db, "boss", "Publish", [first, second])
+    a, b = db.milestones("boss")
+    autopilot.wait_for_push(db, b, "679", "another merge", "old")
+    snapshots = [db.mark("boss", f"push_snapshot:{row.id}") for row in (a, b)]
+    for row in (a, b):
+        db.record_check(row.id, True, "green", "shared")
+    edited = (m.title, "gh pr checks 678 --required", *first[2:])
+    autopilot.set_goal(db, "boss", "Publish", [edited, second])
+    current, unchanged = db.milestones("boss")
     assert current.status == "pending" and current.checked_sha is None
+    assert unchanged.status == "passed" and unchanged.checked_sha == "shared"
+    assert [db.mark("boss", f"push_snapshot:{row.id}") for row in (current, unchanged)] == snapshots
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
