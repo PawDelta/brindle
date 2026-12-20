@@ -209,6 +209,34 @@ describe("Chat draft_isolation", () => {
     expect(pendingOf(store)).toEqual([]);
   });
 
+  it.each([
+    ["Message #general", "   "],
+    ["Reply in thread", "a".repeat(16385)],
+  ])("rejects invalid text before staging a file in %s", async (placeholder, draft) => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    const { client } = fakeChat([message(1, "question", { replies: 1 })]);
+    const chatUpload = vi.fn(async () => ({ file: "f1" }));
+    const chatPost = vi.fn(async () => waiting);
+    render(<StoreContext.Provider value={store}><ChannelView client={{ ...client, chatUpload, chatPost } as unknown as DaemonClient} conv="c_general" thread={1} navigate={vi.fn()} /></StoreContext.Provider>);
+    const input = await box(placeholder);
+    fireEvent.change(input, { target: { value: draft } });
+    fireEvent.paste(input, { clipboardData: { getData: () => "", files: [new File(["a"], "a.txt")] } });
+    await screen.findByTestId("attachment-chip");
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(chatUpload).not.toHaveBeenCalled();
+    expect(chatPost).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(input.value).toBe(draft);
+    expect(screen.getByTestId("attachment-chip")).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "😀".repeat(16384) } });
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(chatUpload).toHaveBeenCalledTimes(1);
+    expect(chatPost).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("attachment-chip")).toBeNull();
+  });
+
   it("draft_isolation an upload answered after a direct switch posts nothing for the old person", async () => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });
