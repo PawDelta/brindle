@@ -70,3 +70,18 @@ def test_mark_stays_live_past_the_checking_timeout(db, root, monkeypatch):  # no
 
     pr_check.run(db, "boss", "/x", runner=runner)
     assert seen and all(seen)
+
+
+def test_docs_only_branch_skips_the_pytest_steps(db, root, repo):  # noqa: F811
+    from brindle import git
+
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.md").write_text("# Guide\n")
+    (repo / "README.md").write_text("words\n")
+    git.run(["add", "-A"], repo)
+    git.run(["commit", "-qm", "docs"], repo)
+    ran = []
+    result = pr_check.run(db, "boss", str(repo), runner=lambda argv, cwd: (ran.append(argv), (0, "ok"))[1])
+    assert result.passed
+    assert [s.name for s in result.steps] == ["new tests"]
+    assert len(ran) == 1

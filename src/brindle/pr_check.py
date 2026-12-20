@@ -6,6 +6,10 @@ the supervisor's own shell, the sidebar can't tell, and shows "Working". Run
 through ``run`` the session's checks mark (``autopilot.set_checking``, the one a
 milestone check uses) is set for as long as it runs and cleared when it ends,
 however it ends, so the row reports the ``checks`` stage meanwhile.
+
+A branch that changes only documentation since it left origin/main
+(``docs_only``) skips the two pytest steps: no test can reach it. If git
+can't say what changed, every step runs.
 """
 from __future__ import annotations
 
@@ -15,7 +19,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from brindle import autopilot, bus, spawn
+from brindle import autopilot, bus, git, spawn
 from brindle.db import DB
 
 STEPS: list[tuple[str, list[str]]] = [
@@ -25,6 +29,8 @@ STEPS: list[tuple[str, list[str]]] = [
                 "--cov=brindle", "--cov=scripts", "--cov-branch", "--cov-context=test", "--cov-append"]),
     ("new tests", ["uv", "run", "python", "scripts/check_new_tests.py", "--base", "origin/main"]),
 ]
+PYTEST_STEPS = ("suite", "serial")
+DOC_SUFFIXES = (".md", ".rst", ".txt", ".adoc")
 TAIL_LINES = 15
 BEAT = autopilot.CHECKING_TIMEOUT / 3   # seconds between refreshes of the checking mark
 
@@ -58,6 +64,21 @@ class Result:
 def _run(argv: list[str], cwd: str) -> tuple[int, str]:
     p = spawn.action(argv, cwd=cwd)
     return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def docs_only(path: str, base: str = "origin/main") -> bool:
+    """Whether the branch in ``path`` changes only documentation since it left
+    ``base``: files under docs/ or with a doc suffix, outside src/ and tests/
+    (prompts and fixtures there are read by tests). False when nothing
+    changed or git can't say, so the full steps run."""
+    try:
+        start = git.out(["merge-base", base, "HEAD"], path)
+        files = git.paths(["diff", "--name-only", "--no-renames", start], path)
+    except (git.GitError, OSError):
+        return False
+    return bool(files) and all(
+        not f.startswith(("src/", "tests/")) and (f.startswith("docs/") or f.lower().endswith(DOC_SUFFIXES))
+        for f in files)
 
 
 class Busy(Exception):
@@ -124,8 +145,9 @@ def run(db: DB, root_id: str, path: str, runner: Callable[[list[str], str], tupl
     ``root_id`` marked as checking throughout. Raises ``Busy`` when a check is
     already running for it."""
     result = Result()
+    steps = [s for s in STEPS if s[0] not in PYTEST_STEPS] if docs_only(path) else STEPS
     with _Mark(db, root_id):
-        for name, argv in STEPS:
+        for name, argv in steps:
             code, out = runner(argv, path)
             result.steps.append(Step(name, code, "\n".join(out.strip().splitlines()[-TAIL_LINES:])))
             if code != 0:
