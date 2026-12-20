@@ -2402,8 +2402,8 @@ export class DaemonClient {
     return this.request<ChatPendingDTO>(this.url(`${chatConvPath(conv)}/messages/${seq}`, { root }), { method: "DELETE" });
   }
 
-  chatCreate(body: { type: "channel" | "dm"; name?: string; visibility?: "open" | "private"; members?: Who[] }) {
-    return this.post<ChatConvDTO>("/chat/conversations", body);
+  chatCreate(body: { type: "channel" | "dm"; name?: string; visibility?: "open" | "private"; members?: Who[] }, account?: ChatAccount) {
+    return this.post<ChatConvDTO>("/chat/conversations", body, expectedAccount(account));
   }
 
   /* `if_version`: the version the app was showing (ChatConvDTO.version); a 409 conflict carries the
@@ -2425,8 +2425,8 @@ export class DaemonClient {
     return this.delete<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members/${encodeURIComponent(sub)}`, {});
   }
 
-  chatLinks(conv: string, repos: string[], ifVersion?: number) {
-    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/links`, { repos, ...(ifVersion ? { if_version: ifVersion } : {}) });
+  chatLinks(conv: string, repos: string[], ifVersion?: number, account?: ChatAccount) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/links`, { repos, ...(ifVersion ? { if_version: ifVersion } : {}) }, expectedAccount(account));
   }
 
   chatPeople(q: string, conv?: string) {
