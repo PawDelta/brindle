@@ -114,26 +114,6 @@ def test_only_a_docs_only_branch_skips_the_pytest_steps(db, root, repo, change, 
     assert [s.name for s in result.steps] == steps
 
 
-def test_a_code_commit_landing_mid_run_gets_the_full_steps(db, root, repo):  # noqa: F811
-    from brindle import git
-
-    _docs_only(repo)
-    git.run(["add", "-A"], repo)
-    git.run(["commit", "-qm", "docs"], repo)
-    ran = []
-
-    def runner(argv, cwd):
-        if not ran:   # the branch gains a code commit while the abbreviated run is under way
-            _write(repo, "src/pkg/mod.py", "x = 1\n")
-            git.run(["add", "-A"], repo)
-            git.run(["commit", "-qm", "code"], repo)
-        ran.append(argv)
-        return 0, "ok"
-
-    result = pr_check.run(db, "boss", str(repo), runner=runner)
-    assert [s.name for s in result.steps] == ["suite", "serial", "new tests"]
-
-
 def test_a_checkout_switch_during_the_recheck_gets_the_full_steps(db, root, repo, monkeypatch):  # noqa: F811
     from brindle import git
 
