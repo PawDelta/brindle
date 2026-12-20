@@ -480,6 +480,30 @@ async function choose(picker: HTMLElement, sub: string, kind: "person" | "team" 
 }
 
 describe("Chat screens", () => {
+  it("recovers refused edits and deletes from the outbox on refresh", async () => {
+    const conv = "c_search";
+    const { daemon } = chatApp([channelRow(conv, { name: "search", head: 42 })]);
+    const chat = daemon.data.chat!;
+    chat.messages[conv].push(message(41, "original"), message(42, "obsolete note"));
+    chat.pending.push(
+      { conv, client_id: "change41", operation: "edit", seq: 41, text: "corrected note", state: "refused" },
+      { conv, client_id: "remove42", operation: "delete", seq: 42, text: "", state: "refused" },
+    );
+    fireEvent.click(await sidebarRow(conv));
+    const [edit, deletion] = await screen.findAllByTestId("pending-row");
+    expect(edit.textContent).toMatch(/edit.*#41/i);
+    expect(edit.textContent).toContain("corrected note");
+    expect(deletion.textContent).toMatch(/delete.*#42/i);
+    expect(deletion.textContent).toContain("obsolete note");
+
+    fireEvent.click(within(edit).getByRole("button", { name: "Send again" }));
+    await waitFor(() => expect(edit.dataset.state).toBe("waiting"));
+    fireEvent.click(within(deletion).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.getAllByTestId("pending-row")).toHaveLength(1));
+    expect(chat.pending).toMatchObject([{ client_id: "change41", state: "waiting" }]);
+    expect(screen.getByText("obsolete note")).toBeTruthy();
+  });
+
   it("c1 a channel opened from the sidebar shows the root address and its linked repositories in its header", async () => {
     chatApp([channelRow("c_search", { name: "search", links: [
       { address: "github.com/acme-search/search" }, { address: "github.com/acme-search/search-ui" }] })]);
