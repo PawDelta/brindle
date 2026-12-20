@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import threading
 import time
@@ -53,6 +54,12 @@ class LibraryApi(FakeApi):
     def send(self, conv: str, send: dict) -> dict:
         self.sent.append(send)
         return {"seq": len(self.sent)}
+
+
+def _attach_tool(worktree: Path, path: str) -> str:
+    """The permission request a supervisor's attachment of ``path`` makes: channel, name, repository, path."""
+    where = json.dumps({"path": path, "repo": os.path.realpath(worktree)}, sort_keys=True)
+    return f"chat/attach-file:{CONV}:{Path(path).name}:{where}"
 
 
 def _refused(method, path, body=None, **kw):
@@ -216,7 +223,7 @@ def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_a
     chat_verbs.run(db, "boss", "team_post_message",
                    {"channel": CONV, "kind": "update", "text": "the plan", "files": ["plan.md"]})
     started[0]()
-    assert [(c.tool, c.terminal_prompt_visible) for c in cards] == [(f"chat/attach-file:{CONV}:plan.md", False)]
+    assert [(c.tool, c.terminal_prompt_visible) for c in cards] == [(_attach_tool(worktree, "plan.md"), False)]
     assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["file", "chat"]
 
 
@@ -266,7 +273,7 @@ def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_a
     assert plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") == []      # not uploaded, not queued
     started[0]()                                                 # the owner allows it once
     assert db.pending_count("boss") == 1
-    assert [(r.kind, r.tool) for r in asked] == [("other", f"chat/attach-file:{CONV}:plan.md")]
+    assert [(r.kind, r.tool) for r in asked] == [("other", _attach_tool(worktree, "plan.md"))]
     rows = plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")
     assert [r["kind"] for r in rows] == ["file", "chat"]          # the file before the message that names it
     assert rows[1]["body"]["files"] == [rows[0]["client_id"]]

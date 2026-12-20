@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -11,7 +13,7 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 from test_chat_link import ORG, FakeApi, FakeTransport
 
-from brindle import chat_cache
+from brindle import chat_cache, plan_outbox
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.pro import chat_link
@@ -52,6 +54,17 @@ def signed_in(monkeypatch, api: FakeApi) -> chat_link.ChatLink:
 def synced(db: DB, conv: str, events: list[dict]) -> None:
     """What the chat link writes when the server's events arrive (card f3)."""
     chat_cache.apply_events(db, ORG, conv, events)
+
+
+def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatch):
+    api = ThreadApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    for seq in (-1, 0):
+        path = f"/v1/chat/conversations/c_general/messages/{seq}"
+        assert client.patch(path, json={"text": "edited"}).status_code == 400
+        assert client.delete(path).status_code == 400
+    assert not plan_outbox.chat_rows(DB(), api.sub, f"{api.org}/c_general")
 
 
 def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
@@ -940,7 +953,8 @@ def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monk
     session_log.record_request(db, "boss", "req1", CONV, ORG, "restricted", seq=1, sub="usr_me")
     if case != "preset_gone":
         permissions.set_session_preset("boss", "restricted")
-    permissions.add_rule("other", f"{permissions.ATTACH_FILE}:{CONV}:plan.md", "allow")   # "Allow always" before
+    where = json.dumps({"path": "docs/plan.md", "repo": os.path.realpath(worktree)}, sort_keys=True)
+    permissions.add_rule("other", f"{permissions.ATTACH_FILE}:{CONV}:plan.md:{where}", "allow")   # "Allow always" before
     rules = len(permissions.load_store().rules)
     started, held = [], []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
@@ -972,6 +986,72 @@ def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monk
     if case == "restricted":
         chat_verbs.run(db, "boss", "team_post_message", args)  # the saved Allow still doesn't settle the next use
         assert len(started) == 1 and staged() == 1
+
+
+@pytest.mark.parametrize("case", [
+    pytest.param("other_path", marks=pytest.mark.variant("a file of that name at another path in the repository")),
+    pytest.param("other_repo", marks=pytest.mark.variant("the same path in another repository")),
+    pytest.param("name_rule", marks=pytest.mark.variant("an earlier Allow always spelled by channel and name")),
+    pytest.param("name_deny", marks=pytest.mark.variant("a deny spelled by channel and name still refuses")),
+    "saved_glob"])
+def test_attachment_allow_always_binds_to_the_repository_and_path(db, tmp_path, monkeypatch, case):
+    """P2-16: an "Allow always" for a file covers that channel, repository and path only. A file of the
+    same name at another path or in another repository is asked again, an earlier rule that named only
+    the channel and file name, or a saved action covering every file of the channel, settles nothing
+    unasked, and a deny spelled by name still refuses."""
+    from test_chat_library import CONV, LibraryApi
+
+    from brindle import agents, chat_verbs, permissions, plan_outbox
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    signed_in(monkeypatch, LibraryApi(convs={CONV: []}))
+    synced(db, CONV, [])
+    for lead, repo in (("boss", "repo"), ("boss2", "other-repo")):
+        worktree = tmp_path / f"wt-{lead}"
+        for folder in ("docs", "notes"):
+            (worktree / folder).mkdir(parents=True)
+            (worktree / folder / "plan.md").write_text(f"{folder} plan\n")
+        (tmp_path / repo).mkdir()
+        db.add_workspace(Workspace(f"ws-{lead}", str(tmp_path / repo), "work", "main", "main", None, str(worktree),
+                                   None, "", 0))
+        db.add_agent(Agent(lead, f"ws-{lead}", "supervisor", "native", None, "interactive", "idle", "", None, 0))
+        session_log.note_offered(db, lead, ORG, CONV)
+    started, asked = [], []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+    monkeypatch.setattr(agents, "_hold_for_app", lambda *a, **kw: asked.append(a[2]) or "allow_always")
+
+    def post(lead: str, path: str) -> None:
+        chat_verbs.run(db, lead, "team_post_message",
+                       {"channel": CONV, "kind": "update", "text": path, "files": [path]})
+
+    def staged() -> int:
+        return len([r for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}") if r["kind"] == "file"])
+
+    name_pattern = f"{permissions.ATTACH_FILE}:{CONV}:plan.md"
+    if case == "name_deny":
+        permissions.add_rule("other", name_pattern, "deny")
+        with pytest.raises(chat_verbs.VerbError):
+            post("boss", "docs/plan.md")
+        assert started == [] and staged() == 0
+        return
+    seeded = case in ("name_rule", "saved_glob")
+    if case == "name_rule":
+        permissions.add_rule("other", name_pattern, "allow")
+    elif case == "saved_glob":
+        with permissions.editing() as store:
+            store.saved.append(permissions.SavedAction("sa-glob", "other", f"{permissions.ATTACH_FILE}:{CONV}:*",
+                                                       "allow", scope="general"))
+    else:
+        post("boss", "docs/plan.md")
+        started.pop()()                         # the owner allows docs/plan.md always
+        assert staged() == 1
+        post("boss", "docs/plan.md")            # that same file now goes unasked
+        assert started == [] and staged() == 2
+    post(*{"other_path": ("boss", "notes/plan.md"), "other_repo": ("boss2", "docs/plan.md")}.get(
+        case, ("boss", "docs/plan.md")))
+    assert len(started) == 1                    # asked again: nothing uploaded unasked
+    assert staged() == (0 if seeded else 2)
 
 
 @pytest.mark.parametrize("target", [

@@ -738,9 +738,25 @@ class RefusingConnection(FakeConnection):
         self.poked.set()
 
 
-def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin():
+class RefusedThenClosedConnection(FakeConnection):
+    """Confirms the conversation's subscription, refuses the person's, and closes at once: the socket's
+    end is read before the refused subscription's own refresh has finished."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe":
+            kind = "subscribe_error" if "/p/" in frame["channel"] else "subscribe_success"
+            self.frames.append(json.dumps({"type": kind, "id": frame["id"]}))
+
+
+@pytest.mark.parametrize("server", [RefusingConnection, RefusedThenClosedConnection])
+def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin(server):
     api = SettingsApi(convs={"c_general": []})
-    conns = [RefusingConnection() for _ in range(3)]
+    conns = [server() for _ in range(3)]
     waits: list[float] = []
 
     async def wait(seconds: float) -> None:
@@ -757,6 +773,92 @@ def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in
     asyncio.run(scenario())
     assert [sum(f["type"] == "subscribe" and "/p/" in f["channel"] for f in c.sent) for c in conns] == [1, 1, 1]
     assert waits == list(chat_link.live_docs.BACKOFF[:3])      # the backoff grows: no reconnect every second
+
+
+class SilentConnection(FakeConnection):
+    """Sends its frames, then nothing at all: no data, no ``ka``, and it never closes by itself."""
+
+    async def recv(self) -> str | None:
+        if self.frames:
+            return self.frames.pop(0)
+        await asyncio.Event().wait()
+        return None
+
+
+class FakeWriter:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def silent_server(monkeypatch, frames: list[dict]) -> tuple[chat_link.ChatTransport, SilentConnection, FakeWriter]:
+    """The real ``ChatTransport`` over a fake TCP stream and upgrade: the server says ``frames``."""
+    writer, conn = FakeWriter(), SilentConnection(frames)
+
+    async def open_connection(*args, **kwargs):
+        return object(), writer
+
+    async def upgrade(reader, stream, host, target, token):
+        return conn
+
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    monkeypatch.setattr(live_docs.WsConnection, "open", upgrade)
+    return chat_link.ChatTransport(lambda: ("https://pro.example", "tok")), conn, writer
+
+
+def test_socket_lifetime_a_socket_that_never_acknowledges_is_given_up_and_closed(monkeypatch):
+    transport, conn, writer = silent_server(monkeypatch, [])
+    monkeypatch.setattr(chat_link, "ACK_WAIT", 0.01, raising=False)
+
+    async def scenario() -> None:
+        await asyncio.wait_for(transport.connect("wss://127.0.0.1:9/chat/live"), 2)
+
+    with pytest.raises(ChatError):
+        asyncio.run(scenario())
+    assert conn.sent == [{"type": "auth", "token": "tok"}] and writer.closed
+
+
+def test_socket_lifetime_a_socket_quiet_past_the_acks_limit_is_closed_and_left(monkeypatch):
+    transport, conn, _writer = silent_server(monkeypatch, [{"type": "connection_ack", "connectionTimeoutMs": 10}])
+    link = ChatLink(FakeApi(convs={"c_general": []}), transport, clock=FakeClock())
+    link._address = lambda delivery: "wss://127.0.0.1:9/chat/live"
+
+    async def scenario() -> int | None:
+        try:
+            return await asyncio.wait_for(link.resume(), 2)
+        finally:
+            await link.stop()
+
+    assert asyncio.run(scenario()) is None
+    assert conn.closed and not link.live
+
+
+class BrokenConnection(FakeConnection):
+    """Acknowledged, then the socket breaks under the set-up's first subscription."""
+
+    async def send(self, text: str) -> None:
+        raise OSError("broken pipe")
+
+
+def test_socket_lifetime_a_failed_set_up_closes_its_socket_and_the_backoff_grows():
+    conns = [BrokenConnection([]) for _ in range(3)]
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 3:
+            link._stopping = True
+
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(*conns), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert waits == list(live_docs.BACKOFF[:3]) and all(c.closed for c in conns)
 
 
 class OffLogApi(SettingsApi):
@@ -1226,6 +1328,81 @@ def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
         await acct.stop()
 
     asyncio.run(scenario())
+
+
+def test_account_grace_keeps_the_chat_cache_and_queue_refuses_access_and_a_sign_out_still_deletes(monkeypatch):
+    """The real sign-in read (stored credentials, a signed entitlement): an entitlement in its offline grace,
+    or past it with no renewal yet, is unknown, not a sign-out. The cache and the queued send stay, nothing is
+    served from them meanwhile, and only removing the sign-in deletes them."""
+    import time
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from pro_fixtures import BASE, TEST_KID, claims, sign
+
+    from brindle import plan_outbox
+    from brindle.daemon import routes_chat
+    from brindle.pro import credentials, license
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv("BRINDLE_PRO_BASE_URL", BASE)
+    store = credentials.default_store()
+    rechecks = Rechecks()
+
+    def sign_in(**times) -> None:
+        now = int(time.time())
+        token = sign(key, claims(sub="usr_me", org_id=ORG, features=["analysis_docs"], **times))
+        store.save({"access_token": "at", "refresh_token": "rt", "access_expires_at": now + 900,
+                    "entitlement": token, "base_url": BASE})
+        license.clear_cache()
+
+    def queued() -> str | None:
+        row = plan_outbox.chat_row(db, "usr_me", f"{ORG}/", "draft")
+        return row and row["state"]
+
+    async def scenario() -> None:
+        now = int(time.time())
+        sign_in()
+        idle, make = offline_links(ORG)
+        acct = AccountLink(make=make, wait=rechecks.wait)
+        task = asyncio.create_task(acct.run())
+        await idle[ORG]
+        link = acct.link
+        assert routes_chat._link(db)[0] is link
+        plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_general", ("draft", "/messages", {"text": "queued"}))
+
+        def corrupt() -> None:                                       # the store can't be read
+            store.path.write_text("not credentials", encoding="ascii")
+            license.clear_cache()
+
+        for unconfirmed in (lambda: sign_in(iat=now - 7200, exp=now - 60),     # in its offline grace
+                            lambda: sign_in(iat=now - 9000, exp=now - 7200),   # past it, not yet renewed
+                            corrupt):
+            unconfirmed()
+            await rechecks.next()
+            assert acct.link is link and not link._stopping
+            assert chat_cache.orgs(db) == [ORG] and queued() == "waiting"
+            with pytest.raises(ServiceError) as refused:             # nothing is served meanwhile
+                routes_chat._link(db)
+            assert refused.value.http_status == 503
+
+        sign_in()                                                    # renewed: the same link serves again
+        await rechecks.next()
+        assert acct.link is link and routes_chat._link(db)[0] is link
+
+        store.delete()                                               # signed out
+        license.clear_cache()
+        await rechecks.next()
+        assert link._stopping and acct.link is None and chat_cache.orgs(db) == []
+        assert queued() == "refused"
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await acct.stop()
+
+    with license._test_signing_key(TEST_KID, key.public_key()):
+        asyncio.run(scenario())
+    license.clear_cache()
 
 
 @pytest.mark.variant("A first check that answers signed out must clean up too: only a live sign-out transition did")

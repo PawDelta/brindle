@@ -542,7 +542,7 @@ describe("the Inbox queue", () => {
       chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me", tag: "migrate" }, sender_kind: "own_supervisor" }, "needs_you"),
     ];
-    const { daemon, onNavigate } = mount(items);
+    const { daemon, onNavigate, sync } = mount(items);
     await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(items.length));
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
     // Each kind is its own row; what someone is stopped on waits, under Waiting on you, the person's first.
@@ -567,6 +567,18 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(screen.getByTestId("inbox-filter")).getByRole("button", { pressed: false, name: /supervisors/ }));
     expect([...document.querySelectorAll<HTMLElement>("[data-testid=chat-row]")].map((r) => r.dataset.kind)).toEqual(["permission"]);
     expect(localStorage.getItem("brindle.inbox.filter")).toBe("yours");
+
+    // Without chat the sender controls disappear, so both sections must be visible.
+    daemon.data.inbox = [review, progress];
+    await act(async () => sync.refresh());
+    expect(screen.queryByTestId("inbox-filter")).toBeNull();
+    expect(row(review.kind)).toBeTruthy();
+    expect(row(progress.kind)).toBeTruthy();
+
+    daemon.data.inbox = [...items, review];
+    await act(async () => sync.refresh());
+    expect(chatRow("permission")).toBeTruthy();
+    expect(row(review.kind)).toBeNull();
   });
 
   it("UC-23 a teammate's note to your session can be passed on from its card, as information or as an instruction (F-inbox-supervisors-2)", async () => {

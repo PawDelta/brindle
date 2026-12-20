@@ -216,18 +216,25 @@ class ChatApi:
         that writes a kind of row adds its tails here."""
         if tail == "/messages":
             return self.send(conv, body)
-        if tail.startswith("/messages/") and tail[len("/messages/"):].isdigit():
+        if tail.startswith("/messages/"):
+            # Older daemons queued nonpositive sequences. Refuse just that row so delivery continues.
+            target = tail[len("/messages/"):]
+            digits = target.removesuffix("/passed")
+            try:
+                seq = int(digits) if digits.isdecimal() else 0
+            except ValueError:
+                seq = 0
+            if seq < 1:
+                raise ChatError(400, "invalid", "invalid message sequence")
+            if target.endswith("/passed"):
+                # s3: a repeat replaces that session's entry. The route takes no key.
+                return self.passed(conv, seq, {k: v for k, v in body.items() if k != "idempotency_key"})
             # c1: an edit ({"text", "root"?}) or a delete ({"delete": true, "root"?}) of the author's
             # message. Neither route takes a key: a repeat of either changes nothing more.
-            seq, root = int(tail[len("/messages/"):]), body.get("root")
+            root = body.get("root")
             if body.get("delete"):
                 return self.delete_message(conv, seq, root)
             return self.edit(conv, seq, str(body.get("text") or ""), root)
-        # s3: where the person passed a message ({"session", "tag", "as", "root"?}), for the channel to
-        # see. The route takes no key: a repeat replaces that session's entry.
-        if tail.startswith("/messages/") and tail.endswith("/passed"):
-            return self.passed(conv, int(tail[len("/messages/"):-len("/passed")]),
-                               {k: v for k, v in body.items() if k != "idempotency_key"})
         # c2: a read marker ({"read_seq", "root"?}) and preferences ({"muted"?, "follow"?}); a repeat of
         # either changes nothing more (the marker never moves back).
         if tail == "/read":
@@ -541,20 +548,80 @@ class ChatApi:
 # -- the delivery socket -----------------------------------------------------------------------------
 
 
+# The delivery socket's protocol (AppSync Events' message names, which the server's local socket speaks
+# too): the auth frame, then ``connection_ack`` naming ``connectionTimeoutMs``, the longest the socket
+# may go without a frame; the server sends a ``ka`` frame every half of that.
+ACK_WAIT = 10.0         # seconds to open the socket and hear connection_ack: the server's own auth deadline
+QUIET_DEFAULT = 300.0   # seconds of silence allowed when an ack names no limit: AppSync Events' own
+CLOSE_WAIT = 5.0        # seconds a close frame may take before the socket is dropped regardless
+
+
+class DeliverySocket:
+    """An open delivery socket and ``quiet``, the seconds it may go without a frame before it is taken
+    as dead (the ack's ``connectionTimeoutMs``)."""
+
+    def __init__(self, conn: live_docs.Connection, quiet: float) -> None:
+        self._conn, self.quiet = conn, quiet
+
+    @property
+    def closed_code(self) -> int | None:
+        return getattr(self._conn, "closed_code", None)
+
+    async def send(self, text: str) -> None:
+        await self._conn.send(text)
+
+    async def recv(self) -> str | None:
+        return await self._conn.recv()
+
+    async def close(self, code: int) -> None:
+        await self._conn.close(code)
+
+
+def _quiet(said: dict) -> float:
+    ms = said.get("connectionTimeoutMs")
+    if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms > 0:
+        return ms / 1000
+    return QUIET_DEFAULT
+
+
+async def _shut(conn: Any) -> None:
+    """Close a delivery socket however it stands: its close frame gets ``CLOSE_WAIT``, and a socket
+    that is gone already or will not take one is dropped all the same."""
+    try:
+        async with asyncio.timeout(CLOSE_WAIT):
+            await conn.close(live_docs.CLOSE_CLEAN)
+    except Exception:  # noqa: BLE001 - closing is the last thing done with it
+        log.debug("brindle: the delivery socket did not close cleanly", exc_info=True)
+
+
 class ChatTransport:
     """Opens the address the bootstrap's ``delivery`` gives, presents the token in the first frame and
-    waits for ``connection_ack``. One code path for both delivery modes (section 5.3)."""
+    waits for ``connection_ack``. One code path for both delivery modes (section 5.3). Opening, the
+    upgrade and the ack together take at most ``ACK_WAIT``; a socket that fails on the way is closed."""
 
     def __init__(self, bearer: Callable[[], tuple[str, str]] = live_docs._bearer) -> None:
         self._bearer = bearer
 
-    async def connect(self, url: str) -> live_docs.Connection:
+    async def connect(self, url: str) -> DeliverySocket:
         from brindle import airgap
         from brindle.pro import auth
 
         _base, token = await asyncio.to_thread(self._bearer)
         auth.check_url(url.replace("ws://", "http://", 1).replace("wss://", "https://", 1))
         airgap.guard(url, "Team chat")
+        opened: list[asyncio.StreamWriter] = []
+        try:
+            async with asyncio.timeout(ACK_WAIT):
+                return await self._open(url, token, opened)
+        except BaseException as e:
+            for writer in opened:
+                writer.close()
+            if isinstance(e, TimeoutError):
+                raise ChatError(504, "connection_ack_timeout", "the delivery socket did not acknowledge") from None
+            raise
+
+    @staticmethod
+    async def _open(url: str, token: str, opened: list[asyncio.StreamWriter]) -> DeliverySocket:
         parts = urllib.parse.urlsplit(url)
         secure = parts.scheme in ("https", "wss")
         context = None
@@ -565,13 +632,15 @@ class ChatTransport:
             context.minimum_version = ssl.TLSVersion.TLSv1_2
         reader, writer = await asyncio.open_connection(parts.hostname, parts.port or (443 if secure else 80),
                                                        ssl=context)
+        opened.append(writer)
         conn = await live_docs.WsConnection.open(reader, writer, parts.netloc, parts.path, "")
         await conn.send(json.dumps({"type": "auth", "token": token}))
         said = json.loads(await conn.recv() or "{}")
-        if said.get("type") != "connection_ack":
+        if not isinstance(said, dict) or said.get("type") != "connection_ack":
             await conn.close(live_docs.CLOSE_CLEAN)
-            raise ChatError(401, str(said.get("type") or "refused"), "the delivery socket refused the token")
-        return conn
+            kind = said.get("type") if isinstance(said, dict) else None
+            raise ChatError(401, str(kind or "refused"), "the delivery socket refused the token")
+        return DeliverySocket(conn, _quiet(said))
 
 
 # -- the link ---------------------------------------------------------------------------------------
@@ -778,11 +847,13 @@ class ChatLink:
     async def resume(self) -> int | None:
         """One connection's life: the bootstrap (removals first), the socket and its subscriptions, a
         catch-up for each conversation behind its head, the person log and the outbox; then thin events
-        until the socket closes. Returns the socket's close code."""
+        until the socket closes or goes quiet for longer than its ack allows. Returns the socket's close
+        code. The socket is closed however this ends; the reconnect backoff starts again only once the
+        server took the set-up (a confirmed subscription, an event or a ``ka``), so a connection whose
+        set-up fails or is refused keeps the backoff growing (``handle``)."""
         await self.refresh()
         conn = await self.transport.connect(self._address(self._delivery))
         self._conn = conn
-        self._connected = True
         try:
             if self.me.get("sub"):
                 await self._subscribe("", person_channel(self.org, str(self.me["sub"])))
@@ -802,14 +873,23 @@ class ChatLink:
             await self.drain_outbox()
             if self._upload:
                 self._spawn(self.upload_sessions())
-            while (text := await conn.recv()) is not None:
+            quiet = getattr(conn, "quiet", None)
+            while True:
+                try:
+                    async with asyncio.timeout(quiet):
+                        text = await conn.recv()
+                except TimeoutError:
+                    log.debug("brindle: the delivery socket was quiet past its limit: connecting again")
+                    return None
+                if text is None:
+                    return getattr(conn, "closed_code", None)
                 await self.handle(text)
-            return getattr(conn, "closed_code", None)
         finally:
             self._conn, self.live = None, False
             self._subs.clear()
             self.subscribed.clear()
             self._joining.clear()
+            await _shut(conn)
             pending = [t for t in (*self._catching.values(), self._person, *self._tasks) if t and not t.done()]
             await asyncio.gather(*pending, return_exceptions=True)
 
@@ -948,6 +1028,12 @@ class ChatLink:
         if not isinstance(frame, dict):
             return
         kind, sub = frame.get("type"), frame.get("id")
+        if kind in ("data", "subscribe_success", "ka"):
+            self._connected = True      # the server took the set-up: a later drop starts the backoff again
+        if kind == "subscribe_error" and self._subs.get(sub) == "":
+            # The person's own subscription refused: this connection ends (``_subscription_ended``), and
+            # the backoff keeps growing. Noted now, as the socket may close before that task gets there.
+            self._dropped = True
         if kind == "data" and isinstance(frame.get("event"), dict):
             await self.on_thin_event(frame["event"])
         elif kind == "subscribe_success" and sub in self._subs and self._subs[sub]:
@@ -1418,10 +1504,7 @@ class ChatLink:
         if conv or self._conn is None:
             return
         self._dropped = True
-        try:
-            await self._conn.close(live_docs.CLOSE_CLEAN)
-        except OSError:
-            pass
+        await _shut(self._conn)
 
     # the outbox (section 5.5)
     async def drain_outbox(self) -> None:
@@ -1546,10 +1629,7 @@ class ChatLink:
         self._stopping = True
         conn, self._conn = self._conn, None
         if conn is not None:
-            try:
-                await conn.close(live_docs.CLOSE_CLEAN)
-            except OSError:
-                pass
+            await _shut(conn)
         tasks = [t for t in (self._task, self._person, self._retention, *self._catching.values(), *self._tasks)
                  if t and not t.done()]
         for task in tasks:
@@ -1582,13 +1662,16 @@ def active() -> ChatLink | None:
 
 def signed_in_account() -> tuple[str, str] | None:
     """The signed-in organization and subject, or None if signed out, not entitled, or air-gapped. Raises
-    when the sign-in can't be read (the keychain is busy): who is signed in is unknown then, and
-    unknown is not signed out."""
+    ``SignInBusy`` when the sign-in can't be read (the keychain is busy) or its entitlement can't be
+    confirmed (in its offline grace, or past it and not yet renewed): who may use chat is unknown then,
+    unknown is not signed out, and nothing is served or sent until it is known."""
     from brindle.pro import analysis_docs as ad
 
     try:
         ent = ad.require_entitlement()
         return (ent.org_id, ent.sub) if ent.org_id and ent.sub else None
+    except ad.SignInUnconfirmed as e:   # the cache and queue stay for the renewal
+        raise ad.SignInBusy(str(e)) from e
     except ad.NotEntitled:      # no account here: no chat link
         return None
 
@@ -1604,7 +1687,8 @@ _UNCHECKED = object()       # AccountLink hasn't yet read who is signed in
 class AccountLink:
     """The daemon's chat link (``state.chat_link``): every ``RECHECK`` seconds it reads who is signed
     in and runs one ``ChatLink`` for that person and organization. A sign-out or change of either
-    stops the link and deletes the old cache (section 5.15). A failed sign-in read leaves the link alone."""
+    stops the link and deletes the old cache (section 5.15). A failed sign-in read, or an entitlement in its
+    grace or awaiting renewal, leaves the link and the cache alone (its requests are refused meanwhile)."""
 
     def __init__(self, *, account: Callable[[], tuple[str, str] | None] = signed_in_account,
                  make: Callable[[str], ChatLink] | None = None,

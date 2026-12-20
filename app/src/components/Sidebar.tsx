@@ -32,7 +32,7 @@ import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO } from "../api/schema";
-import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, type Route, type SessionRef } from "../routes";
+import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon, LibraryIcon } from "./icons";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
 import { useLibraryFolders } from "./useLibraryFolders";
@@ -880,6 +880,7 @@ const sheetOnly = (a: Extract<Route, { screen: "session" }>, b: Extract<Route, {
 
 export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
+  const chat = useAppState((s) => s.chat.on);
   const railOpen = inProfileRail(route);
   const libraryOpen = inLibrary(route);
   const back = useCallback(() => (onBackFromSettings ? onBackFromSettings() : navigate({ screen: "new" })), [onBackFromSettings, navigate]);
@@ -1181,7 +1182,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           <AccountButton route={route} navigate={navigate} reading={reading} warning={warning} failed={usageError != null} checking={checkingUsage} />
           <PauseMarker />
           <span className="flex-1" />
-          <button type="button" className="inline-flex size-7 flex-none items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch" aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: "notifications" })}>
+          <button type="button" className="inline-flex size-7 flex-none items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch" aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) })}>
             <GearIcon size={15} />
           </button>
           <LibraryButton open={libraryOpen} waiting={plansWaiting} onToggle={toggleLibrary} />
