@@ -136,6 +136,7 @@ def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, 
     assert remote.paths().count("GET /analysis-docs/scopes") == 1
 
 
+@pytest.mark.variant("regression: with the library on this Mac, a refused server listing must list the docs kept here, not the refusal")
 def test_library_on_this_mac_lists_its_kept_docs_while_the_server_is_refused(remote):
     """With the Library on this Mac, a server listing refused for now (here 503) still lists the docs kept here,
     rather than failing or answering with an older list."""
