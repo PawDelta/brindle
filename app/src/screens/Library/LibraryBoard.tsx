@@ -168,33 +168,37 @@ function useBoardOrder(order?: BoardOrderProps | null) {
   const builders = work && work.conv === conv ? work.builders : undefined;
   const current = state && state.conv === conv ? state.order : null;
   const shown = (u: Unsaved) => u.moves.reduce(applyMove, u.saved);
+  /* Saves ``u``'s moves in turn, to the channel and client they were made for. A move accepted on the board is saved
+     even when the board has since closed or shows another channel; only what is shown waits on the board still
+     showing ``u``. */
   const flush = async (u: Unsaved, put: BoardOrderProps["client"]) => {
+    const here = () => unsaved.current === u;
     u.saving = true;
-    let beaten = 0;
+    let beaten = 0;                                                       // saves of this batch another member beat
     try {
-      while (u.moves.length > 0 && unsaved.current === u) {
+      while (u.moves.length > 0) {
         const sent = u.moves.length;
         try {
           u.saved = await put.chatPutOrder(u.conv, shown(u));
           u.moves.splice(0, sent);
+          beaten = 0;
         } catch (e) {
-          if (unsaved.current !== u) return;
           const lost = e instanceof DaemonError && e.status === 409;
           const theirs = lost ? await put.chatOrder(u.conv).catch(() => null) : null;
-          if (unsaved.current !== u) return;
           if (theirs) u.saved = theirs;
           if (theirs && beaten++ < BEATEN_AT_MOST) {
-            setNote("Someone moved a card first; your move was made on their order.");
+            if (here()) setNote("Someone moved a card first; your move was made on their order.");
             continue;
           }
           u.moves = [];
+          if (!here()) return;
           setState({ conv: u.conv, order: u.saved });
           setNote(lost ? "Someone moved a card first; their order is shown. Move it again if you still want to."
             : e instanceof Error ? e.message : String(e));
           return;
         }
       }
-      if (unsaved.current === u) setState({ conv: u.conv, order: shown(u) });
+      if (here()) setState({ conv: u.conv, order: shown(u) });
     } finally {
       u.saving = false;
     }

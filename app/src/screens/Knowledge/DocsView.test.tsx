@@ -421,7 +421,41 @@ describe("board order on a filtered board", () => {
     await waitFor(() => expect(drawn()).toEqual(["p3", "p2", "p1"]));
   });
 
-  it("a second move made while the first is saving is saved after it, on the version it returned", async () => {
+  it("a conflict on a later batch is made again on their order, however many conflicts the batch before it had", async () => {
+    let stored = order(["p1", "h1", "p2", "h2", "p3"], 3);
+    const puts: Order[] = [];
+    let answerThird!: () => void;
+    // Another member saved first: their order (they move only cards the search hides) is now the stored one.
+    const beaten = (drafting: string[]) => {
+      stored = order(drafting, stored.version + 1);
+      return Response.json({ error: { code: "conflict", message: "another member moved a card first" } }, { status: 409 });
+    };
+    const accept = (body: Order) => {
+      stored = { ...body, version: body.version + 1 };
+      return Response.json(stored);
+    };
+    const api = boardClient(() => stored, (body) => {
+      puts.push(body);
+      if (puts.length === 1) return Promise.resolve(beaten(["h1", "p1", "p2", "h2", "p3"]));
+      if (puts.length === 2) return Promise.resolve(beaten(["h2", "h1", "p1", "p2", "p3"]));
+      if (puts.length === 3) return new Promise<Response>((resolve) => { answerThird = () => resolve(accept(body)); });
+      if (puts.length === 4) return Promise.resolve(beaten(["h1", "h2", "p1", "p3", "p2"]));
+      return Promise.resolve(accept(body));
+    });
+    await narrowed(api);
+    fireEvent.click(screen.getByRole("button", { name: "Move Pricing gamma up" }));
+    await waitFor(() => expect(puts).toHaveLength(3));
+    expect(puts[2]).toEqual(order(["h2", "h1", "p1", "p3", "p2"], 5));
+    fireEvent.click(screen.getByRole("button", { name: "Move Pricing beta up" }));
+    await waitFor(() => expect(drawn()).toEqual(["p1", "p2", "p3"]));
+    await act(async () => answerThird());
+    await waitFor(() => expect(puts).toHaveLength(5));
+    expect(puts[4]).toEqual(order(["h1", "h2", "p1", "p2", "p3"], 7));
+    expect(stored.version).toBe(8);
+    expect(drawn()).toEqual(["p1", "p2", "p3"]);
+  });
+
+  it("a second move made while the first is saving is saved after it, on the version it returned, even once the board is closed", async () => {
     let stored = order(["p1", "h1", "p2", "h2", "p3"], 3);
     const puts: Order[] = [];
     let answerFirst!: () => void;
@@ -440,10 +474,14 @@ describe("board order on a filtered board", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move Pricing gamma up" }));
     await waitFor(() => expect(drawn()).toEqual(["p3", "p1", "p2"]));
     expect(puts).toHaveLength(1);
+    // The person switches to the list before the first save is answered: both moves are still saved.
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+    expect(screen.queryByTestId("library-board")).toBeNull();
     await act(async () => answerFirst());
     await waitFor(() => expect(puts).toHaveLength(2));
     expect(puts[1]).toEqual(order(["p3", "p1", "h1", "p2", "h2"], 4));
-    expect(stored.version).toBe(5);
-    expect(drawn()).toEqual(["p3", "p1", "p2"]);
+    await waitFor(() => expect(stored.version).toBe(5));
+    fireEvent.click(screen.getByRole("button", { name: "Board" }));
+    await waitFor(() => expect(drawn()).toEqual(["p3", "p1", "p2"]));
   });
 });
