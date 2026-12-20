@@ -573,6 +573,8 @@ def tell(db: DB, to_id: str, text: str, sender_id: str | None = None) -> None:
 
     try:
         agents.send_message(db, to_id, text, sender_id=sender_id)
+    except agents.RemoteShellDelivery:
+        return
     except (agents.AgentError, tmux.TmuxError):
         db.enqueue(to_id, text, sender_id)
 
