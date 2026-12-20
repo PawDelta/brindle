@@ -816,6 +816,12 @@ def clean(
     worktree: Optional[str] = typer.Option(None, "--worktree", help="Remove just this worktree, merged "
                                            "or abandoned, and its branch (asks first)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before removing."),
+    caches: bool = typer.Option(False, "--caches", help="Only prune the shared build caches "
+                                "(~/.brindle/cache): build copies no live checkout uses (found by a "
+                                "test build in each, which --dry-run runs too), caches of repos brindle "
+                                "no longer knows, then least recently used repos' cargo targets, down to --to."),
+    to: Optional[float] = typer.Option(None, "--to", min=0, max=1e9, help="GB to prune the shared caches "
+                                       "down to (default: retention.cache_gb)."),
 ) -> None:
     """Give disk space back: merged worktrees, old backups, aged archive, big logs.
 
@@ -829,11 +835,19 @@ def clean(
     the database itself never is."""
     from brindle import disk
 
+    if to is not None and not caches:
+        raise typer.BadParameter("--to only applies with --caches", param_hint="--to")
     db = DB()
     try:
         here = git.main_repo_root(os.getcwd())
     except git.GitError:
         here = None
+    if caches:
+        for r in disk.prune_caches(db, disk.cache_cap(to), here, dry_run=dry_run):
+            verb = (f"kept ({r['why']})" if r["why"] else "would remove" if dry_run else "removed")
+            typer.echo(f"{verb} {r['path']} ({disk.human(r['size'])})")
+        typer.echo(f"shared caches: {disk.human(disk.size_of(disk.cache_top()))}")
+        return
     if dry_run:
         for line in disk.report_lines(disk.storage_report(db, here)):
             typer.echo(line)

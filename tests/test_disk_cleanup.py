@@ -7,8 +7,10 @@ import dataclasses
 import errno
 import json
 import os
+import shlex
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -16,12 +18,13 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from brindle import (agents, config, cull, disk, doctor, git, history, paths, pidctl, pipeline, pool, private_file,
+from brindle import (agents, config, cull, disk, doctor, filelock, gates, git, history, paths, pidctl, pipeline, pool,
+                     private_file,
                      procs, sessions, spawn, tasks, tmux,
                      workspaces)
 from brindle.cli import app
 from brindle.daemon import process_probe, routes_actions
-from brindle.db import Agent
+from brindle.db import Agent, Workspace
 
 from git_lines import sh
 from git_snapshots import fast_host_tools, repo, restore_or_build, workspaces_once  # noqa: F401  (fixtures)
@@ -86,6 +89,7 @@ def _as_on_windows(monkeypatch, held: Path | None = None):
     monkeypatch.setattr(trash, "sys", types.SimpleNamespace(platform="win32", float_info=sys.float_info))
     unlink, rename = os.unlink, os.rename
     held_id = (held.stat().st_dev, held.stat().st_ino) if held is not None else None
+    held_path = Path(paths.unprefixed(str(held.resolve()))) if held is not None else None
 
     def windows_unlink(name, *, dir_fd=None):
         info = os.lstat(name, dir_fd=dir_fd)
@@ -94,7 +98,8 @@ def _as_on_windows(monkeypatch, held: Path | None = None):
         unlink(name, dir_fd=dir_fd)
 
     def windows_rename(source, dest, **kwargs):
-        if held is not None and held.resolve().is_relative_to(Path(source).resolve()):
+        source_path = Path(paths.unprefixed(str(Path(source).resolve())))
+        if held_path is not None and held_path.is_relative_to(source_path):
             raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used "
                                   "by another process", str(source))
         rename(source, dest, **kwargs)
@@ -1263,6 +1268,584 @@ def test_archive_cap_trims_oldest_records_with_their_transcripts(brindle_home):
             os.close(fd)
     else:
         assert (archive / "proj.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+pytestmark_shared_cache = pytest.mark.skipif(
+    sys.platform == "win32", reason="the cache mark launcher fixture uses a POSIX shell")
+
+
+@pytest.fixture
+def cache_mark_launcher(tmp_path, monkeypatch):
+    # Exercise the real policy builder and process launch in runners that cannot nest Seatbelt.
+    launcher = tmp_path / "seatbelt"
+    launcher.write_text("#!/bin/sh\nshift 2\nexport CACHE_MARK_TEST_SANDBOXED=1\nexec \"$@\"\n")
+    launcher.chmod(0o700)
+    monkeypatch.setattr(spawn, "trusted_sandbox_launcher", lambda platform: (str(launcher), None))
+
+
+def _shared_cache_command(root):
+    script = root / "mark.py"
+    script.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "target = os.environ['CARGO_TARGET_DIR']\n"
+        "(Path(target) / (Path.cwd().name + '-mark-ran')).touch()\n"
+        "assert os.environ.get('CACHE_MARK_TEST_SANDBOXED') == '1'\n"
+        "assert 'CACHE_MARK_TEST_CREDENTIAL' not in os.environ\n"
+        "messages = Path('artifacts.jsonl').read_text()\n"
+        "print(messages.replace('@target@', target))\n"
+        "sys.exit(int(Path('mark-status').read_text()) if Path('mark-status').exists() else 0)\n"
+    )
+    cfg = root / ".brindle" / "config.json"
+    cfg.parent.mkdir()
+    cfg.write_text(json.dumps({"cache_mark": [shlex.join([sys.executable, str(script)])]}))
+
+
+def _shared_cache_messages(checkout, *messages):
+    (checkout / "artifacts.jsonl").write_text("\n".join(json.dumps(m) for m in messages))
+
+
+def _shared_cache_copy(profile, digest, binary="x"):
+    fp = profile / ".fingerprint" / f"pkg-{digest}"
+    files = [fp / "lib-x", fp / f"bin-{binary}", profile / "deps" / f"libpkg-{digest}.rlib",
+             profile / "build" / f"pkg-{digest}" / "out" / "generated",
+             profile / "incremental" / f"pkg-{digest}" / "query-cache.bin",
+             profile / "examples" / f"example-{digest}.d"]
+    for file in files:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("cached")
+    return fp, files
+
+
+@pytest.fixture
+def shared_cache(db, tmp_path, cache_mark_launcher):
+    from brindle import build_caches
+
+    root, worktree = tmp_path / "repo", tmp_path / "worktree"
+    (root / ".git").mkdir(parents=True)
+    worktree.mkdir()
+    _shared_cache_command(root)
+    db.add_workspace(Workspace("ws1", str(root), "w", "worktree", "b", "main", str(worktree), None, "s", 50.0))
+    db.add_workspace(Workspace("ws2", str(root), "missing", "worktree", "c", "main", str(tmp_path / "missing"),
+                               None, "missing", 60.0))
+    target = build_caches.cargo_target_dir(root)
+    return root, worktree, target
+
+
+@pytest.fixture
+def windows_shared_cache(shared_cache, monkeypatch):
+    from brindle import filelock
+
+    _, _, target = shared_cache
+    profile = target / "debug"
+    monkeypatch.setattr(disk, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(disk, "_mark_cache", lambda *args: {profile: {"1111111111111111"}})
+    if sys.platform != "win32":
+        monkeypatch.setattr(filelock, "fcntl", None)
+        monkeypatch.setattr(filelock, "_windows_call", lambda *args, **kwargs: 0)
+    return target, profile
+
+
+def test_shared_cache_windows_keeps_repo_while_cargo_holds_lock(db, windows_shared_cache, monkeypatch):
+    from brindle import filelock
+
+    target, profile = windows_shared_cache
+    _, stale = _shared_cache_copy(profile, "0000000000000000")
+    lock = profile / ".cargo-lock"
+    lock.touch()
+    with monkeypatch.context() as cargo, lock.open("r+b") as build:
+        if sys.platform == "win32":
+            filelock.acquire_cargo(build)
+        else:
+            # ERROR_LOCK_VIOLATION for Cargo's whole-file lock only: the sweep's own lock must be taken.
+            cargo.setattr(filelock, "_windows_call", lambda *args, whole_file=False, **kwargs: 33 if whole_file else 0)
+        disk.prune_caches(db, 0)
+        assert all(p.exists() for p in stale)
+
+    disk.prune_caches(db, disk.GB)
+    assert target.is_dir() and not any(p.exists() for p in stale)
+
+
+def test_shared_cache_windows_restores_a_copy_with_a_file_in_use(db, windows_shared_cache, monkeypatch):
+    target, profile = windows_shared_cache
+    _, held = _shared_cache_copy(profile, "0000000000000000")
+    _, stale = _shared_cache_copy(profile, "2222222222222222")
+    deep = Path(paths.extended(stale[4].parent)) / ("a" * 120) / ("b" * 120) / "output"
+    deep.parent.mkdir(parents=True)
+    deep.write_text("cached")
+    with monkeypatch.context() as windows:
+        _as_on_windows(windows, held=held[2])  # the build output has already been moved when deps is refused
+        disk.prune_caches(db, 0)
+
+    assert target.is_dir() and all(p.read_text() == "cached" for p in held)
+    assert not any(p.exists() for p in [*stale, deep])
+    assert not list(profile.glob(".brindle-sweep-*"))
+
+
+@pytestmark_shared_cache
+def test_shared_cache_sweeps_only_unmarked_copies_in_built_profiles(db, shared_cache, monkeypatch):
+    monkeypatch.setenv("CACHE_MARK_TEST_CREDENTIAL", "daemon-only")
+    root, worktree, target = shared_cache
+    debug = target / "debug"
+    triple = target / "x86_64-pc-windows-msvc" / "debug"
+    old = "0000000000000000"
+    fresh = "1111111111111111"
+    generated = "2222222222222222"
+    build_script = "3333333333333333"
+    unhashed = "4444444444444444"
+    simulated_executable = debug / "y"
+    stale_fp, stale = _shared_cache_copy(debug, old)
+    triple_fp, stale_triple = _shared_cache_copy(triple, old)
+    orphan_hash = "5555555555555555"
+    orphan_fp = debug / ".fingerprint" / f"pkg-{orphan_hash}"
+    orphan = [debug / "deps" / f"libpkg-{orphan_hash}.rlib", debug / "build" / f"pkg-{orphan_hash}" / "out"]
+    orphan[0].write_text("cached")
+    orphan[1].parent.mkdir()
+    orphan[1].write_text("generated")
+    deps_only_hash = "6666666666666666"
+    deps_only_fp = debug / ".fingerprint" / f"pkg-{deps_only_hash}"
+    deps_only = debug / "deps" / f"libpkg-{deps_only_hash}.rlib"
+    deps_only.write_text("cached")
+    live = (_shared_cache_copy(debug, fresh)[1] + _shared_cache_copy(triple, generated)[1]
+            + _shared_cache_copy(triple, build_script)[1] + _shared_cache_copy(debug, unhashed, binary="y")[1]
+            + _shared_cache_copy(target / "aarch64-apple-darwin" / "debug", old)[1]
+            + _shared_cache_copy(target / "release", old)[1])
+    scratch = target / "tmp" / "staged"
+    scratch.parent.mkdir()
+    scratch.write_text("temporary")
+    simulated_executable.touch()
+    _shared_cache_messages(
+        root,
+        {"reason": "compiler-artifact", "fresh": True, "filenames": [f"@target@/debug/deps/libpkg-{fresh}.rlib"]},
+        {"reason": "compiler-artifact", "filenames": ["@target@/debug/y"], "target": {"name": "y", "kind": ["bin"]}},
+    )
+    _shared_cache_messages(
+        worktree,
+        {"reason": "build-script-executed", "out_dir": f"@target@/x86_64-pc-windows-msvc/debug/build/pkg-{generated}/out"},
+        {"reason": "compiler-artifact", "fresh": True,
+         "filenames": [f"@target@/x86_64-pc-windows-msvc/debug/build/pkg-{build_script}/build-script-build"]},
+    )
+    expected = [{"path": str(fp), "size": sum(p.stat().st_size for p in files), "removed": True, "why": None}
+                for fp, files in ((stale_fp, stale), (orphan_fp, orphan), (deps_only_fp, [deps_only]),
+                                  (triple_fp, stale_triple))]
+    expected = sorted([*expected, {"path": str(scratch.parent), "size": scratch.stat().st_size, "removed": True,
+                                   "why": None}], key=lambda r: r["path"])
+
+    assert sorted(disk.prune_caches(db, disk.GB, dry_run=True), key=lambda r: r["path"]) == expected
+    assert all(p.exists() for p in stale + stale_triple + orphan + [deps_only, scratch])
+    assert sorted(disk.prune_caches(db, disk.GB), key=lambda r: r["path"]) == expected
+    assert not any(p.exists() for p in stale + stale_triple + orphan + [deps_only, scratch])
+    assert target.joinpath("tmp").is_dir()
+    assert all(p.exists() for p in live + [simulated_executable])
+
+
+@pytestmark_shared_cache
+def test_shared_cache_failed_mark_keeps_the_repo_even_over_cap(db, shared_cache):
+    root, worktree, target = shared_cache
+    _, live = _shared_cache_copy(target / "debug", "1111111111111111")
+    _, stale = _shared_cache_copy(target / "debug", "0000000000000000")
+    message = {"reason": "compiler-artifact", "filenames": ["@target@/debug/deps/libpkg-1111111111111111.rlib"]}
+    _shared_cache_messages(root, message)
+    _shared_cache_messages(worktree, message)
+    (worktree / "mark-status").write_text("1")
+
+    disk.prune_caches(db, 0)
+
+    assert all(p.exists() for p in live + stale)
+
+
+@pytestmark_shared_cache
+@pytest.mark.parametrize("profile, manifest", [
+    pytest.param("release", True, id="no test profile built"),
+    pytest.param("debug", False, id="no root Cargo.toml",
+                 marks=pytest.mark.variant("a nested crate's failed mark must not exempt the cache from the cap")),
+])
+def test_shared_cache_default_mark_builds_nothing_when_it_has_nothing_to_mark(db, shared_cache, monkeypatch,
+                                                                             profile, manifest):
+    root, worktree, target = shared_cache
+    (root / ".brindle" / "config.json").unlink()
+    if manifest:
+        (root / "Cargo.toml").write_text("[workspace]\n")
+    _shared_cache_copy(target / profile, "0000000000000000")
+
+    def build(*args, **kwargs):
+        raise AssertionError("the mark would build the test profile")
+
+    monkeypatch.setattr(spawn, "action", build)
+
+    disk.prune_caches(db, 0)
+
+    assert not target.exists()
+
+
+@pytestmark_shared_cache
+@pytest.mark.parametrize("args, accepted", [
+    pytest.param(["--caches"], True, id="retention disables the cap"),
+    pytest.param(["--caches", "--to", "-1"], False, id="a negative --to",
+                 marks=pytest.mark.variant("a negative cap is never met, so it would wipe every target")),
+    pytest.param(["--to", "5"], False, id="--to without --caches",
+                 marks=pytest.mark.variant("--to alone must not fall through to the whole cleanup")),
+])
+def test_clean_caches_keeps_targets_without_a_usable_cap(db, shared_cache, args, accepted):
+    root, worktree, target = shared_cache
+    (root / ".brindle" / "config.json").unlink()
+    _shared_cache_copy(target / "release", "0000000000000000")
+    _settings({"retention": {"cache_gb": 0}})
+
+    result = CliRunner().invoke(app, ["clean", *args])
+
+    assert (result.exit_code == 0) == accepted, result.output
+    assert target.is_dir()
+
+
+def test_shared_cache_windows_uses_only_the_cap_when_confinement_is_unavailable(db, shared_cache, monkeypatch):
+    from brindle import build_caches, filelock, trash
+
+    root, _, target = shared_cache
+    profile = target / "debug"
+    _, stale = _shared_cache_copy(profile, "0000000000000000")
+    lock = profile / ".cargo-lock"
+    lock.touch()
+    deep = Path(paths.extended(stale[4].parent)) / ("a" * 120) / ("b" * 120) / "output"
+    deep.parent.mkdir(parents=True)
+    deep.write_text("cached")
+    monkeypatch.setattr(disk, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(spawn, "trusted_sandbox_launcher", lambda platform: (None, "unavailable"))
+
+    def unconfined(*args, **kwargs):
+        raise AssertionError("the mark would run without confinement")
+
+    monkeypatch.setattr(spawn, "action", unconfined)
+    disk.prune_caches(db, disk.GB)
+    assert all(p.exists() for p in stale)
+
+    with monkeypatch.context() as windows:
+        _as_on_windows(windows, held=stale[2])
+        disk.prune_caches(db, 0)
+        assert all(p.exists() for p in stale)
+
+    newer_root = root.parent / "newer"
+    (newer_root / ".git").mkdir(parents=True)
+    db.conn.execute("INSERT INTO history (repo_root, ts, kind) VALUES (?, ?, 'merge')", (str(newer_root), 100.0))
+    db.conn.commit()
+    newer_target = build_caches.cargo_target_dir(newer_root)
+    _, newer_files = _shared_cache_copy(newer_target / "debug", "2222222222222222")
+    (newer_target / "debug" / ".cargo-lock").touch()
+
+    if sys.platform != "win32":
+        rename = os.rename
+
+        def refuse_open_lock(source, dest):
+            # Model NTFS refusing a directory rename while our own lock is open.
+            with (Path(source) / "debug" / ".cargo-lock").open("rb") as probe:
+                filelock.acquire_cargo(probe)
+            rename(source, dest)
+
+        monkeypatch.setattr(os, "rename", refuse_open_lock)
+
+    removed_file = stale[0]
+    cap = disk.size_of(paths.extended(disk.cache_top())) - removed_file.stat().st_size
+    rmtree = trash.rmtree
+
+    def partially_delete(path):
+        if Path(path).parent == Path(paths.extended(target.parent)):
+            (Path(path) / removed_file.relative_to(target)).unlink()
+            raise PermissionError(errno.EACCES, "Access is denied", str(path))
+        rmtree(path)
+
+    with monkeypatch.context() as windows:
+        windows.setattr(trash, "rmtree", partially_delete)
+        evictions = disk.prune_caches(db, cap)
+    assert all(p.exists() for p in newer_files)
+    [eviction] = evictions
+    assert not eviction["removed"]
+    [old] = target.parent.glob("cargo-target.old-*")
+    assert not target.exists()
+    old_deep = Path(paths.extended(old)) / deep.relative_to(paths.extended(target))
+    assert old_deep.read_text() == "cached"
+
+    with (old / "debug" / ".cargo-lock").open("r+b") as build:
+        filelock.acquire_cargo(build)
+        # The preview takes the same checks as the run: a held set-aside target isn't listed.
+        assert str(old) not in [r["path"] for r in disk.prune_caches(db, disk.GB, dry_run=True)]
+        disk.prune_caches(db, disk.GB)
+        assert old_deep.exists()
+
+    disk.prune_caches(db, disk.GB)
+    assert not list(target.parent.glob("cargo-target.old-*"))
+
+
+@pytestmark_shared_cache
+@pytest.mark.variant("a lock that appears after the locks were taken must stop the copy sweep, as it does a rename")
+def test_shared_cache_keeps_copies_if_a_build_starts_in_a_new_profile_during_the_sweep(db, shared_cache,
+                                                                                      monkeypatch):
+    root, worktree, target = shared_cache
+    _, stale = _shared_cache_copy(target / "debug", "0000000000000000")
+    message = {"reason": "compiler-artifact", "filenames": ["@target@/debug/deps/libpkg-1111111111111111.rlib"]}
+    for checkout in (root, worktree):
+        _shared_cache_messages(checkout, message)
+    size_of = disk.size_of
+
+    def sizing(path):
+        (target / "release").mkdir(exist_ok=True)
+        (target / "release" / ".cargo-lock").touch()
+        return size_of(path)
+
+    monkeypatch.setattr(disk, "size_of", sizing)
+
+    disk.prune_caches(db, disk.GB)
+
+    assert all(p.exists() for p in stale)
+
+
+@pytestmark_shared_cache
+def test_cap_keeps_a_target_where_a_build_starts_in_a_new_profile_and_so_does_its_preview(db, shared_cache,
+                                                                                        monkeypatch):
+    root, worktree, target = shared_cache
+    (root / ".brindle" / "config.json").unlink()
+    _shared_cache_copy(target / "release", "0000000000000000")
+    size_of = disk.size_of
+
+    builds = []
+
+    def sizing(path):
+        if Path(path) == target:   # each run sees a build start in a profile new to it
+            builds.append(target / f"profile-{len(builds)}")
+            builds[-1].mkdir()
+            (builds[-1] / ".cargo-lock").touch()
+        return size_of(path)
+
+    monkeypatch.setattr(disk, "size_of", sizing)
+
+    preview = disk.prune_caches(db, 0, dry_run=True)
+    disk.prune_caches(db, 0)
+
+    assert str(target) not in [r["path"] for r in preview]
+    assert target.is_dir()
+
+
+@pytestmark_shared_cache
+@pytest.mark.parametrize("meanwhile", [
+    # Cargo lets its lock go while tests run, with every agent idle.
+    pytest.param(lambda: gates.marker("checks-running", "ws1"), id="checks run in a workspace",
+                 marks=pytest.mark.variant("checks running with every agent idle must keep the cache")),
+    pytest.param(lambda: filelock.locked(disk.cache_top() / disk._SWEEP_LOCK), id="another sweep is running",
+                 marks=pytest.mark.variant("two sweeps at once must not each wipe a target for one excess")),
+])
+def test_cap_keeps_a_target_while_checks_or_another_sweep_run(db, shared_cache, meanwhile):
+    root, worktree, target = shared_cache
+    (root / ".brindle" / "config.json").unlink()
+    _shared_cache_copy(target / "release", "0000000000000000")
+    db.add_agent(Agent("w1", "ws1", "developer", "claude", None, "assign", "idle", "%1", None, 50.0))
+
+    with meanwhile():
+        disk.prune_caches(db, 0)
+
+    assert target.is_dir()
+
+
+@pytestmark_shared_cache
+def test_set_aside_target_stays_if_an_agent_starts_while_it_is_sized(db, shared_cache, monkeypatch):
+    root, worktree, target = shared_cache
+    (root / ".brindle" / "config.json").unlink()
+    old = target.with_name(f"{target.name}{disk._OLD}5")
+    _shared_cache_copy(old / "release", "0000000000000000")
+    size_of = disk.size_of
+
+    def sizing(path):
+        if Path(path) == old:
+            db.add_agent(Agent("w1", "ws1", "developer", "claude", None, "assign", "starting", "%1", None, 50.0))
+        return size_of(path)
+
+    monkeypatch.setattr(disk, "size_of", sizing)
+
+    disk.prune_caches(db, disk.GB)
+
+    assert old.is_dir()
+
+
+@pytestmark_shared_cache
+def test_cache_sweep_finishes_an_unknown_repos_interrupted_removal_unless_a_build_holds_it(db):
+    staged = disk.cache_top() / "gone-0123456789ab.old-5"
+    (staged / "cargo-target" / "debug").mkdir(parents=True)
+    (staged / "cargo-target" / "app").write_text("set aside")
+    from brindle import filelock
+
+    lock = staged / "cargo-target" / "debug" / ".cargo-lock"
+    lock.touch()
+
+    with lock.open("rb") as build:
+        filelock.acquire_cargo(build)
+        disk.prune_caches(db, disk.GB)
+        assert staged.exists()
+    disk.prune_caches(db, disk.GB)
+
+    assert not staged.exists()
+
+
+@pytestmark_shared_cache
+@pytest.mark.parametrize("meanwhile", [
+    pytest.param("an agent starts", marks=pytest.mark.variant(
+        "an agent that starts while the mark builds must stop the copy sweep")),
+    pytest.param("the marked checkout switches branch", marks=pytest.mark.variant(
+        "a checkout whose manifests change after its mark may use copies it didn't mark")),
+    pytest.param("the marked checkout moves to a commit changing a member crate", marks=pytest.mark.variant(
+        "a member crate's manifest can change a checkout's copies with the root manifests untouched")),
+])
+def test_shared_cache_keeps_copies_if_things_change_during_the_mark(db, shared_cache, monkeypatch, meanwhile):
+    root, worktree, target = shared_cache
+    _, stale = _shared_cache_copy(target / "debug", "0000000000000000")
+    message = {"reason": "compiler-artifact", "filenames": ["@target@/debug/deps/libpkg-1111111111111111.rlib"]}
+    _shared_cache_messages(root, message)
+    _shared_cache_messages(worktree, message)
+    (root / "Cargo.lock").write_text("version = 3\n")
+    if meanwhile.endswith("member crate"):
+        (root / ".git").rmdir()
+        sh("git init -q && git add -A && git commit -qm base", root)
+    action = spawn.action
+
+    def mark(*args, **kwargs):
+        result = action(*args, **kwargs)
+        if kwargs["cwd"] == worktree:   # the main checkout was marked first
+            if meanwhile == "an agent starts":
+                db.add_agent(Agent("w1", "ws1", "developer", "claude", None, "assign", "starting", "%1", None, 50.0))
+            elif meanwhile.endswith("member crate"):   # a dependency feature on: an existing copy goes live
+                (root / "crates" / "foo").mkdir(parents=True)
+                (root / "crates" / "foo" / "Cargo.toml").write_text("[dependencies]\nlog = { features = ['std'] }\n")
+                sh("git add -A && git commit -qm feature", root)
+            else:   # to a branch on another dependency version, whose copy the sweep must not take
+                (root / "Cargo.lock").write_text("version = 3\n# another dependency version\n")
+        return result
+
+    monkeypatch.setattr(spawn, "action", mark)
+
+    disk.prune_caches(db, disk.GB)   # under the cap: only the copy sweep could take them
+
+    assert all(p.exists() for p in stale)
+
+
+@pytestmark_shared_cache
+def test_shared_cache_is_swept_daily_from_hourly_cleanup(db, shared_cache, monkeypatch):
+    from brindle import worktree_cleanup
+
+    root, worktree, target = shared_cache
+    message = {"reason": "compiler-artifact", "filenames": ["@target@/debug/deps/libpkg-1111111111111111.rlib"]}
+    for checkout in (root, worktree):
+        _shared_cache_messages(checkout, message)
+    monkeypatch.setattr(disk, "retain", lambda: None)
+    monkeypatch.setattr(disk, "sweep_merged", lambda *a: None)
+    monkeypatch.setattr(worktree_cleanup, "sweep", lambda *a: None)
+
+    def hourly(at):
+        monkeypatch.setattr(disk, "_cache_sweep", None)
+        disk.now_and_then(db, at)
+        if disk._cache_sweep is not None:
+            disk._cache_sweep.join()
+
+    _, first = _shared_cache_copy(target / "debug", "0000000000000000")
+    now = time.time()
+    hourly(now)
+    assert not any(p.exists() for p in first)
+
+    _, next_copy = _shared_cache_copy(target / "debug", "0000000000000000")
+    hourly(now + disk.RETAIN_EVERY + 1)
+    assert all(p.exists() for p in next_copy)
+    hourly(now + DAY + 1)
+    assert not any(p.exists() for p in next_copy)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows'")
+@pytest.mark.variant("is_symlink misses a Windows junction; the sweep must not follow one out of the cache")
+def test_cache_sweep_never_follows_a_junction_out_of_the_cache(db, tmp_path):
+    import _winapi
+
+    outside = tmp_path / "elsewhere"
+    (outside / "cargo-target").mkdir(parents=True)
+    (outside / "cargo-target" / "keep").write_text("not brindle's")
+    disk.cache_top().mkdir(parents=True, exist_ok=True)
+    _winapi.CreateJunction(str(outside), str(disk.cache_top() / "gone-0123456789ab"))
+
+    disk.prune_caches(db, 0)
+
+    assert (outside / "cargo-target" / "keep").is_file()
+
+
+def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    runs = []
+
+    def blocked_mark(own):
+        runs.append(own)
+        started.set()
+        release.wait()
+
+    monkeypatch.setattr(disk, "trim_caches", blocked_mark)
+
+    first = disk.trim_caches_in_background(db)
+    started.wait()
+    second = disk.trim_caches_in_background(db)
+    release.set()
+    first.join()
+
+    assert second is None and len(runs) == 1 and runs[0] is not db
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the cache mark launcher fixture uses a POSIX shell")
+@pytest.mark.parametrize("guard, agent, kept", [
+    pytest.param(None, None, False,
+                 marks=pytest.mark.variant("the cap wipes the least recently used target first, not the recent one")),
+    pytest.param("a build holds it", None, True,
+                 marks=pytest.mark.variant("the cap path skips a target whose cargo lock is held")),
+    pytest.param("a worker is at work in its repo", "processing", True,
+                 marks=pytest.mark.variant("an agent at work keeps its repo's target from the cap wipe")),
+    pytest.param("an idle supervisor doesn't keep it", "idle", False,
+                 marks=pytest.mark.variant("an idle agent must not block the cap wipe forever")),
+])
+def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently_used(
+        db, tmp_path, guard, agent, kept, cache_mark_launcher):
+    """Three caches of 8 KB, a cap of 12 KB: the unknown repo's goes whole, then
+    the least recently used repo's cargo target, unless a build holds it or an
+    agent is at work in that repo, in which case the next one goes instead."""
+    import fcntl
+
+    from brindle import build_caches
+
+    def cache(root: Path, last_used: float | None) -> Path:
+        (root / ".git").mkdir(parents=True)
+        if last_used is not None:
+            db.conn.execute("INSERT INTO history (repo_root, ts, kind) VALUES (?, ?, 'merge')", (str(root), last_used))
+        target = build_caches.repo_cache_dir(root) / "cargo-target"
+        (target / "debug").mkdir(parents=True)
+        if last_used is not None:
+            _shared_cache_command(root)
+            _shared_cache_messages(root, {"reason": "compiler-artifact",
+                                         "filenames": ["@target@/debug/deps/libpkg-1111111111111111.rlib"]})
+        (target / "debug" / "app").write_bytes(b"x" * 8192)
+        cross = target / "x86_64-pc-windows-msvc" / "debug"
+        cross.mkdir(parents=True)
+        (cross / ".cargo-lock").touch()
+        (target.parent / "graphify-out").mkdir()
+        return target
+
+    gone, old, recent = cache(tmp_path / "gone", None), cache(tmp_path / "old", 100.0), cache(tmp_path / "new", 200.0)
+    db.conn.commit()
+    if agent:
+        db.add_workspace(Workspace("ws1", str(tmp_path / "old"), "w", "worktree", "b", "main", str(tmp_path / "wt"),
+                                   None, "s", 50.0))
+        db.add_agent(Agent("w1", "ws1", "developer", "claude", None, "assign", agent, "%1", None, 50.0))
+    _settings({"retention": {"cache_gb": 12000 / disk.GB}})
+    unrelated = disk.cache_top() / "notes"
+    unrelated.mkdir()
+    with open(old / "x86_64-pc-windows-msvc" / "debug" / ".cargo-lock", "rb") as build:
+        if guard == "a build holds it":
+            fcntl.flock(build, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        disk.trim_caches(db)
+
+    assert not gone.parent.exists() and unrelated.is_dir()
+    assert (old.exists(), recent.exists()) == (kept, not kept)
+    assert not (old / "old-mark-ran").exists()
+    assert old.parent.joinpath("graphify-out").is_dir() and recent.parent.joinpath("graphify-out").is_dir()
+    assert not list(disk.cache_top().glob(f"**/*{disk._OLD}*"))
 
 
 def test_setup_waits_for_disk_unless_overridden(db, repo, monkeypatch):

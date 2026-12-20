@@ -43,16 +43,19 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from brindle import config, git, paths
+from brindle import config, filelock, git, paths, private_file
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +71,7 @@ NEVER_INDEX = ".metadata_never_index"   # Spotlight skips a folder holding this 
 RETAIN_EVERY = 3600.0                    # the automatic sweep runs at most this often
 FRESH = 3600.0                           # a worktree touched this recently is never removed on its own
 _RETAINED = ".retained"                  # the sweep's marker in brindle's home
+_CACHES_RETAINED = ".caches-retained"    # the shared target sweep's daily marker
 UPGRADE_SWEPT = ".disk-swept"            # the one-time upgrade sweep has run
 
 MERGED, ABANDONED, ACTIVE = "merged", "abandoned", "active"
@@ -84,6 +88,7 @@ class Retention:
     archive_gb: float = 1.0         # and the oldest go while the archive is bigger
     log_mb: float = 10.0            # a log past this is rotated to <name>.1
     stale_branch_days: float = 14.0  # unmerged with no commit this long: abandoned
+    cache_gb: float = 30.0          # daily whole-target backstop after the shared cache sweep
 
 
 def retention() -> Retention:
@@ -749,7 +754,6 @@ def dead_branches(db, repo_root: str, now: float | None = None) -> list[Branch]:
     # workers, so one stuck probe would keep the process alive after doctor
     # gave up on it.
     import queue
-    import threading
 
     from brindle import spawn
 
@@ -1055,7 +1059,7 @@ def retain(dry_run: bool = False) -> list[Item]:
 def now_and_then(db, now: float | None = None) -> None:
     """From the automatic sweep, at most every ``RETAIN_EVERY`` seconds:
     ``retain``, ``sweep_merged`` and the leftover-worktree sweep
-    (``worktree_cleanup``). Never raises."""
+    (``worktree_cleanup``). Sweep the shared caches once a day. Never raises."""
     now = time.time() if now is None else now
     marker = config.brindle_home() / _RETAINED
     try:
@@ -1063,13 +1067,609 @@ def now_and_then(db, now: float | None = None) -> None:
             return
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch()
+        os.utime(marker, (now, now))
         retain()
         sweep_merged(db, now)
+        cache_marker = marker.with_name(_CACHES_RETAINED)
+        if not cache_marker.exists() or now - cache_marker.stat().st_mtime >= DAY:
+            cache_marker.touch()
+            os.utime(cache_marker, (now, now))
+            trim_caches_in_background(db)
     except Exception:  # noqa: BLE001
         log.exception("brindle: the hourly disk cleanup failed")
     from brindle import worktree_cleanup
 
     worktree_cleanup.sweep(db, now)   # never raises; after a failure above too
+
+
+# -- shared build caches ----------------------------------------------------------------
+#
+# ``~/.brindle/cache/<repo>-<hash>/`` (``build_caches``) holds a repo's shared
+# cargo target. Ask Cargo which copies each live checkout needs before removing
+# unused fingerprints and their outputs. Whole targets can still be removed to
+# enforce the size cap.
+
+_OLD = ".old-"   # a folder renamed aside for deletion: <name>.old-<ns>
+_CACHE_MARK = ["cargo test --no-run --workspace --message-format=json"]
+_FINGERPRINT_HASH = re.compile(r"-([0-9a-f]{16})$")
+_ARTIFACT_HASH = re.compile(r"-([0-9a-f]{16})")
+_REPO_CACHE = re.compile(r".+-[0-9a-f]{12}")   # build_caches.repo_cache_dir's names
+_SWEEP_LOCK = ".sweep.lock"
+_STAGED_CACHE = re.compile(r".+-[0-9a-f]{12}\.old-[0-9]+")   # one _remove_cache set aside
+_MARK_LIMIT = 30 * 60   # seconds one mark command may run before the repo's cache is left alone
+
+
+def cache_top() -> Path:
+    from brindle import build_caches
+
+    return config.brindle_home() / build_caches.CACHE_DIR
+
+
+@contextmanager
+def _cargo_locks(cache: Path):
+    """Yield the held locks, or None if any Cargo lock could not be taken."""
+    if not cache.is_dir() or _redirected(cache):
+        yield None
+        return
+
+    with ExitStack() as held:
+        try:
+            held.cargo_root, held.cargo_locks = cache, _lock_files(cache)
+            for lock in held.cargo_locks:
+                if lock.resolve() != lock:
+                    raise OSError(f"unexpected link at {lock}")
+                f = held.enter_context(private_file.open_shared(paths.extended(lock)))
+                filelock.acquire_cargo(f)
+        except OSError as e:
+            log.info("brindle: can't lock %s; the cache stays this time: %s", cache, e)
+            yield None
+        else:
+            yield held
+
+
+def _new_lock(locks: ExitStack) -> bool:
+    """A Cargo lock appeared after ``_cargo_locks`` took them: a build began in
+    a new profile, and its lock isn't ours. Checked just before each removal,
+    and in previews too, so they list only what the run would remove."""
+    return bool(_lock_files(locks.cargo_root) - locks.cargo_locks)
+
+
+def _redirected(path: Path) -> bool:
+    """A symlink, or on Windows a junction or other reparse point, which
+    is_symlink misses: the sweep never follows one out of the cache."""
+    try:
+        st = os.lstat(paths.extended(path))
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _lock_files(cache: Path) -> set[Path]:
+    return {lock for pattern in (".cargo-lock", "*/.cargo-lock", "*/*/.cargo-lock", "*/*/*/.cargo-lock")
+            for lock in cache.glob(pattern)}
+
+
+def _cache_dirs(folder: Path) -> list[Path]:
+    return [p for p in folder.iterdir() if not _redirected(p) and p.is_dir()]
+
+
+def _cache_checkouts(db, root: Path) -> set[Path]:
+    return {root} | {Path(ws.path).resolve() for ws in db.find_workspaces()
+                     if ws.repo_root and Path(ws.repo_root).resolve() == root and Path(ws.path).exists()}
+
+
+def _known_caches(db, here: str | None) -> dict[str, tuple[Path, float]]:
+    from brindle import build_caches
+
+    used: dict[Path, float] = {}
+    live = set()
+    for ws in db.find_workspaces():
+        if not ws.repo_root:
+            continue
+        root = Path(ws.repo_root).resolve()
+        used[root] = max(used.get(root, 0.0), ws.created_at or 0.0)
+        if Path(ws.path).exists():
+            live.add(root)
+    for repo, ts in db.conn.execute("SELECT repo_root, MAX(ts) FROM history GROUP BY repo_root"):
+        if not repo:
+            continue
+        root = Path(repo).resolve()
+        used[root] = max(used.get(root, 0.0), ts or 0.0)
+    if here:
+        used.setdefault(Path(here).resolve(), 0.0)
+    return {build_caches.repo_cache_dir(root).name: (root, ts) for root, ts in used.items()
+            if root in live or (root / ".git").exists()}
+
+
+def _busy_caches(db) -> set[str]:
+    from brindle import build_caches
+
+    from brindle import gates
+
+    # Cargo releases the lock while tests run. Keep caches workers may be using,
+    # and those a workspace's checks are running in, with every agent idle.
+    busy = {r for (r,) in db.conn.execute(
+        "SELECT DISTINCT w.repo_root FROM agents a JOIN workspaces w ON a.workspace_id = w.id "
+        "WHERE a.status IN ('starting', 'processing', 'waiting')")}
+    busy |= {ws.repo_root for ws in db.find_workspaces() if ws.repo_root and gates.marked("checks-running", ws.id)}
+    return {build_caches.repo_cache_dir(r).name for r in busy}
+
+
+def _mark_artifact(target: Path, filename: str) -> tuple[Path, str | None] | None:
+    path = Path(filename)
+    if not path.is_absolute():
+        return None
+    parts = path.relative_to(target).parts if path.is_relative_to(target) else ()
+    if len(parts) in (4, 5) and parts[-3] == "build":
+        profile, hashes = path.parent.parent.parent, _FINGERPRINT_HASH.findall(parts[-2])
+    elif len(parts) in (3, 4) and parts[-2] in ("deps", "examples"):
+        profile, hashes = path.parent.parent, _ARTIFACT_HASH.findall(path.name)
+    elif len(parts) in (2, 3):
+        profile, hashes = path.parent, _ARTIFACT_HASH.findall(path.name)
+    else:
+        return None
+    if profile.resolve() != profile:
+        return None
+    return profile, hashes[-1] if hashes else None
+
+
+def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> bool:
+    seen = False
+    for line in output.splitlines():
+        if not line.lstrip().startswith("{"):
+            continue
+        message = json.loads(line)
+        if message.get("reason") == "compiler-artifact":
+            filenames = message["filenames"]
+        elif message.get("reason") == "build-script-executed":
+            filenames = [message["out_dir"]]
+        else:
+            continue
+        if not isinstance(filenames, list) or not all(isinstance(f, str) for f in filenames):
+            return False
+        hashes: dict[Path, set[str]] = {}
+        for filename in filenames:
+            artifact = _mark_artifact(target, filename)
+            if artifact is None:
+                continue
+            profile, digest = artifact
+            live = hashes.setdefault(profile, set())
+            if digest:
+                live.add(digest)
+        for profile, live in hashes.items():
+            if not live:
+                # Cargo can report only a top-level binary or library path.
+                # Keep the fingerprints for that target when its hash is absent.
+                info = message.get("target", {})
+                if not isinstance(info, dict) or not isinstance(info.get("name"), str):
+                    return False
+                kind = next((k for k in ("bin", "example") if k in info.get("kind", [])), "lib")
+                marker = f"{kind}-{info['name']}"
+                fingerprints = profile / ".fingerprint"
+                if fingerprints.is_dir() and not _redirected(fingerprints):
+                    for fp in _cache_dirs(fingerprints):
+                        match = _FINGERPRINT_HASH.search(fp.name)
+                        if match and (fp / marker).is_file():
+                            live.add(match[1])
+                if not live:
+                    return False
+            marked.setdefault(profile, set()).update(live)
+            seen = True
+    return seen
+
+
+def _mark_cache(db, root: Path, target: Path, checkouts: set[Path]) -> dict[Path, set[str]] | None:
+    from brindle import permissions, spawn
+
+    try:
+        launcher, reason = spawn.trusted_sandbox_launcher(sys.platform)
+        if launcher is None:
+            log.info("brindle: can't confine the cache mark for %s: %s", root, reason)
+            return {}
+        paths = config.scope_paths(root)
+        shared = config._read_json(paths["repo"])
+        local = config._read_json(paths["local"])
+        commands = local.get("cache_mark", shared.get("cache_mark", _CACHE_MARK))
+        if not isinstance(commands, list) or not commands or not all(isinstance(c, str) for c in commands):
+            return None
+        if commands == _CACHE_MARK and (not (root / "Cargo.toml").is_file() or not any(
+                p.is_dir() for p in (*target.glob("debug/.fingerprint"), *target.glob("*/debug/.fingerprint")))):
+            # The default mark builds the test profile of a root Cargo.toml. Without
+            # one (a nested crate needs `cache_mark`), or with no test profile built,
+            # there is nothing it can mark: sweep nothing, and the cap still applies.
+            return {}
+        argv = [shlex.split(c) for c in commands]
+        if not all(argv):
+            return None
+        home = Path.home()
+        cargo_home = Path(os.environ.get("CARGO_HOME") or home / ".cargo").expanduser().resolve()
+        command_path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)) or os.defpath
+        env = {"PATH": command_path, "HOME": str(home), "CARGO_TARGET_DIR": str(target),
+               "CARGO_NET_OFFLINE": "true", "GIT_TERMINAL_PROMPT": "0"}
+        if rustup_home := os.environ.get("RUSTUP_HOME"):
+            env["RUSTUP_HOME"] = rustup_home
+        cargo_credentials = (cargo_home / "credentials", cargo_home / "credentials.toml")
+        marked: dict[Path, set[str]] = {}
+        with ExitStack() as cleanup:
+            scratch = private_file.make_temp_dir(target.parent, prefix=".mark-")
+            cleanup.callback(shutil.rmtree, scratch)
+            # Cargo can write its package locks without write access to the person's Cargo home.
+            private_cargo = Path(scratch) / "cargo"
+            private_cargo.mkdir()
+            for name in ("registry", "git", "config", "config.toml"):
+                source = cargo_home / name
+                if source.exists():
+                    (private_cargo / name).symlink_to(source, target_is_directory=source.is_dir())
+            env.update(CARGO_HOME=str(private_cargo), TMPDIR=scratch)
+            for checkout in sorted(checkouts, key=lambda p: (p != root, p)):
+                read_denies, reason = permissions.job_read_deny_paths(str(root), str(checkout))
+                if reason is not None:
+                    log.info("brindle: can't confine the cache mark for %s: %s", checkout, reason)
+                    return None
+                for command in argv:
+                    # An absolute executable also keeps command arguments out of Seatbelt's options.
+                    executable = str(checkout / command[0]) if os.sep in command[0] else shutil.which(
+                        command[0], path=command_path)
+                    if executable is None:
+                        return None
+                    sandboxed = spawn.sandbox_command(
+                        [executable, *command[1:]], platform=sys.platform, worktree_root=str(checkout),
+                        cache_roots=(str(target), scratch), read_denies=(*read_denies, *cargo_credentials),
+                        allow_network=False,
+                    )
+                    with _cargo_locks(target.parent) as locked:
+                        if not locked or target.parent.name in _busy_caches(db):
+                            return None
+                    proc = spawn.action(sandboxed, cwd=checkout, env=env, no_terminal=True, timeout=_MARK_LIMIT)
+                    if proc.returncode or not _mark_output(target, proc.stdout, marked):
+                        log.info("brindle: no usable cache mark for %s (exit %s); the cache stays", checkout,
+                                 proc.returncode)
+                        return None
+        return marked
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
+        log.warning("brindle: couldn't mark the shared cache for %s: %s", root, e)
+        return None
+
+
+def _unused_copies(profile: Path, marked: set[str]):
+    fingerprints = profile / ".fingerprint"
+    copies: dict[str, list[Path]] = {}
+    if fingerprints.is_dir() and not _redirected(fingerprints):
+        for fp in sorted(_cache_dirs(fingerprints)):
+            match = _FINGERPRINT_HASH.search(fp.name)
+            if match and match[1] not in marked:
+                copies.setdefault(match[1], []).append(fp)
+    outputs: dict[str, list[Path]] = {}
+    orphan_names: dict[str, str] = {}
+    # A build directory carries Cargo's package spelling, so use it first
+    # when there is no fingerprint directory to name the copy.
+    for name in ("build", "deps", "examples", "incremental"):
+        folder = profile / name
+        if not folder.is_dir() or _redirected(folder):
+            continue
+        pattern = _ARTIFACT_HASH if name in ("deps", "examples") else _FINGERPRINT_HASH
+        for path in sorted(folder.iterdir()):
+            matches = list(pattern.finditer(path.name))
+            if not matches or matches[-1][1] in marked:
+                continue
+            match = matches[-1]
+            digest = match[1]
+            outputs.setdefault(digest, []).append(path)
+            stem = path.name[:match.start()]
+            if name in ("deps", "examples") and path.suffix in (".rlib", ".rmeta", ".a", ".dylib", ".so"):
+                stem = stem.removeprefix("lib")
+            orphan_names.setdefault(digest, f"{stem}-{digest}")
+    for digest, dirs in copies.items():
+        for fp in dirs:
+            # Keep the fingerprint discoverable if deleting one of its outputs fails.
+            yield fp, [*outputs.pop(digest, []), fp]
+    for digest, paths in outputs.items():
+        yield fingerprints / orphan_names[digest], paths
+
+
+def _delete_cache_paths(entries: list[Path]) -> bool:
+    from brindle import trash
+
+    try:
+        for entry in entries:
+            path = Path(paths.extended(entry))
+            if not path.is_symlink() and path.is_dir():
+                trash.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+    except OSError as e:
+        log.warning("brindle: couldn't remove %s: %s", path, e)
+        return False
+    return True
+
+
+def _delete_cache_copy(profile: Path, entries: list[Path]) -> bool:
+    if sys.platform != "win32":
+        return _delete_cache_paths(entries)
+
+    # Windows refuses to move a file in use or a directory containing one.
+    # Move every part of the copy before deleting anything, including the fingerprint.
+    try:
+        staging = Path(private_file.make_temp_dir(paths.extended(profile), prefix=".brindle-sweep-"))
+    except OSError as e:
+        log.warning("brindle: couldn't prepare to remove a copy from %s: %s", profile, e)
+        return False
+
+    moved = []
+    try:
+        for index, entry in enumerate(entries):
+            source = Path(paths.extended(entry))
+            aside = staging / str(index)
+            source.rename(aside)
+            moved.append((source, aside))
+    except OSError as e:
+        log.info("brindle: couldn't set %s aside; keeping its copy: %s", entry, e)
+        for source, aside in reversed(moved):
+            try:
+                aside.rename(source)
+            except OSError as restore_error:
+                log.error("brindle: couldn't restore %s from %s: %s", source, aside, restore_error)
+        try:
+            staging.rmdir()
+        except OSError as cleanup_error:
+            log.warning("brindle: couldn't remove staging directory %s: %s", staging, cleanup_error)
+        return False
+    return _delete_cache_paths([staging])
+
+
+def _manifests(checkouts: set[Path]) -> dict[Path, tuple | str | None]:
+    """Each checkout's commit, Cargo.lock and Cargo.toml as they stand: a branch
+    switch moves the commit (and with it any member crate's manifest), and
+    changes which copies the checkout uses."""
+    def stamp(path: Path) -> tuple | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return st.st_ino, st.st_size, st.st_mtime_ns
+
+    def commit(checkout: Path) -> str | None:
+        try:
+            return git.head(checkout)
+        except git.GitError:
+            return None
+
+    found: dict[Path, tuple | str | None] = {c / "HEAD": commit(c) for c in checkouts}
+    found.update({c / name: stamp(c / name) for c in checkouts for name in ("Cargo.lock", "Cargo.toml")})
+    return found
+
+
+def _sweep_cache(db, root: Path, target: Path, checkouts: set[Path], marked: dict[Path, set[str]],
+                 dry_run: bool, manifests: dict[Path, tuple | None] | None = None) -> tuple[list[dict], int]:
+    records = []
+    with _cargo_locks(target.parent) as locked:
+        if not locked or _redirected(target):
+            return records, 0
+
+        def unchanged() -> bool:
+            # A build in a profile that had no lock when we took them holds one that isn't ours,
+            # and a checkout whose manifests changed since its mark may use copies it didn't mark.
+            return (checkouts == _cache_checkouts(db, root) and target.parent.name not in _busy_caches(db)
+                    and not _new_lock(locked) and (manifests is None or manifests == _manifests(checkouts)))
+
+        for profile, live in sorted(marked.items()):
+            if profile.resolve() != profile:
+                continue
+            for fp, entries in _unused_copies(profile, live):
+                size = sum(size_of(paths.extended(p)) for p in entries)
+                if not unchanged():
+                    return records, 0
+                ok = dry_run or _delete_cache_copy(profile, entries)
+                records.append({"path": str(fp), "size": size, "removed": ok,
+                                "why": None if ok else "couldn't remove the copy"})
+        scratch = target / "tmp"
+        if scratch.is_dir() and not _redirected(scratch):
+            entries = list(scratch.iterdir())
+            size = sum(size_of(paths.extended(p)) for p in entries)
+            if entries and unchanged():
+                ok = dry_run or _delete_cache_paths(entries)
+                records.append({"path": str(scratch), "size": size, "removed": ok,
+                                "why": None if ok else "couldn't empty tmp"})
+    return records, 0
+
+
+def _remove_cache(folder: Path, locks: ExitStack, *, basename: str | None = None) -> bool:
+    """After checking the Cargo locks, rename the whole cache before deleting it."""
+    aside = folder.with_name(f"{basename or folder.name}{_OLD}{time.time_ns()}")
+    if _new_lock(locks):
+        # A build began in a new profile after the locks were taken; its lock isn't ours.
+        log.info("brindle: a build started in %s; it stays this time", folder)
+        return False
+    try:
+        if sys.platform == "win32":
+            # Windows refuses to rename a directory with open files, including
+            # our own lock handles. Once they close, the rename itself refuses
+            # any Cargo process that opened a lock in the meantime.
+            locks.close()
+        os.rename(paths.extended(folder), paths.extended(aside))
+    except OSError as e:
+        log.warning("brindle: couldn't set %s aside: %s", folder, e)
+        return False
+    return _delete_cache_paths([aside])
+
+
+def _old_targets(target: Path) -> list[Path]:
+    """Targets a failed or interrupted whole-target deletion set aside."""
+    prefix = f"{target.name}{_OLD}"
+    return [old for old in sorted(target.parent.glob(f"{prefix}*"))
+            if old.name.removeprefix(prefix).isdigit() and not _redirected(old) and old.is_dir()]
+
+
+def _recover_old_targets(db, root: Path, target: Path, checkouts: set[Path],
+                         dry_run: bool = False) -> tuple[bool, list[dict]]:
+    """Clear targets left behind by a failed or interrupted whole-target
+    deletion; a dry run takes the same checks and only lists them."""
+    recovered, records = True, []
+    for old in _old_targets(target):
+        with _cargo_locks(target.parent) as locked:
+            if not locked:
+                return False, records
+            size = size_of(paths.extended(old))
+            # Revalidated after sizing, which can take a while: just before the removal.
+            if (checkouts != _cache_checkouts(db, root) or target.parent.name in _busy_caches(db)
+                    or _new_lock(locked)):
+                return False, records
+            ok = dry_run or _remove_cache(old, locked, basename=target.name)
+            records.append({"path": str(old), "size": size, "removed": ok,
+                            "why": None if ok else "couldn't remove the set-aside target"})
+            recovered = recovered and ok
+    return recovered, records
+
+
+def prune_caches(db, to: int, here: str | None = None, dry_run: bool = False) -> list[dict]:
+    """Sweep unmarked Cargo copies and remove dead repo caches. Wipe eligible
+    targets, least recently used first, to meet ``to``. A dry run runs the marks
+    and previews deletions. One sweep at a time across processes (the daemon's
+    and ``brindle clean --caches``): another running makes this a no-op, else
+    both would measure the same excess and each wipe a target for it."""
+    top = cache_top()
+    if _redirected(top) or not top.is_dir():
+        return []
+    sweeping = ExitStack()
+    try:
+        sweeping.enter_context(filelock.locked(top / _SWEEP_LOCK, blocking=False))
+    except BlockingIOError:
+        log.info("brindle: another shared cache sweep is running; this one stops")
+        return []
+    with sweeping:
+        return _prune_caches(db, top.resolve(), to, here, dry_run)
+
+
+def _prune_caches(db, top: Path, to: int, here: str | None, dry_run: bool) -> list[dict]:
+    known = _known_caches(db, here)
+    out = []
+    preview = 0
+    targets = []
+    for cache in _cache_dirs(top):
+        if _STAGED_CACHE.fullmatch(cache.name):
+            # An unknown repo's cache, set aside by a removal that didn't finish.
+            with _cargo_locks(cache) as locked:
+                if not locked:
+                    continue
+                size = size_of(paths.extended(cache))
+                if _new_lock(locked):
+                    continue
+                ok = dry_run or _delete_cache_paths([cache])
+                out.append({"path": str(cache), "size": size, "removed": ok,
+                            "why": None if ok else "couldn't remove the cache"})
+                if dry_run:
+                    preview += size
+            continue
+        if cache.name not in known:
+            if not _REPO_CACHE.fullmatch(cache.name):
+                continue   # not a repo cache brindle made: leave it be
+            with _cargo_locks(cache) as locked:
+                size = size_of(paths.extended(cache))
+                if not locked or cache.name in _busy_caches(db):
+                    continue
+                if cache.name in _known_caches(db, here) or _new_lock(locked):
+                    continue
+                ok = dry_run or _remove_cache(cache, locked)
+                out.append({"path": str(cache), "size": size, "removed": ok,
+                            "why": None if ok else "couldn't remove the cache"})
+                if dry_run:
+                    preview += size
+            continue
+        root, last_used = known[cache.name]
+        target = cache / "cargo-target"
+        checkouts = _cache_checkouts(db, root)
+        recovered, old_records = _recover_old_targets(db, root, target, checkouts, dry_run)
+        out.extend(old_records)
+        if dry_run:
+            preview += sum(r["size"] for r in old_records)
+        if not target.is_dir() or _redirected(target):
+            continue
+        manifests = _manifests(checkouts)
+        marked = _mark_cache(db, root, target, checkouts)
+        if marked is None:
+            continue
+        records, scratch = (_sweep_cache(db, root, target, checkouts, marked, dry_run, manifests) if marked
+                            else ([], 0))
+        out.extend(records)
+        reclaimed = sum(r["size"] for r in records if r["removed"]) + scratch
+        if dry_run:
+            preview += reclaimed
+        # A failed whole-target deletion should not trigger another for this repo.
+        if recovered and (sys.platform != "win32" or all(r["removed"] for r in records)):
+            targets.append((last_used, target, root, checkouts, reclaimed))
+
+    total = size_of(paths.extended(top)) - preview
+    for _, target, root, checkouts, reclaimed in sorted(targets):
+        if total <= to:
+            break
+        with _cargo_locks(target.parent) as locked:
+            if not locked or _redirected(target):
+                continue
+            size = size_of(paths.extended(target)) - (reclaimed if dry_run else 0)
+            if (checkouts != _cache_checkouts(db, root) or target.parent.name in _busy_caches(db)
+                    or _new_lock(locked)):
+                continue
+            ok = dry_run or _remove_cache(target, locked)
+            if ok:
+                total -= size
+            else:
+                # Recursive deletion may have freed space before it failed.
+                total = size_of(paths.extended(top))
+            out.append({"path": str(target), "size": size, "removed": ok,
+                        "why": None if ok else "couldn't remove the target"})
+    return out
+
+
+def cache_cap(gb: float | None = None) -> int:
+    """Bytes to prune the shared caches to: ``gb`` as given (0 means empty them),
+    else ``retention.cache_gb``, where 0 disables the cap."""
+    if gb is not None:
+        return int(gb * GB)
+    cap = retention().cache_gb
+    return int(cap * GB) if cap else sys.maxsize
+
+
+_trimming = threading.Lock()
+_cache_sweep: threading.Thread | None = None   # the latest background sweep
+
+
+def trim_caches_in_background(db) -> threading.Thread | None:
+    """Sweep on a thread and connection of its own: a mark builds for minutes,
+    and its caller (the daemon's watch loop) must not wait. One at a time: a
+    sweep already running makes this a no-op."""
+    global _cache_sweep
+    if not _trimming.acquire(blocking=False):
+        return None
+
+    def work() -> None:
+        from brindle.db import DB
+
+        try:
+            own = DB(db.path)
+            try:
+                trim_caches(own)
+            finally:
+                own.conn.close()
+        except Exception:  # noqa: BLE001
+            log.exception("brindle: the shared cache sweep failed")
+        finally:
+            _trimming.release()
+
+    _cache_sweep = threading.Thread(target=work, name="brindle-cache-sweep", daemon=True)
+    try:
+        _cache_sweep.start()
+    except RuntimeError:
+        _trimming.release()
+        raise
+    return _cache_sweep
+
+
+def trim_caches(db) -> None:
+    """Sweep daily, with ``retention.cache_gb`` as the cap (0 disables the cap)."""
+    try:
+        prune_caches(db, cache_cap())
+    except Exception:  # noqa: BLE001
+        log.exception("brindle: pruning the shared caches failed")
 
 
 # -- Spotlight --------------------------------------------------------------------------
@@ -1114,6 +1714,8 @@ def storage_report(db, here: str | None = None, now: float | None = None) -> dic
          "detail": "of the worktrees: " + ", ".join(sorted(BUILD_DIRS))},
         {"name": "archive", "size": size_of(history.archive_dir()), "detail": str(history.archive_dir())},
         {"name": "trash", "size": size_of(trash.directory()), "detail": str(trash.directory())},
+        {"name": "shared caches", "size": size_of(cache_top()),
+         "detail": f"{cache_top()} (swept daily, capped by retention.cache_gb; brindle clean --caches)"},
         {"name": "database backups", "size": sum(p.stat().st_size for p in backups),
          "detail": f"{len(backups)} {BACKUP_GLOB}"},
         {"name": "logs", "size": sum(p.stat().st_size for p in logs),
