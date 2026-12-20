@@ -231,6 +231,8 @@ def effective(user: dict | None, store=None, *, group=...,
     group membership and policy before resolving storage."""
     ent = entitlement(store)
     if ent is None:
+        if learn is not None:
+            raise RuntimeError("cannot resolve library policy without the account entitlement")
         return analysis_policy.resolve_switch(SWITCH, user, policy={"switches": {}, "groups": {}},
                                               org="", plan="free")
     group = _account(store).get("group", ...) if group is ... else group
@@ -239,7 +241,7 @@ def effective(user: dict | None, store=None, *, group=...,
         group = learn()
         policy = analysis_policy.read_cached(ent.org_id)
         if policy is None:
-            return False
+            raise RuntimeError("library policy unavailable after checking the team")
     # Every cached enforcement counts (fail closed), the team's included.
     return analysis_policy.resolve_switch(SWITCH, user, group=None if group is ... else group, policy=policy or {},
                                           org=ent.org_id, plan=ent.plan, store=store)

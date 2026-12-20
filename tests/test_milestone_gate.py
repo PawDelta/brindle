@@ -506,13 +506,14 @@ def test_after_push_squash_trailer(db, landing_ci, monkeypatch):
     assert parts[0][1] == landed
 
 
-@pytest.mark.parametrize("enabled_at_merge", [True, pytest.param(False, marks=pytest.mark.variant(
-    "Documents collected without upload permission must stay local even after sign-in changes"))])
+@pytest.mark.parametrize("storage", ["on", pytest.param("unentitled", marks=pytest.mark.variant(
+    "Documents collected without upload permission must stay local even after sign-in changes")),
+    pytest.param("off", marks=pytest.mark.variant("A later opt-in must not publish a previously declined landing"))])
 def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch, tmp_path, library_remote, pro_env,
-                                                 enabled_at_merge):
+                                                 storage):
     import queue
 
-    from brindle.pro import analysis_docs
+    from brindle.pro import analysis_docs, local_library
     from brindle.pro.analysis_brief import docs_dir
 
     boss, _, part, _ = landing_ci
@@ -530,7 +531,10 @@ def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch, t
         return sender, store
 
     first, store = paused_sender()
+    enabled_at_merge = storage != "unentitled"
     login_as(library_remote, store, features=("analysis_docs",) if enabled_at_merge else ())
+    if storage == "off":
+        library_remote.switches["store"] = "off"
     original = store.load()
 
     def interrupt(*args):
@@ -564,10 +568,22 @@ def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch, t
     restarted.flush()
     assert not library_remote.docs and local.read_bytes() == b"report"
     store.save(original)
-    analysis_docs.on_turn(db, boss, now=time.time() + analysis_docs.CHECK_EVERY + 1)
+    next_turn = time.time() + analysis_docs.CHECK_EVERY + 1
+    with monkeypatch.context() as patch:
+        if storage == "on":
+            patch.setitem(library_remote.routes, "GET /me/analysis-docs/settings", [(503, {})])
+        analysis_docs.on_turn(db, boss, now=next_turn)
+        restarted.flush()
+    assert not library_remote.docs and local.read_bytes() == b"report"
+    pending, = db.conn.execute("SELECT COUNT(*) FROM landing_docs").fetchone()
+    assert pending == (1 if storage == "on" else 0)
+    if storage == "off":
+        library_remote.switches["store"] = "on"
+        local_library.remember(local_library.SERVER, store)
+    analysis_docs.on_turn(db, boss, now=next_turn + analysis_docs.CHECK_EVERY + 1)
     restarted.flush()
-    assert [upload["scope"]["id"] for upload in library_remote.docs] == (["user_1"] if enabled_at_merge else [])
-    assert local.exists() != enabled_at_merge
+    assert [upload["scope"]["id"] for upload in library_remote.docs] == (["user_1"] if storage == "on" else [])
+    assert local.exists() == (storage != "on")
     assert published == [ws.branch]
 
 

@@ -255,17 +255,13 @@ class AnalysisDocs:
         except Exception:  # noqa: BLE001
             log.info("analysis doc submit skipped", exc_info=True)
 
-    def _store_on(self) -> bool:
-        """Whether the library is on brindle's servers (:func:`local_library.location`).
-        Failing to read the required settings leaves it on this Mac."""
+    def _storage_location(self) -> str | None:
+        """The effective library location, or None while required settings are unavailable."""
         from brindle.pro import local_library
 
         client, store = self._deps()
-        try:
-            return local_library.location(store, fetch=lambda: fetch_switches(client, store),
-                                          learn=lambda: local_library.learn_group(client, store)) == local_library.SERVER
-        except Exception:  # noqa: BLE001
-            return False
+        return local_library.location(store, fetch=lambda: fetch_switches(client, store),
+                                      learn=lambda: local_library.learn_group(client, store), unknown=None)
 
     def _keep_local(self, doc: Doc) -> None:
         from brindle.pro import local_library
@@ -278,9 +274,12 @@ class AnalysisDocs:
             log.info("plan not kept in the local library", exc_info=True)
 
     def _send_one(self, doc: Doc, *, deferred: bool = False) -> bool:
+        from brindle.pro import local_library
+
         try:
-            if not self._store_on():
-                if deferred:
+            location = self._storage_location()
+            if location != local_library.SERVER:
+                if location is None and deferred:
                     return False
                 if doc.plan:
                     self._keep_local(doc)
