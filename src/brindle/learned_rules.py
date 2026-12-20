@@ -751,15 +751,21 @@ def anchor_of(rule: LearnedRule) -> str:
 _REVIEWED_IN = re.compile(r"^Review of (?P<branch>\S+) \(workspace (?P<ws>\S+)\)")
 
 
-def _shareable(db: DB, ids: set[int]) -> set[int]:
+def _shareable(db: DB, ids: set[int], org: str) -> set[int]:
     """The ids, of the findings' history rows ``ids``, of those known to come from a session that isn't
     private. Each is traced from its own review: the reviewer that wrote it, else the agents of the
     workspace it names, as long as that workspace (and agent) already existed when it was written. A
     workspace id and a branch name are reused by later sessions, so a branch alone says nothing about a
     review's owner. A finding whose owner can't be traced (its workspace removed since, a lead gone from
-    the chain, its row pruned) is not shareable."""
+    the chain, its row pruned) is not shareable. A session that started while Team chat was off for
+    ``org``, and that the person hasn't shared for its current activation, is private without a switch, as
+    the session uploader holds it (``session_log.started_before_chat``), finished or not, chat row or not."""
+    from brindle import chat_cache
+    from brindle.pro import session_log
+
     if not ids:
         return set()
+    on_since = chat_cache.person(db, org, "on_since")
     agents = {r["id"]: r for r in db.conn.execute(
         "SELECT a.id, a.parent_id, a.workspace_id, a.created_at, COALESCE(s.private, 0) AS private "
         "FROM agents a LEFT JOIN chat_sessions s ON s.root_id = a.id")}
@@ -779,7 +785,9 @@ def _shareable(db: DB, ids: set[int]) -> set[int]:
             if a["private"]:
                 return "private"
             if a["parent_id"] is None:
-                return "public"
+                found = session_log.row(db, node)
+                return "private" if session_log.started_before_chat(found, org, on_since, a["created_at"]) \
+                    else "public"
             node = a["parent_id"]
         return "unknown"
 
@@ -850,7 +858,8 @@ class Team:
             grouped[f.id] = None if own is None else (
                 worded.get(as_saved(own.title), set()) | worded.get(as_saved(rule.title), set())
                 | {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id})
-        shareable = _shareable(self.db, {f.id for f, _r, _m in filed}.union(*(g for g in grouped.values() if g)))
+        shareable = _shareable(self.db, {f.id for f, _r, _m in filed}.union(*(g for g in grouped.values() if g)),
+                               self.org)
         rows = []
         for f, rule, matched in filed:
             if f.id not in shareable:
