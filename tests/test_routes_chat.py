@@ -200,10 +200,14 @@ def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race, ra
         def too_many_open(path):
             raise OSError(errno.EMFILE, "Too many open files")
         monkeypatch.setattr(routes_chat.private_file, "create", too_many_open)
-    elif race == "chmod_fails":
-        def refused(fd, mode):
+    elif race == "chmod_fails":     # the step after the open that makes it private: fchmod, or Windows' handle
+        def refused(*args):
             raise PermissionError(errno.EPERM, "Operation not permitted")
-        monkeypatch.setattr(os, "fchmod", refused)
+        if routes_chat.private_file.WINDOWS:
+            import msvcrt
+            monkeypatch.setattr(msvcrt, "open_osfhandle", refused)
+        else:
+            monkeypatch.setattr(os, "fchmod", refused)
     before = plan_outbox.chat_rows(db, api.sub, doc)
     with pytest.raises((ServiceError, sqlite3.OperationalError, OSError)) as got:
         routes_chat.chat_upload(db, {"conv": "c_general"}, {"name": "note.txt", "data_base64": "aGk="})
