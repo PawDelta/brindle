@@ -1759,3 +1759,83 @@ def test_profile_refresh_another_devices_profile_change_reaches_the_cached_me():
     assert (me["handle"], me["notify"]) == ("maya2", {"paused": True})
     assert (link.me["handle"], link.me["notify"]) == ("maya2", {"paused": True})
     assert "state" in states
+
+
+class BusyOutboxApi(FakeApi):
+    """``c_busy`` answers every outbox send with ``chat_busy``; ``c_other`` takes its rows."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.sent: list[str] = []
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.other_sent = asyncio.Event()
+
+    def outbox_send(self, conv: str, tail: str, body: dict) -> dict:
+        self.sent.append(conv)
+        if conv == "c_busy":
+            raise ChatError(429, "chat_busy")
+        self.loop.call_soon_threadsafe(self.other_sent.set)
+        return {}
+
+
+class BusyOutboxConnection(FakeConnection):
+    """Says one thin event for ``c_other``; once the busy conversation is waiting, wakes it again (a route
+    queueing a row) and closes when ``c_other``'s row has left."""
+
+    def __init__(self, api: BusyOutboxApi) -> None:
+        super().__init__([{"type": "data", "id": "s2",
+                           "event": {"v": 1, "org": ORG, "conv": "c_other", "seq": 1, "t": "message"}}])
+        self.api, self.link = api, None
+        self.read = False
+        self.waiting = asyncio.Event()
+
+    async def recv(self) -> str | None:
+        if self.frames:
+            self.read = True
+            self.api.log["c_other"].append(message("c_other", 1, "said while c_busy waits"))
+            return self.frames.pop(0)
+        await self.waiting.wait()
+        self.link.wake("c_busy")
+        loop = asyncio.get_running_loop()
+        woken = loop.create_future()
+        loop.call_soon(woken.set_result, None)      # after the wake's own callback, which was queued first
+        await woken
+        await self.api.other_sent.wait()
+        return None
+
+
+def test_busy_conversation_on_startup_holds_up_neither_the_socket_nor_other_conversations_and_ends_on_disconnect():
+    from brindle import plan_outbox
+
+    api = BusyOutboxApi(convs={"c_busy": [], "c_other": []})
+    conn = BusyOutboxConnection(api)
+    db = DB()
+    plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_busy", ("k_busy", "/messages", {"text": "held"}))
+    plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_other", ("k_other", "/messages", {"text": "free"}))
+    read_at_wait: list[bool] = []
+
+    async def wait(seconds: float) -> None:
+        read_at_wait.append(conn.read)
+        conn.waiting.set()
+        if not conn.read:       # the socket is held up behind the busy row: let the run end and fail
+            link._stopping = True
+            return
+        await asyncio.Event().wait()    # the server stays busy: only the disconnect ends this wait
+
+    link = ChatLink(api, FakeTransport(conn), clock=FakeClock(), wait=wait)
+    conn.link = link
+
+    async def scenario() -> None:
+        api.loop = asyncio.get_running_loop()
+        try:
+            await link.resume()
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+
+    assert read_at_wait == [True]                       # the socket was read while c_busy waited
+    assert cached(db, "c_other") == [1]                 # and its inbound event applied
+    assert api.sent.count("c_busy") == 1                # a wake while it waits starts no second send
+    assert "c_other" in api.sent                        # the other conversation's row left all the same
+    assert [r["state"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/c_busy")] == ["waiting"]
