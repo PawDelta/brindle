@@ -1315,7 +1315,8 @@ def push_session_pr(db: DB, params: dict, body: Body) -> Any:
         identity_lock.ensure(root)
         with _checked(db, ws, job, root_id=root.id) as verified, _refusal_said(ws):
             git.push(ws.path, ws.branch, sha=verified)
-        db.conn.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR}", (verified, *key))
+        with db.tx():
+            review.record_push(db, *key, pr["url"], ws.branch, verified)
         bus.publish_agent(db, "session.pr_pushed", root.id, url=pr["url"], commit=verified)
         return {"url": pr["url"], "commit": verified}
 
@@ -1346,14 +1347,18 @@ def _end_pr_work(key: tuple[str, str]) -> None:
 
 
 def _record_pr(db: DB, key: tuple[str, str], url: str, pushed: str | None) -> None:
-    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
-                    " VALUES (?, ?, ?, ?, ?) ON CONFLICT (root_id, branch) DO UPDATE SET"
-                    " url = excluded.url, pushed_sha = excluded.pushed_sha,"
-                    # a different PR on the branch starts afresh; the same one keeps its merge
-                    " merged_at = CASE WHEN url = excluded.url THEN merged_at END,"
-                    " opened_at = CASE WHEN url = excluded.url THEN opened_at ELSE excluded.opened_at END",
-                    (*key, url, pushed, time.time()))
-    db.conn.execute(f"DELETE FROM session_pr_heads WHERE {_SESSION_PR}", key)    # brindle's own PR is on the session branch
+    with db.tx() as c:
+        previous = c.execute(f"SELECT url, pushed_sha FROM session_prs WHERE {_SESSION_PR}", key).fetchone()
+        c.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                  " VALUES (?, ?, ?, ?, ?) ON CONFLICT (root_id, branch) DO UPDATE SET"
+                  " url = excluded.url, pushed_sha = excluded.pushed_sha,"
+                  # a different PR on the branch starts afresh; the same one keeps its merge
+                  " merged_at = CASE WHEN url = excluded.url THEN merged_at END,"
+                  " opened_at = CASE WHEN url = excluded.url THEN opened_at ELSE excluded.opened_at END",
+                  (*key, url, pushed, time.time()))
+        c.execute(f"DELETE FROM session_pr_heads WHERE {_SESSION_PR}", key)  # brindle opened it on the session branch
+        if pushed and (previous is None or tuple(previous) != (url, pushed)):
+            autopilot.invalidate_pushed_checks(db, key[0], url, key[1], pushed)
     bus.publish_agent(db, "session.pr_opened", key[0], url=url)
 
 
@@ -1627,8 +1632,8 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                     return None
                 _check_phase_publication(db, root, ws, phase, sha)
                 git.push(ws.path, head, sha=sha, track=head == ws.branch)
-                db.conn.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR} AND url = ?",
-                                (sha, *key, url))
+                with db.tx():
+                    review.record_push(db, *key, url, head, sha)
             finally:
                 if claimed:
                     with db.tx() as c:

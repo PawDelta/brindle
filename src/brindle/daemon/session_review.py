@@ -716,6 +716,14 @@ INTERRUPTED_PUSH = ("A push to the PR was interrupted and its head isn't a commi
                     " Check the PR on GitHub before merging it.")
 
 
+def record_push(db: DB, root_id: str, branch: str, url: str, head_ref: str, sha: str) -> None:
+    """Record the push and expire its CI verdicts in the caller's transaction."""
+    changed = db.conn.execute("UPDATE session_prs SET pushed_sha=? WHERE root_id=? AND branch=? AND url=? "
+                              "AND merged_at IS NULL AND pushed_sha IS NOT ?", (sha, root_id, branch, url, sha))
+    if changed.rowcount:
+        autopilot.invalidate_pushed_checks(db, root_id, url, head_ref, sha)
+
+
 def _reconcile_push(db: DB, row, ws: Workspace, departed: str | None) -> None:
     """A phase landing's push to the PR ``row`` whose owner went away: the
     merge stays blocked until the PR's head says how the push ended. Its
@@ -738,7 +746,10 @@ def _reconcile_push(db: DB, row, ws: Workspace, departed: str | None) -> None:
         head = payload.get("headRefOid")
         with db.tx() as c:
             if head and intent and head == intent["sha"]:
-                c.execute("UPDATE session_prs SET pushed_sha = ? WHERE url = ? AND merged_at IS NULL", (head, url))
+                elsewhere = c.execute("SELECT head_ref FROM session_pr_heads WHERE root_id=? AND branch=?",
+                                      (row["root_id"], row["branch"])).fetchone()
+                head_ref = (elsewhere and elsewhere["head_ref"]) or row["branch"]
+                record_push(db, row["root_id"], row["branch"], url, head_ref, head)
             if head and (intent and head == intent["sha"] or head == row["pushed_sha"]):
                 c.execute("DELETE FROM session_pr_merges WHERE url = ? AND owner = ?", (url, owner))
             else:

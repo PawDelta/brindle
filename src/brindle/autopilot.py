@@ -2197,6 +2197,20 @@ def _push_pending(db: DB, m: Milestone, why: str) -> None:
                     "checked_at=NULL, checked_sha=NULL WHERE id=?", (why, why, m.id))
 
 
+def invalidate_pushed_checks(db: DB, root_id: str, url: str, head_ref: str, sha: str) -> None:
+    """Reopen affected home-repo milestones while recording the session's push."""
+    targets = {f"origin/{head_ref}"}
+    if number := re.search(r"/pull/(\d+)/?$", url):
+        targets.add(number.group(1))
+    affected = [m for m in db.milestones(root_id)
+                if not m.repo and m.checked_sha != sha and push_target(db, m) in targets]
+    if affected:
+        for m in affected:
+            _push_pending(db, m, f"waiting for CI on {sha}")
+        db.conn.execute("UPDATE autopilot SET state='running' WHERE root_id=? AND state IN ('done','auditing')",
+                        (root_id,))
+
+
 def ready_to_publish(db: DB, m: Milestone) -> bool:
     """A confirmed pass, or a remote check waiting for its enabling push."""
     return m.status == "passed" or (
@@ -2284,13 +2298,13 @@ def _resolve_push_parts(path: str, parts: list) -> list | None:
     return resolved
 
 
-def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool:
+def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> bool | None:
     from brindle import git
 
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
     try:
         if not git.background_fetch(path, ["--no-tags", "--", remote, pushed], git.QUICK_FETCH_SECONDS):
-            return False
+            return None
         current = pushed
         tree = git.out_once(["rev-parse", f"{current}^{{tree}}"], path)
         # Undo newer landings first so their edits don't mask an earlier range.
@@ -2303,7 +2317,11 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
                 continue
             # A partial landing can also change the tree on reversal. Applying
             # the complete range must leave the current tree exactly as it was.
-            if git.out_once(["merge-tree", "--write-tree", f"--merge-base={parent}", current, merged], path) != tree:
+            applied = git.run(["merge-tree", "--write-tree", f"--merge-base={parent}", current, merged],
+                              path, check=False)
+            if applied.returncode not in (0, 1):
+                return None
+            if applied.returncode or applied.stdout.strip() != tree:
                 return False
             reverted = git.out(["merge-tree", "--write-tree", f"--merge-base={merged}", current, parent], path)
             if reverted == tree:
@@ -2315,7 +2333,7 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list) -> b
                                   path)
         return True
     except (git.GitError, OSError):
-        return False
+        return None
 
 
 def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
@@ -2331,10 +2349,15 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
             return True
         return False
 
+    def recorded_push():
+        return db.conn.execute("SELECT pushed_sha FROM session_prs WHERE root_id=? AND branch=?",
+                               (m.root_id, checkout.branch)).fetchone()
+
     with db.tx():
         if landing_pending():
             return False, False
         snapshot = db.mark(m.root_id, key)
+        push_before = recorded_push()
     parts, baseline = _push_snapshot(snapshot)
     resolved = _resolve_push_parts(checkout.path, parts)
     if resolved is None:
@@ -2355,8 +2378,10 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         if not db.swap_mark(m.root_id, key, snapshot, observed):
             return False, False
         snapshot = observed
-    waiting = (not parts or not pushed or baseline is None or pushed == baseline
-               or not _push_contains_merges(checkout.path, target, pushed, parts))
+    contains = False
+    if pushed and parts and baseline is not None and pushed != baseline:
+        contains = _push_contains_merges(checkout.path, target, pushed, parts)
+    waiting = not contains
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
     gh_env = ci_client.remote_gh_env(checkout.path, remote) if not waiting else None
     env = {**workspaces.workspace_env(checkout, cfg), **(gh_env or {}), "BRINDLE_PUSHED_SHA": pushed}
@@ -2368,9 +2393,13 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
 
     ready = gh_env is not None and ci_matches_push()
     with db.tx():
-        if landing_pending() or db.mark(m.root_id, key) != snapshot:
+        if landing_pending() or db.mark(m.root_id, key) != snapshot or recorded_push() != push_before:
             return False, False
-        if waiting:
+        if pushed is None or contains is None:
+            # An unreadable remote cannot clear a failure or prove that another push is needed.
+            if db.conn.execute("SELECT 1 FROM milestones WHERE id=? AND status='passed'", (m.id,)).fetchone():
+                _push_pending(db, m, "waiting for remote verification")
+        elif waiting:
             _push_pending(db, m, "waiting for push")
         elif not ready or m.checked_sha != pushed:
             _push_pending(db, m, f"waiting for CI on {pushed}")
@@ -2393,7 +2422,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
     out = prefix + tail(report) if out.startswith(prefix) else tail(out)
     with db.tx() as c:
-        if landing_pending() or db.mark(m.root_id, key) != snapshot:
+        if landing_pending() or db.mark(m.root_id, key) != snapshot or recorded_push() != push_before:
             return False, False
         if not confirmed:
             _push_pending(db, m, f"waiting for CI on {pushed}" if completed else out)

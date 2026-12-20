@@ -5,7 +5,7 @@ from test_daemon_actions import _commit, _send, lead
 from test_autopilot import add_agent
 
 
-def test_after_push_session_push_route(db, lead, monkeypatch):
+def test_after_push_brindle_push_invalidates(db, lead, monkeypatch):
     base = git.head(lead.path)
     head = _commit(Path(lead.path), "work.txt", "ready")
     autopilot.set_goal(db, "lead", "Publish", [
@@ -28,3 +28,13 @@ def test_after_push_session_push_route(db, lead, monkeypatch):
     assert git.out(["ls-remote", "origin", lead.branch], lead.path).split()[0] == head
     db.record_check(remote.id, False, "red", head)
     assert _send("POST", route)[0] == 409
+    db.record_check(remote.id, True, "green", head)
+    next_head = _commit(Path(lead.path), "work.txt", "updated")
+    db.update_autopilot("lead", state="done", audit_sha=next_head)
+    code, body = _send("POST", route)
+    assert code == 202, body
+    assert git.out(["ls-remote", "origin", lead.branch], lead.path).split()[0] == next_head
+    remote = db.milestones("lead")[1]
+    assert remote.status == "pending" and remote.checked_sha is None
+    assert not autopilot.ready_to_publish(db, remote)
+    assert db.get_autopilot("lead").state == "running"

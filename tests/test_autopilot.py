@@ -722,9 +722,10 @@ def pushed_ci(db, root, monkeypatch):
     git.run(["remote", "set-url", "origin", "https://github.com/fork/project.git"], ws.path)
     git.run(["remote", "add", "upstream", "git@code.example:team/project.git"], ws.path)
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: "shared")
-    monkeypatch.setattr(autopilot, "_push_contains_merges", lambda *args: True)
 
-    def arm(target="678"):
+    def arm(target="678", *, mock_contains=True):
+        if mock_contains:
+            monkeypatch.setattr(autopilot, "_push_contains_merges", lambda *args: True)
         sha = "%BRINDLE_PUSHED_SHA%" if autopilot.pidctl.WINDOWS else "$BRINDLE_PUSHED_SHA"
         command = "gh pr checks 678" if target.isdecimal() else f'gh api "commits/{sha}/status"'
         autopilot.set_goal(db, "boss", "Publish", [("CI", command, None, None, None, None, target)])
@@ -980,6 +981,25 @@ def test_after_push_mixed_ci_stays_pending(db, pushed_ci, monkeypatch):
         monkeypatch.setattr(ci_client, "_gh", gh)
         autopilot._verify_push(db, m, ws, RepoConfig(), "678")
         assert db.milestones("boss")[0].status == "pending"
+
+
+def test_after_push_unreadable_remote_keeps_block(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci(mock_contains=False)
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, "red", True))
+    with monkeypatch.context() as patch:
+        patch.setattr(autopilot, "_push_contains_merges", lambda *args: True)
+        autopilot._verify_push(db, m, ws, RepoConfig(), "678")
+    failed, = db.milestones("boss")
+    assert failed.status == "failed"
+    monkeypatch.setattr(git, "background_fetch", lambda *args: False)
+    for head in (None, "shared"):
+        monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
+        autopilot._verify_push(db, failed, ws, RepoConfig(), "678")
+        row, = db.milestones("boss")
+        assert (row.status, row.checked_sha) == ("failed", "shared")
+        assert not autopilot.ready_to_publish(db, row)
 
 
 def test_after_push_failure_not_redelivered(db, pushed_ci, monkeypatch):
