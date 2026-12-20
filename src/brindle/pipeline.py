@@ -2298,11 +2298,12 @@ def _upload_deliverables(db: DB, ws: Workspace, docs: list) -> None:
 def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
            conflicts_out: list[str] | None = None, waiting_on_checks=None,
            early: milestone_gate.Early | None = None) -> str:
-    if saved := db.mark(ws.id, "landing_intent"):
-        try:
-            milestone_gate.recover_landing(db, ws, saved)
-        except git.GitError as e:
-            return f"Not merged: {e}"
+    # Under the base lock, finish any prior landing before appending this one's CI range.
+    try:
+        for prior, saved in db.landing_intents(ws):
+            milestone_gate.recover_landing(db, prior, saved)
+    except git.GitError as e:
+        return f"Not merged: {e}"
     settled = _settled(db, ws)
     if settled:
         return settled
@@ -2352,7 +2353,7 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
             return (f"Not merged: synced {ws.branch} with {ws.base_branch} "
                     f"(new commit {sync_result.new_sha[:8]}); request_review again, then merge.")
 
-    gate = outcome = None
+    gate = outcome = saved_intent = None
     # A worktree removed while the gates ran in it (remove_workspace doesn't
     # wait for this lock) fails them for no reason of the branch's: that is
     # "gone", not a failed check.
@@ -2396,9 +2397,15 @@ def _merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool,
                     "Call merge_workspace again to check the new commits.")
         # git.merge_into serializes merges into one checkout (checkout_lock).
         if intent:
-            intent.save(db, ws)
+            saved_intent = intent.save(db, ws)
         target = workspaces.merge_back(db, ws, squash=squash)
     except (git.GitError, workspaces.WorkspaceError) as e:
+        if saved_intent:
+            try:
+                if intent.base_head(ws) == intent.parent:
+                    db.clear_mark_if(ws.id, "landing_intent", saved_intent)
+            except git.GitError as probe_error:
+                return f"Not merged: {e}. Could not reconcile landing: {probe_error}"
         return _settled(db, ws) or f"Not merged: {e}"
     followers = []
     if intent:

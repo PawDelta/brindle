@@ -3500,6 +3500,14 @@ class DB:
             rows = self.conn.execute("SELECT * FROM workspaces ORDER BY created_at")
         return [_load(Workspace, r) for r in rows]
 
+    def landing_intents(self, ws: Workspace) -> list[tuple[Workspace, str]]:
+        rows = self.conn.execute(
+            "SELECT w.*, m.value FROM workspaces w JOIN agent_marks m ON m.agent_id=w.id "
+            f"WHERE m.kind='landing_intent' AND {_same_path('w.repo_root')} AND w.base_branch=?",
+            (_path_arg(ws.repo_root), ws.base_branch),
+        )
+        return [(_load(Workspace, row), row["value"]) for row in rows]
+
     def repo_activity(self) -> dict[str, tuple[float, list[str]]]:
         """Every repo with a workspace: when it was last used (its newest
         workspace or agent) and the session chats there that may still be

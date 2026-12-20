@@ -330,7 +330,11 @@ def test_after_push_worker_changes_during_baseline(db, session, monkeypatch):
     assert db.merged_sha(ws.id) is None
 
 
-def test_after_push_landing_intent_recovers(db, session, monkeypatch):
+@pytest.mark.parametrize("overlapping", [
+    pytest.param(False, id="single", marks=pytest.mark.variant("A repeated merge must use its pre-crash baseline")),
+    pytest.param(True, id="overlap", marks=pytest.mark.variant("A later edit must verify after delayed recovery")),
+])
+def test_after_push_landing_intent_recovers(db, session, monkeypatch, overlapping):
     _, part, _ = session
     boss = db.get_agent("boss")
     home = db.get_workspace(boss.workspace_id)
@@ -354,14 +358,54 @@ def test_after_push_landing_intent_recovers(db, session, monkeypatch):
             pipeline.merge(db, boss, ws)
     pushed = git.head(home.path)
     assert pushed != parent and db.merged_sha(ws.id) is None
+    expected = [[parent, pushed, "CI"]]
+    baseline = parent
+    if overlapping:
+        baseline = pushed
+        second = part("second", {"a": "edited"}, "CI")
+        assert pipeline.merge(db, boss, second).startswith("Merged")
+        pushed = git.head(home.path)
+        expected.append([baseline, pushed, "CI"])
     pipeline.merge(db, boss, ws)
-    assert json.loads(db.mark("boss", f"push_snapshot:{ci.id}")) == [[[parent, pushed, "CI"]], parent]
     assert db.merged_sha(ws.id) == worker
     ci = milestone(db, "CI")
     assert (ci.status, ci.checked_sha) == ("pending", None)
-    db.record_check(ci.id, True, "green", pushed)
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: True)
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
+    assert autopilot._verify_push(db, ci, home, RepoConfig(), "678")[0]
+    assert json.loads(db.mark("boss", f"push_snapshot:{ci.id}")) == [expected, baseline]
     pipeline.merge(db, boss, ws)
     assert milestone(db, "CI").checked_sha == pushed
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_after_push_refused_squash_can_merge_after_base_commit(db, session, monkeypatch, interrupted):
+    _, part, _ = session
+    boss = db.get_agent("boss")
+    home = db.get_workspace(boss.workspace_id)
+    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
+    ws = part("worker", {"a": "a"}, "CI")
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "old")
+    (Path(home.path) / "app.py").write_text("unrelated")
+    if interrupted:
+        def stop_before_git(*args, **kwargs):
+            raise InterruptedError()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(workspaces, "merge_back", stop_before_git)
+            with pytest.raises(InterruptedError):
+                pipeline.merge(db, boss, ws, squash=True)
+    else:
+        assert pipeline.merge(db, boss, ws, squash=True).startswith("Not merged")
+        assert db.mark(ws.id, "landing_intent") is None
+    git.run(["commit", "-qam", "unrelated change"], home.path)
+    parent = git.head(home.path)
+    assert pipeline.merge(db, boss, ws, squash=True).startswith("Merged")
+    ci = milestone(db, "CI")
+    assert json.loads(db.mark("boss", f"push_snapshot:{ci.id}"))[0] == [[parent, git.head(home.path), "CI"]]
 
 
 def test_after_push_merge_record_recovers_after_interruption(db, session, monkeypatch):

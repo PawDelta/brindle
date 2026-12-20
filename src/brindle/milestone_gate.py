@@ -314,8 +314,13 @@ class LandingIntent:
             followers.append((m.id, m.repo, target, baselines[key]))
         return cls(gate.root_id, gate.milestone.title, parent, worker, workspaces.require_base(ws), squash, followers)
 
-    def save(self, db: DB, ws: Workspace) -> None:
-        db.set_mark(ws.id, "landing_intent", json.dumps(asdict(self)))
+    def save(self, db: DB, ws: Workspace) -> str:
+        saved = json.dumps(asdict(self))
+        db.set_mark(ws.id, "landing_intent", saved)
+        return saved
+
+    def base_head(self, ws: Workspace) -> str:
+        return git.out(["rev-parse", f"refs/heads/{self.branch}"], ws.repo_root)
 
     def record(self, db: DB, ws: Workspace, landed: str | None) -> list[tuple[Milestone, str]]:
         baselines = {(repo, target): baseline for _, repo, target, baseline in self.followers}
@@ -336,7 +341,7 @@ class LandingIntent:
 
 def recover_landing(db: DB, ws: Workspace, saved: str) -> None:
     intent = LandingIntent(**json.loads(saved))
-    base = git.out(["rev-parse", f"refs/heads/{intent.branch}"], ws.repo_root)
+    base = intent.base_head(ws)
     if base == intent.parent:
         db.clear_mark_if(ws.id, "landing_intent", saved)
         return
@@ -347,11 +352,19 @@ def recover_landing(db: DB, ws: Workspace, saved: str) -> None:
             return
         if contains.returncode:
             raise git.GitError(contains.stderr.strip())
-    parts = [[intent.parent, {"branch": intent.branch, "worker": intent.worker}]]
-    resolved = autopilot._resolve_push_parts(ws.repo_root, parts)
-    if not resolved:
+    history = git.out_once(["rev-list", "--first-parent", "--parents", f"{intent.parent}..{base}"], ws.repo_root)
+    landed = next((row[0] for line in history.splitlines()
+                   if (row := line.split())[1:2] == [intent.parent]), None)
+    if not landed:
         raise git.GitError(f"cannot identify the landing of {intent.worker} on {intent.branch}")
-    intent.record(db, ws, resolved[0][1])
+    landed_tree = git.out_once(["rev-parse", f"{landed}^{{tree}}"], ws.repo_root)
+    worker_tree = git.out_once(["rev-parse", f"{intent.worker}^{{tree}}"], ws.repo_root)
+    if landed_tree != worker_tree:
+        if intent.squash:  # the first child is a different change, so this squash didn't land
+            db.clear_mark_if(ws.id, "landing_intent", saved)
+            return
+        raise git.GitError(f"cannot identify the landing of {intent.worker} on {intent.branch}")
+    intent.record(db, ws, landed)
 
 
 def observe_push(db: DB, m: Milestone, target: str) -> str:
