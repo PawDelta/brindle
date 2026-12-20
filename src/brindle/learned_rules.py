@@ -804,9 +804,18 @@ class Team:
     def __init__(self, db: DB, repo_root: str, address: str, api) -> None:
         self.db, self.repo_root, self.address, self.api = db, repo_root, address, api
 
+    def linked(self) -> bool:
+        """Whether a live channel of the org still links the repository: read again before each call
+        that reads or sends, since a grouping's model call can outlast the link."""
+        from brindle import chat_cache
+
+        return chat_cache.repo_linked(self.db, self.api.org, self.address)
+
     def pooled(self) -> list[dict]:
         """The keys teammates' machines have already pooled for this repository (request R1); empty
-        when the server can't be asked."""
+        when the server can't be asked, or the repository is no longer linked."""
+        if not self.linked():
+            return []
         try:
             got = self.api.findings(self.address).get("findings") or []
         except Exception:  # noqa: BLE001 -- the grouping goes on with the local groups alone
@@ -818,8 +827,8 @@ class Team:
 
     def upload(self, filed: list[tuple[Finding, LearnedRule, str | None]]) -> int:
         """Upload the findings the grouping filed under a group, 50 a call: ``{key, branch, summary,
-        seen_at}``, only those known to come from a session that isn't private. Returns how many were
-        sent. A group's title and rule were worded from findings beyond its own: the grouping copies one
+        seen_at}``, only those known to come from a session that isn't private, and only while the
+        repository is still linked (checked before each call). Returns how many were sent. A group's title and rule were worded from findings beyond its own: the grouping copies one
         wording to a group per profile, and a later match carries an existing group's wording to another
         profile's. So the wording's sources are the findings of every group in the repository with the
         same title, as titles are saved (masked); when any of them isn't known to be shareable, or the
@@ -847,14 +856,22 @@ class Team:
             summary = mask(_one_line(words))[:SUMMARY_CHARS]
             rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
                          "summary": summary, "seen_at": int(time.time())})
+        sent = 0
         for start in range(0, len(rows), FINDINGS_PER_CALL):
-            self.api.upload_findings(self.address, rows[start:start + FINDINGS_PER_CALL])
-        return len(rows)
+            if not self.linked():
+                break
+            batch = rows[start:start + FINDINGS_PER_CALL]
+            self.api.upload_findings(self.address, batch)
+            sent += len(batch)
+        return sent
 
     def push_index(self) -> bool:
-        """Push the repository's read-only rules index when its content changed: True when sent."""
+        """Push the repository's read-only rules index when its content changed and the repository is
+        still linked: True when sent."""
         from brindle import chat_cache
 
+        if not self.linked():
+            return False
         index = rules_index(self.repo_root, self.address)
         org = self.api.org
         if chat_cache.person(self.db, org, f"index:{self.address}") == index["hash"]:

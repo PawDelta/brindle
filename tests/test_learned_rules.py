@@ -461,13 +461,47 @@ def test_r2_a_repo_no_channel_of_the_org_links_shares_nothing(db, tmp_path, pro,
     else:
         _link_channel(db, "org_other", [ADDRESS])
     root = str(tmp_path)
+    _public_reviews(db, root)
 
-    s = suggest_one(db, root)
+    [s] = learned_rules.refresh(db, root, FakeModel(bare_except)).suggested
     learned_rules.accept(db, root, s.key)
 
-    assert team.reads == [] and team.uploads == [] and team.indexes == []
+    assert team.uploads == [] and team.reads == [] and team.indexes == []
     assert not learned_rules.push_index_quietly(db, root)
     assert f"rule {s.key}" in learned_pack_path(root).read_text()
+
+
+def _public_reviews(db, root, branches=("feat/a", "feat/b", "feat/c")):
+    """A public session's reviewer on each branch, each asking for the same change: findings known to be
+    shareable."""
+    from brindle.db import Agent, Workspace
+
+    db.add_workspace(Workspace("ws-public", root, "public", "worktree", "feat/public", "main", root,
+                               None, "", 0))
+    db.add_agent(Agent("lead-public", "ws-public", "supervisor", "claude", None, "interactive", "idle",
+                       "", None, 0))
+    for b in branches:
+        db.add_agent(Agent(f"r-{b}", "ws-public", "reviewer", "claude", "lead-public", "review", "done", "",
+                           None, 0))
+        review(db, root, b, "bare except", reviewer=f"r-{b}")
+
+
+def test_r2_a_link_lost_during_the_grouping_stops_the_sends(db, tmp_path, pro, team):
+    """The channel is left while the model groups: the findings and the index stay here, and the grouping
+    itself still files and suggests the rule."""
+    from brindle import chat_cache
+
+    root = str(tmp_path)
+    _public_reviews(db, root)
+
+    def answer(ids):
+        chat_cache.forget_conv(db, TEAM_ORG, "c_search")
+        return bare_except(ids)
+
+    [s] = learned_rules.refresh(db, root, FakeModel(answer)).suggested
+
+    assert team.uploads == [] and team.indexes == []
+    assert s.title == "bare except"
 
 
 def test_r2_findings_upload_with_a_stable_key(db, tmp_path, pro, team):
