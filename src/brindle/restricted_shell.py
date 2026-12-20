@@ -2,8 +2,19 @@
 
 The restricted preset (permissions.SESSION_PRESETS) holds work accepted from an outside agent
 to its own worktree. Its operand check (permissions._shell_reads_outside) reads each simple
-command's file operands from the session's starting folder, as literal names. Four shell forms
-break that reading, so the preset refuses them outright (refusal):
+command's file operands from the session's starting folder, as literal names. So the preset
+takes shell only in a small positive grammar, and refuses everything else outright (refusal):
+
+- simple commands joined by &&, ||, ;, | and newlines, each a program and its words. Anything
+  the parser can't read that way (a command or process substitution, a subshell, a { } group,
+  a heredoc, a $ expansion) is refused, never left to the preset's other checks.
+- no redirection but output to /dev/null and an fd duplication (2>&1): every redirection to or
+  from a file is refused, whatever the session may write.
+- a program that is not a shell keyword (if, for, while, [[ ...: a compound command) and not a
+  builtin other than echo, printf (without -v), pwd, true, false, test, [, : and a plain set:
+  every other builtin may change the shell's state (read, unset, builtin, shopt, trap ...).
+
+Within that grammar, four forms still break the operand reading:
 
 - a cd, pushd or popd: later operands are read from somewhere else. Only a cd that is the
   whole command, into a folder of the worktree, passes; the next command then starts there.
@@ -13,10 +24,7 @@ break that reading, so the preset refuses them outright (refusal):
   like change what an allowed program runs or reads.
 - a git global option other than --no-pager and --no-optional-locks (-c, -C, --git-dir,
   --work-tree, --exec-path ...), and a git argument or option value that names a path outside
-  the worktree (git diff /etc/passwd /dev/null, git tag -F <file>).
-
-A command whose words can't be read is left to the preset's other checks, which refuse or ask
-for it."""
+  the worktree (git diff /etc/passwd /dev/null, git tag -F <file>)."""
 
 from __future__ import annotations
 
@@ -29,6 +37,27 @@ BRACES = "a brace list the shell expands ({a,b} or {1..3}): name each file"
 ENVIRONMENT = "setting environment variables for a command (NAME=value, export, env)"
 GIT_GLOBAL = "a git option that points git elsewhere or changes what it runs (-c, -C, --git-dir ...)"
 OUTSIDE = "a file outside its worktree"
+UNREAD = ("shell it can't read as plain commands (a $(...) or backtick substitution, a subshell, a { } group, "
+          "a heredoc or a $ expansion)")
+REDIRECT = "a redirection to or from a file (only >/dev/null and 2>&1 are)"
+SHELL_WORD = ("a shell keyword or builtin other than echo, printf, pwd, true, false, test and set "
+              "(if, for, while, read, unset, builtin ...)")
+
+# Shell reserved words (bash and zsh): a program word that is one starts or continues a compound command.
+_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do",
+                       "done", "in", "function", "{", "}", "[[", "]]", "coproc", "repeat", "foreach", "end",
+                       "nocorrect", "noglob", "!"})
+# Shell builtins (bash and zsh) that a program word may name; only _PLAIN_BUILTINS of them pass.
+_BUILTINS = frozenset({
+    "alias", "bg", "bind", "break", "builtin", "caller", "cd", "chdir", "command", "compgen", "complete", "compopt",
+    "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit", "export", "false", "fc", "fg",
+    "getopts", "hash", "help", "history", "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "printf",
+    "pushd", "pwd", "read", "readarray", "readonly", "return", "set", "shift", "shopt", "source", "suspend", "test",
+    "times", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait", ".", ":", "[",
+    "autoload", "bindkey", "emulate", "functions", "setopt", "unsetopt", "zmodload", "vared", "print", "float",
+    "integer", "zle", "zstyle", "zparseopts", "sched", "limit", "unlimit", "unhash", "rehash", "whence", "unfunction",
+    "disable", "pushln", "getln", "zformat", "zregexparse", "ttyctl", "noglob"})
+_PLAIN_BUILTINS = frozenset({"echo", "printf", "pwd", "true", "false", "test", "[", ":", "set"})
 
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 # Builtins and programs that set, export or load variables, or run text as commands.
@@ -68,21 +97,23 @@ CLUSTER = "a git short-option cluster it can't read exactly: give each option on
 
 def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | None:
     """What the restricted preset never allows in shell ``command`` run from ``cwd`` (one of
-    CD, BRACES, ENVIRONMENT, GIT_GLOBAL, OUTSIDE), as the ``what`` of the preset's deny; None
-    when none of these forms is used, or when the command's words can't be read."""
+    UNREAD, REDIRECT, SHELL_WORD, CD, BRACES, ENVIRONMENT, GIT_GLOBAL, OUTSIDE), as the ``what``
+    of the preset's deny; None only for a command inside the grammar the module describes."""
     from brindle.native.permissions import _simple_commands
 
     if has_brace_list(command):
         return BRACES
     parsed = _simple_commands(command)
-    if not parsed:
-        return None
+    if not parsed or _has_backtick(command):
+        return UNREAD
+    if _redirects_a_file(command):
+        return REDIRECT
     # With no worktree recorded nothing is inside it: every cd and every path-like git argument is refused.
     root = os.path.realpath(worktree) if worktree else ""
     cwd = cwd or worktree or os.sep
     for words, _after in parsed:
         words = _program_words(words)
-        if words is None:
+        if words is None or words and "=" in words[0]:    # PATH[0]=x assigns too
             return ENVIRONMENT
         if not words:
             continue
@@ -90,11 +121,65 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
         if program in _CD:
             if len(parsed) != 1 or program != "cd" or len(words) != 2 or not _inside_folder(words[1], cwd, root):
                 return CD
+        elif words[0] in _KEYWORDS or program in _BUILTINS and not _plain_builtin(program, words[1:]):
+            return SHELL_WORD
         elif program == "git":
             found = _git_refusal(words[1:], cwd, root)
             if found:
                 return found
     return None
+
+
+def _has_backtick(command: str) -> bool:
+    """Whether ``command`` has a backtick the shell reads as a command substitution: one not in
+    single quotes and not escaped (inside double quotes it still substitutes)."""
+    i, quote = 0, ""
+    while i < len(command):
+        c = command[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif c == "`":
+            return True
+        elif c == '"':
+            quote = "" if quote else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        i += 1
+    return False
+
+
+def _redirects_a_file(command: str) -> bool:
+    """Whether ``command`` (one _simple_commands reads) has a redirection other than output to
+    /dev/null or an fd duplication (2>&1, >&-): input from a file included, which the parser
+    drops as harmless for the person's own policy."""
+    from brindle.native.permissions import _SEPARATORS, _TO_DEV_NULL, _tokens
+
+    tokens = _tokens(command)
+    if tokens is None:
+        return True
+    for k, (is_op, text) in enumerate(tokens):
+        if not is_op or text in _SEPARATORS:
+            continue
+        target = tokens[k + 1] if k + 1 < len(tokens) else (True, "")
+        if target[0]:
+            return True
+        if text in _TO_DEV_NULL and target[1] == "/dev/null":
+            continue
+        if text in (">&", "<&") and (target[1] == "-" or target[1].isascii() and target[1].isdigit()):
+            continue
+        return True
+    return False
+
+
+def _plain_builtin(program: str, args: list[str]) -> bool:
+    """Whether builtin ``program`` with ``args`` is one of _PLAIN_BUILTINS used so that it changes
+    no shell state: printf only with no option first (printf -v NAME assigns)."""
+    if program not in _PLAIN_BUILTINS:
+        return False
+    return program != "printf" or not args or not args[0].startswith("-")
 
 
 def has_brace_list(command: str) -> bool:
