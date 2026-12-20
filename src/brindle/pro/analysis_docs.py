@@ -5,7 +5,8 @@ outside the repo (:func:`brindle.pro.analysis_brief.docs_dir`). When the
 branch merges they are uploaded together, with their source, to ``POST
 /analysis-docs`` with scope ``user``, from a small bounded queue drained by
 one background thread, so brindle never waits on the network and nothing
-raises into it. When the queue is full, uploads are dropped. After a 200 the
+raises into it. Milestone landings keep pending documents in SQLite across
+process exits and full queues. Other uploads can be dropped when the queue is full. After a 200 the
 local copies are deleted; on any failure they stay.
 
 Nothing is sent in air-gap mode, without the ``analysis_docs`` entitlement
@@ -138,6 +139,11 @@ def _say(text: str) -> None:
     print(f"brindle: {text}", file=sys.stderr)
 
 
+@dataclass(frozen=True)
+class _PendingLandings:
+    db_path: str
+
+
 class AnalysisDocs:
     def __init__(self, repo_root: str, *, client=None, store=None, key_store=None,
                  identity: Callable[[], str | None] | None = None,
@@ -222,17 +228,51 @@ class AnalysisDocs:
         except Exception:  # noqa: BLE001 - never raises into an approval
             log.info("plan not kept in the local library", exc_info=True)
 
-    def _send_one(self, doc: Doc) -> None:
+    def _send_one(self, doc: Doc) -> bool:
         try:
             if not self._store_on():
                 if doc.plan:
                     self._keep_local(doc)
-                return
+                return True
             if self.upload(doc, notice=True) is not None:
                 _delete_local(doc)
                 self._plan_filed(doc)
+                return True
         except Exception as e:  # noqa: BLE001
             log.info("analysis doc not sent (%s)", type(e).__name__)
+        return False
+
+    def _drain_landings(self, db_path: str) -> None:
+        from brindle import filelock
+        from brindle.db import DB
+
+        db = DB(db_path)
+        try:
+            # Different processes can wake senders for the same documents. Read
+            # under a process lock, without holding a SQLite transaction during upload.
+            with filelock.locked(f"{db_path}.landing-docs.lock"):
+                rows = db.conn.execute("SELECT rowid FROM landing_docs WHERE repo_root=? ORDER BY rowid",
+                                       (self.repo_root,)).fetchall()
+                for (row_id,) in rows:
+                    saved, = db.conn.execute("SELECT document FROM landing_docs WHERE rowid=?", (row_id,)).fetchone()
+                    doc = Doc.from_landing_snapshot(json.loads(saved))
+                    if self.entitlement() is None:
+                        if doc.plan:
+                            self._keep_local(doc)
+                    elif not self._send_one(doc):
+                        continue
+                    db.conn.execute("DELETE FROM landing_docs WHERE rowid=?", (row_id,))
+        finally:
+            db.conn.close()
+
+    def _deliver(self, item: Doc | _PendingLandings) -> None:
+        if isinstance(item, _PendingLandings):
+            try:
+                self._drain_landings(item.db_path)
+            except Exception as e:
+                log.info("pending landing docs not processed (%s)", type(e).__name__)
+        else:
+            self._send_one(item)
 
     def _plan_filed(self, doc: Doc) -> None:
         if not doc.plan:
@@ -319,7 +359,7 @@ class AnalysisDocs:
         while True:
             doc = self.queue.get()
             try:
-                self._send_one(doc)
+                self._deliver(doc)
             finally:
                 self.queue.task_done()
 
@@ -332,7 +372,7 @@ class AnalysisDocs:
                     doc = self.queue.get_nowait()
                 except queue.Empty:
                     return True
-                self._send_one(doc)
+                self._deliver(doc)
                 self.queue.task_done()
         waiter = threading.Thread(target=self.queue.join, daemon=True)
         waiter.start()
@@ -344,14 +384,26 @@ _instances: dict[str, AnalysisDocs] = {}
 _instances_lock = threading.Lock()
 
 
+def _uploader(repo_root: str) -> AnalysisDocs:
+    with _instances_lock:
+        up = _instances.get(repo_root)
+        if up is None:
+            up = _instances[repo_root] = AnalysisDocs(repo_root)
+        return up
+
+
+def schedule_landing_docs(db, repo_root: str) -> None:
+    if db.conn.execute("SELECT 1 FROM landing_docs WHERE repo_root=? LIMIT 1", (repo_root,)).fetchone():
+        try:
+            _uploader(repo_root).queue.put_nowait(_PendingLandings(db.path))
+        except queue.Full:
+            pass  # A subsequent turn wakes the sender. The documents stay in SQLite.
+
+
 def on_merged(repo_root: str, docs: list[Doc]) -> None:
     """Called once a branch has merged. Never blocks and never raises."""
     try:
-        with _instances_lock:
-            up = _instances.get(repo_root)
-            if up is None:
-                up = _instances[repo_root] = AnalysisDocs(repo_root)
-        up.submit(docs)
+        _uploader(repo_root).submit(docs)
     except Exception:  # noqa: BLE001
         log.info("analysis docs not queued", exc_info=True)
 
@@ -976,7 +1028,8 @@ def on_turn(db, agent, now: float | None = None) -> None:
     from brindle.pro.analysis_brief import DOC_ITEM
 
     any_owed = bool(owed(db))
-    if not any_owed and not _pins(db, agent.id, DOC_ITEM):
+    pending_repos = db.conn.execute("SELECT DISTINCT repo_root FROM landing_docs").fetchall()
+    if not pending_repos and not any_owed and not _pins(db, agent.id, DOC_ITEM):
         return
     now = time.time() if now is None else now
     try:
@@ -986,6 +1039,8 @@ def on_turn(db, agent, now: float | None = None) -> None:
     if now - last < CHECK_EVERY:
         return
     knowledge.record_receipt(db, agent.id, [(CHECKED_ITEM, "reads", str(now))])
+    for (repo_root,) in pending_repos:
+        schedule_landing_docs(db, repo_root)
     try:
         check_reads(db, agent.id)
     except Exception as e:  # noqa: BLE001

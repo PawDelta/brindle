@@ -350,6 +350,13 @@ CREATE TABLE IF NOT EXISTS agent_marks (
     value TEXT NOT NULL,
     PRIMARY KEY (agent_id, kind)
 );
+CREATE TABLE IF NOT EXISTS landing_docs (
+    repo_root TEXT NOT NULL,
+    intent_id TEXT NOT NULL,
+    part INTEGER NOT NULL,
+    document TEXT NOT NULL,
+    PRIMARY KEY (repo_root, intent_id, part)
+);
 -- An agent stopped for a provider cause (brindle.limit_report.park), which
 -- the learner never counts against its model. ``cause`` (limit | rate_limited
 -- | signed_out | provider_error | not_installed) stands while it is parked;

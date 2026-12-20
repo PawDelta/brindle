@@ -365,8 +365,14 @@ class LandingIntent:
                       (json.dumps(asdict(self)), ws.id))
         return followers
 
-    def delivery_progress(self, db: DB, ws: Workspace) -> None:
+    def delivery_progress(self, db: DB, ws: Workspace, *, queue_docs: list | None = None) -> None:
         with db.tx() as c:
+            if queue_docs:
+                key = self.intent_id or f"{ws.id}:{self.parent}:{self.worker}"
+                c.executemany("INSERT OR IGNORE INTO landing_docs(repo_root, intent_id, part, document) "
+                              "VALUES(?,?,?,?)", ((ws.repo_root, key, i, json.dumps(doc.landing_snapshot()))
+                                                  for i, doc in enumerate(queue_docs)))
+                self.docs = []
             c.execute("UPDATE agent_marks SET value=json_set(value, '$.docs', json(?), '$.drafts_published', json(?)) "
                       "WHERE agent_id=? AND kind='landing_intent'",
                       (json.dumps(self.docs), json.dumps(self.drafts_published), ws.id))

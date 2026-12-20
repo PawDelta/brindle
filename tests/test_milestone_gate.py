@@ -504,6 +504,8 @@ def test_after_push_squash_trailer(db, landing_ci, monkeypatch):
 
 
 def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch):
+    import queue
+
     from brindle.pro import analysis_docs
 
     boss, _, part, _ = landing_ci
@@ -511,14 +513,28 @@ def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch):
     doc = analysis_docs.Doc([{"name": "a.md", "md": "report"}], {"ref": ws.branch})
     uploaded, published = [], []
     monkeypatch.setattr(pipeline, "_deliverables", lambda *args: [doc])
-    monkeypatch.setattr(analysis_docs, "on_merged", lambda repo, docs: uploaded.extend(docs))
     monkeypatch.setattr(analysis_docs, "publish_drafts", lambda db, ws: published.append(ws.branch))
+
+    def paused_sender():
+        sender = analysis_docs.AnalysisDocs(ws.repo_root, start_thread=False)
+        monkeypatch.setitem(analysis_docs._instances, ws.repo_root, sender)
+        monkeypatch.setattr(sender, "entitlement", lambda: True)
+        monkeypatch.setattr(sender, "_store_on", lambda: True)
+
+        def upload(doc, **kwargs):
+            uploaded.append(doc)
+            return "stored"
+
+        monkeypatch.setattr(sender, "upload", upload)
+        return sender
+
+    first = paused_sender()
 
     def interrupt(*args):
         raise InterruptedError()
 
     with monkeypatch.context() as patch:
-        patch.setattr(analysis_docs, "on_merged", interrupt)
+        patch.setattr(pipeline, "_upload_deliverables", interrupt)
         with pytest.raises(InterruptedError):
             pipeline.merge(db, boss, ws)
     monkeypatch.setattr(pipeline, "_deliverables", lambda *args: [])
@@ -526,8 +542,17 @@ def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch):
         patch.setattr(analysis_docs, "publish_drafts", interrupt)
         with pytest.raises(InterruptedError):
             pipeline.merge(db, boss, ws)
+    assert not first.queue.empty() and not uploaded
+    restarted = paused_sender()  # process restart discards the queued submission
+    restarted.queue = queue.Queue(maxsize=1)
+    restarted.queue.put_nowait(doc)  # unrelated work occupies the last slot
     pipeline.merge(db, boss, ws)
     pipeline.merge(db, boss, ws)
+    assert db.mark(ws.id, "landing_intent") is None
+    restarted.queue.get_nowait()
+    restarted.queue.task_done()
+    analysis_docs.on_turn(db, boss)
+    restarted.flush()
     assert (uploaded, published) == ([doc], [ws.branch])
 
 

@@ -2290,11 +2290,12 @@ def _deliverables(db: DB, ws: Workspace) -> list:
 def _upload_deliverables(db: DB, ws: Workspace, docs: list, intent: milestone_gate.LandingIntent | None = None) -> None:
     from brindle.pro import analysis_docs
 
-    if docs:
+    if intent:
+        if docs:
+            intent.delivery_progress(db, ws, queue_docs=docs)
+        analysis_docs.schedule_landing_docs(db, ws.repo_root)
+    elif docs:
         analysis_docs.on_merged(ws.repo_root, docs)
-        if intent:
-            intent.docs = []
-            intent.delivery_progress(db, ws)
     if not intent or not intent.drafts_published:
         analysis_docs.publish_drafts(db, ws)
         if intent:
