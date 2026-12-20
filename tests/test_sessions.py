@@ -95,6 +95,31 @@ def test_after_push_survives_handover(db, root, monkeypatch):
     assert db.mark(new.id, f"push_failure:{carried.id}") == "previous run"
 
 
+@pytest.mark.variant("A same-title source edit must not replace the captured command's verdict or target")
+def test_after_push_handover_snapshot(db, root, monkeypatch):
+    from brindle import autopilot
+
+    add(db, root, "old")
+    db.add_autopilot("old")
+    set_goal = autopilot.set_goal
+    set_goal(db, "old", "Ship", [("CI", "gh pr checks 733", None, None, None, None, "733")])
+    old, = db.milestones("old")
+    db.record_check(old.id, True, "first verdict", "first-sha")
+    destination = add(db, root, "new", status="idle")
+    monkeypatch.setattr(sessions, "_live_supervisor", lambda *args: destination)
+    monkeypatch.setattr(agents, "send_message", lambda *args: None)
+
+    def edit_before_copy(*args, **kwargs):
+        set_goal(db, "old", "Ship", [("CI", "gh pr checks 734", None, None, None, None, "734")])
+        return set_goal(*args, **kwargs)
+
+    monkeypatch.setattr(autopilot, "set_goal", edit_before_copy)
+    new = sessions.handover(db, "old", root, pause_old=False)
+    carried, = db.milestones(new.id)
+    assert (carried.check_cmd, autopilot.push_target(db, carried), carried.passed_sha) == (
+        old.check_cmd, "733", "first-sha")
+
+
 @pytest.mark.variant("live legacy --no-autopilot sessions have no driver row")
 def test_continue_backfills_a_live_legacy_root_without_enabling_workers(db, root, monkeypatch):
     from brindle import autopilot

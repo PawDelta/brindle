@@ -282,6 +282,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     A live supervisor with an unfinished goal of its own keeps it: a new
     supervisor is started beside it, and ``why`` says so."""
     from brindle import autopilot as pilot
+    from brindle.milestone_carry import capture_milestones
 
     old = db.get_agent(old_root_id)
     if old is None:
@@ -315,11 +316,12 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     elif db.get_autopilot(new.id) is None:
         db.add_autopilot(new.id)
     if ap and ap.goal:
-        old_ms = db.milestones(old_root_id)
+        snapshot = capture_milestones(db, old_root_id)
+        old_ms = [m for m, _ in snapshot]
         pilot.set_goal(db, new.id, ap.goal,
                        [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name) for m in old_ms], ap.detail,
                        summary=ap.summary, drop=[m.title for m in db.milestones(new.id)], carried=True,
-                       carry_from=old_root_id)
+                       carry_from=snapshot)
         for prev, m in zip(old_ms, db.milestones(new.id)):
             if pilot.push_target(db, m):
                 continue  # The goal transaction already copied the source's complete check result.

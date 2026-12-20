@@ -24,16 +24,23 @@ def restore_after_push_marks(db: DB, milestone: Milestone, marks: dict[str, str]
                          for kind in _KINDS if kind in marks])
 
 
-def carry_after_push(db: DB, old_root: str, new_root: str) -> None:
+def capture_milestones(db: DB, root_id: str) -> list[tuple[Milestone, dict[str, str]]]:
+    """Read commands, verdicts and their row-bound marks from the same revision."""
+    with db.snapshot():
+        return [(m, after_push_marks(db, m)) for m in db.milestones(root_id)]
+
+
+def carry_after_push(db: DB, source: str | list[tuple[Milestone, dict[str, str]]], new_root: str) -> None:
     """Bind marks and their check result inside the goal replacement transaction."""
     old_rows = defaultdict(deque)
-    for old in db.milestones(old_root):
-        old_rows[old.title].append(old)
+    if isinstance(source, str):
+        source = capture_milestones(db, source)
+    for old, marks in source:
+        old_rows[old.title].append((old, marks))
     for new in db.milestones(new_root):
         if not (matches := old_rows.get(new.title)):
             continue
-        old = matches.popleft()
-        marks = after_push_marks(db, old)
+        old, marks = matches.popleft()
         if marks:
             restore_after_push_marks(db, new, marks)
             db.conn.execute(

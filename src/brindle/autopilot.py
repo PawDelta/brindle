@@ -961,7 +961,8 @@ def _previous_milestones(db: DB, previous: list[Milestone], current: list[Milest
 def set_goal(db: DB, root_id: str, goal: str,
              milestones: list[tuple], detail: str | None = None, *,
              summary: str | None = None, replace: bool = False,
-             drop: list[str] | None = None, carried: bool = False, carry_from: str | None = None) -> list[str]:
+             drop: list[str] | None = None, carried: bool = False,
+             carry_from: str | list[tuple[Milestone, dict[str, str]]] | None = None) -> list[str]:
     """Record the goal and its milestones, ``(title, check, detail[, profile[, repo[, phase]]])``.
     Append omitted milestones in their old order unless named in ``drop`` or
     replacing the goal. Return the titles removed from the goal in their old order.
@@ -2590,6 +2591,9 @@ def _start_queued(db: DB, root_id: str, ws: Workspace, detach, claim: float) -> 
             return _start_check(db, root_id, ws, item, detach, claim, automatic=True)
 
 
+_CHECK_OUTPUT = "\nMilestone {m.position} check output:\n{m.output}"
+
+
 def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None = None,
                      cfg: RepoConfig | None = None, *, merge: list[str] | None = None,
                      pre_pr_sha: str | None = None, historical_pin: bool = False, automatic: bool = False) -> str:
@@ -2608,6 +2612,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     chosen = [m for m in ms if position is None or m.position == position]
     if not chosen:
         raise AutopilotError(f"no milestone {position}; they're numbered 1-{len(ms)}")
+    previous_failures = {(m.id, sha) for m in ms if (sha := db.mark(root_id, f"push_failure:{m.id}"))}
 
     def commit_of(checkout: Workspace) -> str | None:
         if pre_pr or merge is not None:
@@ -2819,7 +2824,8 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
     lines.append(progress(db, root_id, in_flight=False))
     for m in shown:
         if m.output and m.status == "failed":
-            lines.append(f"\nMilestone {m.position} check output:\n{m.output}")
+            if (m.id, m.checked_sha) not in previous_failures:
+                lines.append(_CHECK_OUTPUT.format(m=m))
         elif m.status == "pending" and m.state_why and push_target(db, m):
             lines.append(f"Milestone {m.position}: {m.state_why}.")
     if done and audit is None:
@@ -3606,8 +3612,10 @@ def check_summary(db: DB, root_id: str, position: int | None, text: str) -> str:
     parts = []
     for m in chosen if position is not None else [m for m in ms if m.status == "failed"]:
         if m.status == "failed":
-            parts.append(f"Milestone {m.position} {MARK.get(m.state or 'failed')} "
-                         f"{state_text(m) or 'not done yet'}: {first_line(m.output or 'no output')}")
+            result = f"Milestone {m.position} {MARK.get(m.state or 'failed')} {state_text(m) or 'not done yet'}"
+            if not push_target(db, m) or _CHECK_OUTPUT.format(m=m) in text:
+                result += f": {first_line(m.output or 'no output')}"
+            parts.append(result)
         else:
             parts.append(f"Milestone {m.position} {MARK.get(m.status, '·')} {m.status}")
     head = "; ".join(parts) or "Milestone check"

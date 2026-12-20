@@ -1544,7 +1544,7 @@ def commit_ci_state(cwd: str, sha: str, env: Mapping[str, str]) -> str | None:
                 or any(item["state"] == "pending" for page in statuses for item in page["statuses"])):
             return "pending"
         if status["state"] in ("failure", "error") or any(
-            check["status"] == "completed" and check["conclusion"] in ("failure", "cancelled", "timed_out")
+            check["conclusion"] in ("failure", "cancelled", "timed_out", "action_required")
             for check in checks
         ):
             return "failure"

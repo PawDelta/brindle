@@ -27,6 +27,16 @@ CI_TOKEN = "cpc_" + "c" * 32
 PLAN_HEADER = {"typ": "brindle-ci-plan+jwt"}
 
 
+@pytest.mark.brindle_ci_guard
+@pytest.mark.variant("Action required is terminal even when the empty legacy status reports pending")
+def test_after_push_action_required(monkeypatch):
+    pages = iter([{"check_runs": [{"status": "completed", "conclusion": "action_required"}]},
+                  {"total_count": 0, "state": "pending", "statuses": []}])
+    monkeypatch.setattr(ci_client, "_gh", lambda *args, **kwargs: json.dumps([next(pages)]))
+    env = {"GH_REPO": f"github.com/{REPO}", "GH_HOST": "github.com"}
+    assert ci_client.commit_ci_state(".", "abc", env) == "failure"
+
+
 def plan_claims(kind: str, **over) -> dict:
     now = int(time.time())
     c = {"iss": BASE, "aud": "brindle-pro", "sub": "ci:ct_1", "org_id": "org_1", "kid": TEST_KID,

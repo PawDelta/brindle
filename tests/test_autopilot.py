@@ -982,6 +982,26 @@ def test_after_push_mixed_ci_stays_pending(db, pushed_ci, monkeypatch):
         assert db.milestones("boss")[0].status == "pending"
 
 
+def test_after_push_failure_not_redelivered(db, pushed_ci, monkeypatch):
+    from brindle import cli
+
+    ws, m = pushed_ci()
+    db.record_check(m.id, True, "green", "previous")
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+    diagnostic = "remote job failed on shard 3"
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, diagnostic, True))
+    monkeypatch.setattr(cli, "_helper_db", lambda: db)
+    messages = []
+    monkeypatch.setattr(cli.agents, "send_message", lambda db, root, body: messages.append(body))
+    for _ in range(2):
+        cli.check_milestones_cmd("boss", ws.id, m.position)
+    first, second = messages
+    assert diagnostic in first and "REGRESSED" in first
+    assert diagnostic not in second and "REGRESSED" not in second
+    assert m.title in second and autopilot.MARK["failed"] in second
+
+
 @pytest.mark.variant("A second failure at the same SHA becomes reportable only after a confirmed pass")
 def test_after_push_failure_after_recovery_reported(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
