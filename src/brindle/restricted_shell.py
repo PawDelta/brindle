@@ -44,7 +44,7 @@ _MESSAGE_COMMANDS = frozenset({"commit", "tag", "stash", "notes"})
 _MESSAGE = re.compile(r"-[A-Za-z]*m")
 
 
-def refusal(command: str, *, cwd: str, worktree: str) -> str | None:
+def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | None:
     """What the restricted preset never allows in shell ``command`` run from ``cwd`` (one of
     CD, BRACES, ENVIRONMENT, GIT_GLOBAL, OUTSIDE), as the ``what`` of the preset's deny; None
     when none of these forms is used, or when the command's words can't be read."""
@@ -55,7 +55,9 @@ def refusal(command: str, *, cwd: str, worktree: str) -> str | None:
     parsed = _simple_commands(command)
     if not parsed:
         return None
-    root = os.path.realpath(worktree)
+    # With no worktree recorded nothing is inside it: every cd and every path-like git argument is refused.
+    root = os.path.realpath(worktree) if worktree else ""
+    cwd = cwd or worktree or os.sep
     for words, _after in parsed:
         words = _program_words(words)
         if words is None:
@@ -168,7 +170,7 @@ def _plain_set(args: list[str]) -> bool:
 def _inside(word: str, cwd: str, root: str) -> bool:
     """Whether the path ``word`` names from ``cwd`` is in the worktree ``root``, through links,
     and not under its .git."""
-    if any(c in word for c in "$`"):
+    if not root or any(c in word for c in "$`"):
         return False
     real = os.path.realpath(os.path.join(cwd, os.path.expanduser(word)))
     if real != root and not real.startswith(root.rstrip(os.sep) + os.sep):
