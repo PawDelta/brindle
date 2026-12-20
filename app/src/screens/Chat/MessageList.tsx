@@ -12,9 +12,9 @@ export interface MessageListProps {
   pending: ChatPendingDTO[];
   more: boolean;
   onOlder(): void;
-  /* The rows after this seq, up to the newest ones, are not loaded (the window's gap): "Show newer" there reads on. */
-  gapAfter?: number;
-  onNewer?(): void;
+  /* After each of these seqs, rows are missing up to the next row (the window's gaps): "Show newer" there reads on. */
+  gaps?: number[];
+  onNewer?(after: number): void;
   renderRow(message: ChatPostDTO): ReactNode;
   readSeq: number;
   onEnd(seq: number): void;
@@ -48,7 +48,7 @@ function dayLabel(at: number): string {
 /* Within this many pixels of the foot counts as at the end. */
 const NEAR = 48;
 
-export function MessageList({ messages, pending, more, onOlder, gapAfter, onNewer, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label }: MessageListProps): ReactElement {
+export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, onEnd, watermark = 0, renderPending, at, empty, label }: MessageListProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   const atFoot = useRef(true);
   const newest = messages[messages.length - 1]?.seq ?? 0;
@@ -57,6 +57,8 @@ export function MessageList({ messages, pending, more, onOlder, gapAfter, onNewe
   // Older rows prepended by a page change the oldest seq, and may bring `at` into the list.
   const oldest = messages[0]?.seq ?? 0;
   const shownAt = useRef<Chosen | undefined>(undefined);
+  // A fill of a gap brings `at` in between rows without moving either end: it is scrolled to once it is there.
+  const atLoaded = !!at && messages.some((m) => m.seq === at.seq);
 
   const check = () => {
     const el = host.current;
@@ -81,10 +83,10 @@ export function MessageList({ messages, pending, more, onOlder, gapAfter, onNewe
     if (atFoot.current) el.scrollTop = el.scrollHeight;
     check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newest, foot, oldest, pending.length, at]);
+  }, [newest, foot, oldest, pending.length, at, atLoaded]);
 
   let lastDay = "";
-  let gapShown = gapAfter === undefined;
+  let gapAt = 0;                                     // the next of `gaps` to show
   return (
     <div ref={host} role="log" aria-label={label} data-testid="message-list" onScroll={check}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2">
@@ -94,10 +96,10 @@ export function MessageList({ messages, pending, more, onOlder, gapAfter, onNewe
         const day = dayOf(m.at);
         const divider = day && day !== lastDay ? <div className="flex items-center gap-3 px-4 pb-1 pt-3 text-[11.5px] font-medium text-ink-3" role="separator"><span className="h-px flex-1 bg-line" />{dayLabel(m.at!)}<span className="h-px flex-1 bg-line" /></div> : null;
         if (day) lastDay = day;
-        const gap = !gapShown && m.seq > gapAfter!;
-        if (gap) gapShown = true;
+        let gap: number | undefined;
+        while (gapAt < gaps.length && m.seq > gaps[gapAt]) gap = gaps[gapAt++];
         return <div key={m.seq}>
-          {gap && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={onNewer}>Show newer messages</button></div>}
+          {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
           {divider}{renderRow(m)}
         </div>;
       })}

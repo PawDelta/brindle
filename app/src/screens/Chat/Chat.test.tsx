@@ -6,7 +6,7 @@ import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
 import { Sidebar } from "../../components/Sidebar";
 import type { Route } from "../../routes";
-import { threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
+import { isHeld, threadKey, type ChatConvDTO, type ChatPendingDTO, type ChatPostDTO, type ChatPageDTO, type ChatPrincipalDTO, type ChatStateDTO } from "../../store/chat";
 import { SessionsProvider } from "../../store/sessions";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -462,7 +462,8 @@ describe("Chat event_reads", () => {
 });
 
 describe("Chat bounded_window", () => {
-  it("bounded_window a catch-up burst over many pages and notifications keeps the window and its reads bounded", async () => {
+  /** A channel window over a cache the test fills: `arrive` adds posts and says so, `served` counts rows read since. */
+  async function burstWindow() {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
       conversations: [{ conv: "c_general", type: "channel", name: "general", head: 1, read_seq: 0 }] } });
@@ -498,29 +499,34 @@ describe("Chat bounded_window", () => {
       return from + n - 1;
     };
     await waitFor(() => expect(result.current.window?.newest).toBe(1));
+    const shown = () => result.current.window!.messages.map((m) => m.seq);
+    return { result, rows, notify, arrive, shown, served: () => served };
+  }
+
+  it("bounded_window a catch-up burst over many pages and notifications keeps the window and its reads bounded", async () => {
+    const { result, rows, notify, arrive, shown, served } = await burstWindow();
 
     // The cache quietly fills with the whole history at once: the window shows its foot without reading all of
     // it, is read through to the foot, and keeps the rest a page away.
     let head = await arrive(3000, true);
-    expect(served).toBeLessThan(3000);
+    expect(served()).toBeLessThan(3000);
     expect(result.current.window!.watermark).toBe(head);
     expect(result.current.window!.more).toBe(true);
 
     // Then bursts of more than one page, a notification each: the window keeps only its newest rows.
     for (let i = 0; i < 4; i++) {
       head = await arrive(300);
-      expect(served).toBeLessThanOrEqual(WINDOW + 300);
+      expect(served()).toBeLessThanOrEqual(WINDOW + 300);
       expect(result.current.window!.messages.length).toBeLessThanOrEqual(WINDOW);
     }
     expect(result.current.window!.watermark).toBe(head);
     // A change that names a seq that far past the window reads only its newest page.
     head = await arrive(3000);
-    expect(served).toBeLessThan(WINDOW);
+    expect(served()).toBeLessThan(WINDOW);
     expect(result.current.window!.watermark).toBe(head);
 
     // After paging back, what the person was shown stays, and batch after batch only the live tail is held:
     // rows and rereads stay within what they asked for and a window of new rows.
-    const shown = () => result.current.window!.messages.map((m) => m.seq);
     const before = result.current.window!.oldest;
     await act(async () => { result.current.older(); });
     await waitFor(() => expect(result.current.window!.oldest).toBeLessThan(before));
@@ -528,7 +534,7 @@ describe("Chat bounded_window", () => {
     const kept = result.current.window!.newest;
     for (let i = 0; i < 4; i++) {
       await arrive(300, true);
-      expect(served).toBeLessThanOrEqual(asked + WINDOW + 300);
+      expect(served()).toBeLessThanOrEqual(asked + WINDOW + 300);
       expect(result.current.window!.messages.length).toBeLessThanOrEqual(asked + WINDOW);
       expect(shown().filter((s) => s <= kept)).toHaveLength(asked);
     }
@@ -542,15 +548,36 @@ describe("Chat bounded_window", () => {
     const target = result.current.window!.oldest - 200;
     await act(async () => { await result.current.through(target); });
     expect(shown()).toContain(target);
-    const history = shown().filter((s) => s <= result.current.window!.kept).length;
+    const history = shown().filter((s) => isHeld(result.current.window!, s)).length;
     head = await arrive(3000);
-    expect(served).toBeLessThan(history + WINDOW);
+    expect(served()).toBeLessThan(history + WINDOW);
     head = await arrive(1000, true);
     expect(shown()).toContain(target);
     expect(shown()).toContain(head);
     rows[rows.findIndex((m) => m.seq === target)] = message(target, "edited");
     await notify();
     await waitFor(() => expect(result.current.window!.messages.find((m) => m.seq === target)?.text).toBe("edited"));
+  });
+
+  it("bounded_window a hit picked among rows already in the live tail survives trimming and a jump, and takes an edit", async () => {
+    const { result, rows, notify, arrive, shown } = await burstWindow();
+    await arrive(1000, true);
+    const before = result.current.window!.oldest;
+    await act(async () => { result.current.older(); });
+    await waitFor(() => expect(result.current.window!.oldest).toBeLessThan(before));
+    const asked = shown().length;
+    const head = await arrive(300);
+    const hit = head - 290;                          // among the oldest of the new rows, the first a trim drops
+    await act(async () => { await result.current.through(hit); });
+    await arrive(300);
+    expect(shown()).toContain(hit);
+    expect(shown()).not.toContain(hit + 1);          // the rows around it still go
+    expect(shown().length).toBeLessThanOrEqual(asked + WINDOW + 1);
+    await arrive(3000);
+    expect(shown()).toContain(hit);
+    rows[rows.findIndex((m) => m.seq === hit)] = message(hit, "edited");
+    await notify();
+    await waitFor(() => expect(result.current.window!.messages.find((m) => m.seq === hit)?.text).toBe("edited"));
   });
 });
 

@@ -215,7 +215,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
           pending={w?.pending ?? []}
           more={w?.more ?? false}
           onOlder={hold.older}
-          gapAfter={w?.gap ? w.kept : undefined}
+          gaps={w?.gaps}
           onNewer={hold.newer}
           readSeq={row.read_seq ?? 0}
           onEnd={markRead}

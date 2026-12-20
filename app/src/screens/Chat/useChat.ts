@@ -7,7 +7,7 @@
 import { createElement, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { BusEvent } from "../../api/events";
-import { chatWindow, tailOldest, type ChatPageDTO, type ChatWindow } from "../../store/chat";
+import { chatWindow, gapAt, isHeld, type ChatPageDTO, type ChatPostDTO, type ChatWindow } from "../../store/chat";
 import { createAppStore, type AppStore } from "../../store/store";
 import { StoreContext, useAppState, useStore } from "../../store/useStore";
 
@@ -15,7 +15,7 @@ import { StoreContext, useAppState, useStore } from "../../store/useStore";
 export const PAGE = 50;
 
 /* The most rows a window keeps of those that arrive on their own (its live tail); the history the person
-   asks for (older pages, a search, the gap) is kept beyond it. A refresh that finds more than this past the
+   asks for (older pages, a search hit, a gap filled) is kept beyond it. A refresh that finds more than this past the
    window's newest row reads the log's newest page in place of the rows between. */
 export const WINDOW = 10 * PAGE;
 
@@ -65,9 +65,9 @@ export interface WindowHold {
   failed: boolean;
   /* Ask for the page before the window's oldest row. */
   older(): void;
-  /* Ask for the page after the history the person asked for, into the gap before the live tail. */
-  newer(): void;
-  /* Ask for older pages, or pages into the gap, until the row `seq` is in the window, or the cache holds no more. Settles when it is
+  /* Ask for the page into a gap: the one after the row `after` (ChatWindow.gaps), or the first. */
+  newer(after?: number): void;
+  /* Hold the row `seq` if it is shown, or ask for older pages, or pages into its gap, until the row `seq` is in the window, or the cache holds no more. Settles when it is
      shown or no longer reachable; a window since closed or opened again ends it. */
   through(seq: number): Promise<void>;
 }
@@ -100,8 +100,8 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
   const [failedAt, setFailedAt] = useState<ChatWindow | null>(null);
   const [settled, setSettled] = useState(0);
 
-  /* `fill`: `query` reads after `kept`, into the gap between the history asked for and the live tail. */
-  const run = async (window: ChatWindow, query?: Query, fill = false) => {
+  /* `fill`: `query` reads into the gap after this row. */
+  const run = async (window: ChatWindow, query?: Query, fill?: number) => {
     const { gen } = store.getState().chat;
     const key = window.opened;
     inflight.current = key;
@@ -115,28 +115,33 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
       if (query) {
         page = await ask(query);
       } else {
-        // The rows shown are read again for their edits and deletes: the history the person asked for, then
-        // the live tail. A read of the history stops at `kept` when the rows after it are not loaded.
-        const history = window.kept ? window.messages.filter((m) => m.seq <= window.kept) : [];
-        const tail = window.kept ? window.messages.filter((m) => m.seq > window.kept) : window.messages;
-        const messages = [];
+        // The rows shown are read again for their edits and deletes, a run of neighbouring rows at a time (a run
+        // ends at a gap, and where held rows meet the live tail): the held runs first, then the tail's. A run's
+        // read stops at its last row, so it never reads into a gap.
+        const runs: { rows: ChatPostDTO[]; held: boolean }[] = [];
+        for (const m of window.messages) {
+          const held = isHeld(window, m.seq);
+          const run = runs[runs.length - 1];
+          if (run && run.held === held && !window.gaps.includes(run.rows[run.rows.length - 1].seq)) run.rows.push(m);
+          else runs.push({ rows: [m], held });
+        }
+        const messages: ChatPostDTO[] = [];
         let more = window.more;
-        let first = true;
-        const reread = async (rows: typeof window.messages, upTo = Infinity) => {
+        const reread = async (rows: ChatPostDTO[]) => {
+          const last = rows[rows.length - 1].seq;
           for (let i = 0; i < rows.length; i += PAGE_MAX) {
             const limit = Math.min(PAGE_MAX, rows.length - i);
             const shown = await ask({ after: rows[i].seq - 1, limit });
             if (current()?.opened !== key) return false;
-            if (first) more = !!shown.more;
-            first = false;
-            messages.push(...(shown.messages ?? []).filter((m) => m.seq <= upTo));
+            if (rows[i] === window.messages[0]) more = !!shown.more;
+            messages.push(...(shown.messages ?? []).filter((m) => m.seq <= last));
           }
           return true;
         };
-        if (!await reread(history, window.gap ? window.kept : Infinity)) return;
+        for (const run of runs) if (run.held && !await reread(run.rows)) return;
         replace = window.named - window.newest > WINDOW;
         if (!replace) {
-          if (!await reread(tail)) return;
+          for (const run of runs) if (!run.held && !await reread(run.rows)) return;
           // 'more' points backwards. Advance by returned seq, since edits leave gaps in the log.
           let after = window.newest;
           let through: number | undefined;
@@ -158,18 +163,20 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
         }
         if (replace) {
           const newest = await ask({ limit: PAGE });
-          const kept = messages.filter((m) => m.seq <= window.kept);
-          page = { ...newest, messages: [...kept, ...(newest.messages ?? [])], more: history.length ? more : !!newest.more };
+          const held = messages.filter((m) => isHeld(window, m.seq));
+          // Above the oldest held row: its own read says, unless tail rows above it are dropped now.
+          const above = window.messages.length && isHeld(window, window.messages[0].seq) ? more : true;
+          page = { ...newest, messages: [...held, ...(newest.messages ?? [])], more: held.length ? above : !!newest.more };
         } else {
           page = { ...page, messages, more };
         }
       }
       if (current()?.opened !== key) return;
-      const asked = query?.before || fill ? window.asked : window.named;
+      const asked = query?.before || fill !== undefined ? window.asked : window.named;
       // A second event can name the same seq (or no seq for a thread). Keep its refresh outstanding.
       // A read of the foot (not an older page) covers every event up to where it proved it reached, edits and
       // deletes too, which `page.messages` does not show. Never the remote head or an event named but not read.
-      const through = query?.before || fill ? undefined : covered ?? page.have ?? page.head ?? 0;
+      const through = query?.before || fill !== undefined ? undefined : covered ?? page.have ?? page.head ?? 0;
       store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window, through,
         replace, fill, keep: WINDOW });
       setFailedAt(null);
@@ -181,7 +188,7 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
     }
   };
 
-  const begin = (window: ChatWindow, query?: Query, fill = false) => {
+  const begin = (window: ChatWindow, query?: Query, fill?: number) => {
     const read = run(window, query, fill).finally(() => { if (flight.current === read) flight.current = null; });
     flight.current = read;
     return read;
@@ -202,10 +209,11 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
       if (!window || !window.more || inflight.current === window.opened) return;
       void begin(window, { before: window.oldest, limit: PAGE });
     },
-    newer: () => {
+    newer: (after) => {
       const window = chatWindow(store.getState().chat, conv, root);
-      if (!window || !window.gap || inflight.current === window.opened) return;
-      void begin(window, { after: window.kept, limit: PAGE }, true);
+      const gap = after ?? window?.gaps[0];
+      if (!window || gap === undefined || !window.gaps.includes(gap) || inflight.current === window.opened) return;
+      void begin(window, { after: gap, limit: PAGE }, gap);
     },
     through: async (seq) => {
       const first = chatWindow(store.getState().chat, conv, root);
@@ -214,18 +222,22 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
         const window = chatWindow(store.getState().chat, conv, root);
         // Gone, replaced by another opening, or not read yet.
         if (!window || window.opened !== first.opened || !window.loaded) return;
-        // In the gap between the history asked for and the live tail: read on from the history.
-        const gap = window.gap && seq > window.kept && seq < (tailOldest(window) ?? Infinity);
-        // Already in the window, or older than the cache holds.
-        if (!gap && (!window.more || window.oldest <= seq)) return;
+        // Shown: held, so the live tail's bound never drops the row the person picked.
+        if (window.messages.some((m) => m.seq === seq)) {
+          store.dispatch({ type: "chat_hold", conv, root, opened: window.opened, seq });
+          return;
+        }
+        // In a gap: read on from the row before it. Else older pages, unless the cache holds no more.
+        const gap = gapAt(window, seq);
+        if (gap === undefined && (!window.more || window.oldest <= seq)) return;
         if (flight.current) {
           await flight.current;
           continue;
         }
-        await begin(window, gap ? { after: window.kept, limit: PAGE } : { before: window.oldest, limit: PAGE }, gap);
+        await begin(window, gap !== undefined ? { after: gap, limit: PAGE } : { before: window.oldest, limit: PAGE }, gap);
         // A page that added nothing (the read failed) ends the walk instead of asking again.
         const now = chatWindow(store.getState().chat, conv, root);
-        if (now?.oldest === window.oldest && now.kept === window.kept && now.gap === window.gap) return;
+        if (now?.messages.length === window.messages.length && now.oldest === window.oldest && now.gaps.join() === window.gaps.join()) return;
       }
     },
   };

@@ -46,6 +46,7 @@ function conversation(conv: string, n: number, replies: number) {
 function fakeClient(hit: ChatHitDTO, data: Record<string, ReturnType<typeof conversation>>, hold?: Promise<void>) {
   const older: string[] = [];                 // each older page asked for, by log
   let held = hold;
+  let listener: ((event: { kind: string; payload: Record<string, unknown> }) => void) | null = null;
   const client = {
     chatState: async () => ({ on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
       conversations: Object.keys(data).map((conv) => ({ conv, type: "channel", name: conv.slice(2), head: 130 })) }),
@@ -66,9 +67,12 @@ function fakeClient(hit: ChatHitDTO, data: Record<string, ReturnType<typeof conv
     chatPeople: async () => ({ people: [] }),
     chatMembers: async () => ({ members: [] }),
     chatRead: async (conv: string, seq: number) => ({ conv, read_seq: seq, mentions: 0 }),
-    onBus: () => () => undefined,
+    onBus: (fn: typeof listener) => { listener = fn; return () => { listener = null; }; },
   };
-  return { client: client as unknown as DaemonClient, older };
+  // A chat.changed for `conv` reaching its newest seq, as the daemon sends one when it caches new rows.
+  const changed = (conv: string) => listener?.({ kind: "chat.changed",
+    payload: { org: "org_a", what: "message", conv, seq: data[conv].channel[data[conv].channel.length - 1].seq } });
+  return { client: client as unknown as DaemonClient, older, changed };
 }
 
 /** The app's routing, in miniature: the route is state, `navigate` sets it, and the channel gets its parts. */
@@ -116,6 +120,26 @@ describe("search_navigation", () => {
     fireEvent.click(results.getAllByRole("button")[0]);
     await waitFor(() => expect(scrolled).toContain(rowIn(channelLog(), 5)));
     expect(older).toHaveLength(reads);
+  });
+
+  it("search_navigation a hit in the gap a burst left after paged-back history is read in and scrolled to", async () => {
+    const data = { c_a: conversation("c_a", 100, 0) };
+    const { client, changed } = fakeClient({ conv: "c_a", seq: 300, root: null, snippet: "message 300", at: 1765238700 }, data);
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 100");
+    fireEvent.click(screen.getByRole("button", { name: "Show older messages" }));
+    await screen.findByText("c_a message 1");
+    // More posts than a window holds arrive at once: the newest page shows after the history, a gap between.
+    data.c_a.channel.push(...Array.from({ length: 600 }, (_, i) => said("c_a", 101 + i, `message ${101 + i}`)));
+    await act(async () => { changed("c_a"); });
+    await screen.findByText("c_a message 700");
+    expect(rowIn(channelLog(), 300)).toBeNull();
+    expect(screen.getByTestId("message-gap")).toBeTruthy();
+
+    const results = await search();
+    fireEvent.click(results.getAllByRole("button")[0]);
+    await waitFor(() => expect(rowIn(channelLog(), 300)).not.toBeNull());
+    await waitFor(() => expect(scrolled).toContain(rowIn(channelLog(), 300)));
   });
 
   it("search_navigation a reply hit opens its thread loaded through the reply, never the channel row sharing its seq", async () => {
