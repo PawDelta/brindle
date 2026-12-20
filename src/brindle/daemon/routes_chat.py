@@ -261,13 +261,16 @@ def _post(row: dict, sub: str) -> dict:
 
 
 def _pending(db: DB, org: str, sub: str, conv: str, root: int | None) -> list[dict]:
-    """Posts not yet in the cache and refused edits or deletes for this conversation or thread."""
+    """Pending posts and teammate requests, plus refused edits or deletes on this page."""
     rows = [r for r in plan_outbox.chat_rows(db, sub, f"{org}/{conv}")
-            if r["kind"] == "chat" and (r["body"].get("root") or None) == root]
+            if (r["kind"] == "chat" and (r["body"].get("root") or None) == root)
+            or (root is None and r["kind"] == "request" and r["tail"] == "/requests")]
     arrived = chat_cache.mine(db, org, conv, sub, [r["client_id"] for r in rows if r["tail"] == "/messages"])
     pending = []
     for row in rows:
-        if row["tail"] == "/messages":
+        if row["kind"] == "request":
+            pending.append({**_pending_dto(conv, row), "operation": "request", "text": row["body"]["title"]})
+        elif row["tail"] == "/messages":
             if row["client_id"] not in arrived:
                 pending.append(_pending_dto(conv, row))
         elif row["state"] == "refused" and (target := re.fullmatch(r"/messages/([1-9][0-9]*)", row["tail"])):
@@ -1046,7 +1049,7 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     """Ask a teammate (UC-48): a work request to take a Library plan, sent to ``to`` in this conversation
     (server.md's ``CreateRequest``, ``about.plan``). Only the message: the plan's owner does not change; their
     Accept, or Reject with a reason, comes back on the request's card."""
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     to, doc = str(body.get("to") or ""), str(body.get("doc") or "")
     title = str(body.get("title") or "").strip()[:200]
