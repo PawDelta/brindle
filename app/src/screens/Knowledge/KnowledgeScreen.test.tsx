@@ -210,6 +210,7 @@ describe("team rules", () => {
     };
     const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch });
     const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", link: "live", me: { sub: "u_me" }, conversations: [] } });
     const message = { id: "c-search:41", seq: 41, kind: "suggestion", by: { kind: "brindle" }, text: "Set a timeout on every HTTP call.",
       rule: { suggestion: "ab".repeat(16), text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: 2 } };
     render(<StoreContext.Provider value={store}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
