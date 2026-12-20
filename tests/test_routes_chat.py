@@ -91,6 +91,29 @@ def test_rule_account_rejects_stale_reads_and_writes(monkeypatch):
         assert raised.value.code == "account_changed"
 
 
+@pytest.mark.variant("Board routes can bypass the expected-account check even when the helper passes")
+def test_board_account_rejects_stale_reads_and_writes(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api = ThreadApi(convs={"c_general": []})
+    monkeypatch.setattr(api, "work", lambda conv: {"people": [], "finished": []}, raising=False)
+    signed_in(monkeypatch, api)
+    db = DB()
+    stale = {"expected_org": api.org, "expected_sub": "usr_previous"}
+    channel = {**stale, "conv": "c_general"}
+    for route, params, body in (
+        (routes_chat.chat_work, channel, {}),
+        (routes_chat.chat_proposals, channel, {}),
+        (routes_chat.chat_order, channel, {}),
+        (routes_chat.chat_put_order, channel, {"columns": {}, "version": 1}),
+        (routes_chat.chat_decide, {**stale, "suggestion": "req_fuzz"}, {"conv": "c_general", "action": "not_now"}),
+    ):
+        with pytest.raises(ServiceError) as raised:
+            route(db, params, body)
+        assert raised.value.code == "account_changed"
+
+
 @pytest.mark.variant("Sender routes can bypass the expected-account check even when the helper passes")
 def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeypatch, tmp_path):
     from brindle.db import Agent, Workspace
@@ -759,7 +782,7 @@ class SlackApi(FakeApi):
         return {"disconnected": True, "links_removed": 2}
 
 
-def test_b2_a_linked_channel_stays_marked_until_slack_is_disconnected(monkeypatch):
+def test_slack_account_keeps_channel_links_until_a_matching_disconnect(monkeypatch):
     api = SlackApi(convs={"c_general": [], "c_search": []})
     signed_in(monkeypatch, api)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
@@ -771,7 +794,18 @@ def test_b2_a_linked_channel_stays_marked_until_slack_is_disconnected(monkeypatc
     marks = lambda: {c["conv"]: c["slack"] for c in client.get("/v1/chat").json()["conversations"]}  # noqa: E731
     assert marks() == {"c_general": True, "c_search": True}         # kept on the cached rows, not only answered
 
-    assert client.delete("/v1/chat/slack").json() == {"disconnected": True}
+    mine = {"expected_org": api.org, "expected_sub": api.sub}
+    stale = {**mine, "expected_sub": "usr_previous"}
+    for method, path in (("DELETE", "slack"), ("GET", "slack"), ("POST", "slack/connect"),
+                         ("PUT", "conversations/c_general/slack"), ("DELETE", "conversations/c_general/slack"),
+                         ("POST", "slack/users/link"), ("DELETE", "slack/users/me")):
+        response = client.request(method, f"/v1/chat/{path}", params=stale,
+                                  json={"slack_channel": "C0987ZYXW"} if method == "PUT" else None)
+        assert response.status_code == 409
+    assert api.linked == {"c_general": "C0123ABCD", "c_search": "C0456EFGH"}
+    assert marks() == {"c_general": True, "c_search": True}
+
+    assert client.delete("/v1/chat/slack", params=mine).json() == {"disconnected": True}
     assert marks() == {"c_general": False, "c_search": False}       # disconnecting removed every link
 
 
