@@ -216,18 +216,25 @@ class ChatApi:
         that writes a kind of row adds its tails here."""
         if tail == "/messages":
             return self.send(conv, body)
-        if tail.startswith("/messages/") and tail[len("/messages/"):].isdigit():
+        if tail.startswith("/messages/"):
+            # Older daemons queued nonpositive sequences. Refuse just that row so delivery continues.
+            target = tail[len("/messages/"):]
+            digits = target.removesuffix("/passed")
+            try:
+                seq = int(digits) if digits.isdecimal() else 0
+            except ValueError:
+                seq = 0
+            if seq < 1:
+                raise ChatError(400, "invalid", "invalid message sequence")
+            if target.endswith("/passed"):
+                # s3: a repeat replaces that session's entry. The route takes no key.
+                return self.passed(conv, seq, {k: v for k, v in body.items() if k != "idempotency_key"})
             # c1: an edit ({"text", "root"?}) or a delete ({"delete": true, "root"?}) of the author's
             # message. Neither route takes a key: a repeat of either changes nothing more.
-            seq, root = int(tail[len("/messages/"):]), body.get("root")
+            root = body.get("root")
             if body.get("delete"):
                 return self.delete_message(conv, seq, root)
             return self.edit(conv, seq, str(body.get("text") or ""), root)
-        # s3: where the person passed a message ({"session", "tag", "as", "root"?}), for the channel to
-        # see. The route takes no key: a repeat replaces that session's entry.
-        if tail.startswith("/messages/") and tail.endswith("/passed"):
-            return self.passed(conv, int(tail[len("/messages/"):-len("/passed")]),
-                               {k: v for k, v in body.items() if k != "idempotency_key"})
         # c2: a read marker ({"read_seq", "root"?}) and preferences ({"muted"?, "follow"?}); a repeat of
         # either changes nothing more (the marker never moves back).
         if tail == "/read":

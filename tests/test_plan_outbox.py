@@ -445,6 +445,26 @@ def test_f3_the_plan_sync_pass_leaves_chat_rows_alone(db, monkeypatch):
     assert dict(db.conn.execute("SELECT * FROM plan_outbox WHERE kind='chat'").fetchone()) == dict(before)
 
 
+def test_legacy_bad_message_sequences_are_refused_without_blocking_delivery(db):
+    from brindle.pro.chat_link import ChatApi
+
+    sent = []
+
+    class Api(ChatApi):
+        def _call(self, method, path, body=None):
+            sent.append(body["idempotency_key"])
+            return {}
+
+    api = Api("org_a")
+    doc = "org_a/c_general"
+    for item in [("edit", "/messages/-1", {"text": "edited"}), ("delete", "/messages/0", {"delete": True}),
+                 ("next", "/messages", {"text": "hello"})]:
+        plan_outbox.queue_chat(db, "usr_me", doc, item)
+    result = plan_outbox.deliver_chat(db, "usr_me", doc, lambda tail, body: api.outbox_send("c_general", tail, body))
+    assert sent == ["next"]
+    assert [(r["client_id"], r["state"]) for r in result["rows"]] == [("edit", "refused"), ("delete", "refused")]
+
+
 def test_hold659_a_row_refused_without_a_code_does_not_block_the_rows_after_it(db):
     doc = "org_a/c_general"
     for key in ("k1", "k2", "k3"):
