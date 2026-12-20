@@ -560,6 +560,7 @@ def test_after_push_recovery_resumes_deliverables(db, landing_ci, monkeypatch, t
     restarted.queue.get_nowait()
     restarted.queue.task_done()
     analysis_docs.on_turn(db, boss)
+    assert len(library_remote.calls) == 0
     restarted.flush()
     assert not library_remote.docs and local.read_bytes() == b"report"
     store.save(original)

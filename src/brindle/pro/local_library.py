@@ -245,6 +245,15 @@ def effective(user: dict | None, store=None, *, group=...,
                                           org=ent.org_id, plan=ent.plan, store=store)
 
 
+def may_queue_upload(store) -> bool:
+    """Does local evidence allow deferring the decision to the sender?
+
+    When the choice is unknown, test whether even a server choice would be
+    allowed by cached policy. Only the sender resolves missing settings.
+    """
+    return effective(_switch(choice(store) or SERVER), store)
+
+
 def location(store=None, *, fetch: Callable[[], dict] | None = None,
              learn: Callable[[], str | None] | None = None, unknown: str | None = LOCAL) -> str | None:
     """Where this account's plans live now: an enforced org or team value,

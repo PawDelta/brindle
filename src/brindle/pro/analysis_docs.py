@@ -111,13 +111,18 @@ def collect(repo_root: str, branch: str, source: dict, *, landing: bool = False)
     try:
         if folder.is_symlink() or not folder.is_dir():
             return []
+        candidates = kb._folder_paths(folder)
+        if not candidates:
+            return []
         owner = None
         if landing:
+            from brindle.pro import local_library
+
             sender = _uploader(repo_root)._landing_sender()
-            if sender is None or not sender._store_on():
+            if sender is None or not local_library.may_queue_upload(sender._store):
                 return []  # keep the files local
             owner = sender._store.owner
-        for name, p in kb._folder_paths(folder):
+        for name, p in candidates:
             data = _read(p)
             if data is not None and len(files) < MAX_FILES:
                 files.append({"name": name, "md": data.decode("utf-8")})

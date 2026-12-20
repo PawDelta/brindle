@@ -103,6 +103,10 @@ def test_nothing_sent(case, tmp_path, remote, fixed_identity, monkeypatch):
     up.submit(ad.collect(str(tmp_path), "feat", SOURCE))
     up.flush()
     assert remote.docs == []
+    if case == "off":
+        # The sender remembered the local choice. A later merge must keep it out of the durable queue.
+        monkeypatch.setitem(ad._instances, str(tmp_path), up)
+        assert not ad.collect(str(tmp_path), "feat", SOURCE, landing=True)
 
 
 @pytest.mark.parametrize("case", [pytest.param("airgap", marks=pytest.mark.variant(
