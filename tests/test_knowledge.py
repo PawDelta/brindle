@@ -255,6 +255,25 @@ def test_mcp_decisions_are_queued_for_the_daemon_without_a_link(db, monkeypatch,
     assert [(r["kind"], r["client_id"]) for r in rows] == ([("decision", made["id"])] if queued else [])
 
 
+def test_pre_activation_decisions_stay_local_until_explicitly_shared(db, repo, monkeypatch):
+    from brindle import plan_outbox
+    from brindle.pro import session_log
+
+    key = "github.com/acme/search"
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0.5))
+    _link_channel(db, "org_a", [key])
+    _mcp_process(monkeypatch, ("org_a", "usr_me"))
+    assert session_log.row(db, "lead") is None  # uploader hasn't seen this root yet
+    kept, _ = knowledge.record_decision(db, key, "cache", "Use Redis", session="lead")
+    assert knowledge.get_decision(db, kept["id"]) == kept
+    assert plan_outbox.chat_rows(db, "usr_me", "org_a/library") == []
+
+    session_log.set_private(db, "lead", False, org="org_a")
+    shared, _ = knowledge.record_decision(db, key, "queue", "Use SQS", session="lead")
+    assert [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", "org_a/library")] == [shared["id"]]
+
+
 @pytest.mark.parametrize("change", ["private", "chat-off"])
 def test_mcp_decisions_are_rechecked_when_the_daemon_changes_state_during_the_sign_in_read(db, monkeypatch, change):
     """The daemon can make the session private, or switch chat off and drop the cache, while the MCP
