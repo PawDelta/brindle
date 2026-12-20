@@ -933,7 +933,7 @@ class ChatLink:
         # Team chat switched off while it is in flight is newer than it too: its answer is dropped
         # whole, so a late "on" never brings back the cache the switch deleted.
         gen = self._gen
-        read_at, versions = await self._db(chat_cache.bootstrap_base, self.org)
+        read_at, versions, receipts = await self._db(chat_cache.bootstrap_base, self.org)
         epochs = dict(self._epoch)
         try:
             boot = await self._server(self.api.bootstrap)
@@ -955,7 +955,7 @@ class ChatLink:
         self.off = None
         self.me = me
         self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
-        got = await self._db(self._save, boot, read_at, versions, gen)
+        got = await self._db(self._save, boot, read_at, versions, receipts, gen)
         if got is None or self._gen != gen:
             return
         gone, saved = got
@@ -984,12 +984,13 @@ class ChatLink:
                     self._kick(row["conv"])
 
     def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int | None],
-              gen: int) -> tuple[list[str], set[str]] | None:
+              receipts: dict[tuple[str, str], int], gen: int) -> tuple[list[str], set[str]] | None:
         if self._gen != gen:
             # Switched off after it was read: ``switched_off`` moves the generation before it queues the
             # deletion on this thread, so a save that sees it unmoved is deleted by that deletion after it.
             return None
-        gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
+        gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions,
+                                               receipts=receipts)
         if chat_cache.person(db, self.org, "on_since") is None:
             # s2: when chat came on here; a session started before it is private without a switch (5.11).
             chat_cache.set_person(db, self.org, "on_since", self._clock())
