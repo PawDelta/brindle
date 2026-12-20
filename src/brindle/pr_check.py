@@ -82,6 +82,8 @@ def docs_only(path: str, base: str = "origin/main") -> str | None:
         files = set(git.paths(["diff", "--name-only", "--no-renames", start, head], path))
         files |= set(git.paths(["diff", "--name-only", "--no-renames", head], path))
         files |= set(git.paths(["ls-files", "--others", "--exclude-standard"], path))
+        if git.out(["rev-parse", "HEAD"], path) != head:   # moved mid-scan: the lists may miss its change
+            return None
     except (git.GitError, OSError):
         return None
     docs = bool(files) and all(not f.startswith(CODE_DIRS) and f.lower().endswith(DOC_SUFFIXES) for f in files)

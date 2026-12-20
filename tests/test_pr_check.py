@@ -86,7 +86,7 @@ def _docs_only(repo):
 
 
 def _license_text(repo):   # a .txt a build script reads is no documentation
-    _write(repo, "scripts/engine_licenses/MIT.txt")
+    _write(repo, "licenses/MIT.txt")
 
 
 def _source_reverted_locally(repo):   # the committed code change still counts
@@ -96,9 +96,11 @@ def _source_reverted_locally(repo):   # the committed code change still counts
 
 
 @pytest.mark.parametrize("change, steps", [
-    (_docs_only, ["new tests"]),
-    (_license_text, ["suite", "serial", "new tests"]),
-    (_source_reverted_locally, ["suite", "serial", "new tests"]),
+    pytest.param(_docs_only, ["new tests"], marks=pytest.mark.variant("the docs-only skip itself")),
+    pytest.param(_license_text, ["suite", "serial", "new tests"],
+                 marks=pytest.mark.variant("a non-markup suffix outside the code dirs is no doc")),
+    pytest.param(_source_reverted_locally, ["suite", "serial", "new tests"],
+                 marks=pytest.mark.variant("a local revert can't hide a committed code change")),
 ])
 def test_only_a_docs_only_branch_skips_the_pytest_steps(db, root, repo, change, steps):  # noqa: F811
     from brindle import git
@@ -129,4 +131,26 @@ def test_a_code_commit_landing_mid_run_gets_the_full_steps(db, root, repo):  # n
         return 0, "ok"
 
     result = pr_check.run(db, "boss", str(repo), runner=runner)
+    assert [s.name for s in result.steps] == ["suite", "serial", "new tests"]
+
+
+def test_a_checkout_switch_during_the_recheck_gets_the_full_steps(db, root, repo, monkeypatch):  # noqa: F811
+    from brindle import git
+
+    _docs_only(repo)
+    git.run(["add", "-A"], repo)
+    git.run(["commit", "-qm", "docs"], repo)
+    real, listings = git.paths, []
+
+    def paths(args, cwd):
+        if args[0] == "ls-files":
+            listings.append(args)
+            if len(listings) == 2:   # the recheck: a code commit lands after its diffs, before its listing
+                _write(repo, "src/pkg/mod.py", "x = 1\n")
+                git.run(["add", "-A"], repo)
+                git.run(["commit", "-qm", "code"], repo)
+        return real(args, cwd)
+
+    monkeypatch.setattr(pr_check.git, "paths", paths)
+    result = pr_check.run(db, "boss", str(repo), runner=lambda argv, cwd: (0, "ok"))
     assert [s.name for s in result.steps] == ["suite", "serial", "new tests"]
