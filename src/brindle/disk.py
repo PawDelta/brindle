@@ -1278,12 +1278,17 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
             return False
         hashes: dict[Path, set[str]] = {}
         unhashed: dict[Path, list[str]] = {}
+        info = message.get("target")
+        target_name = info.get("name") if isinstance(info, dict) else None
+        uplifted = ({target_name, target_name.replace("-", "_")} if isinstance(target_name, str) else set())
         for filename in filenames:
             artifact = _mark_artifact(target, filename)
             if artifact is None:
                 continue
             profile, digest = artifact
             live = hashes.setdefault(profile, set())
+            if digest and Path(filename).name.split(".")[0].removeprefix("lib") in uplifted:
+                digest = None   # named after its target (an uplifted example), not by a hash
             if digest:
                 live.add(digest)
             else:

@@ -1459,7 +1459,13 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
     app_name = "app-0123456789abcdef"
     app, old_app = copy(app_name, "3", app_name), copy(app_name, "4", app_name)
     shutil.copy2(app / "out" / app_name, target / "debug" / app_name)   # cargo uplifts a binary by copying it
+    demo_name = "demo-0123456789abcdef"   # an example, uplifted to examples/
+    demo, old_demo = copy(app_name, "5", demo_name), copy(app_name, "6", demo_name)
+    (target / "debug" / "examples").mkdir()
+    shutil.copy2(demo / "out" / demo_name, target / "debug" / "examples" / demo_name)
     messages = [
+        {"reason": "compiler-artifact", "filenames": [f"@target@/debug/examples/{demo_name}"],
+         "target": {"name": demo_name, "kind": ["example"]}},
         {"reason": "compiler-artifact", "filenames": [f"@target@/debug/build/ring/{'1' * 16}/out/libring.rlib"]},
         {"reason": "build-script-executed", "out_dir": f"@target@/debug/build/ring/{'2' * 16}/out"},
         # The binary is reported by its uplifted path alone.
@@ -1471,8 +1477,8 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
 
     disk.prune_caches(db, disk.GB)
 
-    assert all(p.is_dir() for p in (lib, script_run, app)) and (target / "debug" / app_name).is_file()
-    assert not old_lib.exists() and not old_app.exists()
+    assert all(p.is_dir() for p in (lib, script_run, app, demo)) and (target / "debug" / app_name).is_file()
+    assert not old_lib.exists() and not old_app.exists() and not old_demo.exists()
 
 
 @pytestmark_shared_cache
@@ -1830,8 +1836,12 @@ def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch
 @pytest.mark.parametrize("guard, agent, kept", [
     pytest.param(None, None, False,
                  marks=pytest.mark.variant("the cap wipes the least recently used target first, not the recent one")),
-    pytest.param("a build holds it", None, True,
+    pytest.param("a build holds .cargo-lock", None, True,
                  marks=pytest.mark.variant("the cap path skips a target whose cargo lock is held")),
+    pytest.param("a build holds .cargo-build-lock", None, True,
+                 marks=pytest.mark.variant("cargo 1.100's build lock must keep the target too")),
+    pytest.param("a build holds .cargo-artifact-lock", None, True,
+                 marks=pytest.mark.variant("cargo 1.100's artifact lock must keep the target too")),
     pytest.param("a worker is at work in its repo", "processing", True,
                  marks=pytest.mark.variant("an agent at work keeps its repo's target from the cap wipe")),
     pytest.param("an idle supervisor doesn't keep it", "idle", False,
@@ -1859,7 +1869,8 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
         (target / "debug" / "app").write_bytes(b"x" * 8192)
         cross = target / "x86_64-pc-windows-msvc" / "debug"
         cross.mkdir(parents=True)
-        (cross / ".cargo-lock").touch()
+        for lock in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"):
+            (cross / lock).touch()
         (target.parent / "graphify-out").mkdir()
         return target
 
@@ -1872,8 +1883,9 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
     _settings({"retention": {"cache_gb": 12000 / disk.GB}})
     unrelated = disk.cache_top() / "notes"
     unrelated.mkdir()
-    with open(old / "x86_64-pc-windows-msvc" / "debug" / ".cargo-lock", "rb") as build:
-        if guard == "a build holds it":
+    held = guard.removeprefix("a build holds ") if guard and guard.startswith("a build holds ") else ".cargo-lock"
+    with open(old / "x86_64-pc-windows-msvc" / "debug" / held, "rb") as build:
+        if guard and guard.startswith("a build holds "):
             fcntl.flock(build, fcntl.LOCK_EX | fcntl.LOCK_NB)
         disk.trim_caches(db)
 
