@@ -337,6 +337,46 @@ class ConfirmingConnection(FakeConnection):
             self.frames.append(json.dumps({"type": "subscribe_success", "id": frame["id"]}))
 
 
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_person_confirmation_catches_a_read_marker_missed_before_subscription(in_flight):
+    api = FakeApi(convs={"c_general": []})
+    db = DB()
+    applying, release = asyncio.Event(), asyncio.Event()
+
+    class Link(ChatLink):
+        async def on_person_event(self, event: dict) -> None:
+            if event["seq"] == 1:
+                applying.set()
+                await release.wait()
+            await super().on_person_event(event)
+
+    class Connection(FakeConnection):
+        reader: asyncio.Task | None = None
+
+        async def recv(self) -> str | None:
+            # resume has finished its initial read. A thin event can start another read before
+            # confirmation, but the later marker has no notification of its own.
+            if in_flight and not api.person:
+                api.person.append({"seq": 1, "t": "read", "conv": "c_general", "read_seq": 1})
+                return json.dumps({"type": "data", "event": {"org": ORG, "person": api.sub, "seq": 1}})
+            if not api.person or api.person[-1]["seq"] == 1:
+                if in_flight:
+                    await applying.wait()
+                    self.reader = link._person
+                api.person.append({"seq": 2, "t": "read", "conv": "c_general", "read_seq": 2})
+                sub = next(f["id"] for f in self.sent if "/p/" in f["channel"])
+                return json.dumps({"type": "subscribe_success", "id": sub})
+            release.set()
+            if in_flight:
+                assert link._person is self.reader
+            return None
+
+    link = Link(api, FakeTransport(Connection([])), clock=FakeClock())
+    asyncio.run(link.resume())
+    assert chat_cache.conv_row(db, ORG, "c_general")["read_seq"] == 2
+    assert chat_cache.person(db, ORG, "cursor") == 2
+
+
 def test_f3_edit_recovery_a_failed_reread_is_made_up_after_a_restart_and_reconnect():
     """The page that holds an edit moves ``have`` past it before the message is read again: a read that
     failed was never made up, and the old text stayed in the cache (and its search) for good."""
