@@ -360,10 +360,19 @@ def recover_landing(db: DB, ws: Workspace, saved: str) -> None:
     landed_tree = git.out_once(["rev-parse", f"{landed}^{{tree}}"], ws.repo_root)
     worker_tree = git.out_once(["rev-parse", f"{intent.worker}^{{tree}}"], ws.repo_root)
     if landed_tree != worker_tree:
-        if intent.squash:  # the first child is a different change, so this squash didn't land
+        if not intent.squash:
+            raise git.GitError(f"cannot identify the landing of {intent.worker} on {intent.branch}")
+        # A commit hook can stage other files during a squash. Compare the
+        # entries the worker changed, including deletions and both sides of renames.
+        names = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=none"]
+        worker_paths = set(git.paths([*names, intent.parent, intent.worker], ws.repo_root))
+        landed_paths = git.paths([*names, intent.parent, landed], ws.repo_root)
+        if worker_paths and worker_paths.isdisjoint(landed_paths):
             db.clear_mark_if(ws.id, "landing_intent", saved)
             return
-        raise git.GitError(f"cannot identify the landing of {intent.worker} on {intent.branch}")
+        differences = git.paths([*names, intent.worker, landed], ws.repo_root)
+        if not worker_paths or not worker_paths.isdisjoint(differences):
+            raise git.GitError(f"cannot identify the landing of {intent.worker} on {intent.branch}")
     intent.record(db, ws, landed)
 
 

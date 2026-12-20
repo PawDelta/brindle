@@ -330,11 +330,12 @@ def test_after_push_worker_changes_during_baseline(db, session, monkeypatch):
     assert db.merged_sha(ws.id) is None
 
 
-@pytest.mark.parametrize("overlapping", [
-    pytest.param(False, id="single", marks=pytest.mark.variant("A repeated merge must use its pre-crash baseline")),
-    pytest.param(True, id="overlap", marks=pytest.mark.variant("A later edit must verify after delayed recovery")),
+@pytest.mark.parametrize("landing", [
+    pytest.param("single", marks=pytest.mark.variant("A repeated merge must use its pre-crash baseline")),
+    pytest.param("overlap", marks=pytest.mark.variant("A later edit must verify after delayed recovery")),
+    "squash-hook",
 ])
-def test_after_push_landing_intent_recovers(db, session, monkeypatch, overlapping):
+def test_after_push_landing_intent_recovers(db, session, monkeypatch, landing):
     _, part, _ = session
     boss = db.get_agent("boss")
     home = db.get_workspace(boss.workspace_id)
@@ -345,6 +346,13 @@ def test_after_push_landing_intent_recovers(db, session, monkeypatch, overlappin
     ws = part("worker", {"a": "a"}, "CI")
     worker = git.head(ws.path)
     merge_back = workspaces.merge_back
+    squash = landing == "squash-hook"
+    if squash:
+        git.install_attribution_hook(home.path)
+        hook_dir = git.out(["config", "--get", "core.hooksPath"], home.path)
+        hook = Path(home.path) / hook_dir / "pre-commit"
+        hook.write_text("#!/bin/sh\necho generated > generated.txt\ngit add generated.txt\n", newline="\n")
+        hook.chmod(0o755)
 
     def interrupt(*args, **kwargs):
         merge_back(*args, **kwargs)
@@ -355,18 +363,20 @@ def test_after_push_landing_intent_recovers(db, session, monkeypatch, overlappin
     with monkeypatch.context() as patch:
         patch.setattr(workspaces, "merge_back", interrupt)
         with pytest.raises(InterruptedError):
-            pipeline.merge(db, boss, ws)
+            pipeline.merge(db, boss, ws, squash=squash)
     pushed = git.head(home.path)
     assert pushed != parent and db.merged_sha(ws.id) is None
+    if squash:
+        assert git.out(["show", f"{pushed}:generated.txt"], home.path) == "generated"
     expected = [[parent, pushed, "CI"]]
     baseline = parent
-    if overlapping:
+    if landing == "overlap":
         baseline = pushed
         second = part("second", {"a": "edited"}, "CI")
         assert pipeline.merge(db, boss, second).startswith("Merged")
         pushed = git.head(home.path)
         expected.append([baseline, pushed, "CI"])
-    pipeline.merge(db, boss, ws)
+    pipeline.merge(db, boss, ws, squash=squash)
     assert db.merged_sha(ws.id) == worker
     ci = milestone(db, "CI")
     assert (ci.status, ci.checked_sha) == ("pending", None)
