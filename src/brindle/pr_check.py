@@ -67,22 +67,35 @@ def _run(argv: list[str], cwd: str) -> tuple[int, str]:
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
-def docs_only(path: str, base: str = "origin/main") -> bool:
-    """Whether the branch in ``path`` changes only documentation since it left
-    ``base``: markup files (``DOC_SUFFIXES``) outside ``CODE_DIRS``, whose
-    files code and tests read. Committed changes (merge base to HEAD) and
-    local ones (tracked edits, untracked files) all count, so a local revert
-    can't hide a committed code change. False when nothing changed or git
-    can't say, so the full steps run."""
+def docs_only(path: str, base: str = "origin/main") -> str | None:
+    """The commit at which the branch in ``path`` changes only documentation
+    since it left ``base``: markup files (``DOC_SUFFIXES``) outside
+    ``CODE_DIRS``, whose files code and tests read. Committed changes (merge
+    base to that commit) and local ones (tracked edits, untracked files) all
+    count, so a local revert can't hide a committed code change; HEAD is read
+    once, so a commit landing meanwhile shows up as a local change. None
+    when anything else changed, nothing did, or git can't say: then the full
+    steps run."""
     try:
-        start = git.out(["merge-base", base, "HEAD"], path)
-        files = set(git.paths(["diff", "--name-only", "--no-renames", start, "HEAD"], path))
-        files |= set(git.paths(["diff", "--name-only", "--no-renames", "HEAD"], path))
+        head = git.out(["rev-parse", "HEAD"], path)
+        start = git.out(["merge-base", base, head], path)
+        files = set(git.paths(["diff", "--name-only", "--no-renames", start, head], path))
+        files |= set(git.paths(["diff", "--name-only", "--no-renames", head], path))
         files |= set(git.paths(["ls-files", "--others", "--exclude-standard"], path))
     except (git.GitError, OSError):
-        return False
-    return bool(files) and all(
-        not f.startswith(CODE_DIRS) and f.lower().endswith(DOC_SUFFIXES) for f in files)
+        return None
+    docs = bool(files) and all(not f.startswith(CODE_DIRS) and f.lower().endswith(DOC_SUFFIXES) for f in files)
+    return head if docs else None
+
+
+def _steps(path: str, runner: Callable[[list[str], str], tuple[int, str]], steps) -> Result:
+    result = Result()
+    for name, argv in steps:
+        code, out = runner(argv, path)
+        result.steps.append(Step(name, code, "\n".join(out.strip().splitlines()[-TAIL_LINES:])))
+        if code != 0:
+            break
+    return result
 
 
 class Busy(Exception):
@@ -148,14 +161,12 @@ def run(db: DB, root_id: str, path: str, runner: Callable[[list[str], str], tupl
     """Run the steps in ``path`` (stopping at the first failure), with session
     ``root_id`` marked as checking throughout. Raises ``Busy`` when a check is
     already running for it."""
-    result = Result()
-    steps = [s for s in STEPS if s[0] not in PYTEST_STEPS] if docs_only(path) else STEPS
+    docs_at = docs_only(path)
     with _Mark(db, root_id):
-        for name, argv in steps:
-            code, out = runner(argv, path)
-            result.steps.append(Step(name, code, "\n".join(out.strip().splitlines()[-TAIL_LINES:])))
-            if code != 0:
-                break
+        result = _steps(path, runner, [s for s in STEPS if s[0] not in PYTEST_STEPS] if docs_at else STEPS)
+        # The branch changed under the abbreviated run: it vouches for nothing, run every step.
+        if docs_at and result.passed and docs_only(path) != docs_at:
+            result = _steps(path, runner, STEPS)
     return result
 
 
