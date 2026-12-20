@@ -13,7 +13,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from brindle import agents, permissions, plan_outbox, tmux
+from brindle import agents, chat_cache, git, permissions, plan_outbox, tmux
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.native.supervisor import PERSON_SENDER
@@ -444,6 +444,60 @@ def test_queued_accept_waits_if_sign_in_changes_during_setup(accepting, monkeypa
     asyncio.run(signed_in(monkeypatch, api).drain_outbox())
     assert launched == [session_log.session_for_request(DB(), "req_1")]
     assert DB().conn.execute("SELECT 1 FROM inbox WHERE agent_id=? AND sender_id IS NOT NULL", (launched[0],)).fetchone()
+
+
+@pytest.mark.parametrize("picked", ["other", pytest.param("unaddressed", marks=pytest.mark.variant(
+    "A picked checkout with no address must be refused, not taken as matching for want of one"))])
+def test_request_repo_accept_refuses_a_picked_checkout_of_another_repository(accepting, monkeypatch, tmp_path, picked):
+    """A request about one repository starts only in this machine's checkout of it: a picked checkout of
+    another repository, or of one with no address, is refused before anything is sent or recorded."""
+    import shutil
+
+    api, launched, client, repo = accepting
+    api.requests["req_1"]["about"] = {"repo": "github.com/acme/widgets"}
+    wrong = tmp_path / "wrong"
+    shutil.copytree(repo, wrong, symlinks=True)
+    repo, wrong = git.main_repo_root(repo), git.main_repo_root(wrong)
+    addresses = {repo: "github.com/acme/widgets", wrong: "github.com/acme/other" if picked == "other" else None}
+    monkeypatch.setattr(DB, "repo_activity", lambda self: list(addresses))
+    monkeypatch.setattr(chat_cache, "repo_address", addresses.get)
+
+    refused = client.post("/v1/chat/requests/req_1/act",
+                          json={"action": "accept", "expect": "submitted", "repo": wrong})
+    assert refused.status_code == 422, refused.text
+    assert api.acts == [] and launched == [] and api.requests["req_1"]["state"] == "submitted"
+    assert not DB().conn.execute("SELECT 1 FROM plan_outbox WHERE kind='request'").fetchone()
+
+    # Untargeted, the request's own repository is found on this machine and started in.
+    accepted = client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted"})
+    assert accepted.status_code == 200, accepted.text
+    root = accepted.json()["session"]
+    assert launched == [root] and DB().get_workspace(DB().get_agent(root).workspace_id).repo_root == repo
+
+
+def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer_matches(accepting, monkeypatch):
+    """The checkout recorded with an offline accept is checked again before the session starts: one whose
+    origin now names another repository starts nothing there, and the request is failed."""
+    api, launched, client, repo = accepting
+    api.requests["req_1"]["about"] = {"repo": "github.com/acme/widgets"}
+    repo = git.main_repo_root(repo)
+    addresses = {repo: "github.com/acme/widgets"}
+    monkeypatch.setattr(DB, "repo_activity", lambda self: list(addresses))
+    monkeypatch.setattr(chat_cache, "repo_address", lambda root: addresses.get(root))
+
+    def offline(*args):
+        raise chat_link.ChatError(503, "unavailable", "offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "act", offline)
+        assert client.post("/v1/chat/requests/req_1/act",
+                           json={"action": "accept", "expect": "submitted"}).status_code == 202
+    addresses[repo] = "github.com/acme/other"
+    link = signed_in(monkeypatch, api)
+    asyncio.run(link.drain_outbox())
+    asyncio.run(link.drain_outbox())
+    assert launched == [] and session_log.session_for_request(DB(), "req_1") is None
+    assert api.requests["req_1"]["state"] == "failed"
 
 
 @pytest.mark.variant("A repeated online Accept must return the original session without another server action")

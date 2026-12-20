@@ -1598,23 +1598,37 @@ def _branch_for(view: dict) -> str:
     return f"agent/{name}/{str(view.get('request'))[:8]}"
 
 
+def _about_repo(view: dict) -> str | None:
+    """The repository address the request is about, or None for a request about no repository."""
+    address = (view.get("about") or {}).get("repo")
+    return address if isinstance(address, str) and address else None
+
+
+def _check_repo(root: str, address: str | None) -> None:
+    """Refuse a checkout that is not of the repository the request is about. A checkout with no
+    address can't be shown to be that repository, so it is refused too."""
+    if address is not None and chat_cache.repo_address(root) != address.lower():
+        raise ServiceError("repo_needed", f"{root} is not a checkout of {address}", 422, repo=address)
+
+
 def _repo_for(db: DB, view: dict, given: str | None) -> str:
     """The local checkout to start in: the one the person picked, else this machine's checkout of
-    the repository the request is about. Refused before anything is sent when there is none."""
+    the repository the request is about. A request about a repository starts only in a checkout of
+    it. Refused before anything is sent when there is none."""
     import os
 
     from brindle import git
 
-    root = given
-    if not root:
-        address = (view.get("about") or {}).get("repo")
-        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
+    address = _about_repo(view)
+    root = given or (_repo_roots(db, [address]).get(address) if address else None)
     if not root or not os.path.isdir(root):
         raise ServiceError("repo_needed", "pick the checkout on this machine to work on this request in", 422)
     try:
-        return git.main_repo_root(root)
+        main = git.main_repo_root(root)
     except git.GitError:
         raise ServiceError("repo_needed", f"{root} is not a git checkout", 422) from None
+    _check_repo(main, address)
+    return main
 
 
 def _provider_for(repo: str) -> str:
@@ -1719,6 +1733,9 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
                 # (now that attempt's) is neither cleared nor failed here.
                 raise _LeaveForRetry("request_settled", "the accepted launch is no longer pending", 409)
 
+        # The checkout was recorded when the person accepted, maybe long before this drain: it must
+        # still be of the request's repository, or nothing starts there (and the request is failed).
+        _check_repo(launch["repo"], _about_repo(view))
         started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
                                  preset=preset, before_launch=check_account, on_row=reserve,
                                  write_files=bool((view.get("allow") or {}).get("write_files")))
