@@ -735,6 +735,56 @@ def pushed_ci(db, root, monkeypatch):
     return arm
 
 
+@pytest.fixture
+def scoped_push(db, root, monkeypatch):
+    _, ws = root
+    pushed = []
+    monkeypatch.setattr(autopilot, "remote_head", lambda *args: "".join(pushed))
+    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "".join(pushed))
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
+    monkeypatch.setattr(autopilot, "_push_contains_merges",
+                        lambda path, target, head, parts: [part[1] for part in parts] == pushed)
+
+    def edit(*scopes):
+        autopilot.set_goal(db, "boss", "Publish", [
+            ("CI", "gh pr checks 678", None, None, None, None, "678", scope) for scope in scopes])
+        return db.milestones("boss")
+
+    def verify(row):
+        autopilot._verify_push(db, row, ws, RepoConfig(), "678")
+        return db.milestones("boss")[0].status
+
+    return edit, verify, pushed
+
+
+def test_after_push_combined_rows(db, scoped_push):
+    edit, verify, pushed = scoped_push
+    a, b = edit(["A"], ["B"])
+    for row in (a, b):
+        autopilot.wait_for_push(db, row, "678", "shared", "old")
+    for row, source in ((b, "B"), (a, "A")):
+        autopilot.wait_for_push(db, row, "678", source, "old", source=source)
+    combined, = edit(["A", "B"])
+    for partial in ("A", "B"):
+        pushed[:] = ["shared", partial]
+        assert verify(combined) == "pending"
+    pushed[:] = ["shared", "B", "A"]
+    assert verify(combined) == "passed"
+
+
+def test_after_push_narrowed_scope_baseline(db, scoped_push):
+    edit, verify, pushed = scoped_push
+    row, = edit(["A", "B"])
+    autopilot.wait_for_push(db, row, "678", "A", "old", source="A")
+    pushed.append("A")
+    assert verify(row) == "passed"
+    autopilot.wait_for_push(db, row, "678", "B", "A", source="B")
+    narrowed, = edit(["A"])
+    assert verify(narrowed) == "passed"
+
+
 def test_after_push_goal_edit_race(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
     db.record_check(m.id, True, "green", "shared")
@@ -843,8 +893,12 @@ def test_after_push_noninteractive_merge_stays_pending(db, pushed_ci, monkeypatc
     pytest.param(126, marks=pytest.mark.variant("the CI executable cannot run")),
     pytest.param(127, marks=pytest.mark.variant("the CI executable is missing")),
     pytest.param(-15, marks=pytest.mark.variant("the shell was terminated by a signal")),
+    pytest.param(137, marks=pytest.mark.variant("the shell reports a killed child")),
+    pytest.param(143, marks=pytest.mark.variant("the shell reports a terminated child")),
 ])
-def test_after_push_shell_launch_failure(db, pushed_ci, monkeypatch, code):
+def test_after_push_shell_signal_status(db, pushed_ci, monkeypatch, code):
+    if autopilot.pidctl.WINDOWS and code > 128:
+        pytest.skip("POSIX shell signal encoding")
     ws, m = pushed_ci()
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")

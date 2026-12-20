@@ -392,7 +392,7 @@ def test_after_push_last_worker_merges(db, session, monkeypatch):
     assert m.status == "pending"
     home = db.get_workspace(boss.workspace_id)
     parts, baseline = json.loads(db.mark("boss", f"push_snapshot:{m.id}"))
-    assert parts[-1] == [git.out(["rev-parse", "HEAD^1"], home.path), git.head(home.path), "CI"]
+    assert parts[-1][:3] == [git.out(["rev-parse", "HEAD^1"], home.path), git.head(home.path), "CI"]
     assert baseline == remote
 
 
