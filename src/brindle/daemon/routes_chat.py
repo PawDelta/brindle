@@ -888,12 +888,25 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     from brindle import gates
     from brindle.pro import session_log
 
-    root_id = _session_root(db, params)
+    org, sub, link = _expected_account(db, params)
+
+    def destination() -> tuple[str, dict]:
+        root_id = _local_root(db, params)
+        row = session_log.row(db, root_id) or {}
+        request = session_log.request_of(db, root_id)
+        # Local sessions can be unoffered or have only a tag. A work request also binds
+        # the session to the person who accepted it, even without an offer.
+        if (row.get("org") and row["org"] != org) or (
+                request is not None and (request.get("org"), request.get("sub")) != (org, sub)):
+            raise ServiceError("not_found", "no session of yours on this machine has that id", 404)
+        return root_id, row
+
+    destination()
     tell = ChatTellDTO.model_validate(body)
-    org, sub, link = _account(db)
     with _cache_read(db, sub, link):
         cached = _conv(db, org, {"conv": tell.conv})
         found, _ = chat_cache.window(db, org, cached["conv"], thread=tell.root or 0, after=tell.seq - 1, limit=1)
+        root_id, session = destination()
     message = (found[0].get("message") or {}) if found and found[0]["seq"] == tell.seq else {}
     text = str(message.get("text") or "")
     if not text:
@@ -912,7 +925,7 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
         gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
     # The channel sees where it went and how (UC-23): recorded on the server, in order with the messages.
     _queue_quiet(db, org, sub, link, cached["conv"], f"/messages/{tell.seq}/passed",
-                 {"session": root_id, "tag": (session_log.row(db, root_id) or {}).get("tag"), "as": tell.as_,
+                 {"session": root_id, "tag": session.get("tag"), "as": tell.as_,
                   **({"root": tell.root} if tell.root else {})}, client_id=key)
     return {"queued": True}
 
@@ -1475,11 +1488,29 @@ def _rules_reply(lib: Any) -> dict:
 def chat_rules(db: DB, params: Params, body: Body) -> dict:
     from brindle.pro import org_profiles
 
-    org, _sub, _link = _account(db)
+    org, sub, link = _expected_account(db, params)
+    with _cache_read(db, sub, link):
+        pin = _rule_pin(link)
+        try:
+            return _rules_reply(org_profiles.fetch_library(org, **pin))
+        except org_profiles.LibraryUnavailable as e:
+            if str(e) == "record_changed":
+                raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
+            return _rules_reply(org_profiles.load_cached(org))
+
+
+def _rule_pin(link: Any) -> dict:
+    from brindle.pro import auth
+    from brindle.pro.chat_link import ChatError
+
     try:
-        return _rules_reply(org_profiles.fetch_library(org))
-    except org_profiles.LibraryUnavailable:
-        return _rules_reply(org_profiles.load_cached(org))
+        return link.api.library_pin()
+    except ChatError as e:
+        raise _refusal(e) from None
+    except auth.AuthError as e:
+        if e.code == "record_changed":
+            raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
+        raise ServiceError(e.code or "library_refused", str(e), 502) from None
 
 
 def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict]) -> dict:
@@ -1487,16 +1518,9 @@ def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict]) ->
     both calls take the link's own credentials and go only with a record that is that subject's, or
     not at all (the sign-in may have changed to another member's since the route began)."""
     from brindle.pro import auth, credentials, org_profiles
-    from brindle.pro.chat_link import ChatError
 
     connecting = ServiceError("chat_connecting", "Team chat is still connecting", 503)
-    try:
-        pin = link.api.library_pin()
-    except ChatError as e:      # the sign-in is no longer the link's person's
-        raise _refusal(e) from None
-    except auth.AuthError as e:
-        raise (connecting if e.code == "record_changed" else ServiceError(
-            e.code or "library_refused", str(e), 502)) from None
+    pin = _rule_pin(link)
     if pin:
         client, store, expect = pin["client"], pin["store"], pin["expect"]
     else:
@@ -1519,7 +1543,7 @@ def _push_rules(org: str, link: Any, publish: list[dict], delete: list[dict]) ->
 def chat_put_rule(db: DB, params: Params, body: Body) -> dict:
     from brindle.pro import auth, org_profiles
 
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     want = ChatTeamRuleDTO.model_validate({**body, "name": params.get("name", "")})
     try:
         item = org_profiles.team_rule_item(want.name, want.text, want.scope)
@@ -1529,7 +1553,7 @@ def chat_put_rule(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_delete_rule(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     return _push_rules(org, link, [], [{"kind": "team_rule", "name": params.get("name", "")}])
 
 

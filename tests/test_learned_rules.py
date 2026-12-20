@@ -426,7 +426,7 @@ def _link_channel(db, org, links, conv="c_search"):
     from brindle import chat_cache
 
     chat_cache.set_person(db, org, "me", {"sub": "u_me"})
-    chat_cache.set_person(db, org, "on_since", 1.0)
+    chat_cache.set_person(db, org, "on_since", 0.0)     # on before the tests' sessions, made at 0, started
     chat_cache.keep_created(db, org, {"conv": conv, "type": "channel", "links": list(links)})
 
 
@@ -711,6 +711,42 @@ def test_r2_private_cleanup_a_reused_branch_shares_only_its_public_finding(db, t
     learned_rules.refresh(db, root, FakeModel(answer))
     [(_repo, uploaded)] = team.uploads
     assert [r["key"] for r in uploaded] == [learned_rules.finding_key(ADDRESS, "title:bare except")]
+
+
+@pytest.mark.parametrize("shared", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "the reported leak: a session that finished before chat's activation has no chat row, and the base "
+        "shares its finding and words a public finding's row with it")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "the person shared the old session for this activation: a fix that ignores that consent keeps it back"))])
+def test_r2_a_session_older_than_activation_shares_only_with_consent(db, tmp_path, pro, team, shared):
+    """A session that finished before Team chat came on here was never offered and has no chat row: the
+    person never shared it, so its finding stays on this machine, and a public finding the grouping put with
+    it goes up in its own words, not the group's, which the old finding helped word. Shared by the person for
+    this activation, it goes up like any other."""
+    from brindle import chat_cache
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    chat_cache.set_person(db, TEAM_ORG, "on_since", 100.0)
+    root = str(tmp_path)
+    for name, created in (("old", 50.0), ("new", 200.0)):
+        db.add_workspace(Workspace(f"ws-feat/{name}", root, name, "worktree", f"feat/{name}", "main", root,
+                                   None, "", created))
+        db.add_agent(Agent(f"lead-{name}", f"ws-feat/{name}", "supervisor", "claude", None, "interactive",
+                           "done", "", None, created))
+        db.add_agent(Agent(f"r-{name}", f"ws-feat/{name}", "reviewer", "claude", f"lead-{name}", "review",
+                           "done", "", None, created))
+    if shared:
+        session_log.set_private(db, "lead-old", False, org=TEAM_ORG)
+    review(db, root, "feat/old", "bare except in secret-billing-svc", reviewer="r-old")
+    review(db, root, "feat/new", "bare except", reviewer="r-new")
+    team.uploads.clear()
+
+    learned_rules.refresh(db, root, FakeModel(lambda ids: bare_except(ids, title="bare except in secret-billing-svc")))
+    [(_repo, uploaded)] = team.uploads
+    assert sorted(r["branch"] for r in uploaded) == (["feat/new", "feat/old"] if shared else ["feat/new"])
+    assert any("secret-billing-svc" in r["summary"] for r in uploaded) == shared
 
 
 def test_r2_a_rule_change_pushes_the_index(db, tmp_path, pro, team):
