@@ -2,12 +2,13 @@
    screen): to one session or all of them, as information (the default) or as your instruction, or you
    answer it yourself. The daemon tells the session and records for the channel where it went. */
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
 import { button, field, mono, quiet } from "../../components/ui";
 import { passedOn, savePassedOn, type PassedOn } from "../../store/storage";
-import { useAppState } from "../../store/useStore";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { useAppState, useStore } from "../../store/useStore";
 import { sessionHandle } from "../Chat/ActiveWork";
 
 type How = "information" | "instruction";
@@ -19,9 +20,21 @@ const asHow = (how: How) => (how === "instruction" ? "as an instruction" : "as i
    shown again waits for it, and sends nothing itself. */
 const sending = new Map<string, Promise<string | null>>();
 
-export function PassOn({ item, client, onSee }: { item: InboxItemDTO; client: DaemonClient; onSee?(): void }): ReactElement {
+interface Props { item: InboxItemDTO; client: DaemonClient; onSee?(): void }
+
+export function PassOn(props: Props): ReactElement | null {
+  const account = verifiedChatAccount(useAppState((s) => s.chat));
+  const chat = props.item.chat!;
+  if (!account || account.org !== chat.org) return null;
+  const batch = JSON.stringify([account.org, account.sub, account.gen, props.item.item_key ?? chat.key, chat.conv, chat.seq, chat.root]);
+  return <AccountPassOn key={batch} {...props} account={account} batch={batch} />;
+}
+
+function AccountPassOn({ item, client, onSee, account, batch }: Props & { account: ChatAccount; batch: string }): ReactElement {
   const chat = item.chat!;
-  const person = useAppState((s) => s.chat.me?.sub ?? null);
+  const store = useStore();
+  const { org, sub: person, gen } = account;
+  const fresh = useCallback(() => chatAccountFresh(store.getState().chat, { org, sub: person, gen }), [store, org, person, gen]);
   const key = `${chat.org}:${item.item_key ?? chat.key}`;
   const [kept, setKept] = useState<PassedOn>(() => passedOn(key, person));
   const [own, setOwn] = useState<Own[]>([]);
@@ -33,37 +46,38 @@ export function PassOn({ item, client, onSee }: { item: InboxItemDTO; client: Da
   useEffect(() => {
     let live = true;
     client.chatWork(chat.conv).then((got) => {
-      if (!live) return;
-      setOwn((got.people ?? []).flatMap((p) => p.sessions.filter((r) => r.mine && r.root_id).map((r) =>
+      if (!live || !fresh()) return;
+      setOwn((got.people ?? []).filter((p) => p.sub === person).flatMap((p) => p.sessions.filter((r) => r.mine && r.root_id).map((r) =>
         ({ root: r.root_id!, tag: r.tag || r.session || "", handle: sessionHandle(p.handle ?? "", r.tag, r.session), goal: r.goal ?? "" }))));
-    }, (e) => { if (live) setError(e instanceof Error ? e.message : String(e)); });
+    }, (e) => { if (live && fresh()) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
-  }, [client, chat.conv]);
+  }, [client, chat.conv, person, fresh]);
 
   // A send another showing of this card started: its buttons wait, then show what became of it.
   useEffect(() => {
-    const going = sending.get(key);
+    const going = sending.get(batch);
     if (!going) return;
     let live = true;
     setBusy(true);
     void going.then((failed) => {
-      if (!live) return;
+      if (!live || !fresh()) return;
       setKept(passedOn(key, person));
       setError(failed);
       setBusy(false);
     });
     return () => { live = false; };
-  }, [key, person]);
+  }, [batch, key, person, fresh]);
 
   const keep = (next: PassedOn) => {
+    if (!fresh()) return;
     savePassedOn(key, next, person);
     setKept(next);
   };
 
   const pass = async (to: Own[]) => {
-    if (sending.has(key)) return;
+    if (!fresh() || sending.has(batch)) return;
     let end!: (failed: string | null) => void;
-    sending.set(key, new Promise((resolve) => { end = resolve; }));
+    sending.set(batch, new Promise((resolve) => { end = resolve; }));
     let failed: string | null = null;
     setBusy(true);
     setError(null);
@@ -71,18 +85,21 @@ export function PassOn({ item, client, onSee }: { item: InboxItemDTO; client: Da
     let left = to.map((s) => s.root);
     try {
       for (const s of to) {
-        await client.chatSessionTell(s.root, { conv: chat.conv, seq: chat.seq!, ...(chat.root ? { root: chat.root } : {}), as: how });
+        if (!fresh()) return;
+        await client.chatSessionTell(s.root, { conv: chat.conv, seq: chat.seq!, ...(chat.root ? { root: chat.root } : {}), as: how }, account);
+        if (!fresh()) return;
         done.push({ root: s.root, handle: s.handle, how });
         left = left.filter((r) => r !== s.root);
         keep({ done: [...done], left });
       }
     } catch (e) {
+      if (!fresh()) return;
       failed = e instanceof Error ? e.message : String(e);
       setError(failed);
     } finally {
-      sending.delete(key);
+      sending.delete(batch);
       end(failed);
-      setBusy(false);
+      if (fresh()) setBusy(false);
     }
   };
 

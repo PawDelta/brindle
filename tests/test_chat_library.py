@@ -417,14 +417,12 @@ def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_a
     assert len(started) == 2
 
 
-@pytest.mark.parametrize("verb", [
-    pytest.param("put", marks=pytest.mark.variant("PUT hands its own link to the push")),
-    pytest.param("delete", marks=pytest.mark.variant("DELETE hands its own link to the push, apart from PUT"))])
-@pytest.mark.parametrize(("switch_after", "sent_for_old"), [
-    pytest.param(None, 0, id="before_the_push",
-                 marks=pytest.mark.variant("the push itself goes only with the pinned record")),
-    pytest.param(1, 1, id="between_push_and_refresh",
-                 marks=pytest.mark.variant("the refresh after a push is pinned too"))])
+@pytest.mark.parametrize(("verb", "switch_after", "sent_for_old"), [
+    ("get", None, 0),
+    pytest.param("put", None, 0, marks=pytest.mark.variant("PUT pins the push")),
+    pytest.param("delete", None, 0, marks=pytest.mark.variant("DELETE pins the push")),
+    pytest.param("put", 1, 1, marks=pytest.mark.variant("PUT pins the refresh after the push")),
+    pytest.param("delete", 1, 1, marks=pytest.mark.variant("DELETE pins the refresh after the push"))])
 def test_rule_account_mutation_and_refresh_are_sent_only_for_the_initiating_account(
         monkeypatch, verb, switch_after, sent_for_old):
     """A team rule change is sent for the person whose link started it: the store holding another
@@ -459,7 +457,9 @@ def test_rule_account_mutation_and_refresh_are_sent_only_for_the_initiating_acco
     real.pinned_sub = old.sub
     monkeypatch.setattr(link.api, "library_pin", real.library_pin)
     with pytest.raises(ServiceError) as raised:
-        if verb == "put":
+        if verb == "get":
+            routes_chat.chat_rules(DB(), {}, {})
+        elif verb == "put":
             routes_chat.chat_put_rule(DB(), {"name": "tests"}, {"text": "run them", "scope": {"kind": "org"}})
         else:
             routes_chat.chat_delete_rule(DB(), {"name": "tests"}, {})
