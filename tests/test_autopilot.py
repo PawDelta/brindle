@@ -732,6 +732,7 @@ def test_after_push_small_fix(db, root, monkeypatch):
     assert db.milestones("boss")[0].status == "pending"
 
 
+@pytest.mark.variant("Editing only the CI command must clear its verdict and allow verification without another merge")
 def test_after_push_check_edit_keeps_snapshot(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
     db.record_check(m.id, True, "green", "shared")
