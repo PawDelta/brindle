@@ -930,6 +930,9 @@ class ChatLink:
         new ones are subscribed to and caught up. Registers the device once per sign-in and key."""
         # A removal applied while the bootstrap is in flight is newer than it: the save and the members
         # below leave that conversation out.
+        # Team chat switched off while it is in flight is newer than it too: its answer is dropped
+        # whole, so a late "on" never brings back the cache the switch deleted.
+        gen = self._gen
         read_at, versions = await self._db(chat_cache.bootstrap_base, self.org)
         epochs = dict(self._epoch)
         boot = await self._server(self.api.bootstrap)
@@ -937,18 +940,30 @@ class ChatLink:
         if self.expected_sub and me.get("sub") != self.expected_sub:
             # Credentials changed before the account monitor could replace this link.
             raise ChatError(403, "account_changed")
+        if self._gen != gen:
+            self._stale_bootstrap()
+            return
+        # Set before the save publishes `state`; a switch-off after this sets ``off`` again and moves
+        # the generation, so the save below and everything after it stand down.
         self.off = None
         self.me = me
         self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
-        gone, saved = await self._db(self._save, boot, read_at, versions)
+        got = await self._db(self._save, boot, read_at, versions, gen)
+        if got is None or self._gen != gen:
+            self._stale_bootstrap()
+            return
+        gone, saved = got
         members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
         for conv in self.members - members:
             self._moved_on(conv)
         self.members = members
         for conv in gone:
             await self._unsubscribe(conv)
-        await self._register_device()
+        await self._register_device(gen)
         await self._retain()
+        if self._gen != gen:
+            self._stale_bootstrap()
+            return
         if self._conn is not None:
             for row in await self._db(chat_cache.convs, self.org):
                 if row["conv"] not in self.members or row["conv"] in self._subs.values():
@@ -963,8 +978,18 @@ class ChatLink:
                 if int(row["head"]) > int(row["have"]):
                     self._kick(row["conv"])
 
-    def _save(self, db: DB, boot: dict, read_at: int,
-              versions: dict[str, int | None]) -> tuple[list[str], set[str]]:
+    def _stale_bootstrap(self) -> None:
+        """A bootstrap read before Team chat was switched off here: while it stays off, the caller hears
+        the switch (as the bootstrap's refusal); once a newer bootstrap brought chat back, that one stands."""
+        if self.off is not None:
+            raise ChatError(403, self.off)
+
+    def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int | None],
+              gen: int) -> tuple[list[str], set[str]] | None:
+        if self._gen != gen:
+            # Switched off after it was read: ``switched_off`` moves the generation before it queues the
+            # deletion on this thread, so a save that sees it unmoved is deleted by that deletion after it.
+            return None
         gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions)
         if chat_cache.person(db, self.org, "on_since") is None:
             # s2: when chat came on here; a session started before it is private without a switch (5.11).
@@ -991,16 +1016,21 @@ class ChatLink:
 
         await self._db(forget)
 
-    async def _register_device(self) -> None:
+    async def _register_device(self, gen: int) -> None:
         sub = self.me.get("sub")
         if not sub:
             return
+
+        def mark(db: DB, marker: str) -> None:
+            if self._gen == gen:        # switched off meanwhile: the cache it would mark is gone
+                chat_cache.set_person(db, self.org, "device_registered", marker)
+
         try:
             marker = f"{sub}:{await self._server(self.api.device_id)}"
             if await self._db(chat_cache.person, self.org, "device_registered") == marker:
                 return
             await self._server(self.api.register_device)
-            await self._db(chat_cache.set_person, self.org, "device_registered", marker)
+            await self._db(mark, marker)
         except Exception:  # noqa: BLE001 - the next connect registers it
             log.debug("brindle: the chat device isn't registered yet", exc_info=True)
 

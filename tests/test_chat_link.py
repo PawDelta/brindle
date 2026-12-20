@@ -742,6 +742,54 @@ def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows
     asyncio.run(scenario())
 
 
+class HeldOnBootstrapApi(SettingsApi):
+    """The first bootstrap reads Team chat on, then is held inside the server call until the test lets
+    it answer; every later bootstrap answers at once with the settings as they stand then."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.asked, self.answer = threading.Event(), threading.Event()
+        self.held = False
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        if not self.held:
+            self.held = True
+            self.asked.set()
+            self.answer.wait()
+        return boot
+
+
+def test_stale_bootstrap_read_before_chat_off_does_not_bring_chat_back_and_a_later_one_does():
+    api = HeldOnBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        # A member event's refresh reads the bootstrap while chat is on; its answer is late.
+        stale = asyncio.create_task(link.refresh())
+        await asyncio.to_thread(api.asked.wait)
+        # An admin switches Team chat off meanwhile: the settings event's bootstrap is refused.
+        api.settings["team_chat"] = False
+        await link.settings_changed()
+        assert link.off == "chat_off"
+        api.answer.set()
+        with pytest.raises(ChatError) as refused:
+            await stale
+        assert refused.value.code == "chat_off"
+        assert link.off == "chat_off" and link.members == set()
+        assert chat_cache.conv_row(db, ORG, "c_general") is None
+
+        # Switched on again, a bootstrap read after the switch brings chat back.
+        api.settings["team_chat"] = True
+        await link.settings_changed()
+        assert link.off is None and link.members == {"c_general"}
+        assert chat_cache.conv_row(db, ORG, "c_general") is not None
+        await link.stop()
+
+    asyncio.run(scenario())
+
+
 class EndedConnection(FakeConnection):
     """Live until the test's last frame: the server, rechecking, ends the person's own subscription
     because Team chat was switched off meanwhile."""
