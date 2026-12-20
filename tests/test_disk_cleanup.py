@@ -1458,11 +1458,11 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
     script = copy("ring", "a", "build_script_build")   # named after its target, inside its copy's folder
     # A package whose name ends in what looks like the older layout's hash.
     app_name = "app-0123456789abcdef"
-    # The mark builds it twice (with other features first); only the last build's bytes are uplifted.
-    first_app, app, old_app = copy(app_name, "9", app_name), copy(app_name, "3", app_name), copy(app_name, "4", app_name)
-    for built in (first_app, app):
+    # The mark builds app; another build (other features) then replaces the uplifted file.
+    other_build, app, old_app = copy(app_name, "9", app_name), copy(app_name, "3", app_name), copy(app_name, "4", app_name)
+    for built in (other_build, app):
         (built / "fingerprint" / f"bin-{app_name}").write_text("fingerprint")
-    shutil.copy2(app / "out" / app_name, target / "debug" / app_name)   # cargo uplifts a binary by copying it
+    shutil.copy2(other_build / "out" / app_name, target / "debug" / app_name)   # cargo uplifts by copying
     (target / "debug" / "examples").mkdir()
     examples = {}   # examples, uplifted to examples/; one named like a library
     for name, digest, old in (("demo-0123456789abcdef", "5", "6"), ("libdemo-fedcba9876543210", "7", "8")):
@@ -1475,16 +1475,16 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
         {"reason": "build-script-executed", "out_dir": f"@target@/debug/build/ring/{'2' * 16}/out"},
         *[{"reason": "compiler-artifact", "filenames": [f"@target@/debug/build/ring/{'a' * 16}/out/build_script_build"],
            "target": {"name": "build-script-build", "kind": ["custom-build"]}}] * 2,
-        # The binary is reported by its uplifted path alone, once per build.
-        *[{"reason": "compiler-artifact", "filenames": [f"@target@/debug/{app_name}"],
-           "target": {"name": app_name, "kind": ["bin"]}}] * 2,
+        # The binary is reported by its uplifted path alone.
+        {"reason": "compiler-artifact", "filenames": [f"@target@/debug/{app_name}"],
+         "target": {"name": app_name, "kind": ["bin"]}},
     ]
     for checkout in (root, worktree):
         _shared_cache_messages(checkout, *messages)
 
     disk.prune_caches(db, disk.GB)
 
-    assert all(p.is_dir() for p in (lib, script_run, script, first_app, app)) and (target / "debug" / app_name).is_file()
+    assert all(p.is_dir() for p in (lib, script_run, script, other_build, app)) and (target / "debug" / app_name).is_file()
     assert not old_lib.exists() and not old_app.exists()
     for name, (live, old) in examples.items():
         assert live.is_dir() and (target / "debug" / "examples" / name).is_file() and not old.exists(), name

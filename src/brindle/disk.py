@@ -1236,45 +1236,33 @@ def _copy_folders(package: Path) -> list[Path]:
             if _UNIT_HASH.fullmatch(unit.name) and (unit / "fingerprint").is_dir()]
 
 
-def _uplifted_units(profile: Path, filename: str, marker: str, reused: bool = False) -> set[str]:
+def _uplifted_units(profile: Path, filename: str, marker: str) -> set[str]:
     """The copies (cargo 1.100's build/<package>/<hash>) that ``filename``, an
-    uplifted binary, came from. Cargo copies it out of its copy's out/ (a clone,
-    not a link), so: the copies whose out/ file has the same bytes; failing
-    that, or when the mark reported ``filename`` more than once (``reused``: only
-    the last build's bytes are left there), every copy whose fingerprint names
-    it (``marker``), to keep too many rather than too few."""
+    uplifted binary, may have come from: every copy whose fingerprint names its
+    target (``marker``), and every copy whose out/ file has its bytes. Which one
+    it came from can't be proven (another build may have replaced the file since
+    the mark, or the mark built it more than once), so keep them all."""
     import filecmp
 
     build = profile / "build"
     if not build.is_dir() or _redirected(build):
         return set()
-    name = glob.escape(Path(filename).name)
-    same = set()
+    units = {fp.parent.parent.name for fp in build.glob(f"*/*/fingerprint/{glob.escape(marker)}")
+             if _UNIT_HASH.fullmatch(fp.parent.parent.name)}
     try:
-        if reused:
-            raise FileNotFoundError(filename)
         size = os.stat(filename).st_size
-        for unit_file in build.glob(f"*/*/out/{name}"):
+        for unit_file in build.glob(f"*/*/out/{glob.escape(Path(filename).name)}"):
             unit = unit_file.parent.parent
             if (_UNIT_HASH.fullmatch(unit.name) and unit_file.stat().st_size == size
                     and filecmp.cmp(unit_file, filename, shallow=False)):
-                same.add(unit.name)
+                units.add(unit.name)
     except OSError:
-        same = set()
-    return same or {fp.parent.parent.name for fp in build.glob(f"*/*/fingerprint/{glob.escape(marker)}")
-                    if _UNIT_HASH.fullmatch(fp.parent.parent.name)}
+        pass
+    return units
 
 
 def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> bool:
     seen = False
-    reported: dict[str, int] = {}
-    for line in output.splitlines():
-        if line.lstrip().startswith("{"):
-            message = json.loads(line)
-            if message.get("reason") == "compiler-artifact" and isinstance(message.get("filenames"), list):
-                for filename in message["filenames"]:
-                    if isinstance(filename, str):
-                        reported[filename] = reported.get(filename, 0) + 1
     for line in output.splitlines():
         if not line.lstrip().startswith("{"):
             continue
@@ -1321,7 +1309,7 @@ def _mark_output(target: Path, output: str, marked: dict[Path, set[str]]) -> boo
                 marker = f"{kind}-{info['name']}"
                 # Cargo 1.100 has no .fingerprint/: find the copy the uplifted file came from.
                 for filename in unhashed.get(profile, []):
-                    live.update(_uplifted_units(profile, filename, marker, reported.get(filename, 0) > 1))
+                    live.update(_uplifted_units(profile, filename, marker))
                 fingerprints = profile / ".fingerprint"
                 if fingerprints.is_dir() and not _redirected(fingerprints):
                     for fp in _cache_dirs(fingerprints):
