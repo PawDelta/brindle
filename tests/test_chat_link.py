@@ -860,6 +860,7 @@ def test_stale_bootstrap_read_before_chat_off_answers_while_a_newer_one_brings_c
     asyncio.run(run())
 
 
+@pytest.mark.variant("a stale person log page must leave the cursor cleared so later reactivation starts at the new head")
 def test_stale_bootstrap_under_a_person_log_page_moves_no_cursor_and_reactivation_reads_from_the_new_head():
     api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
     db = DB()
@@ -898,6 +899,7 @@ def test_stale_bootstrap_under_a_person_log_page_moves_no_cursor_and_reactivatio
     asyncio.run(run())
 
 
+@pytest.mark.variant("a busy person log reader must preserve the reactivation wake received while its bootstrap was pending")
 def test_stale_bootstrap_under_a_person_log_page_keeps_the_chat_on_event_heard_meanwhile():
     api = GatedBootstrapApi(convs={"c_general": [message("c_general", 1, "hi")]})
     db = DB()
