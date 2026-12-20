@@ -2044,6 +2044,8 @@ def test_a_refresh_outage_is_not_a_non_staff_answer(ping, account):
     pytest.param("command", marks=pytest.mark.variant("a regular CLI trigger must persist DO_NOT_TRACK on a fresh install")),
     pytest.param("internal command", marks=pytest.mark.variant(
         "a CLI command that bypasses telemetry must still persist DO_NOT_TRACK on a fresh install")),
+    pytest.param("db compact", marks=pytest.mark.variant(
+        "a busy offline compaction must retain DO_NOT_TRACK without opening the database")),
     pytest.param("daemon", marks=[pytest.mark.variant("the daemon saw it in the login shell"), NO_LOGIN_SHELL]),
     pytest.param("shell air gap", marks=pytest.mark.variant("an air gap seen in the login shell wasn't kept")),
     pytest.param("config air gap", marks=pytest.mark.variant(
@@ -2059,6 +2061,12 @@ def test_an_environment_opt_out_is_kept_until_an_explicit_turn_on(ping, monkeypa
             assert not config.brindle_home().exists()       # a fresh install: nothing made the home yet
             env.setenv("DO_NOT_TRACK", "1")
             ping.command(*(("daemon", "status", "--help") if seen_by == "internal command" else ()))
+        elif seen_by == "db compact":
+            env.setenv("DO_NOT_TRACK", "1")
+            env.setattr(lifecycle, "running", lambda: {"pid": os.getpid()})
+            result = CliRunner().invoke(cli.app, ["db", "compact"])
+            assert result.exit_code == 1, result.output
+            assert not config.db_path().exists()
         elif seen_by == "config air gap":
             config.set_user("airgap", True)
             assert ping.app.get(route).json()["environment_opt_out"] is True

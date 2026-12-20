@@ -2880,6 +2880,8 @@ class DB:
             # rebuilds from tmux. FULL cost 2.2 ms a commit on Windows (0.03 with NORMAL), 0.04 on a Mac
             # (0.007): scripts/windows/test-sqlite-sync.md. A connection's own setting, so set on every open.
             self.conn.execute("PRAGMA synchronous=NORMAL")
+            # SQLite trims the WAL to 8 MiB when it can reset the log.
+            self.conn.execute("PRAGMA journal_size_limit=8388608")
             version = self._user_version()
             if self._schema_is_current(version):
                 self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
@@ -2910,6 +2912,10 @@ class DB:
         if self._schema_is_current(version):
             self._enforce_permissions()
             return
+        if self.path != ":memory:" and self.conn.execute("PRAGMA page_count").fetchone()[0] == 0:
+            # This must precede both WAL mode and the first table. Existing
+            # databases switch only through the explicit compact command.
+            self.conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self.conn.execute("PRAGMA journal_mode=WAL")
         # Batch the schema of a new database to avoid a disk sync per statement.
         # An existing schema keeps the statements apart to avoid taking a SQLite write lock on open.
@@ -2921,6 +2927,15 @@ class DB:
             self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         if self.path and self.path != ":memory:":
             _set_up[self.path] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
+
+    def reclaim_free_pages(self) -> None:
+        """Return up to 128 already-free pages to the filesystem."""
+        if (self.conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+                and self.conn.execute("PRAGMA freelist_count").fetchone()[0]):
+            # Stepping the pragma to completion reclaims the whole batch.
+            self.conn.execute("PRAGMA incremental_vacuum(128)").fetchall()
+            # Apply the truncation to the main file without waiting for readers.
+            self.conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
 
     def _enforce_permissions(self) -> None:
         if self.path == ":memory:":
