@@ -1,7 +1,10 @@
+import pytest
+
 from brindle import autopilot
 from brindle.db import Agent, Workspace
 
 
+@pytest.mark.variant("Deleting the source session must leave its after-push marks recoverable under the restored milestone ID")
 def test_after_push_survives_archive_restore(db, monkeypatch):
     monkeypatch.setattr(autopilot, "archive_extras", lambda *_: {})
     db.add_workspace(Workspace("ws", "/r", "proj", "main", "main", None, "/r", None, "", 0))
