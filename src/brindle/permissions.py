@@ -628,13 +628,15 @@ def set_session_preset(root_id: str, name: str, *, write_files: bool = False) ->
 def _own_worktree(req: Request) -> bool:
     """Whether ``req``'s path is its own worktree or inside it (not under .git): the restricted
     preset's files, never the owner's checkout or another of the session's."""
+    from brindle.restricted_shell import names_git_metadata
+
     if not req.path or not req.worktree:
         return False
     real, root = _realpath(req.path), os.path.realpath(req.worktree)
     if real == root:
         return req.kind == "read"
     rel = _inside(real, root)
-    return bool(rel) and ".git" not in Path(rel).parts
+    return bool(rel) and not names_git_metadata(rel)
 
 
 # The shell commands a restricted session may use to read or list files, as a positive list. Each is

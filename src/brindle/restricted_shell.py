@@ -113,6 +113,11 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
     root = os.path.realpath(worktree) if worktree else ""
     cwd = cwd or worktree or os.sep
     for words, _after in parsed:
+        # Some shells include the parent directory in dot-pattern expansion.
+        # scandir never enumerates that entry, so it cannot verify the matches.
+        if any(part.startswith(".") and any(c in part for c in "*?[")
+               for word in words for part in re.split(r"[/\\]", word)):
+            return OUTSIDE
         words = _program_words(words)
         if words is None or words and "=" in words[0]:    # PATH[0]=x assigns too
             return ENVIRONMENT
@@ -267,6 +272,15 @@ def _plain_set(args: list[str]) -> bool:
     return True
 
 
+def names_git_metadata(relative: str) -> bool:
+    """Recognize Git metadata across case folding, Win32 suffixes, streams and short names."""
+    for part in Path(relative).parts:
+        name = part.partition(":")[0].rstrip(" .").casefold()
+        if name == ".git" or re.fullmatch(r"git~[0-9]+", name):
+            return True
+    return False
+
+
 def _inside(word: str, cwd: str, root: str) -> bool:
     """Whether the path ``word`` names from ``cwd`` is in the worktree ``root``, through links,
     and not under its .git."""
@@ -275,7 +289,7 @@ def _inside(word: str, cwd: str, root: str) -> bool:
     real = os.path.realpath(os.path.join(cwd, os.path.expanduser(word)))
     if real != root and not real.startswith(root.rstrip(os.sep) + os.sep):
         return False
-    return ".git" not in Path(os.path.relpath(real, root)).parts
+    return not names_git_metadata(os.path.relpath(real, root))
 
 
 def _inside_folder(word: str, cwd: str, root: str) -> bool:
