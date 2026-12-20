@@ -1324,8 +1324,9 @@ def shared_cache(db, tmp_path, cache_mark_launcher):
     from brindle import build_caches
 
     root, worktree = tmp_path / "repo", tmp_path / "worktree"
-    (root / ".git").mkdir(parents=True)
-    worktree.mkdir()
+    root.mkdir()
+    sh("git init -q && git commit -q --allow-empty -m base", root)
+    sh(f"git worktree add -q --detach {worktree}", root)   # the sweep reads each checkout's commit
     _shared_cache_command(root)
     db.add_workspace(Workspace("ws1", str(root), "w", "worktree", "b", "main", str(worktree), None, "s", 50.0))
     db.add_workspace(Workspace("ws2", str(root), "missing", "worktree", "c", "main", str(tmp_path / "missing"),
@@ -1818,7 +1819,10 @@ def test_cache_sweep_finishes_an_unknown_repos_interrupted_removal_unless_a_buil
         "a checkout whose manifests change after its mark may use copies it didn't mark")),
     pytest.param("the marked checkout moves to a commit changing a member crate", marks=pytest.mark.variant(
         "a member crate's manifest can change a checkout's copies with the root manifests untouched")),
-    "a checkout switches branch for its own mark and back",
+    pytest.param("a checkout switches branch for its own mark and back", marks=pytest.mark.variant(
+        "a round trip between snapshots is caught only around the checkout's own mark")),
+    pytest.param("GIT_DIR names the main checkout as a linked one moves to a commit changing a member crate",
+                 marks=pytest.mark.variant("an override makes every checkout report the main checkout's commit")),
 ])
 def test_shared_cache_keeps_copies_if_things_change_during_the_mark(db, shared_cache, monkeypatch, meanwhile):
     root, worktree, target = shared_cache
@@ -1829,14 +1833,22 @@ def test_shared_cache_keeps_copies_if_things_change_during_the_mark(db, shared_c
     (root / "Cargo.lock").write_text("version = 3\n")
     (worktree / "Cargo.lock").write_text("version = 3\n")
     before = (worktree / "Cargo.lock").stat()
-    if meanwhile.endswith("member crate"):
-        (root / ".git").rmdir()
-        sh("git init -q && git add -A && git commit -qm base", root)
+    if meanwhile.startswith("GIT_DIR"):
+        monkeypatch.setenv("GIT_DIR", str(root / ".git"))
+    elif meanwhile.endswith("member crate"):
+        sh("git add -A && git commit -qm base", root)
     action = spawn.action
 
     def mark(*args, **kwargs):
         result = action(*args, **kwargs)
-        if meanwhile.endswith("and back"):
+        if meanwhile.startswith("GIT_DIR"):
+            if kwargs["cwd"] == worktree:   # after its mark, the linked checkout turns a dependency feature on
+                monkeypatch.delenv("GIT_DIR")
+                (worktree / "crates" / "foo").mkdir(parents=True)
+                (worktree / "crates" / "foo" / "Cargo.toml").write_text("[dependencies]\nlog = { features = ['std'] }\n")
+                sh("git add -A && git commit -qm feature", worktree)
+                monkeypatch.setenv("GIT_DIR", str(root / ".git"))
+        elif meanwhile.endswith("and back"):
             if kwargs["cwd"] == root:   # while the main checkout builds, the worktree moves to another branch
                 (worktree / "Cargo.lock").write_text("version = 4\n")
             else:   # and back once its own mark has run: as it was when the sweep began
@@ -1957,7 +1969,8 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
     from brindle import build_caches
 
     def cache(root: Path, last_used: float | None) -> Path:
-        (root / ".git").mkdir(parents=True)
+        root.mkdir(parents=True)
+        sh("git init -q && git commit -q --allow-empty -m base", root)
         if last_used is not None:
             db.conn.execute("INSERT INTO history (repo_root, ts, kind) VALUES (?, ?, 'merge')", (str(root), last_used))
         target = build_caches.repo_cache_dir(root) / "cargo-target"

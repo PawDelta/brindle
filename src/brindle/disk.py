@@ -1547,11 +1547,15 @@ def _manifests(checkouts: set[Path]) -> dict[Path, tuple | str | None]:
             return None
         return st.st_ino, st.st_size, st.st_mtime_ns
 
-    def commit(checkout: Path) -> str | None:
+    def commit(checkout: Path) -> str | object:
+        # An override would make git report another checkout's commit; an unreadable
+        # HEAD is unknown. Either way it equals nothing, so no copy is swept.
+        if any(os.environ.get(name) for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")):
+            return object()
         try:
-            return git.head(checkout)
+            return git.head(checkout) or object()
         except git.GitError:
-            return None
+            return object()
 
     found: dict[Path, tuple | str | None] = {c / "HEAD": commit(c) for c in checkouts}
     found.update({c / name: stamp(c / name) for c in checkouts for name in ("Cargo.lock", "Cargo.toml")})
