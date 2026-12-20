@@ -1455,20 +1455,23 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
         return unit
 
     lib, old_lib, script_run = copy("ring", "1", "libring.rlib"), copy("ring", "0", "libring.rlib"), copy("ring", "2", "x.o")
-    app, old_app = copy("app", "3", "app"), copy("app", "4", "app")
-    shutil.copy2(app / "out" / "app", target / "debug" / "app")   # cargo uplifts a binary by copying it
+    # A package whose name ends in what looks like the older layout's hash.
+    app_name = "app-0123456789abcdef"
+    app, old_app = copy(app_name, "3", app_name), copy(app_name, "4", app_name)
+    shutil.copy2(app / "out" / app_name, target / "debug" / app_name)   # cargo uplifts a binary by copying it
     messages = [
         {"reason": "compiler-artifact", "filenames": [f"@target@/debug/build/ring/{'1' * 16}/out/libring.rlib"]},
         {"reason": "build-script-executed", "out_dir": f"@target@/debug/build/ring/{'2' * 16}/out"},
         # The binary is reported by its uplifted path alone.
-        {"reason": "compiler-artifact", "filenames": ["@target@/debug/app"], "target": {"name": "app", "kind": ["bin"]}},
+        {"reason": "compiler-artifact", "filenames": [f"@target@/debug/{app_name}"],
+         "target": {"name": app_name, "kind": ["bin"]}},
     ]
     for checkout in (root, worktree):
         _shared_cache_messages(checkout, *messages)
 
     disk.prune_caches(db, disk.GB)
 
-    assert all(p.is_dir() for p in (lib, script_run, app)) and (target / "debug" / "app").is_file()
+    assert all(p.is_dir() for p in (lib, script_run, app)) and (target / "debug" / app_name).is_file()
     assert not old_lib.exists() and not old_app.exists()
 
 

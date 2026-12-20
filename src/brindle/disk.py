@@ -1216,12 +1216,24 @@ def _mark_artifact(target: Path, filename: str) -> tuple[Path, str | None] | Non
     elif len(parts) in (3, 4) and parts[-2] in ("deps", "examples"):
         profile, hashes = path.parent.parent, _ARTIFACT_HASH.findall(path.name)
     elif len(parts) in (2, 3):
-        profile, hashes = path.parent, _ARTIFACT_HASH.findall(path.name)
+        # Uplifted to the profile's top: never named by its hash, though a
+        # package's own name may end in what looks like one.
+        profile, hashes = path.parent, []
     else:
         return None
     if profile.resolve() != profile:
         return None
     return profile, hashes[-1] if hashes else None
+
+
+def _copy_folders(package: Path) -> list[Path]:
+    """Cargo 1.100's copies in build/<package>: <hash>/ folders with a
+    fingerprint/. Told by what they hold, since a package's name can end in
+    what looks like the older layout's hash."""
+    if not package.is_dir() or _redirected(package):
+        return []
+    return [unit for unit in sorted(_cache_dirs(package))
+            if _UNIT_HASH.fullmatch(unit.name) and (unit / "fingerprint").is_dir()]
 
 
 def _uplifted_units(profile: Path, filename: str, marker: str) -> set[str]:
@@ -1394,6 +1406,8 @@ def _unused_copies(profile: Path, marked: set[str]):
             continue
         pattern = _ARTIFACT_HASH if name in ("deps", "examples") else _FINGERPRINT_HASH
         for path in sorted(folder.iterdir()):
+            if name == "build" and _copy_folders(path):
+                continue   # cargo 1.100's build/<package>, whatever its name: handled below
             matches = list(pattern.finditer(path.name))
             if not matches or matches[-1][1] in marked:
                 continue
@@ -1414,10 +1428,8 @@ def _unused_copies(profile: Path, marked: set[str]):
     build = profile / "build"
     if build.is_dir() and not _redirected(build):
         for package in sorted(_cache_dirs(build)):
-            if _FINGERPRINT_HASH.search(package.name):
-                continue   # the older layout's build/<package>-<hash>, handled above
-            for unit in sorted(_cache_dirs(package)):
-                if _UNIT_HASH.fullmatch(unit.name) and unit.name not in marked and (unit / "fingerprint").is_dir():
+            for unit in _copy_folders(package):
+                if unit.name not in marked:
                     yield unit, [unit]
 
 
