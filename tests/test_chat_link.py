@@ -856,11 +856,27 @@ def test_hold_a_conversation_subscription_the_server_keeps_refusing_is_not_made_
 class SilentConnection(FakeConnection):
     """Sends its frames, then nothing at all: no data, no ``ka``, and it never closes by itself."""
 
+    def __init__(self, frames: list[dict], limit: float) -> None:
+        super().__init__(frames)
+        self.clock = FakeClock()
+        self.limit = limit
+
     async def recv(self) -> str | None:
         if self.frames:
             return self.frames.pop(0)
-        await asyncio.Event().wait()
-        return None
+        # Give the real asyncio deadline a turn on either side of the limit.
+        # The event also wakes us if the deadline is missing or too late.
+        deadline = self.clock.now + self.limit
+        for instant in (deadline - 0.1, deadline + 0.1):
+            wake = asyncio.Event()
+            asyncio.get_running_loop().call_soon(wake.set)
+            self.clock.now = instant
+            try:
+                await wake.wait()
+            except asyncio.CancelledError:
+                assert instant >= deadline, "silent receive cancelled too early"
+                raise
+        pytest.fail("silent receive outlived its deadline")
 
 
 class FakeWriter:
@@ -871,9 +887,11 @@ class FakeWriter:
         self.closed = True
 
 
-def silent_server(monkeypatch, frames: list[dict]) -> tuple[chat_link.ChatTransport, SilentConnection, FakeWriter]:
+def silent_server(
+    monkeypatch, frames: list[dict], limit: float,
+) -> tuple[chat_link.ChatTransport, SilentConnection, FakeWriter]:
     """The real ``ChatTransport`` over a fake TCP stream and upgrade: the server says ``frames``."""
-    writer, conn = FakeWriter(), SilentConnection(frames)
+    writer, conn = FakeWriter(), SilentConnection(frames, limit)
 
     async def open_connection(*args, **kwargs):
         return object(), writer
@@ -887,25 +905,28 @@ def silent_server(monkeypatch, frames: list[dict]) -> tuple[chat_link.ChatTransp
 
 
 def test_socket_lifetime_a_socket_that_never_acknowledges_is_given_up_and_closed(monkeypatch):
-    transport, conn, writer = silent_server(monkeypatch, [])
-    monkeypatch.setattr(chat_link, "ACK_WAIT", 0.01, raising=False)
+    transport, conn, writer = silent_server(monkeypatch, [], chat_link.ACK_WAIT)
 
     async def scenario() -> None:
-        await asyncio.wait_for(transport.connect("wss://127.0.0.1:9/chat/live"), 2)
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", conn.clock)
+        await transport.connect("wss://127.0.0.1:9/chat/live")
 
-    with pytest.raises(ChatError):
+    with pytest.raises(ChatError) as error:
         asyncio.run(scenario())
+    assert error.value.code == "connection_ack_timeout"
     assert conn.sent == [{"type": "auth", "token": "tok"}] and writer.closed
 
 
 def test_socket_lifetime_a_socket_quiet_past_the_acks_limit_is_closed_and_left(monkeypatch):
-    transport, conn, _writer = silent_server(monkeypatch, [{"type": "connection_ack", "connectionTimeoutMs": 10}])
+    ack = {"type": "connection_ack", "connectionTimeoutMs": 4000}
+    transport, conn, _writer = silent_server(monkeypatch, [ack], 4)
     link = ChatLink(FakeApi(convs={"c_general": []}), transport, clock=FakeClock())
     link._address = lambda delivery: "wss://127.0.0.1:9/chat/live"
 
     async def scenario() -> int | None:
         try:
-            return await asyncio.wait_for(link.resume(), 2)
+            monkeypatch.setattr(asyncio.get_running_loop(), "time", conn.clock)
+            return await link.resume()
         finally:
             await link.stop()
 
