@@ -44,17 +44,17 @@ def spec_cards() -> dict[str, dict]:
     return cards
 
 
-@pytest.mark.variant("the card table drifting from the spec: it reads the table, so it runs no checker code")
-def test_d2c_the_card_table_matches_sections_3_and_7_of_the_spec():
-    if not SPEC.is_file():
-        pytest.skip("requires the local Team Chat design repository")
-    want = spec_cards()
-    assert set(check.CARDS) == set(want)
-    for card, entry in check.CARDS.items():
-        assert entry["files"] == [path for path in want[card]["files"] if not path.startswith("docs/design/")], card
-        assert entry.get("deleted", []) == want[card]["deleted"], card
-        if card != "d2c":                   # the scaffold's own test is section 8's, not section 7's
-            assert (entry["test"], entry["also"]) == (want[card]["test"], want[card]["also"]), card
+# d2c requires every collected test to run. Only collect the comparison with a local design repo.
+if SPEC.is_file():
+    @pytest.mark.variant("the card table drifting from the spec: it reads the table, so it runs no checker code")
+    def test_d2c_the_card_table_matches_sections_3_and_7_of_the_spec():
+        want = spec_cards()
+        assert set(check.CARDS) == set(want)
+        for card, entry in check.CARDS.items():
+            assert entry["files"] == [path for path in want[card]["files"] if not path.startswith("docs/design/")], card
+            assert entry.get("deleted", []) == want[card]["deleted"], card
+            if card != "d2c":                   # the scaffold's own test is section 8's, not section 7's
+                assert (entry["test"], entry["also"]) == (want[card]["test"], want[card]["also"]), card
 
 
 def _collected(env: dict) -> str:
@@ -66,6 +66,8 @@ def _collected(env: dict) -> str:
 
 @pytest.mark.slow("two pytest collections in child processes")
 def test_d2c_every_one_test_is_collected_under_team_chat_check_and_only_then():
+    # d2c runs this entire file, so the gate checks its source for markers too.
+    assert check.marker_problems(ROOT, check.CARDS["d2c"]["test"]) == []
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TEAM_CHAT_CHECK"))}
     on, off = _collected({**env, "TEAM_CHAT_CHECK": "1"}), _collected(env)
     for card, entry in check.CARDS.items():
