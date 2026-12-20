@@ -41,6 +41,14 @@ const SAID: Record<string, string> = {
   summary: "reports",
 };
 
+async function sessionCheckout(client: DaemonClient, session: string): Promise<string | undefined> {
+  // The daemon may have learned about a checkout since the card was opened.
+  const repos = await client.repos();
+  const lists = await Promise.allSettled(repos.map(({ repo_root }) => client.sessions(repo_root)));
+  const index = lists.findIndex((list) => list.status === "fulfilled" && list.value.some((row) => row.id === session));
+  return repos[index]?.repo_root;
+}
+
 export function WorkRequest({ request, client, repos, onDone, compact = false, onStarted }: WorkRequestProps): ReactElement {
   const [repo, setRepo] = useState(repos[0] ?? "");
   const [rejecting, setRejecting] = useState(false);
@@ -58,18 +66,30 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   const chooseCheckout = !plan && !target;
 
   /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const generation = useRef(0);
+  useEffect(() => {
+    setBusy(false);
+    return () => { generation.current++; };
+  }, [client, request.request]);
 
   const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
     setBusy(true);
     setError(null);
-    client.chatAct(request.request, body).then((acted) => {
-      if (!mounted.current) return;
+    const current = generation.current;
+    client.chatAct(request.request, body).then(async (acted) => {
+      if (current !== generation.current) return;
+      let checkout = body.repo;
+      if (acted.session && onStarted && target && body.action === "accept") {
+        // A failed lookup must not turn an accepted request into a failed action.
+        checkout = await sessionCheckout(client, acted.session).catch(() => undefined);
+        if (current !== generation.current) return;
+      }
       setPending(!!acted.pending);
-      if (acted.session && body.repo) onStarted?.(acted.session, body.repo);
+      if (acted.session && checkout) onStarted?.(acted.session, checkout);
       if (!acted.pending) onDone();
-    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+    }, (e: unknown) => {
+      if (current === generation.current) setError(e instanceof Error ? e.message : String(e));
+    }).finally(() => { if (current === generation.current) setBusy(false); });
   };
 
   return (

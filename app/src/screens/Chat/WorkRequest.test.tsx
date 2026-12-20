@@ -4,6 +4,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
+import type { Route } from "../../routes";
 import type { ChatRequestDTO, ChatStateDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -61,20 +62,36 @@ const agent = { kind: "agent", agent: "ag_1", name: "planner-bot" } as ChatReque
 const waiting: ChatRequestDTO = { request: "wr_live", kind: "work", state: "submitted", from: agent, to: { sub: "u_me" }, title: "Rename the flag",
   mine: "assignee", actions: ["accept", "reject"], exchange: [] };
 
-it("lets the daemon resolve the requested repository even when another checkout is first", async () => {
+it.each(["open", "closed"])("lets the daemon resolve the requested repository and navigates only while the page is current (%s)", async (page) => {
   const target = "github.com/acme/search";
   const request = { ...waiting, about: { repo: target } };
   const { client } = live(request);
+  const session = { id: "s_search", created_at: 1, mode: "chat", profile: "lead", status: "running", workspace_id: "w_search" };
+  const checkouts = ["/w/other", "/w/search"];
+  client.repos = async () => checkouts.map((repo_root) => ({ repo_root, name: repo_root }));
   let checkout: string | undefined;
   client.chatAct = async (_id, body) => {
-    checkout = body.repo ?? "/w/search";
-    return { request, session: "s_search" };
+    checkout = "repo" in body ? body.repo : "/w/search";
+    return { request, session: session.id };
   };
-  render(<WorkRequest request={request} client={client} repos={["/w/other", "/w/search"]} onDone={() => undefined} />);
+  let finish!: () => void;
+  const lookup = new Promise<void>((resolve) => { finish = resolve; });
+  client.sessions = async (root) => {
+    await lookup;
+    return root === checkout ? [session] : [{ ...session, id: "s_other" }];
+  };
+  let route: Route | undefined;
+  await act(async () => {
+    render(<WorkRequestPage request={request.request} client={client} navigate={(next) => { route = next; }} />);
+  });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Accept" })); });
   expect(checkout).toBe("/w/search");
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.getByTestId("work-request").textContent).toContain(target);
+  if (page === "closed") cleanup();
+  await act(async () => { finish(); });
+  if (page === "closed") expect(route).toBeUndefined();
+  else expect(route).toEqual({ screen: "session", root: session.id, repo: "/w/search" });
 });
 
 it("UC-43 the open card follows its sender's withdrawal, with nothing left to do (F-inbox-supervisors-10)", async () => {
