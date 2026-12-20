@@ -728,7 +728,7 @@ def _session_dto(db: DB, root_id: str) -> dict:
 
 
 def chat_work(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     got = _server(link.api.work, conv)
     device = _server(link.api.device_id) if hasattr(link.api, "device_id") else None
@@ -1206,7 +1206,7 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_order(db: DB, params: Params, body: Body) -> dict:
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     return ChatOrderDTO.model_validate(_server(link.api.order, conv)).to_json()
 
@@ -1214,7 +1214,7 @@ def chat_order(db: DB, params: Params, body: Body) -> dict:
 def chat_put_order(db: DB, params: Params, body: Body) -> Any:
     from brindle.pro.chat_link import ChatError
 
-    org, _sub, link = _account(db)
+    org, _sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     want = ChatOrderDTO.model_validate(body)
     try:
@@ -1380,7 +1380,7 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
     server posted in the person's conversations (``conv`` narrows it to one), each one's state read from
     the server, which keeps it. The board shows them as Drafting cards marked with the agent's name; a
     proposal decided or no longer readable is left out."""
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = params.get("conv") or None
     with _cache_read(db, sub, link):
         if conv:
@@ -1414,7 +1414,7 @@ def chat_decide(db: DB, params: Params, body: Body) -> dict:
     rule's text, which the daemon writes as a learned rule in the person's checkout of the repository
     for them to commit (spec.md 5.17); it never commits or pushes. An outside agent's proposal card is
     decided the same way (Add accepts it, Not now rejects it): :func:`_decide_proposal`."""
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     want = ChatDecideDTO.model_validate(body)
     conv = _conv(db, org, {"conv": want.conv})["conv"]
     suggestion = params.get("suggestion", "")
