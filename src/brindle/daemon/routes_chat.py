@@ -728,7 +728,7 @@ def _session_dto(db: DB, root_id: str) -> dict:
 
 
 def chat_work(db: DB, params: Params, body: Body) -> dict:
-    org, sub, link = _account(db)
+    org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     got = _server(link.api.work, conv)
     device = _server(link.api.device_id) if hasattr(link.api, "device_id") else None

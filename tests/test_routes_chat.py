@@ -97,11 +97,13 @@ def test_board_account_rejects_stale_reads_and_writes(monkeypatch):
     from brindle.service.errors import ServiceError
 
     api = ThreadApi(convs={"c_general": []})
+    monkeypatch.setattr(api, "work", lambda conv: {"people": [], "finished": []}, raising=False)
     signed_in(monkeypatch, api)
     db = DB()
     stale = {"expected_org": api.org, "expected_sub": "usr_previous"}
     channel = {**stale, "conv": "c_general"}
     for route, params, body in (
+        (routes_chat.chat_work, channel, {}),
         (routes_chat.chat_proposals, channel, {}),
         (routes_chat.chat_order, channel, {}),
         (routes_chat.chat_put_order, channel, {"columns": {}, "version": 1}),
