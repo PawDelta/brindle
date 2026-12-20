@@ -721,9 +721,41 @@ describe("Chat screens", () => {
     expect(rows.find((r) => r.getAttribute("aria-current") === "page")?.dataset.conv).not.toBe(direct);
   });
 
+  it("cannot submit an old dialog after an org switch, even before React closes it", async () => {
+    const { store, created } = chatApp([], {}, { [REPO]: "github.com/acme/proj" });
+    const card = await screen.findByTestId("suggested-channel");
+    fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
+    const form = screen.getByTestId("create-channel");
+    await act(async () => {
+      store.dispatch({ type: "chat_state", state: { on: true, org: "o_other", me: { sub: "u_me" }, conversations: [] } });
+      fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+    });
+    expect(created()).toEqual([]);
+    expect(form.isConnected).toBe(false);
+    expect(card.isConnected).toBe(false);
+  });
+
+  it("drops the open suggestion and its pending creation when the person changes", async () => {
+    const { daemon, store, created } = chatApp([], {}, { [REPO]: "github.com/acme/proj" });
+    const card = await screen.findByTestId("suggested-channel");
+    fireEvent.click(within(card).getByRole("button", { name: "Create #proj" }));
+    const form = screen.getByTestId("create-channel");
+    // Switch after the POST starts, before the client can consume its response.
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Create" }));
+      store.dispatch({ type: "chat_state", state: { on: true, org: "o_acme", me: { sub: "u_next" }, conversations: [] } });
+    });
+    expect(created()).toHaveLength(1);
+    expect(daemon.requests.some((r) => r.path.endsWith("/links"))).toBe(false);
+    expect(store.getState().chat.order).toEqual([]);
+    expect(screen.queryByTestId("channel-view")).toBeNull();
+    expect(form.isConnected).toBe(false);
+    expect(card.isConnected).toBe(false);
+  });
+
   it("c1 the suggested channel is created only when accepted, and links the project", async () => {
     // Two checkouts of one address, and a project with no remote: one card, for the address.
-    const { created } = chatApp([], { repos: [{ repo_root: "/home/u/scratch", name: "scratch" }, { repo_root: REPO, name: "proj" },
+    const { created, daemon } = chatApp([], { repos: [{ repo_root: "/home/u/scratch", name: "scratch" }, { repo_root: REPO, name: "proj" },
       { repo_root: CLONE, name: "proj-copy" }] }, { "/home/u/scratch": null, [CLONE]: "github.com/acme/proj" });
     const card = await screen.findByTestId("suggested-channel");
     expect(card.dataset.address).toBe("github.com/acme/proj");
@@ -735,6 +767,8 @@ describe("Chat screens", () => {
     const header = await screen.findByTestId("channel-header");
     expect(created()).toEqual([{ type: "channel", name: "proj", visibility: "open", members: [] }]);
     expect(header.textContent).toContain("github.com/acme · proj");
+    const writes = daemon.requests.filter((r) => (r.method === "POST" && r.path === "/chat/conversations") || r.path.endsWith("/links"));
+    expect(writes.map((r) => r.query)).toEqual(Array(2).fill({ expected_org: "o_acme", expected_sub: "u_me" }));
     expect(screen.queryByTestId("suggested-channel")).toBeNull();     // its address has a channel now, the copy's too
   });
 
