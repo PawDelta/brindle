@@ -842,7 +842,8 @@ class ChatLink:
         catch-up for each conversation behind its head, the person log and the outbox; then thin events
         until the socket closes or goes quiet for longer than its ack allows. Returns the socket's close
         code. The socket is closed however this ends; the reconnect backoff starts again only once the
-        server answered on it, so a connection whose set-up fails keeps the backoff growing."""
+        server took the set-up (a confirmed subscription, an event or a ``ka``), so a connection whose
+        set-up fails or is refused keeps the backoff growing (``handle``)."""
         await self.refresh()
         conn = await self.transport.connect(self._address(self._delivery))
         self._conn = conn
@@ -875,7 +876,6 @@ class ChatLink:
                     return None
                 if text is None:
                     return getattr(conn, "closed_code", None)
-                self._connected = True      # the server answered the set-up
                 await self.handle(text)
         finally:
             self._conn, self.live = None, False
@@ -1021,6 +1021,12 @@ class ChatLink:
         if not isinstance(frame, dict):
             return
         kind, sub = frame.get("type"), frame.get("id")
+        if kind in ("data", "subscribe_success", "ka"):
+            self._connected = True      # the server took the set-up: a later drop starts the backoff again
+        if kind == "subscribe_error" and self._subs.get(sub) == "":
+            # The person's own subscription refused: this connection ends (``_subscription_ended``), and
+            # the backoff keeps growing. Noted now, as the socket may close before that task gets there.
+            self._dropped = True
         if kind == "data" and isinstance(frame.get("event"), dict):
             await self.on_thin_event(frame["event"])
         elif kind == "subscribe_success" and sub in self._subs and self._subs[sub]:

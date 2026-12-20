@@ -738,9 +738,25 @@ class RefusingConnection(FakeConnection):
         self.poked.set()
 
 
-def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin():
+class RefusedThenClosedConnection(FakeConnection):
+    """Confirms the conversation's subscription, refuses the person's, and closes at once: the socket's
+    end is read before the refused subscription's own refresh has finished."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe":
+            kind = "subscribe_error" if "/p/" in frame["channel"] else "subscribe_success"
+            self.frames.append(json.dumps({"type": kind, "id": frame["id"]}))
+
+
+@pytest.mark.parametrize("server", [RefusingConnection, RefusedThenClosedConnection])
+def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin(server):
     api = SettingsApi(convs={"c_general": []})
-    conns = [RefusingConnection() for _ in range(3)]
+    conns = [server() for _ in range(3)]
     waits: list[float] = []
 
     async def wait(seconds: float) -> None:
