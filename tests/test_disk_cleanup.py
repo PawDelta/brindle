@@ -1664,6 +1664,8 @@ def test_shared_cache_windows_uses_only_the_cap_when_confinement_is_unavailable(
     "a build starts in a new profile",
     pytest.param("its profile is replaced while manifests are read",
                  marks=pytest.mark.skipif(sys.platform == "win32", reason="holds the lock with flock")),
+    pytest.param("a background job starts while manifests are read",
+                 marks=pytest.mark.skipif(sys.platform == "win32", reason="holds the lock with flock")),
 ])
 def test_shared_cache_keeps_copies_if_a_build_starts_in_a_new_profile_during_the_sweep(db, shared_cache,
                                                                                       monkeypatch, tmp_path, change):
@@ -1694,8 +1696,16 @@ def test_shared_cache_keeps_copies_if_a_build_starts_in_a_new_profile_during_the
                 try:
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     fcntl.flock(f, fcntl.LOCK_UN)
-                except BlockingIOError:   # the sweep holds it: replace the profile and build in the new one
-                    if not rebuilt:
+                except BlockingIOError:   # the sweep holds it: a build or a job starts now
+                    if not rebuilt and change.startswith("a background job"):
+                        from brindle import jobs
+
+                        db.add_agent(Agent("w1", "ws1", "developer", "claude", None, "assign", "idle", "%1", None, 1))
+                        rebuilt.append(db.add_job(jobs.Job(
+                            id="job", owner_agent_id="w1", workspace_id="ws1", repo_root=str(root),
+                            request_key="request", command_key="command", command_display="cargo test",
+                            cwd=".", created_at=1, lifecycle="running")))
+                    elif not rebuilt:
                         (target / "debug").rename(tmp_path / "replaced-profile")
                         _shared_cache_copy(target / "debug", "0000000000000000")
                         lock.touch()
@@ -1707,7 +1717,8 @@ def test_shared_cache_keeps_copies_if_a_build_starts_in_a_new_profile_during_the
 
     disk.prune_caches(db, disk.GB)
     for f in rebuilt:
-        f.close()
+        if hasattr(f, "close"):
+            f.close()
 
     assert all(p.exists() for p in stale)
     assert rebuilt or change == "a build starts in a new profile"
@@ -1920,7 +1931,8 @@ def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch
                  marks=pytest.mark.variant("an agent at work keeps its repo's target from the cap wipe")),
     pytest.param("an idle supervisor doesn't keep it", "idle", False,
                  marks=pytest.mark.variant("an idle agent must not block the cap wipe forever")),
-    pytest.param("a background job runs in its repo", "idle", True),
+    pytest.param("a background job runs in its repo", "idle", True,
+                 marks=pytest.mark.variant("the cap wipe, not just the copy sweep, must wait for a running job")),
     pytest.param("a profile is replaced and rebuilt while it is sized", None, True,
                  marks=pytest.mark.variant("a lock at the same path in a new profile isn't the one the sweep holds")),
     pytest.param("a cargo clean frees space once the cache is sized", None, True,

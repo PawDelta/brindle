@@ -1551,9 +1551,11 @@ def _sweep_cache(db, root: Path, target: Path, checkouts: set[Path], marked: dic
         def unchanged() -> bool:
             # A build in a profile that had no lock when we took them holds one that isn't ours,
             # and a checkout whose manifests changed since its mark may use copies it didn't mark.
-            # The lock check comes last: reading manifests can take a while (it runs git).
-            return (checkouts == _cache_checkouts(db, root) and target.parent.name not in _busy_caches(db)
-                    and (manifests is None or manifests == _manifests(checkouts)) and not _new_lock(locked))
+            # Manifests first: reading them can take a while (it runs git). The
+            # quick checks of who is at work, and of the locks, come after it.
+            return ((manifests is None or manifests == _manifests(checkouts))
+                    and checkouts == _cache_checkouts(db, root) and target.parent.name not in _busy_caches(db)
+                    and not _new_lock(locked))
 
         for profile, live in sorted(marked.items()):
             if profile.resolve() != profile:
