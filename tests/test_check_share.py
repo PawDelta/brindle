@@ -23,6 +23,7 @@ def order_queue(brindle_home):
         yield queue, enqueue
 
 
+@pytest.mark.variant("when live counts tie, the session that started longest ago beats six earlier arrivals")
 def test_order_single_waiter_among_six(order_queue):
     queue, enqueue = order_queue
     with gates._check_slot(1, width=1, session_id="single"):
