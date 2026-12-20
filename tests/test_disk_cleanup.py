@@ -11,6 +11,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import stat
 import sys
 import threading
 import time
@@ -1508,14 +1509,21 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
 def test_a_leased_cache_stays_out_of_the_sweeps_reach(db, tmp_path, monkeypatch, how):
     cache = disk.cache_top() / "repo-0123456789ab"
     (cache / "cargo-target").mkdir(parents=True)
-    if how.startswith("a junction"):   # Path sees no link (3.11 has no is_junction); lstat still does
-        monkeypatch.setattr(Path, "is_symlink", lambda p: False)
-        monkeypatch.delattr(Path, "is_junction", raising=False)
     if how.startswith(("a link beside", "a junction")):
-        (cache.parent / "current").symlink_to(cache)
+        link = cache.parent / "current"
+        link.symlink_to(cache)
         listed = Path.iterdir
         # Listed first, as a directory listing may.
-        monkeypatch.setattr(Path, "iterdir", lambda p: iter(sorted(listed(p), key=lambda e: not e.is_symlink())))
+        monkeypatch.setattr(Path, "iterdir", lambda p: iter(sorted(listed(p), key=lambda e: e != link)))
+    if how.startswith("a junction"):
+        # As Windows shows a junction to Python 3.11: a directory with the reparse-point
+        # attribute, no symlink mode, and no Path test that knows it.
+        monkeypatch.setattr(Path, "is_symlink", lambda p: False)
+        monkeypatch.delattr(Path, "is_junction", raising=False)
+        lstat = os.lstat
+        junction = types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755,
+                                         st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        monkeypatch.setattr(os, "lstat", lambda p, *a, **k: junction if Path(p) == link else lstat(p, *a, **k))
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     target = (os.path.relpath(cache / "cargo-target", checkout) if how.startswith("a relative")
