@@ -251,12 +251,17 @@ def _check_slot(limit: int, cancel=None, *, width: int | None = None,
     gives its slot back. Rank sessions and check kinds under a shared
     admission lock so the next decision sees the new holder. A waiter
     reserves only slots within its own limit. Zero or less means no cap."""
-    if limit <= 0:
-        yield
-        return
     from brindle.config import brindle_home
 
     lock_dir = brindle_home() / "locks"
+    if limit <= 0:
+        if width is None:
+            yield None
+        else:
+            lock_dir.mkdir(parents=True, exist_ok=True)
+            with check_share.running_ticket(lock_dir, width=width, kind=kind, session_id=session_id) as publish:
+                yield publish
+        return
     queue = lock_dir / "check-queue"
     queue.mkdir(parents=True, exist_ok=True)
     since = getattr(_place, "since", None)
@@ -279,7 +284,7 @@ def _check_slot(limit: int, cancel=None, *, width: int | None = None,
                         continue
                     recording = (nullcontext() if width is None else check_share.running_ticket(
                         lock_dir, width=width, kind=kind, session_id=session_id))
-                    resources.enter_context(recording)
+                    publish = resources.enter_context(recording)
                     check_share.last_start_marker(lock_dir, session_id).touch()
                     _dequeue(ticket)
                     held = True
@@ -288,7 +293,7 @@ def _check_slot(limit: int, cancel=None, *, width: int | None = None,
                 if cancel is not None and cancel():
                     raise Abandoned("slot")
                 time.sleep(SLOT_POLL)
-        yield
+        yield publish
     finally:
         with filelock.locked(admission):
             resources.close()
@@ -523,11 +528,12 @@ def _run_once(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: int
     idle_budget_wait = 0.0
     try:
         with ExitStack() as held, ExitStack() as budget_wait:
-            held.enter_context(_check_slot(slots, cancel, kind=kind, session_id=session_id))
+            # The width-0 ticket is written under the admission lock as the slot
+            # is granted, so the next ranking and budget decision sees this holder.
+            publish_width = held.enter_context(_check_slot(slots, cancel, width=0, kind=kind,
+                                                           session_id=session_id))
             acquired = time.monotonic()
             lock_dir = brindle_home() / "locks"
-            publish_width = held.enter_context(check_share.running_ticket(lock_dir, width=0, kind=kind,
-                                                                         session_id=session_id))
             held.enter_context(_room_for_check(ws, cancel))
             cores = spawn._cores()
             capacity = check_utilization() * cores

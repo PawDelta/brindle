@@ -54,34 +54,63 @@ def owning_session(db: DB, ws: Workspace) -> str | None:
 def running_ticket(lock_dir: Path, *, width: int, session_id: str | None, kind: CheckKind):
     """Publish one slot holder's ticket and yield a way to update its width.
 
-    A zero width means the slot holder is still waiting for CPU budget.
+    A zero width means the slot holder is still waiting for CPU budget. The
+    holder keeps a lock file locked for the ticket's whole life, so a ticket
+    whose lock can be taken belongs to a process that died without cleaning
+    up, whatever its pid has since been given to (``running_tickets``).
     """
     ticket = RunningTicket(os.getpid(), width, time.time(), session_id, kind)
     path = lock_dir / f"check-running-{uuid.uuid4().hex}.json"
+    alive = path.with_suffix(".lock")
+    with open(alive, "a") as held:
+        filelock.acquire(held, blocking=False)
 
-    def publish_width(width: int) -> None:
-        private_file.write_text(path, json.dumps(asdict(replace(ticket, width=width))))
+        def publish_width(width: int) -> None:
+            private_file.write_text(path, json.dumps(asdict(replace(ticket, width=width))))
 
-    publish_width(width)
-    try:
-        yield publish_width
-    finally:
-        path.unlink(missing_ok=True)
+        try:
+            publish_width(width)
+            yield publish_width
+        finally:
+            path.unlink(missing_ok=True)
+    alive.unlink(missing_ok=True)   # after closing: Windows can't delete an open file
 
 
 def running_tickets() -> list[RunningTicket]:
-    """Read this home's tickets for live processes, tolerating concurrent releases."""
+    """Read this home's live tickets, removing those of holders that died
+    (their lock file is free or gone), tolerating concurrent releases."""
     live = []
     for path in (brindle_home() / "locks").glob("check-running-*.json"):
+        if not _holder_alive(path):
+            continue
         try:
             with private_file.open_shared(path) as f:
                 ticket = RunningTicket(**json.load(f))
-            if (type(ticket.width) is int and ticket.width >= 0
-                    and type(ticket.pid) is int and ticket.pid > 0 and procs.alive(ticket.pid)):
+            if type(ticket.width) is int and ticket.width >= 0:
                 live.append(ticket)
         except (OSError, ValueError, TypeError, OverflowError):
             continue
     return live
+
+
+def _holder_alive(path: Path) -> bool:
+    """Whether the process that wrote ticket ``path`` still holds its lock.
+    A free lock, or none at all, is a dead holder's: the ticket is removed."""
+    alive = path.with_suffix(".lock")
+    try:
+        with open(alive, "r") as f:
+            filelock.acquire(f, blocking=False)
+            path.unlink(missing_ok=True)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        if path.exists() and not alive.exists():
+            path.unlink(missing_ok=True)
+        return False
+    except OSError:
+        return True      # can't tell: count it, never drop a live holder's reservation
+    alive.unlink(missing_ok=True)
+    return False
 
 
 def queued_count(lock_dir: Path) -> int:
@@ -106,4 +135,7 @@ def worker_width(cores: int, capacity: float, measured: float | None, reserved: 
     non_check_load = max(2, cores // 8) if measured is None else max(0.0, measured - reserved)
     budget = capacity - non_check_load
     free = budget - reserved
-    return free, math.floor(min(budget / max(2, running + waiting), free / waiting))
+    width = math.floor(min(budget / max(2, running + waiting), free / waiting))
+    # The half-budget cap mustn't hold back a run that fits: with a core of
+    # budget free, a small or busy machine still admits it at width 1.
+    return free, 1 if width < 1 <= free else width

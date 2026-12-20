@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import autopilot, check_share, config, gates, spawn, workspaces
+from brindle import autopilot, check_share, config, filelock, gates, spawn, workspaces
 from brindle.db import DB, Workspace
 
 
@@ -113,7 +113,9 @@ def check_workspace(tmp_path, monkeypatch):
                  marks=pytest.mark.variant("a stale running ticket cannot consume the budget")),
     pytest.param(1.0, [(1, [((), None)], 5, 0)], id="windows",
                  marks=pytest.mark.variant("reserve CPU for other work when kernel ticks are unavailable")),
-    pytest.param(1.0, [(2, [((6,), 11), ((6,), 11)], 1, 1)], id="fractional-free-budget",
+    pytest.param(0.25, [(1, [((), None)], 1, 0)], id="small-host",
+                 marks=pytest.mark.variant("a lone run that fits a budget under 2 starts at width 1, not after the wait")),
+    pytest.param(1.0, [(2, [((6,), 11.5), ((6,), 11.5)], 1, 1)], id="fractional-free-budget",
                  marks=pytest.mark.variant("count waiting while free budget is positive and too small to admit a run")),
     pytest.param(1.0, [(1, [((6, 6), 12), ((6, 6), 12)], None, 0)], id="cancelled-wait",
                  marks=pytest.mark.variant("cancellation during a budget wait releases the slot and never launches")),
@@ -137,6 +139,7 @@ def test_check_width(db, check_workspace, brindle_home, monkeypatch, utilization
     dead_pid = os.getpid() + 1
     monkeypatch.setattr(check_share.procs, "alive", lambda pid: pid == os.getpid())
     config_keys = ("BRINDLE_CHECK_CPUS", "PYTEST_XDIST_AUTO_NUM_WORKERS", "VITEST_MAX_WORKERS")
+    holders = []
 
     for i, (waiting, snapshots, expected, idle_wait) in enumerate(steps):
         waits.clear()
@@ -150,7 +153,9 @@ def test_check_width(db, check_workspace, brindle_home, monkeypatch, utilization
                         queued = gates._enqueue(queue, time.time(), 1)
                         fake_tickets.callback(gates._dequeue, queued)
                 widths, load = next(samples)
-                for path in locks.glob("check-running-fake-*.json"):
+                while holders:
+                    holders.pop().close()
+                for path in locks.glob("check-running-fake-*"):
                     path.unlink()
                 for j, width in enumerate(widths):
                     path = locks / f"check-running-fake-{j}.json"
@@ -158,6 +163,10 @@ def test_check_width(db, check_workspace, brindle_home, monkeypatch, utilization
                         "pid": dead_pid if width < 0 else os.getpid(), "width": abs(width),
                         "started_at": time.time(), "session_id": "fake", "kind": "review",
                     }), encoding="utf-8")
+                    lock = open(path.with_suffix(".lock"), "a")
+                    if width >= 0:       # a negative width is a dead holder's: its lock is free
+                        filelock.acquire(lock, blocking=False)
+                    holders.append(lock)
                 return load
 
             def check(cmd, cwd, env, cap):
@@ -202,23 +211,19 @@ def test_merge_gate_records_running_ticket(db, repo, check_workspace, monkeypatc
     assert check_share.running_tickets() == []
 
 
-def test_ticket_for_dead_pid_is_ignored(brindle_home, monkeypatch):
+@pytest.mark.variant("a dead holder's ticket stays dead even when its pid now belongs to a live process")
+def test_ticket_of_dead_holder_is_ignored_and_removed(brindle_home):
     locks = brindle_home / "locks"
     locks.mkdir(parents=True, exist_ok=True)
-    dead_pid = os.getpid() + 1
-    (locks / "check-running-dead.json").write_text(json.dumps({
-        "pid": dead_pid, "width": 2, "started_at": time.time(), "session_id": "old", "kind": "review",
+    abandoned = locks / "check-running-dead.json"
+    abandoned.write_text(json.dumps({
+        "pid": os.getpid(), "width": 2, "started_at": time.time(), "session_id": "old", "kind": "review",
     }), encoding="utf-8")
-    probe = check_share.procs.pidctl.probe
-
-    def probe_pid(pid):
-        if pid == dead_pid:
-            raise ProcessLookupError
-        return probe(pid)
-
-    monkeypatch.setattr(check_share.procs.pidctl, "probe", probe_pid)
+    abandoned.with_suffix(".lock").touch()     # its holder died: nobody holds the lock
     with check_share.running_ticket(locks, width=2, kind="review", session_id="live"):
         assert [ticket.session_id for ticket in check_share.running_tickets()] == ["live"]
+    assert not abandoned.exists() and not abandoned.with_suffix(".lock").exists()
+    assert list(locks.glob("check-running-*")) == []
 
 
 @pytest.mark.parametrize("error", [
@@ -244,9 +249,9 @@ def test_counters_aggregate_attempts_and_slot_wait_by_kind(db, check_workspace, 
 
     @contextmanager
     def delayed_slot(*args, **kwargs):
-        with slot(*args, **kwargs):
+        with slot(*args, **kwargs) as publish:
             clock[0] += 2.5
-            yield
+            yield publish
 
     monkeypatch.setattr(gates, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
     monkeypatch.setattr(gates, "_check_slot", delayed_slot)
