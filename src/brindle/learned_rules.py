@@ -801,15 +801,19 @@ def _shareable(db: DB, ids: set[int]) -> set[int]:
 class Team:
     """The machine's part of pooled findings and the rules index for one repository."""
 
-    def __init__(self, db: DB, repo_root: str, address: str, api) -> None:
+    def __init__(self, db: DB, repo_root: str, address: str, api, sub: str) -> None:
         self.db, self.repo_root, self.address, self.api = db, repo_root, address, api
+        self.org, self.sub = api.org, sub       # the verified account this Team was made for
 
     def linked(self) -> bool:
-        """Whether a live channel of the org still links the repository: read again before each call
-        that reads or sends, since a grouping's model call can outlast the link."""
+        """Whether the verified account this Team was made for is still the one signed in here and the
+        one the cache is for, and a live channel of its org still links the repository: read again before
+        each call that reads or sends, since a grouping's model call can outlast the link or the sign-in
+        (another member of the same org included)."""
         from brindle import chat_cache
 
-        return chat_cache.repo_linked(self.db, self.api.org, self.address)
+        return _same_account(self.db, self.org, self.sub) and chat_cache.repo_linked(
+            self.db, self.org, self.address)
 
     def pooled(self) -> list[dict]:
         """The keys teammates' machines have already pooled for this repository (request R1); empty
@@ -874,7 +878,7 @@ class Team:
         if not self.linked():
             return False
         index = rules_index(self.repo_root, self.address)
-        org = self.api.org
+        org = self.org
         if chat_cache.person(self.db, org, f"index:{self.address}") == index["hash"]:
             return False
         if not self.linked():
@@ -884,26 +888,47 @@ class Team:
         return True
 
 
+def _same_account(db: DB, org: str, sub: str) -> bool:
+    """Whether the verified signed-in account is still ``(org, sub)`` and the chat cache of ``org`` is
+    still that subject's. A sign-in that can't be read, or anything unknown, is not the same account."""
+    from brindle import chat_cache
+    from brindle.pro import chat_link
+
+    try:
+        return (chat_link.signed_in_account() == (org, sub)
+                and (chat_cache.person(db, org, "me") or {}).get("sub") == sub)
+    except Exception:  # noqa: BLE001 -- unknown is not the same account: nothing is read or sent
+        log.debug("brindle: couldn't confirm the Team chat account", exc_info=True)
+        return False
+
+
 def _team(db: DB, repo_root: str, api=None) -> Team | None:
-    """The repository's Team, or None: Team chat off or signed out here, no address, or no live channel of
-    the org that links the repository (findings and the index go only where the person linked it)."""
+    """The repository's Team, bound to the verified signed-in org and subject, or None: Team chat off or
+    signed out here, a cache that is another member's, no address, or no live channel of the org that
+    links the repository (findings and the index go only where the person linked it)."""
     from brindle import chat_cache
 
     try:
-        if api is None:
-            from brindle.pro import chat_link
+        from brindle.pro import chat_link
 
-            org = chat_link.signed_in_org()
-            if not org or not (chat_cache.person(db, org, "me") or {}).get("sub"):
-                return None
+        account = chat_link.signed_in_account()
+        if not account:
+            return None
+        org, sub = account
+        if api is not None and api.org != org:
+            return None
+        if not _same_account(db, org, sub):
+            return None
+        if api is None:
             api = chat_link.ChatApi(org)
+            api.pinned_sub = sub        # its calls go out with this subject's credentials or not at all
         address = chat_cache.repo_address(repo_root)
-        if not chat_cache.repo_linked(db, api.org, address):
+        if not chat_cache.repo_linked(db, org, address):
             return None
     except Exception:  # noqa: BLE001 -- sharing with the team never fails the local grouping
         log.debug("brindle: no Team chat for %s", repo_root, exc_info=True)
         return None
-    return Team(db, repo_root, address, api)
+    return Team(db, repo_root, address, api, sub)
 
 
 def rules_index(repo_root: str, address: str) -> dict:
