@@ -4767,6 +4767,23 @@
               "title": "Conv",
               "type": "string"
             },
+            "operation": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "post",
+                    "edit",
+                    "delete"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Operation"
+            },
             "root": {
               "anyOf": [
                 {
@@ -4778,6 +4795,18 @@
               ],
               "default": null,
               "title": "Root"
+            },
+            "seq": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Seq"
             },
             "state": {
               "default": "waiting",
@@ -5339,6 +5368,23 @@
           "title": "Conv",
           "type": "string"
         },
+        "operation": {
+          "anyOf": [
+            {
+              "enum": [
+                "post",
+                "edit",
+                "delete"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Operation"
+        },
         "root": {
           "anyOf": [
             {
@@ -5350,6 +5396,18 @@
           ],
           "default": null,
           "title": "Root"
+        },
+        "seq": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seq"
         },
         "state": {
           "default": "waiting",

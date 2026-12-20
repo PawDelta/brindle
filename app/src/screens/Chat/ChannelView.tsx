@@ -128,6 +128,11 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
     if (target && loaded) void through(target.seq);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, loaded, conv]);
+  // The panel reads its parent from the channel, without moving the channel's scroll target.
+  useEffect(() => {
+    if (root !== undefined && loaded) void through(root);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [root, loaded, conv]);
 
   const openThread = (seq: number) => {
     setRoot(seq);
