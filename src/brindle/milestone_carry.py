@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from brindle.db import DB, Milestone
 
 
-_KINDS = ("after_push", "push_snapshot", "push_failure")
+_KINDS = ("after_push", "push_snapshot", "push_failure", "push_follows")
 
 
 def after_push_marks(db: DB, milestone: Milestone) -> dict[str, str]:
