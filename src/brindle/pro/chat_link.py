@@ -1523,14 +1523,20 @@ class ChatLink:
             events = sorted((e for e in page.get("events") or []
                              if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
                             key=lambda e: e["seq"])
+            stale = False
             for event in events:
                 if self._gen != gen:
-                    return
+                    stale = True
+                    break
                 await self.on_person_event(event)
                 if not await self._db(self._move_cursor, gen, int(event["seq"])):
+                    stale = True
+                    break
+            # A stale page is dropped, not a wake-up heard meanwhile (it may be the one that switches chat
+            # on again): that is read again from the top, as the cache stands now.
+            if stale or not (page.get("more") and events):
+                if not self._person_again:
                     return
-            if not (page.get("more") and events) and not self._person_again:
-                return
 
     def _move_cursor(self, db: DB, gen: int, seq: int) -> bool:
         """The person log's cursor past ``seq``, unless Team chat was switched off since its page was
