@@ -14,12 +14,13 @@ import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import { planCardRoute } from "../Library/libraryStages";
 import type { ChatMention, ChatWorkDTO, ChatWorkRow } from "../../store/chat";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { SessionsContext } from "../../store/sessions";
-import { useStore } from "../../store/useStore";
+import { useAppState, useStore } from "../../store/useStore";
 import type { NativeEvent } from "../Session/Native/events";
 import { useLogReader, useSessionLog } from "../Session/Native/NativeSurface";
 import { build } from "../Session/Native/turns";
-import { newClientId, useAccountGuard } from "./Pending";
+import { newClientId } from "./Pending";
 import { workLabel, workTone } from "./SupervisorChip";
 
 /* How a session is addressed in a message: its owner's handle and its tag ("maya.cache"). The server
@@ -81,22 +82,22 @@ export function ActiveWorkPanel({ client, conv, navigate, onClose, focus }: { cl
 /* Tell: a note to the session, posted in the channel as a message that mentions it. */
 function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient; conv: string; row: ChatWorkRow; owner: string; onClose(): void }) {
   const store = useStore();
-  const begin = useAccountGuard();
+  const account = verifiedChatAccount(useAppState((s) => s.chat));
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const name = sessionHandle(owner, row.tag, row.session);
   const send = () => {
     const note = text.trim();
-    if (!note || busy) return;
+    if (!note || busy || !account || !chatAccountFresh(store.getState().chat, account)) return;
     setBusy(true);
     setError(null);
-    const stale = begin();
-    client.chatPost(conv, { text: `@${name} ${note}`, client_id: newClientId(), mentions: [tellMention(row, owner)] }).then((pending) => {
-      if (stale()) return;
+    client.chatPost(conv, { text: `@${name} ${note}`, client_id: newClientId(), mentions: [tellMention(row, owner)] }, account).then((pending) => {
+      if (!chatAccountFresh(store.getState().chat, account)) return;
       store.dispatch({ type: "chat_pending", pending: { ...pending, conv: pending.conv ?? conv, root: pending.root ?? null } });
       onClose();
     }, (e: unknown) => {
+      if (!chatAccountFresh(store.getState().chat, account)) return;
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     });
@@ -108,7 +109,7 @@ function TellSheet({ client, conv, row, owner, onClose }: { client: DaemonClient
           {error && <span role="alert" className="text-[12.5px] text-sap">{error}</span>}
           <span className="flex-1" />
           <button type="button" className={quiet} onClick={onClose}>Cancel</button>
-          <button type="button" className={main} data-testid="tell-send" disabled={busy || !text.trim()} onClick={send}>Tell</button>
+          <button type="button" className={main} data-testid="tell-send" disabled={busy || !account || !text.trim()} onClick={send}>Tell</button>
         </div>
       )}>
       <p className="mb-2 text-[12.5px] text-ink-2">Posted in this channel. The session reads it as information from you, never as its owner's instruction.</p>

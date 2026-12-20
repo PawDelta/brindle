@@ -157,5 +157,25 @@ describe("the chat slice", () => {
     dispatch({ type: "chat_open", conv: "c_general", root: 1 });                     // and back again: a new opening
     dispatch({ type: "chat_page", conv: "c_general", root: 1, page: await lateThread, gen: s.chat.gen, asked: 0, opened: thread });
     expect(chatWindow(s.chat, "c_general", 1)!.messages).toEqual([]);
+
+    // Reconnect reports only a higher floor. Both loaded rows and delayed reads predate it.
+    const conv = "c_general";
+    const { gen } = s.chat;
+    const channelPage = { type: "chat_page", conv, gen, asked: 2, opened: w.opened,
+      page: await client.chatMessages(conv) } as const;
+    const threadPage = { type: "chat_page", conv, root: 1, gen, asked: 0,
+      opened: chatWindow(s.chat, conv, 1)!.opened, page: await lateThread } as const;
+    dispatch(threadPage);
+    expect(chatWindow(s.chat, conv, 1)!.messages).toHaveLength(1);
+    const other = chatWindow(s.chat, conv, 2);
+    const state = { ...await client.chatState(), conversations: [{ ...s.chat.convs[conv], floor: 2 }] };
+    dispatch({ type: "chat_state", state });
+    expect(chatWindow(s.chat, conv)!.messages.some((m) => m.seq < 2)).toBe(false);
+    expect(chatWindow(s.chat, conv, 1)!.messages).toEqual([]);
+    expect(chatWindow(s.chat, conv, 2)).toBe(other);
+    const refreshed = s.chat;
+    dispatch(channelPage);
+    dispatch(threadPage);
+    expect(s.chat).toBe(refreshed);
   });
 });

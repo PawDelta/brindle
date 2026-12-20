@@ -15,6 +15,7 @@ import { DaemonError } from "../api/errors";
 import { chatChanged } from "../api/events";
 import type { OpenUrl } from "../api/open";
 import type { ChatSessionDTO } from "../store/chat";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../store/chatAccount";
 import type { Route, SessionRef } from "../routes";
 import type { AppStore } from "../store/store";
 import { useGoal } from "../screens/Session/GoalPanel";
@@ -61,8 +62,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
   const paused = row ? pausedNow(row, rootAgent) : false;
   const closeSession = useCloseSession(navigate);
   // The session route needs the bootstrapped account, even for a session that is never offered.
-  const chatAccount = useAppState(({ chat }) =>
-    chat.on && chat.org && chat.me?.sub ? JSON.stringify([chat.org, chat.me.sub]) : null);
+  const chatAccount = verifiedChatAccount(useAppState((s) => s.chat));
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const saving = useRef(false);
@@ -142,7 +142,7 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
           {renameError}
         </p>
       )}
-      {chatAccount && <ChatTag key={chatAccount} client={client} root={root} />}
+      {chatAccount && <ChatTag key={JSON.stringify([root, chatAccount])} client={client} root={root} account={chatAccount} />}
       {sidebarChanges.shown && (
         <ChangesRow
           client={client}
@@ -209,7 +209,8 @@ function heldShare(got: ChatSessionDTO) {
 /* Team chat (s3, UC-30): the session's chat tag, renamed inline. Teammates address the session as
    "@<handle>.<tag>"; messages that used the old tag keep it. A tag another live session of the person's
    holds is refused with one that is free, offered in place. The daemon answers with the tag it keeps. */
-function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
+function ChatTag({ client, root, account }: { client: DaemonClient; root: string; account: ChatAccount }) {
+  const store = useStore();
   const [tag, setTag] = useState<string | null>(null);
   // The person's stored private switch, whether the session is offered to the team now, and the log delete
   // it owes, as the daemon holds them; null until read.
@@ -267,17 +268,22 @@ function ChatTag({ client, root }: { client: DaemonClient; root: string }) {
   // daemon keeps the switch before it asks the server to delete, so a refusal is read again: what it holds
   // is what shows, and a delete that waits on the server (offline) is told apart from a switch that failed.
   const switchPrivate = (want: boolean) => {
-    if (privState.kind === "busy") return;
+    const fresh = () => chatAccountFresh(store.getState().chat, account);
+    if (privState.kind === "busy" || !fresh()) return;
     setPrivState({ kind: "busy" });
     reads.current++;
-    client.chatSessionPrivate(root, want).then((got) => {
+    client.chatSessionPrivate(root, want, account).then((got) => {
+      if (!fresh()) return;
       reads.current++;
       const held = heldShare(got);
       if (held) setShare(held);
       setPrivState({ kind: "idle" });
     }, async (e: unknown) => {
-      // Whatever the refusal, what the daemon holds is what shows: the switch it kept, and the delete it owes.
-      const held = await client.chatSession(root).then(heldShare, () => null);
+      if (!fresh()) return;
+      // A partial delete can leave the switch applied. Never read another account's switch after a mismatch.
+      const held = e instanceof DaemonError && e.code === "account_changed" ? null
+        : await client.chatSession(root).then(heldShare, () => null);
+      if (!fresh()) return;
       reads.current++;
       if (held) setShare(held);
       // Not an error when the daemon did keep the switch asked for: the delete's state says the rest.

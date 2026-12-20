@@ -2323,14 +2323,14 @@ export class DaemonClient {
     return this.get<ChatPageDTO>(`${chatConvPath(conv)}/threads/${root}`, query);
   }
 
-  chatPost(conv: string, send: ChatSendDTO) {
-    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/messages`, send);
+  chatPost(conv: string, send: ChatSendDTO, account?: ChatAccount) {
+    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/messages`, send, expectedAccount(account));
   }
 
   /* Team chat l2: a file's bytes ({name, data_base64}, never a path) into the outbox; a message names it by the
      returned `file` key in `files`, and it is uploaded (masked, if text) before that message. */
-  chatUpload(conv: string, attachment: ChatAttachmentDTO) {
-    return this.post<ChatFileDTO>(`${chatConvPath(conv)}/files`, attachment);
+  chatUpload(conv: string, attachment: ChatAttachmentDTO, account?: ChatAccount) {
+    return this.post<ChatFileDTO>(`${chatConvPath(conv)}/files`, attachment, expectedAccount(account));
   }
 
   /* A file a message carries, by its server id, as bytes (kept on this machine once fetched). */
@@ -2523,8 +2523,8 @@ export class DaemonClient {
     return this.patch<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/tag`, { tag });
   }
 
-  chatSessionPrivate(root: string, isPrivate: boolean) {
-    return this.put<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/private`, { private: isPrivate });
+  chatSessionPrivate(root: string, isPrivate: boolean, account?: ChatAccount) {
+    return this.put<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/private`, { private: isPrivate }, expectedAccount(account));
   }
 
   chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction" }, account?: ChatAccount) {
