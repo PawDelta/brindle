@@ -160,6 +160,40 @@ def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatc
     assert not plan_outbox.chat_rows(DB(), api.sub, f"{api.org}/c_general")
 
 
+def test_refused_request_stays_on_channel_until_resent_or_discarded(monkeypatch):
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
+    api = ThreadApi(convs={"c_general": [first]})
+    signed_in(monkeypatch, api)
+    db = DB()
+    synced(db, "c_general", [first])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    channel = "/v1/chat/conversations/c_general"
+    ask = {"client_id": K1, "to": "usr_jon", "doc": "doc_plan", "title": "Billing plan", "text": "Details"}
+    queued = client.post(f"{channel}/ask-teammate", json=ask)
+    assert queued.status_code == 202
+    assert queued.json() == {"client_id": K1, "conv": "c_general", "state": "waiting"}
+    doc = f"{ORG}/c_general"
+    plan_outbox.queue_chat(db, api.sub, doc, (K2, "/requests/r1/act", {"action": "reject"}), kind="request")
+
+    def pending():
+        return client.get(f"{channel}/messages").json()["pending"]
+
+    row, = pending()
+    assert (row["client_id"], row["operation"], row["text"], row["state"]) == (K1, "request", ask["title"], "waiting")
+    plan_outbox.refuse_chat(db.conn, doc)
+    assert pending() == [{**row, "state": "refused", "code": "forbidden"}]
+    assert client.get(f"{channel}/threads/1").json()["pending"] == []
+    outbox = f"/v1/chat/outbox/{K1}"
+    assert client.post(f"{outbox}/send", json={}).status_code == 202
+    assert pending() == [row]
+    plan_outbox.refuse_chat(db.conn, doc)
+    assert client.delete(outbox).is_success
+    assert pending() == []
+    stale = {"expected_org": ORG, "expected_sub": "usr_other"}
+    assert client.post(f"{channel}/ask-teammate", params=stale, json=ask).status_code == 409
+    assert pending() == []
+
+
 def test_refused_mutation_returns_on_its_own_page_until_resent_or_discarded(monkeypatch):
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
     api = ThreadApi(convs={"c_general": [first]})
