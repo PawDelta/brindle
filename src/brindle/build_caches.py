@@ -100,9 +100,21 @@ def managed_cache(target: str | None, cwd: str | Path | None = None) -> Path | N
     top = (brindle_home() / CACHE_DIR).resolve()
     where = Path(target).expanduser()
     where = (Path(cwd or os.getcwd()) / where if not where.is_absolute() else where).resolve()
-    if where == top or not where.is_relative_to(top) or where.relative_to(top).parts[0] == IN_USE:
-        return None
-    return top / where.relative_to(top).parts[0]
+
+    def same(a: Path, b: Path) -> bool:
+        # By identity, not spelling: a case-insensitive volume takes Cache for cache.
+        try:
+            return a == b or os.path.samefile(a, b)
+        except OSError:
+            return False
+
+    for child in (where, *where.parents):
+        if child.parent == child or not same(child.parent, top):
+            continue
+        # The managed cache as it is spelled on disk, so every user names it alike.
+        name = next((e.name for e in top.iterdir() if same(e, child)), child.name) if top.is_dir() else child.name
+        return None if name == IN_USE else top / name
+    return None
 
 
 @contextmanager

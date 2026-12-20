@@ -1495,7 +1495,9 @@ def test_shared_cache_sweeps_cargo_1_100_copies_by_their_folder(db, shared_cache
 @pytest.mark.parametrize("how", [pytest.param("a relative override, read from the build's own folder", marks=pytest.mark.variant(
                                      "a relative target read from the sweep's folder names no cache, so nothing is leased")),
                                  pytest.param("the cache is removed and rebuilt while leased", marks=pytest.mark.variant(
-                                     "a lease inside the cache would go with it, and a new one could be taken"))])
+                                     "a lease inside the cache would go with it, and a new one could be taken")),
+                                 pytest.param("the cache folder spelled in another case", marks=pytest.mark.variant(
+                                     "a case alias on a case-insensitive volume names the same cache"))])
 def test_a_leased_cache_stays_out_of_the_sweeps_reach(db, tmp_path, how):
     cache = disk.cache_top() / "repo-0123456789ab"
     (cache / "cargo-target").mkdir(parents=True)
@@ -1503,6 +1505,10 @@ def test_a_leased_cache_stays_out_of_the_sweeps_reach(db, tmp_path, how):
     checkout.mkdir()
     target = (os.path.relpath(cache / "cargo-target", checkout) if how.startswith("a relative")
               else str(cache / "cargo-target"))
+    if how.endswith("another case"):
+        target = str(cache.parent.with_name(cache.parent.name.upper()) / cache.name / "cargo-target")
+        if not os.path.isdir(target):
+            pytest.skip("the volume tells case apart")
     with build_caches.in_use({"CARGO_TARGET_DIR": target}, checkout):
         if how.startswith("the cache is removed"):
             shutil.rmtree(cache)
