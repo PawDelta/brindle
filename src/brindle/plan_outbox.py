@@ -521,7 +521,9 @@ def sweep_abandoned_files(conn, prefix, before):
         if staged is not None and staged >= before:
             continue
         conn.execute("DELETE FROM plan_outbox WHERE seq=?", (row["seq"],))
-        if staged is not None and not conn.execute("SELECT 1 FROM chat_files WHERE path=?", (path,)).fetchone():
+        held = conn.execute("SELECT 1 FROM chat_files WHERE path=?",
+                            (path,)).fetchone()  # spelling-ok: send_file stores this row's own path string
+        if staged is not None and not held:
             paths.append(path)
     return paths
 
