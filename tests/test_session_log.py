@@ -908,6 +908,7 @@ def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_as
     assert "answered your question" in mail[0]["body"]
 
 
+@pytest.mark.variant("a thread longer than one server page: the answer went to an earlier question's session")
 def test_s2_an_answer_deep_in_a_long_thread_reaches_the_session_whose_question_precedes_it(tmp_path, monkeypatch):
     # A reply past the server's first page of 100 answers the newest question before it (120, root_1's),
     # not the newest one that page happens to hold (10, root_2's).

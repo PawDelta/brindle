@@ -1417,6 +1417,7 @@ def test_verb_selection_read_returns_only_the_requested_item(db, tmp_path, monke
     assert [t.split()[0] for t in text.splitlines() if t.startswith("chat:")] == [f"chat:{conv}:{x}" for x in lines]
 
 
+@pytest.mark.variant("a thread longer than one server page: team_read of a reply past it answered not found")
 def test_verb_read_finds_a_reply_past_the_first_page_of_a_long_thread(db, tmp_path, monkeypatch):
     from brindle import chat_verbs
 
