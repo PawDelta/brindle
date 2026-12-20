@@ -3563,7 +3563,8 @@ export class FakeDaemon {
       const shown = query.after !== undefined ? window.slice(0, limit) : window.slice(-limit);
       const floor = convs.find((c) => c.conv === conv)?.floor ?? 0;
       return { messages: shown.map((m) => chatPostOut(m, me)), more: (shown[0]?.seq ?? Infinity) > (rows[0]?.seq ?? Infinity),
-        pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root).map(chatPendingOut),
+        pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root &&
+          (!p.operation || p.operation === "post" || p.state === "refused")).map(chatPendingOut),
         have: head, head, floor, stale: false };
     };
     const acknowledgement = ({ operation, seq, ...row }: ChatPendingDTO) => json(chatPendingOut(row), 202);
