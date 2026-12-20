@@ -146,8 +146,29 @@ def schema(verb: str) -> dict:
 
 
 class _Ctx:
-    def __init__(self, db: Any, org: str, sub: str, link: Any, root_id: str) -> None:
+    def __init__(self, db: Any, org: str, sub: str, link: Any, root_id: str, linked: str | None = None) -> None:
         self.db, self.org, self.sub, self.link, self.root_id = db, org, sub, link, root_id
+        # An ordinary offered session's linked channel: the one channel its chat reads, searches, lists, posts
+        # and attachments reach (never a DM or another channel). None for a session kept to its work request,
+        # which _request_scope keeps narrower still.
+        self.linked = linked
+
+
+LINKED_ONLY = "this session's Team chat is its repository's linked channel only"
+
+
+def _linked(db: Any, org: str, root_id: str) -> str:
+    """The channel ``root_id`` is offered in, for ``org``: a live channel (never a DM) the person is in.
+    Raises when it can't be told."""
+    from brindle import chat_cache
+    from brindle.pro import session_log
+
+    found = session_log.row(db, root_id) or {}
+    conv = found.get("conv")
+    row = chat_cache.conv_row(db, org, conv) if conv and found.get("org") == org else None
+    if not row or row.get("ended_at") or row.get("type") != "channel":
+        raise VerbError(LINKED_ONLY + ", and it isn't known here")
+    return conv
 
 
 def allowed(db: Any, agent_id: str) -> str | None:
@@ -230,6 +251,9 @@ def run(db: Any, agent_id: str, verb: str, args: Args) -> str:
             waiting = _request_scope(ctx, verb, args)
             if waiting is not None:
                 return waiting
+        else:
+            with _cache_read(db, sub, link):
+                ctx.linked = _linked(db, org, root_id)
         if verb not in ("team_search", "team_read", "team_list"):
             return _DAEMON[verb](ctx, args)
         with _cache_read(db, sub, link):        # rows read for this account are discarded if another took the cache
@@ -271,7 +295,11 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
         except ValueError:
             title = ""
         if want in (row["conv"], title):
+            if ctx.linked is not None and row["conv"] != ctx.linked:
+                break           # the same refusal as a channel the person isn't in: nothing told of it
             return {**row, "name": title}
+    if ctx.linked is not None:
+        raise VerbError(f"{LINKED_ONLY}: not {name!r}")
     raise VerbError(f"you are in no channel {name!r}; team_list with area chat lists yours")
 
 
@@ -329,7 +357,7 @@ def _search(ctx: _Ctx, args: Args) -> str:
         return _data([f"{h.get('id')}: {h.get('snippet')}" for h in hits.get("hits") or [] if isinstance(h, dict)])
     if args.get("cursor"):
         raise VerbError("chat search has no pages: narrow it with channel, sender, after, before or thread")
-    conv = _channel(ctx, args["channel"])["conv"] if args.get("channel") else None
+    conv = _channel(ctx, args["channel"])["conv"] if args.get("channel") else ctx.linked
     limit = max(1, min(int(args.get("limit") or 10), 20))
     thread = str(args.get("thread") or "").strip() or None
     if thread is not None and thread not in chat_cache.SEARCH_THREAD:
@@ -361,6 +389,8 @@ def _read(ctx: _Ctx, args: Args) -> str:
         files = doc.get("files") if isinstance(doc.get("files"), list) else []
         return _data([str(f.get("md") or "") for f in files if isinstance(f, dict)] or [json.dumps(doc)[:20000]])
     conv, seq, root = _parse(ident)
+    if ctx.linked is not None and conv != ctx.linked:
+        raise VerbError(LINKED_ONLY)
     row = chat_cache.conv_row(ctx.db, ctx.org, conv)
     if row is None or row.get("ended_at"):
         raise VerbError("you are not in that conversation")
@@ -387,7 +417,8 @@ def _list(ctx: _Ctx, args: Args) -> str:
     if (args.get("area") or "chat") != "chat":
         raise VerbError("this machine lists area chat; the Library board comes with card r2")
     if not args.get("channel"):
-        rows = [r for r in chat_cache.convs(ctx.db, ctx.org) if not r.get("ended_at")]
+        rows = [r for r in chat_cache.convs(ctx.db, ctx.org) if not r.get("ended_at")
+                and (ctx.linked is None or r["conv"] == ctx.linked)]
         return _data([f"{r['conv']} {r.get('type') or ''} #{json.loads(r.get('row') or '{}').get('name') or ''}"
                       for r in rows] or ["(no channels)"])
     row = _channel(ctx, args["channel"])
@@ -919,15 +950,19 @@ def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) 
         org, sub, link = _account(db)
         if (org, sub) != (ctx.org, ctx.sub):
             return None
+        if ctx.linked is not None:      # still offered in the same linked channel
+            with _cache_read(db, sub, link):
+                if _linked(db, org, ctx.root_id) != ctx.linked:
+                    return None
         repo_root = reqs[0].repo_root if reqs else None
         cfg = load_repo_config(repo_root)
         rules = permissions.all_rules(repo_root)
         if any(permissions.decide(r, checks=cfg.checks, rules=rules, session=ctx.root_id,
                                   preset_required=required).decision == "deny" for r in reqs):
             return None
-    except (ServiceError, OSError, ValueError):
+    except (ServiceError, VerbError, OSError, ValueError):
         return None
-    return _Ctx(db, org, sub, link, ctx.root_id)
+    return _Ctx(db, org, sub, link, ctx.root_id, ctx.linked)
 
 
 def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, found: list[tuple[Any, bytes]]) -> str:

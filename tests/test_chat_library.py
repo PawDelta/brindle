@@ -227,6 +227,47 @@ def test_a_supervisors_attachment_card_is_held_by_the_daemon_outlives_its_turn_a
     assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["file", "chat"]
 
 
+def test_linked_channel_an_offered_lead_reads_searches_lists_posts_and_attaches_only_in_its_linked_channel(
+        db, tmp_path, monkeypatch):
+    other, dm = "d" * 32, "e" * 32
+
+    def said(conv: str) -> dict:
+        return {"t": "message", "seq": 1, "id": f"{conv}:1", "at": 1, "by": ME, "text": f"billing in {conv[:4]}"}
+
+    api = LibraryApi(convs={conv: [said(conv)] for conv in (CONV, other, dm)})
+    api.types[dm] = "dm"
+    signed_in(monkeypatch, api)
+    for conv in (CONV, other, dm):
+        synced(db, conv, [said(conv)])
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / "plan.md").write_text("the plan\n")
+    ws = Workspace("ws", str(worktree), "work", "main", "main", None, str(worktree), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    session_log.note_offered(db, "boss", ORG, CONV)
+    started = []
+    monkeypatch.setattr(chat_verbs, "_background", started.append)
+
+    found = chat_verbs.run(db, "boss", "team_search", {"query": "billing"})
+    assert f"chat:{CONV}:1" in found and other not in found and dm not in found
+    listed = chat_verbs.run(db, "boss", "team_list", {})
+    assert CONV in listed and other not in listed and dm not in listed
+    assert "billing" in chat_verbs.run(db, "boss", "team_read", {"id": f"chat:{CONV}:1"})
+    for conv in (other, dm):
+        for verb, args in (("team_search", {"query": "billing", "channel": conv}),
+                           ("team_read", {"id": f"chat:{conv}:1"}),
+                           ("team_list", {"channel": conv}),
+                           ("team_post_message", {"channel": conv, "kind": "update", "text": "hi"}),
+                           ("team_post_message", {"channel": conv, "kind": "update", "text": "hi",
+                                                  "files": ["plan.md"]})):
+            with pytest.raises(chat_verbs.VerbError):
+                chat_verbs.run(db, "boss", verb, args)
+    assert started == [] and plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{other}") == []
+    chat_verbs.run(db, "boss", "team_post_message", {"channel": CONV, "kind": "update", "text": "hi"})
+    assert [r["kind"] for r in plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{CONV}")] == ["chat"]
+
+
 def test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_attachment_waits_for_its_owner_or_the_policy(
         db, tmp_path, monkeypatch):
     plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "text": "the plan",
