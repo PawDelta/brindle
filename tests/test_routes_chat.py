@@ -56,6 +56,24 @@ def synced(db: DB, conv: str, events: list[dict]) -> None:
     chat_cache.apply_events(db, ORG, conv, events)
 
 
+def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
+    from brindle.daemon.routes_chat import _expected_account
+    from brindle.service.errors import ServiceError
+
+    api = ThreadApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    db = DB()
+    mine = {"expected_org": api.org, "expected_sub": api.sub}
+    assert _expected_account(db, mine) == (api.org, api.sub, link)
+    assert _expected_account(db, {}) == (api.org, api.sub, link)
+    for params, code in (({**mine, "expected_sub": "usr_other"}, "account_changed"),
+                         ({**mine, "expected_org": "org_other"}, "account_changed"),
+                         ({"expected_org": api.org}, "invalid")):
+        with pytest.raises(ServiceError) as got:
+            _expected_account(db, params)
+        assert got.value.code == code
+
+
 def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatch):
     api = ThreadApi(convs={"c_general": []})
     signed_in(monkeypatch, api)
