@@ -738,9 +738,25 @@ class RefusingConnection(FakeConnection):
         self.poked.set()
 
 
-def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin():
+class RefusedThenClosedConnection(FakeConnection):
+    """Confirms the conversation's subscription, refuses the person's, and closes at once: the socket's
+    end is read before the refused subscription's own refresh has finished."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+
+    async def send(self, text: str) -> None:
+        await super().send(text)
+        frame = json.loads(text)
+        if frame.get("type") == "subscribe":
+            kind = "subscribe_error" if "/p/" in frame["channel"] else "subscribe_success"
+            self.frames.append(json.dumps({"type": kind, "id": frame["id"]}))
+
+
+@pytest.mark.parametrize("server", [RefusingConnection, RefusedThenClosedConnection])
+def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in_a_spin(server):
     api = SettingsApi(convs={"c_general": []})
-    conns = [RefusingConnection() for _ in range(3)]
+    conns = [server() for _ in range(3)]
     waits: list[float] = []
 
     async def wait(seconds: float) -> None:
@@ -757,6 +773,92 @@ def test_hold_a_person_subscription_the_server_keeps_ending_is_not_made_again_in
     asyncio.run(scenario())
     assert [sum(f["type"] == "subscribe" and "/p/" in f["channel"] for f in c.sent) for c in conns] == [1, 1, 1]
     assert waits == list(chat_link.live_docs.BACKOFF[:3])      # the backoff grows: no reconnect every second
+
+
+class SilentConnection(FakeConnection):
+    """Sends its frames, then nothing at all: no data, no ``ka``, and it never closes by itself."""
+
+    async def recv(self) -> str | None:
+        if self.frames:
+            return self.frames.pop(0)
+        await asyncio.Event().wait()
+        return None
+
+
+class FakeWriter:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def silent_server(monkeypatch, frames: list[dict]) -> tuple[chat_link.ChatTransport, SilentConnection, FakeWriter]:
+    """The real ``ChatTransport`` over a fake TCP stream and upgrade: the server says ``frames``."""
+    writer, conn = FakeWriter(), SilentConnection(frames)
+
+    async def open_connection(*args, **kwargs):
+        return object(), writer
+
+    async def upgrade(reader, stream, host, target, token):
+        return conn
+
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    monkeypatch.setattr(live_docs.WsConnection, "open", upgrade)
+    return chat_link.ChatTransport(lambda: ("https://pro.example", "tok")), conn, writer
+
+
+def test_socket_lifetime_a_socket_that_never_acknowledges_is_given_up_and_closed(monkeypatch):
+    transport, conn, writer = silent_server(monkeypatch, [])
+    monkeypatch.setattr(chat_link, "ACK_WAIT", 0.01, raising=False)
+
+    async def scenario() -> None:
+        await asyncio.wait_for(transport.connect("wss://127.0.0.1:9/chat/live"), 2)
+
+    with pytest.raises(ChatError):
+        asyncio.run(scenario())
+    assert conn.sent == [{"type": "auth", "token": "tok"}] and writer.closed
+
+
+def test_socket_lifetime_a_socket_quiet_past_the_acks_limit_is_closed_and_left(monkeypatch):
+    transport, conn, _writer = silent_server(monkeypatch, [{"type": "connection_ack", "connectionTimeoutMs": 10}])
+    link = ChatLink(FakeApi(convs={"c_general": []}), transport, clock=FakeClock())
+    link._address = lambda delivery: "wss://127.0.0.1:9/chat/live"
+
+    async def scenario() -> int | None:
+        try:
+            return await asyncio.wait_for(link.resume(), 2)
+        finally:
+            await link.stop()
+
+    assert asyncio.run(scenario()) is None
+    assert conn.closed and not link.live
+
+
+class BrokenConnection(FakeConnection):
+    """Acknowledged, then the socket breaks under the set-up's first subscription."""
+
+    async def send(self, text: str) -> None:
+        raise OSError("broken pipe")
+
+
+def test_socket_lifetime_a_failed_set_up_closes_its_socket_and_the_backoff_grows():
+    conns = [BrokenConnection([]) for _ in range(3)]
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 3:
+            link._stopping = True
+
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(*conns), clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        await link.run()
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert waits == list(live_docs.BACKOFF[:3]) and all(c.closed for c in conns)
 
 
 class OffLogApi(SettingsApi):
