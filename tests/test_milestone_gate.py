@@ -3,6 +3,7 @@ task serves a goal milestone runs that milestone's check, in full, on the
 exact code that merges, under the base lock; a failure blocks the merge,
 a pass is recorded at the merged commit. Runs the real ``pipeline.merge``
 on real worktrees; the checks are tiny commands that log each run (``ran``), written so cmd.exe runs them too."""
+import asyncio
 import json
 import os
 import time
@@ -15,7 +16,7 @@ from typer.testing import CliRunner
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
 from portable import append, py
-from brindle import autopilot, ci_client, cli, gates, git, pipeline, repos, tasks, workspaces
+from brindle import autopilot, ci_client, cli, gates, git, mcp_server, pipeline, repos, tasks, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Task
 from brindle.pro import license
@@ -199,13 +200,13 @@ def test_integration_milestone_runs_only_when_its_last_part_merges(db, repo, ses
 
 def test_after_push_arms_from_local_milestone_merge(db, session, monkeypatch):
     _, part, log = session
-    items = autopilot.milestone_items(db, "boss", [
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    asyncio.run(mcp_server.mcp.call_tool("set_goal", {"goal": "Publish", "milestones": [
         {"title": "Local", "check": "pytest"},
         {"title": "Other", "check": "pytest"},
         {"title": "CI", "check": "gh pr checks 678", "after_push": "678", "follows": ["Local"]},
         {"title": "All", "check": "gh pr checks 679", "after_push": "679"},
-    ])
-    autopilot.set_goal(db, "boss", "Publish", items)
+    ]}))
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: "old")
     for title in ("CI", "All"):
         db.record_check(milestone(db, title).id, True, "green", "old")

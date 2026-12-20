@@ -939,7 +939,8 @@ def set_goal(db: DB, root_id: str, goal: str,
             target = item[6] if len(item) > 6 else None
             follows = item[7] if len(item) > 7 else None
             if prev and (target != push_target(db, prev)
-                         or (target and (m.repo != prev.repo or follows != push_follows(db, prev)))):
+                         or (target and m.repo != prev.repo)
+                         or (target and _follow_set(follows) != _follow_set(push_follows(db, prev)))):
                 prev = None
             if target:
                 if follows is not None:
@@ -2019,6 +2020,10 @@ def push_target(db: DB, m: Milestone) -> str | None:
 def push_follows(db: DB, m: Milestone) -> list[str] | None:
     value = db.mark(m.root_id, f"push_follows:{m.id}")
     return json.loads(value) if value else None
+
+
+def _follow_set(titles: list[str] | None) -> set[str] | None:
+    return None if titles is None else set(titles)
 
 
 def remote_head(path: str, target: str) -> str | None:

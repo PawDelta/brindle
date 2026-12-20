@@ -607,9 +607,11 @@ def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_sessio
 @pytest.mark.variant("A rewritten push containing only the second worker's patch must stay pending")
 def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     _, ws = root
-    autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
-    m, = db.milestones("boss")
-    for worker in ("a", "b"):
+    for worker, follows in (("a", ["A", "B"]), ("b", ["B", "A"])):
+        autopilot.set_goal(db, "boss", "Publish", [
+            ("A", "true", None), ("B", "true", None),
+            ("CI", "gh pr checks 678", None, None, None, None, "678", follows)])
+        m = db.milestones("boss")[2]
         autopilot.wait_for_push(db, m, "678", worker, "old")
     pushed = "only-b"
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
@@ -620,8 +622,8 @@ def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green"))
     for pushed, expected in (("only-b", "pending"), ("both", "passed")):
-        autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(goal_audit=False))
-        assert db.milestones("boss")[0].status == expected
+        autopilot.check_milestones(db, "boss", ws, position=m.position, cfg=RepoConfig(goal_audit=False))
+        assert db.milestones("boss")[2].status == expected
 
 
 def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):

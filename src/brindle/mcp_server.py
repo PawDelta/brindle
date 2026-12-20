@@ -19,6 +19,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic import BaseModel, Field
+from typing_extensions import Required, TypedDict
 
 from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
 from brindle import supervisor_recovery
@@ -2387,8 +2388,19 @@ def _session(db: DB) -> tuple[str, Workspace] | str:
     return root_id, ws
 
 
+class _GoalMilestone(TypedDict, total=False):
+    title: Required[str]
+    check: str
+    detail: str
+    profile: str
+    repo: str
+    phase: str
+    after_push: str
+    follows: list[str]
+
+
 @mcp.tool()
-def set_goal(goal: str, milestones: list[dict[str, str]], detail: str | None = None,
+def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = None,
              summary: str | None = None, new_goal: bool = False,
              drop: list[str] | None = None) -> str:
     """Autopilot: record what we're building. Rewording the goal or adding
