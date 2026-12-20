@@ -547,3 +547,29 @@ def test_file_resend_does_not_requeue_files_of_a_message_discarded_meanwhile(db,
     assert discarded == [True] and reads[-1] == [("f1", str(copy))]
     assert [(r["client_id"], r["state"]) for r in plan_outbox.chat_rows(db, "usr_me", doc)] == [("f1", "refused")]
     assert outcome == "none"
+
+
+def test_retention_sweeps_abandoned_staged_files_and_keeps_referenced_ones(db, tmp_path):
+    from brindle import chat_cache
+
+    doc, now, day = "org_a/c_general", 2_000_000_000.0, chat_cache.DAY
+    copies = {}
+    for key, age in [("partial", 10), ("discarded", 10), ("refused", 10), ("flight", 10), ("fresh", 1)]:
+        copies[key] = tmp_path / f"{key}-note.txt"
+        copies[key].write_bytes(b"hello")
+        os.utime(copies[key], (now - age * day, now - age * day))    # the fake clock: staged ``age`` days ago
+        plan_outbox.queue_chat(db, "usr_me", doc, (key, "/files", {"name": "note.txt", "path": str(copies[key])}),
+                               kind="file")
+    # "partial": staged, and the person never sent the message. "discarded": its refused message was discarded.
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m_gone", "/messages", {"text": "x", "files": ["discarded"]}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m_refused", "/messages", {"text": "x", "files": ["refused"]}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("m_flight", "/messages", {"text": "x", "files": ["flight"]}))
+    db.conn.execute("UPDATE plan_outbox SET state='refused', code='forbidden' "
+                    "WHERE client_id IN ('discarded','m_gone','refused','m_refused')")
+    assert plan_outbox.discard_chat(db, "usr_me", doc, "m_gone")
+
+    chat_cache.apply_retention(db, "org_a", 7, now)
+
+    kept = [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", doc) if r["kind"] == "file"]
+    assert kept == ["refused", "flight", "fresh"]
+    assert sorted(k for k, path in copies.items() if path.exists()) == ["flight", "fresh", "refused"]

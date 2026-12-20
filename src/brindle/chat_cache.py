@@ -707,6 +707,8 @@ def apply_delete(db: DB, org: str, conv: str, seq: int, thread: int = 0) -> None
 def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     """Everything older than the organization's retention, with no server call, so an offline machine
     still honours it. How many messages were deleted."""
+    from brindle import plan_outbox
+
     if not isinstance(days, (int, float)) or days <= 0:
         return 0
     before = int(now - float(days) * DAY)
@@ -734,6 +736,8 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
                 c.execute("DELETE FROM chat_files WHERE org=? AND file=?", (org, file))
                 paths.append(path)
         gone = c.execute("DELETE FROM chat_messages WHERE org=? AND at>0 AND at<?", (org, before)).rowcount
+        # Staged copies no message will send (a post never sent, or a discarded one) expire with the rest.
+        paths.extend(plan_outbox.sweep_abandoned_files(c, f"{org}/", before))
     _unlink(paths)
     return gone
 

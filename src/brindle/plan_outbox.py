@@ -499,6 +499,33 @@ _STAGED = ("(o.kind='file' AND NOT EXISTS(SELECT 1 FROM plan_outbox m, "
            "AND f.value=o.client_id))")
 
 
+def sweep_abandoned_files(conn, prefix, before):
+    """Inside the caller's transaction: the waiting or refused ``file`` rows under ``prefix`` (``<org>/``)
+    that no waiting or refused message names (staged for a post never sent, or left by a discarded
+    message) and that were staged before ``before`` (dated by their copy, written as they were staged).
+    A row whose copy is gone can never be sent, so it goes whatever its age. Removes the rows and
+    returns the copies to unlink once the transaction commits; a copy the file cache also holds stays."""
+    rows = conn.execute(
+        "SELECT seq, payload FROM plan_outbox o WHERE kind='file' AND state IN ('waiting','refused') "
+        "AND substr(doc, 1, ?)=? AND NOT EXISTS(SELECT 1 FROM plan_outbox m, "
+        "json_each(CASE WHEN json_valid(m.payload) THEN m.payload END, '$.files') f "
+        "WHERE m.owner=o.owner AND m.doc=o.doc AND m.kind NOT IN ('plan','file') "
+        "AND m.state IN ('waiting','refused') AND f.value=o.client_id)", (len(prefix), prefix)).fetchall()
+    paths = []
+    for row in rows:
+        path = str(json.loads(row["payload"]).get("path") or "")
+        try:
+            staged = os.stat(path).st_mtime if path else None
+        except OSError:
+            staged = None
+        if staged is not None and staged >= before:
+            continue
+        conn.execute("DELETE FROM plan_outbox WHERE seq=?", (row["seq"],))
+        if staged is not None and not conn.execute("SELECT 1 FROM chat_files WHERE path=?", (path,)).fetchone():
+            paths.append(path)
+    return paths
+
+
 def chat_docs_waiting(db, owner, prefix):
     """The docs under ``prefix`` (``<org>/``) with a waiting chat row, oldest first; a staged file
     that no waiting message names yet does not count."""
