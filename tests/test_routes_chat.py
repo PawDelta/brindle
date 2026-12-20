@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -940,7 +942,8 @@ def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monk
     session_log.record_request(db, "boss", "req1", CONV, ORG, "restricted", seq=1, sub="usr_me")
     if case != "preset_gone":
         permissions.set_session_preset("boss", "restricted")
-    permissions.add_rule("other", f"{permissions.ATTACH_FILE}:{CONV}:plan.md", "allow")   # "Allow always" before
+    where = json.dumps({"path": "docs/plan.md", "repo": os.path.realpath(worktree)}, sort_keys=True)
+    permissions.add_rule("other", f"{permissions.ATTACH_FILE}:{CONV}:plan.md:{where}", "allow")   # "Allow always" before
     rules = len(permissions.load_store().rules)
     started, held = [], []
     monkeypatch.setattr(chat_verbs, "_background", started.append)
@@ -978,11 +981,13 @@ def test_attachment_preset_session_policy_rules_a_saved_allow(db, tmp_path, monk
     pytest.param("other_path", marks=pytest.mark.variant("a file of that name at another path in the repository")),
     pytest.param("other_repo", marks=pytest.mark.variant("the same path in another repository")),
     pytest.param("name_rule", marks=pytest.mark.variant("an earlier Allow always spelled by channel and name")),
-    pytest.param("name_deny", marks=pytest.mark.variant("a deny spelled by channel and name still refuses"))])
+    pytest.param("name_deny", marks=pytest.mark.variant("a deny spelled by channel and name still refuses")),
+    "saved_glob"])
 def test_attachment_allow_always_binds_to_the_repository_and_path(db, tmp_path, monkeypatch, case):
     """P2-16: an "Allow always" for a file covers that channel, repository and path only. A file of the
     same name at another path or in another repository is asked again, an earlier rule that named only
-    the channel and file name settles nothing unasked, and a deny spelled that way still refuses."""
+    the channel and file name, or a saved action covering every file of the channel, settles nothing
+    unasked, and a deny spelled by name still refuses."""
     from test_chat_library import CONV, LibraryApi
 
     from brindle import agents, chat_verbs, permissions, plan_outbox
@@ -1019,18 +1024,23 @@ def test_attachment_allow_always_binds_to_the_repository_and_path(db, tmp_path, 
             post("boss", "docs/plan.md")
         assert started == [] and staged() == 0
         return
+    seeded = case in ("name_rule", "saved_glob")
     if case == "name_rule":
         permissions.add_rule("other", name_pattern, "allow")
+    elif case == "saved_glob":
+        with permissions.editing() as store:
+            store.saved.append(permissions.SavedAction("sa-glob", "other", f"{permissions.ATTACH_FILE}:{CONV}:*",
+                                                       "allow", scope="general"))
     else:
         post("boss", "docs/plan.md")
         started.pop()()                         # the owner allows docs/plan.md always
         assert staged() == 1
         post("boss", "docs/plan.md")            # that same file now goes unasked
         assert started == [] and staged() == 2
-    post(*{"other_path": ("boss", "notes/plan.md"), "other_repo": ("boss2", "docs/plan.md"),
-           "name_rule": ("boss", "docs/plan.md")}[case])
+    post(*{"other_path": ("boss", "notes/plan.md"), "other_repo": ("boss2", "docs/plan.md")}.get(
+        case, ("boss", "docs/plan.md")))
     assert len(started) == 1                    # asked again: nothing uploaded unasked
-    assert staged() == (0 if case == "name_rule" else 2)
+    assert staged() == (0 if seeded else 2)
 
 
 @pytest.mark.parametrize("target", [

@@ -800,9 +800,13 @@ def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any)
     # attachment, once, whatever the person's saved Allows say.
     required = agents.preset_required(ctx.db, ctx.root_id)
 
-    def decide(r, with_rules):
-        return permissions.decide(r, checks=cfg.checks, rules=with_rules, session=ctx.root_id,
+    def decide(r, with_rules, saved):
+        return permissions.decide(r, checks=cfg.checks, rules=with_rules, session=ctx.root_id, saved=saved,
                                   preset_required=required)
+    # Saved actions likewise: every saved deny weighs, but a saved allow counts only when its pattern is this
+    # very file's request; one covering the channel (chat/attach-file:<conv>:*) or the name settles nothing.
+    actions = permissions.load_store().saved
+    saved_denies = [a for a in actions if a.decision != "allow"]
 
     def kept(d, r) -> bool:     # a saved action, or the exact rule an "Allow always" wrote for this very file
         return bool(d.saved) or (d.rule is not None and d.rule.source == "user" and d.rule.decision == "allow"
@@ -814,9 +818,11 @@ def post_files(ctx: _Ctx, row: dict, key: str | None, payload: dict, files: Any)
                                         and r.match.startswith(permissions.ATTACH_FILE + ":"))]
     decisions = []
     for p, n, r in zip(paths, named, reqs, strict=True):
-        exact = decide(r, rules)
+        exact = decide(r, rules, saved_denies + [a for a in actions if a.decision == "allow" and a.kind == r.kind
+                                                 and a.pattern == r.tool])
         grant = exact.decision == "allow" and kept(exact, r)
-        d = decide(n, by_name + [permissions.make_rule("other", n.tool, "allow")] if grant else by_name)
+        d = decide(n, by_name + [permissions.make_rule("other", n.tool, "allow")] if grant else by_name,
+                   saved_denies)
         for refused in (d, exact):
             if refused.decision == "deny":
                 raise VerbError(f"{p.name} is not attached: {refused.reason}")
