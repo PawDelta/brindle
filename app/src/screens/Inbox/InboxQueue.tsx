@@ -318,7 +318,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const allWait = activeRows(items, "wait", settledRows, prefs).filter(byKind);
   const allTeam = activeRows(items, "team", settledRows, prefs).filter(byKind);
   const anyChat = [...allWait, ...allTeam].some((r) => r.items.some((i) => i.chat));
-  const shown = (row: Row) => from === "all" || fromOf(row.items[0]) === from;
+  const shown = (row: Row) => !anyChat || from === "all" || fromOf(row.items[0]) === from;
   const waitRows = allWait.filter(shown).map(withNames);
   const teamRows = allTeam.filter(shown).map(withNames);
   const pickFrom = (next: InboxFilter) => {
