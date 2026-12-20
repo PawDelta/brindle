@@ -41,6 +41,14 @@ const SAID: Record<string, string> = {
   summary: "reports",
 };
 
+async function sessionCheckout(client: DaemonClient, session: string): Promise<string | undefined> {
+  // The daemon may have learned about a checkout since the card was opened.
+  const repos = await client.repos();
+  const lists = await Promise.allSettled(repos.map(({ repo_root }) => client.sessions(repo_root)));
+  const index = lists.findIndex((list) => list.status === "fulfilled" && list.value.some((row) => row.id === session));
+  return repos[index]?.repo_root;
+}
+
 export function WorkRequest({ request, client, repos, onDone, compact = false, onStarted }: WorkRequestProps): ReactElement {
   const [repo, setRepo] = useState(repos[0] ?? "");
   const [rejecting, setRejecting] = useState(false);
@@ -53,20 +61,35 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
   /* A teammate's request to take a Library plan (Ask a teammate, UC-48 and UC-49): the answer only. Accepting
      starts no session, so there is no checkout to pick and no preset to explain. */
   const plan = typeof request.about?.plan === "string" ? request.about.plan : null;
+  // An explicit checkout overrides the daemon's lookup of the sender's repository.
+  const target = !plan && typeof request.about?.repo === "string" ? request.about.repo : null;
+  const chooseCheckout = !plan && !target;
 
   /* The card goes when its access does (useWorkRequest): an answer that lands after that starts and navigates nothing. */
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const generation = useRef(0);
+  useEffect(() => {
+    setBusy(false);
+    return () => { generation.current++; };
+  }, [client, request.request]);
 
   const act = (body: { action: "accept" | "reject" | "delete"; reason?: string; repo?: string }) => {
     setBusy(true);
     setError(null);
-    client.chatAct(request.request, body).then((acted) => {
-      if (!mounted.current) return;
+    const current = generation.current;
+    client.chatAct(request.request, body).then(async (acted) => {
+      if (current !== generation.current) return;
+      let checkout = body.repo;
+      if (acted.session && onStarted && target && body.action === "accept") {
+        // A failed lookup must not turn an accepted request into a failed action.
+        checkout = await sessionCheckout(client, acted.session).catch(() => undefined);
+        if (current !== generation.current) return;
+      }
       setPending(!!acted.pending);
-      if (acted.session && body.repo) onStarted?.(acted.session, body.repo);
+      if (acted.session && checkout) onStarted?.(acted.session, checkout);
       if (!acted.pending) onDone();
-    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+    }, (e: unknown) => {
+      if (current === generation.current) setError(e instanceof Error ? e.message : String(e));
+    }).finally(() => { if (current === generation.current) setBusy(false); });
   };
 
   return (
@@ -74,14 +97,18 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       <header className="grid gap-0.5">
         <div className="text-xs text-ink-3"><b className="font-semibold text-ink-2">{senderName(request.from)}</b> {plan ? "asks you to take a plan" : "asks for work"} · <span data-request-state={state}>{STATES[state] ?? state}</span></div>
         <h3 className="text-[15px] font-semibold text-ink">{request.title || "A work request"}</h3>
+        {target && <p className="break-all text-xs text-ink-2">Repository: <bdi>{target}</bdi></p>}
       </header>
       {request.text && (
         <blockquote className="whitespace-pre-wrap border-l-2 border-line pl-3 text-[13.5px] text-ink-2" data-remote="request-text">{request.text}</blockquote>
       )}
       {!compact && !plan && (
         <p className="text-xs text-ink-3">
-          Accepting starts a session under the restricted preset: its own worktree, local git and tests{request.allow?.write_files ? ", and writing files there" : ""}. It never pushes, merges, deploys, installs or fetches from the network; anything else asks you once.
+          Accepting starts a session under the restricted preset: its own worktree, local git and {request.allow?.write_files ? "permission to write files there" : "tests"}. It never pushes, merges, deploys, installs or fetches from the network; anything else asks you once.
         </p>
+      )}
+      {!plan && request.allow?.write_files && (
+        <p className="text-xs text-ink-3">Running the repository's configured checks requires your one-time approval.</p>
       )}
       {!compact && plan && <p className="text-xs text-ink-3">Accepting sends your answer. The plan's owner does not change.</p>}
       {request.open_question && <p className={notice} data-testid="request-open-question">A question is waiting for its sender's answer.</p>}
@@ -101,13 +128,13 @@ export function WorkRequest({ request, client, repos, onDone, compact = false, o
       {error && <p className={alert} role="alert">{error}</p>}
       {actions.includes("accept") && !rejecting && (
         <div className="flex flex-wrap items-center gap-2">
-          {!plan && repos.length > 1 && (
+          {chooseCheckout && repos.length > 1 && (
             <select className={field} aria-label="Checkout to work in" value={repo} onChange={(e) => setRepo(e.target.value)}>
               {repos.map((r) => <option key={r} value={r}>{r}</option>)}
             </select>
           )}
-          <button type="button" className={main} disabled={busy || (!plan && !repo)}
-            onClick={() => act(plan ? { action: "accept" } : { action: "accept", repo })}>Accept</button>
+          <button type="button" className={main} disabled={busy || (chooseCheckout && !repo)}
+            onClick={() => act(chooseCheckout ? { action: "accept", repo } : { action: "accept" })}>Accept</button>
           {actions.includes("reject") && <button type="button" className={quiet} disabled={busy} onClick={() => setRejecting(true)}>Reject</button>}
         </div>
       )}

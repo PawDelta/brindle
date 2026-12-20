@@ -707,6 +707,9 @@ class ChatLink:
         self._retention: asyncio.Task | None = None
         self._person_again = False
         self._tasks: set[asyncio.Task] = set()
+        self._outbound: dict[str, asyncio.Task] = {}  # conversation -> its one delivery in flight
+        self._outbound_again: set[str] = set()      # conversations woken while their delivery was in flight
+        self._ended: asyncio.Event | None = None    # set when this connection ends: a busy wait stops there
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None     # the loop ``run`` runs on, for ``wake``
         self._stopping = False
@@ -813,7 +816,7 @@ class ChatLink:
         if loop is None or self._stopping or loop.is_closed():
             return
         try:
-            loop.call_soon_threadsafe(lambda: self._spawn(self.deliver(conv)))
+            loop.call_soon_threadsafe(self._kick_outbox, conv)
         except RuntimeError:      # the loop closed meanwhile
             pass
 
@@ -867,6 +870,7 @@ class ChatLink:
         await self.refresh()
         conn = await self.transport.connect(self._address(self._delivery))
         self._conn = conn
+        ended = self._ended = asyncio.Event()
         try:
             if self.me.get("sub"):
                 await self._subscribe("", person_channel(self.org, str(self.me["sub"])))
@@ -883,7 +887,7 @@ class ChatLink:
                 if row["conv"] in self.members and int(row["head"]) > int(row["have"]):
                     self._kick(row["conv"])
             await self.read_person_log()
-            await self.drain_outbox()
+            await self.drain_outbox(wait=False)     # a conversation waiting out chat_busy holds up no event
             if self._upload:
                 self._spawn(self.upload_sessions())
             quiet = getattr(conn, "quiet", None)
@@ -899,6 +903,7 @@ class ChatLink:
                 await self.handle(text)
         finally:
             self._conn, self.live = None, False
+            ended.set()                 # a delivery waiting out chat_busy stops: the next connect sends it
             self._subs.clear()
             self.subscribed.clear()
             self._joining.clear()
@@ -1536,34 +1541,95 @@ class ChatLink:
         await _shut(self._conn)
 
     # the outbox (section 5.5)
-    async def drain_outbox(self) -> None:
-        """Every conversation with a waiting chat row, oldest first."""
+    async def drain_outbox(self, *, wait: bool = True) -> None:
+        """Every conversation with a waiting chat row, oldest first, each on its own delivery, so one
+        conversation waiting out ``chat_busy`` holds up none of the others. ``wait`` False only starts
+        them: the connection's set-up and the upload pass go on, and the socket's events with them."""
         from brindle import plan_outbox
 
         owner = self.me.get("sub")
         if not owner:
             return
+        started = []
         for doc in await self._db(plan_outbox.chat_docs_waiting, owner, f"{self.org}/"):
             conv = doc.split("/", 1)[1]
             if "/" not in conv:     # a session's rows (<org>/s/<root>) have their own sender
-                await self.deliver(conv)
+                started.append(self._kick_outbox(conv))
+        if wait:
+            await asyncio.gather(*(asyncio.shield(t) for t in started if t is not None))
 
-    async def deliver(self, conv: str, item: tuple[str, str, dict] | None = None, kind: str = "chat") -> list[dict]:
-        """``item`` (``client_id``, ``tail``, ``body``) written to the outbox, then the conversation's
-        waiting rows sent in order. On ``chat_busy`` it waits the time the server named and sends the
-        same row again. Returns the rows still to show the person."""
-        from brindle import plan_outbox
+    def _kick_outbox(self, conv: str) -> asyncio.Task | None:
+        """On the link's loop: the conversation's one delivery. One already in flight is not started
+        again (that would send the same waiting row twice at once): it makes one more pass when its
+        current one ends, for whatever was queued meanwhile."""
+        running = self._outbound.get(conv)
+        if running is not None and not running.done():
+            self._outbound_again.add(conv)
+            return running
+        if self._stopping:
+            return None
+        task = asyncio.get_running_loop().create_task(self._deliver_rows(conv))
+        self._outbound[conv] = task
+        self._tasks.add(task)
 
+        def done(t: asyncio.Task) -> None:
+            self._tasks.discard(t)
+            if self._outbound.get(conv) is t:
+                del self._outbound[conv]
+            if not t.cancelled() and t.exception() is not None:
+                log.debug("brindle: a chat delivery failed", exc_info=t.exception())
+
+        task.add_done_callback(done)
+        return task
+
+    async def _owner(self) -> str:
         owner = self.me.get("sub") or (await self._db(chat_cache.person, self.org, "me") or {}).get("sub")
         if not owner:
             raise RuntimeError("Team chat has not read who is signed in yet")
+        return owner
+
+    async def _busy_wait(self, seconds: float) -> bool:
+        """Wait out ``chat_busy`` while the link is live; False, at once, when the connection ends (or
+        the link stops) first: the rows keep waiting and the next connect sends them."""
+        ended = self._ended
+        if self._stopping or not self.live or ended is None or ended.is_set():
+            return False
+        timer = asyncio.ensure_future(self._wait(seconds))
+        stop = asyncio.ensure_future(ended.wait())
+        try:
+            await asyncio.wait((timer, stop), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for pending in (timer, stop):
+                pending.cancel()
+            await asyncio.gather(timer, stop, return_exceptions=True)
+        return not ended.is_set() and self.live and not self._stopping
+
+    async def deliver(self, conv: str, item: tuple[str, str, dict] | None = None, kind: str = "chat") -> list[dict]:
+        """``item`` (``client_id``, ``tail``, ``body``) written to the outbox, then the conversation's
+        waiting rows sent in order, on its one delivery (joined if one is in flight). On ``chat_busy`` it
+        waits the time the server named and sends the same row again, while the link is live. Returns
+        the rows still to show the person."""
+        from brindle import plan_outbox
+
+        owner = await self._owner()
+        doc = f"{self.org}/{conv}"
+        if item:
+            await self._db(plan_outbox.queue_chat, owner, doc, item, kind=kind)
+        task = self._kick_outbox(conv)
+        if task is not None:
+            await asyncio.shield(task)
+        return await self._db(plan_outbox.chat_rows, owner, doc)
+
+    async def _deliver_rows(self, conv: str) -> None:
+        from brindle import plan_outbox
+
+        owner = await self._owner()
         doc = f"{self.org}/{conv}"
 
-        def send(item: Any) -> dict:
+        def send() -> dict:
             db = self._db_factory()
             try:
-                result = plan_outbox.deliver_chat(db, owner, doc, lambda tail, body: self.api.outbox_send(conv, tail, body),
-                                                  item=item, kind=kind)
+                result = plan_outbox.deliver_chat(db, owner, doc, lambda tail, body: self.api.outbox_send(conv, tail, body))
                 # Take request locks only after releasing the conversation's delivery lock.
                 for request in plan_outbox.confirmed_launches(db, owner, doc):
                     from brindle.daemon.routes_chat import resume_accept
@@ -1577,12 +1643,17 @@ class ChatLink:
                 db.conn.close()
 
         while True:
-            result = await self._server(send, item)
-            item = None
+            self._outbound_again.discard(conv)
+            result = await self._server(send)
             await self._db(self._publish, "pending", conv=conv)
-            if result["busy"] is None or self._stopping:
-                return result["rows"]
-            await self._wait(result["busy"])
+            if self._stopping:
+                return
+            if result["busy"] is None:
+                if conv in self._outbound_again:
+                    continue
+                return
+            if not await self._busy_wait(result["busy"]):
+                return
 
     # s2: the local sessions (section 5.11)
     async def upload_sessions(self) -> None:
@@ -1596,7 +1667,7 @@ class ChatLink:
             try:
                 await asyncio.to_thread(self.uploader.tick, self._clock())
                 await self.deliver_sessions()
-                await self.drain_outbox()
+                await self.drain_outbox(wait=False)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - the next pass tries again
@@ -1650,12 +1721,13 @@ class ChatLink:
 
         while not self._stopping:
             result = await self._server(send)
-            if result["busy"] is None:
+            if result["busy"] is None or not await self._busy_wait(result["busy"]):
                 return
-            await self._wait(result["busy"])
 
     async def stop(self) -> None:
         self._stopping = True
+        if self._ended is not None:
+            self._ended.set()
         conn, self._conn = self._conn, None
         if conn is not None:
             await _shut(conn)

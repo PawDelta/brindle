@@ -406,6 +406,7 @@ class FakeChat:
 
     def __init__(self, pooled=()):
         self.pooled, self.uploads, self.indexes, self.reads = list(pooled), [], [], []
+        self.account = (TEAM_ORG, "u_me")       # who is signed in on this machine
 
     def findings(self, repo):
         self.reads.append(repo)
@@ -438,7 +439,7 @@ def team(db, monkeypatch):
 
     fake = FakeChat()
     monkeypatch.setattr(chat_cache, "repo_address", lambda root: ADDRESS)
-    monkeypatch.setattr(chat_link, "signed_in_org", lambda: TEAM_ORG)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: fake.account)
     monkeypatch.setattr(chat_link, "ChatApi", lambda org: fake)
     _link_channel(db, TEAM_ORG, [ADDRESS])
     return fake
@@ -527,6 +528,57 @@ def test_r2_a_link_lost_while_the_index_is_built_stops_the_push(db, tmp_path, pr
 
     assert not learned_rules.push_index_quietly(db, root)
     assert team.indexes == []
+
+
+@pytest.mark.parametrize("when", [
+    pytest.param("grouping", marks=pytest.mark.variant(
+        "the reported leak: another member of the same org signs in while the model groups, and the base "
+        "uploads the first member's findings as them, the cached link still naming the repository")),
+    pytest.param("index", marks=pytest.mark.variant(
+        "the same switch while the rules index is built: the base pushes it as the new member")),
+    pytest.param("before", marks=pytest.mark.variant(
+        "the cached link is another member's than the verified sign-in: the base reads the pool and sends "
+        "as the signed-in member on the strength of someone else's link"))])
+def test_r2_member_switch_in_the_org_stops_the_sends(db, tmp_path, pro, team, monkeypatch, when):
+    """Findings, the pool and the rules index go up only for the verified signed-in org and subject the
+    repository's link was cached for, read again before each send: a switch to another member of the same
+    org, even one whose cache links the repository too, sends nothing. The grouping goes on locally."""
+    from brindle import chat_cache
+
+    root = str(tmp_path)
+
+    def switch():
+        team.account = (TEAM_ORG, "u_other")
+        chat_cache.set_person(db, TEAM_ORG, "me", {"sub": "u_other"})
+
+    if when == "index":
+        pack = tmp_path / ".brindle" / "rules" / "style.md"
+        pack.parent.mkdir(parents=True)
+        pack.write_text("---\nname: style\n---\nUse snake_case.\n")
+        build = learned_rules.rules_index
+
+        def switching(repo_root, address):
+            switch()
+            return build(repo_root, address)
+
+        monkeypatch.setattr(learned_rules, "rules_index", switching)
+        assert not learned_rules.push_index_quietly(db, root)
+        assert team.indexes == []
+        return
+    if when == "before":
+        team.account = (TEAM_ORG, "u_other")
+    _public_reviews(db, root)
+
+    def answer(ids):
+        if when == "grouping":
+            switch()
+        return bare_except(ids)
+
+    [s] = learned_rules.refresh(db, root, FakeModel(answer)).suggested
+
+    assert team.uploads == [] and team.indexes == []
+    assert team.reads == ([] if when == "before" else [ADDRESS])
+    assert s.title == "bare except"
 
 
 def test_r2_findings_upload_with_a_stable_key(db, tmp_path, pro, team):

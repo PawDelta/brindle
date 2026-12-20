@@ -1993,6 +1993,14 @@ function chatConvPath(conv: string): string {
   return `/chat/conversations/${encodeURIComponent(conv)}`;
 }
 
+type ChatAccount = { org: string; sub: string };
+
+function expectedAccount(account?: ChatAccount): Query {
+  if (!account) return {};
+  if (!account.org || !account.sub) throw new Error("Missing Team chat account");
+  return { expected_org: account.org, expected_sub: account.sub };
+}
+
 export class DaemonClient {
   // Before any reads on this connection, including sync's first snapshot.
   readonly createdAt = Date.now() / 1000;
@@ -2373,16 +2381,17 @@ export class DaemonClient {
     return this.get<{ proposals: ChatProposalDTO[] }>("/chat/proposals", { conv });
   }
 
-  chatRules() {
-    return this.get<TeamRulesDTO>("/chat/rules");
+  chatRules(account?: ChatAccount) {
+    return this.get<TeamRulesDTO>("/chat/rules", expectedAccount(account));
   }
 
-  chatPutRule(name: string, rule: { text: string; scope: TeamRuleScope }) {
-    return this.put<TeamRulesDTO>(`/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`, rule);
+  chatPutRule(name: string, rule: { text: string; scope: TeamRuleScope }, account?: ChatAccount) {
+    return this.put<TeamRulesDTO>(`/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`, rule, expectedAccount(account));
   }
 
-  chatDeleteRule(name: string) {
-    return this.request<TeamRulesDTO>(this.url(`/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`), { method: "DELETE" });
+  chatDeleteRule(name: string, account?: ChatAccount) {
+    const path = `/chat/rules/${name.split("/").map(encodeURIComponent).join("/")}`;
+    return this.request<TeamRulesDTO>(this.url(path, expectedAccount(account)), { method: "DELETE" });
   }
 
   chatEdit(conv: string, seq: number, text: string, root?: number) {
@@ -2518,8 +2527,8 @@ export class DaemonClient {
     return this.put<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/private`, { private: isPrivate });
   }
 
-  chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction" }) {
-    return this.post<{ queued: boolean }>(`/chat/sessions/${encodeURIComponent(root)}/tell`, tell);
+  chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction" }, account?: ChatAccount) {
+    return this.post<{ queued: boolean }>(`/chat/sessions/${encodeURIComponent(root)}/tell`, tell, expectedAccount(account));
   }
 
   /* b2: Slack. Connecting the workspace and linking the person's own Slack user are Slack's sign-ins, in
@@ -3910,16 +3919,16 @@ export class DaemonClient {
     });
   }
 
-  private post<T>(path: string, body: unknown = {}): Promise<T> {
-    return this.request<T>(this.url(path), {
+  private post<T>(path: string, body: unknown = {}, query?: Query): Promise<T> {
+    return this.request<T>(this.url(path, query), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
   }
 
-  private put<T>(path: string, body: unknown): Promise<T> {
-    return this.request<T>(this.url(path), {
+  private put<T>(path: string, body: unknown, query?: Query): Promise<T> {
+    return this.request<T>(this.url(path, query), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

@@ -139,17 +139,21 @@ describe("search_navigation", () => {
   });
 
   it("search_navigation a reply hit in another channel opens its thread there and scrolls the thread, not that channel's list", async () => {
-    const { client } = fakeClient({ conv: "c_b", seq: 20, root: 55, snippet: "reply 20", at: 1765238420 },
-      { c_a: conversation("c_a", 60, 3), c_b: conversation("c_b", 60, 120) });
+    // Channel row 65 is already visible. Both parent 55 and reply 65 need older pages in their own logs.
+    const { client } = fakeClient({ conv: "c_b", seq: 65, root: 55, snippet: "reply 65", at: 1765238465 },
+      { c_a: conversation("c_a", 60, 3), c_b: conversation("c_b", 110, 120) });
     render(<Routed client={client} start="c_a" />);
     await screen.findByText("c_a message 60");
 
     const results = await search();
     fireEvent.click(results.getAllByRole("button")[0]);
-    await screen.findByText("c_b message 60");                                  // the destination channel is open
-    await screen.findByTestId("thread-panel");
-    await waitFor(() => expect(scrolled).toContain(rowIn(threadLog(), 20)));
-    expect(threadLog().textContent).toContain("c_b reply 20");
-    expect(scrolled).not.toContain(rowIn(channelLog(), 20));                    // the colliding channel row
+    await screen.findByText("c_b message 110");
+    const panel = await screen.findByTestId("thread-panel");
+    await waitFor(() => expect(scrolled).toContain(rowIn(threadLog(), 65)));
+    expect(threadLog().textContent).toContain("c_b reply 65");
+    await within(panel).findByText("c_b message 55");
+    expect(rowIn(channelLog(), 65)).not.toBeNull();
+    expect(scrolled).not.toContain(rowIn(channelLog(), 65));
+    expect(scrolled).not.toContain(rowIn(channelLog(), 55));
   });
 });
