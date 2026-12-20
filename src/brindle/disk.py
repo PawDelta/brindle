@@ -1211,7 +1211,16 @@ def _busy_caches(db) -> set[str]:
     busy |= {ws.repo_root for ws in db.find_workspaces() if ws.repo_root and gates.marked("checks-running", ws.id)}
     # Background jobs build and test there too, whatever their owner's status.
     busy |= {job.repo_root for job in db.list_active_jobs() if job.repo_root}
-    return {build_caches.repo_cache_dir(r).name for r in busy}
+    names = {build_caches.repo_cache_dir(r).name for r in busy}
+    # A CARGO_TARGET_DIR override sends every repo's builds to one place: if it
+    # is a managed cache, any repo at work may be using it.
+    override = os.environ.get("CARGO_TARGET_DIR")
+    if override and names:
+        top = cache_top().resolve()
+        where = Path(override).expanduser().resolve()
+        if where.is_relative_to(top) and where != top:
+            names.add(where.relative_to(top).parts[0])
+    return names
 
 
 def _mark_artifact(target: Path, filename: str) -> tuple[Path, str | None] | None:

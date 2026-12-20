@@ -1952,6 +1952,7 @@ def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch
                  marks=pytest.mark.variant("an agent at work keeps its repo's target from the cap wipe")),
     pytest.param("an idle supervisor doesn't keep it", "idle", False,
                  marks=pytest.mark.variant("an idle agent must not block the cap wipe forever")),
+    pytest.param("CARGO_TARGET_DIR sends another repo's work to it", None, True),
     pytest.param("a background job runs in its repo", "idle", True,
                  marks=pytest.mark.variant("the cap wipe, not just the copy sweep, must wait for a running job")),
     pytest.param("a profile is replaced and rebuilt while it is sized", None, True,
@@ -1999,6 +2000,11 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
         db.add_job(jobs.Job(id="job", owner_agent_id="w1", workspace_id="ws1", repo_root=str(tmp_path / "old"),
                             request_key="request", command_key="command", command_display="cargo test", cwd=".",
                             created_at=1, lifecycle="running"))
+    if guard and guard.startswith("CARGO_TARGET_DIR"):
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(old))   # brindle started with an override: every build goes there
+        db.add_workspace(Workspace("ws2", str(tmp_path / "new"), "w", "worktree", "b", "main", str(tmp_path / "wt2"),
+                                   None, "s", 50.0))
+        db.add_agent(Agent("w2", "ws2", "developer", "claude", None, "assign", "processing", "%2", None, 50.0))
     _settings({"retention": {"cache_gb": 12000 / disk.GB}})
     unrelated = disk.cache_top() / "notes"
     unrelated.mkdir()
@@ -2048,8 +2054,9 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
         f.close()
 
     assert not gone.parent.exists() and unrelated.is_dir()
-    assert (old.exists(), recent.exists()) == (kept, not kept or guard.startswith("a cargo clean"))
-    assert not (old / "old-mark-ran").exists() or guard.startswith(("a cargo clean", "a profile is replaced"))
+    assert (old.exists(), recent.exists()) == (kept, not kept or guard.startswith(("a cargo clean", "CARGO_TARGET_DIR")))
+    assert not (old / "old-mark-ran").exists() or guard.startswith(("a cargo clean", "a profile is replaced",
+                                                                     "CARGO_TARGET_DIR"))
     assert old.parent.joinpath("graphify-out").is_dir() and recent.parent.joinpath("graphify-out").is_dir()
     assert not list(disk.cache_top().glob(f"**/*{disk._OLD}*"))
 
