@@ -2350,8 +2350,8 @@ export class DaemonClient {
   }
 
   /* Ask a teammate (UC-48): a request to take Library plan `doc`, sent to `to` (a sub) in conversation `conv`. */
-  chatAskTeammate(conv: string, ask: { to: string; doc: string; title: string; text?: string; client_id: string }) {
-    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/ask-teammate`, ask);
+  chatAskTeammate(conv: string, ask: { to: string; doc: string; title: string; text?: string; client_id: string }, account?: ChatAccount) {
+    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/ask-teammate`, ask, expectedAccount(account));
   }
 
   /* A Library document as a chat message shows it: title and kind, its stage, and whether this person may open it. */
@@ -2361,24 +2361,24 @@ export class DaemonClient {
 
   /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the
      current one as `order`), a rule suggestion's decision, and the org's team rules. */
-  chatOrder(conv: string) {
-    return this.get<ChatOrderDTO>(`${chatConvPath(conv)}/order`);
+  chatOrder(conv: string, account?: ChatAccount) {
+    return this.get<ChatOrderDTO>(`${chatConvPath(conv)}/order`, expectedAccount(account));
   }
 
-  chatPutOrder(conv: string, order: ChatOrderDTO) {
-    return this.put<ChatOrderDTO>(`${chatConvPath(conv)}/order`, order);
+  chatPutOrder(conv: string, order: ChatOrderDTO, account?: ChatAccount) {
+    return this.put<ChatOrderDTO>(`${chatConvPath(conv)}/order`, order, expectedAccount(account));
   }
 
   /* `suggestion` may also be an outside agent's proposal id (UC-84, UC-85): Add accepts it, Not now rejects it
      (`text`: the reason); `library` is the title of the Library item an accepted proposal queued. */
-  chatDecide(suggestion: string, body: { action: "add" | "not_now"; scope?: TeamRuleScopeKind; text?: string; conv: string }) {
+  chatDecide(suggestion: string, body: { action: "add" | "not_now"; scope?: TeamRuleScopeKind; text?: string; conv: string }, account?: ChatAccount) {
     return this.post<{ decided?: string; rule?: { name?: string; version?: number } | null; committed?: string | null; library?: string | null }>(
-      `/chat/suggestions/${encodeURIComponent(suggestion)}/decide`, body);
+      `/chat/suggestions/${encodeURIComponent(suggestion)}/decide`, body, expectedAccount(account));
   }
 
   /* The outside agents' Library proposals waiting on a person, in one conversation or all of the person's. */
-  chatProposals(conv?: string) {
-    return this.get<{ proposals: ChatProposalDTO[] }>("/chat/proposals", { conv });
+  chatProposals(conv?: string, account?: ChatAccount) {
+    return this.get<{ proposals: ChatProposalDTO[] }>("/chat/proposals", { conv, ...expectedAccount(account) });
   }
 
   chatRules(account?: ChatAccount) {
@@ -2527,39 +2527,39 @@ export class DaemonClient {
     return this.put<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/private`, { private: isPrivate }, expectedAccount(account));
   }
 
-  chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction" }, account?: ChatAccount) {
+  chatSessionTell(root: string, tell: { conv: string; seq: number; root?: number; as?: "information" | "instruction"; expected_text?: string }, account?: ChatAccount) {
     return this.post<{ queued: boolean }>(`/chat/sessions/${encodeURIComponent(root)}/tell`, tell, expectedAccount(account));
   }
 
   /* b2: Slack. Connecting the workspace and linking the person's own Slack user are Slack's sign-ins, in
      the browser, at the address the server gives (`url`); every call waits on the server. */
-  chatSlack() {
-    return this.get<ChatSlackState>("/chat/slack");
+  chatSlack(account?: ChatAccount) {
+    return this.get<ChatSlackState>("/chat/slack", expectedAccount(account));
   }
 
-  chatSlackConnect() {
-    return this.post<{ url: string }>("/chat/slack/connect", {});
+  chatSlackConnect(account?: ChatAccount) {
+    return this.post<{ url: string }>("/chat/slack/connect", {}, expectedAccount(account));
   }
 
-  chatSlackDisconnect() {
-    return this.delete<{ disconnected: boolean }>("/chat/slack", {});
+  chatSlackDisconnect(account?: ChatAccount) {
+    return this.delete<{ disconnected: boolean }>("/chat/slack", {}, expectedAccount(account));
   }
 
   /* `slackChannel`: the Slack channel's id (C0123ABCD). Answers the channel as it is now. */
-  chatSlackLink(conv: string, slackChannel: string) {
-    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/slack`, { slack_channel: slackChannel });
+  chatSlackLink(conv: string, slackChannel: string, account?: ChatAccount) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/slack`, { slack_channel: slackChannel }, expectedAccount(account));
   }
 
-  chatSlackUnlink(conv: string) {
-    return this.delete<ChatConvDTO>(`${chatConvPath(conv)}/slack`, {});
+  chatSlackUnlink(conv: string, account?: ChatAccount) {
+    return this.delete<ChatConvDTO>(`${chatConvPath(conv)}/slack`, {}, expectedAccount(account));
   }
 
-  chatSlackLinkUser() {
-    return this.post<{ url: string }>("/chat/slack/users/link", {});
+  chatSlackLinkUser(account?: ChatAccount) {
+    return this.post<{ url: string }>("/chat/slack/users/link", {}, expectedAccount(account));
   }
 
-  chatSlackUnlinkUser() {
-    return this.delete<{ unlinked: boolean }>("/chat/slack/users/me", {});
+  chatSlackUnlinkUser(account?: ChatAccount) {
+    return this.delete<{ unlinked: boolean }>("/chat/slack/users/me", {}, expectedAccount(account));
   }
 
   /* The bus events this client's sync hears (store/sync.ts hands each one over), for a chat screen shown
@@ -3899,8 +3899,8 @@ export class DaemonClient {
     return `/sessions/${encodeURIComponent(root)}`;
   }
 
-  private delete<T>(path: string, body: unknown): Promise<T> {
-    return this.request<T>(this.url(path), {
+  private delete<T>(path: string, body: unknown, query?: Query): Promise<T> {
+    return this.request<T>(this.url(path, query), {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

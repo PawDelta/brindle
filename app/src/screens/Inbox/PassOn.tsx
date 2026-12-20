@@ -39,8 +39,26 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
   const [kept, setKept] = useState<PassedOn>(() => passedOn(key, person));
   const [own, setOwn] = useState<Own[]>([]);
   const [how, setHow] = useState<How>("information");
+  const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const offer = !kept.mine && (kept.done.length === 0 || !!kept.left?.length);
+
+  // The Inbox excerpt can be shortened or out of date. Review the exact message
+  // before sending, and fetch it again after a rejected or partial batch.
+  useEffect(() => {
+    if (how !== "instruction" || !offer || preview !== null) return;
+    let live = true;
+    const query = { after: chat.seq! - 1, limit: 1 };
+    const page = chat.root ? client.chatThread(chat.conv, chat.root, query) : client.chatMessages(chat.conv, query);
+    void page.then((got) => {
+      if (!live || !fresh()) return;
+      const message = got.messages?.find((m) => m.seq === chat.seq);
+      if (!message?.text || message.deleted) setError("This message is unavailable for review.");
+      else setPreview(message.text);
+    }, (e) => { if (live && fresh()) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [client, chat.conv, chat.root, chat.seq, fresh, how, offer, preview]);
 
   // The person's sessions in the channel's Active work, on this machine.
   useEffect(() => {
@@ -75,7 +93,7 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
   };
 
   const pass = async (to: Own[]) => {
-    if (!fresh() || sending.has(batch)) return;
+    if (!fresh() || sending.has(batch) || (how === "instruction" && !preview)) return;
     let end!: (failed: string | null) => void;
     sending.set(batch, new Promise((resolve) => { end = resolve; }));
     let failed: string | null = null;
@@ -86,7 +104,10 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
     try {
       for (const s of to) {
         if (!fresh()) return;
-        await client.chatSessionTell(s.root, { conv: chat.conv, seq: chat.seq!, ...(chat.root ? { root: chat.root } : {}), as: how }, account);
+        await client.chatSessionTell(s.root, {
+          conv: chat.conv, seq: chat.seq!, ...(chat.root ? { root: chat.root } : {}), as: how,
+          ...(how === "instruction" ? { expected_text: preview! } : {}),
+        }, account);
         if (!fresh()) return;
         done.push({ root: s.root, handle: s.handle, how });
         left = left.filter((r) => r !== s.root);
@@ -94,6 +115,7 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
       }
     } catch (e) {
       if (!fresh()) return;
+      setPreview(null);
       failed = e instanceof Error ? e.message : String(e);
       setError(failed);
     } finally {
@@ -104,7 +126,7 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
   };
 
   const rest = own.filter((s) => !kept.done.some((d) => d.root === s.root));
-  const offer = !kept.mine && (kept.done.length === 0 || !!kept.left?.length);
+  const disabled = busy || (how === "instruction" && !preview);
   const state = kept.mine ? "mine" : offer ? "offer" : "passed";
   const size = "px-s1 py-0.5 text-xs";
   return (
@@ -118,17 +140,27 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
       {kept.mine && <button type="button" className={`${quiet} ${size}`} onClick={() => keep({ done: kept.done })}>Undo</button>}
       {offer && (
         <>
+          {how === "instruction" && preview && (
+            <div className="min-w-0 basis-full">
+              <span className="text-ink-3">Review the full instruction before passing it on</span>
+              <p className="whitespace-pre-wrap break-words text-ink">{preview}</p>
+            </div>
+          )}
           <span className="text-ink-3">Pass to:</span>
           {rest.map((s) => (
-            <button key={s.root} type="button" className={`${button} ${size} ${mono}`} disabled={busy}
+            <button key={s.root} type="button" className={`${button} ${size} ${mono}`} disabled={disabled}
               title={`Pass to @${s.handle}${s.goal ? ` · ${s.goal}` : ""}`} onClick={() => void pass([s])}>{s.tag}</button>
           ))}
-          {rest.length > 1 && <button type="button" className={`${button} ${size}`} disabled={busy} onClick={() => void pass(rest)}>{rest.length === 2 ? "Both" : "All"}</button>}
-          <select className={`${field} py-0.5 text-xs`} aria-label="Pass it as" value={how} disabled={busy} onChange={(e) => setHow(e.target.value as How)}>
+          {rest.length > 1 && <button type="button" className={`${button} ${size}`} disabled={disabled} onClick={() => void pass(rest)}>{rest.length === 2 ? "Both" : "All"}</button>}
+          <select className={`${field} py-0.5 text-xs`} aria-label="Pass it as" value={how} disabled={busy} onChange={(e) => {
+            setPreview(null);
+            setError(null);
+            setHow(e.target.value as How);
+          }}>
             <option value="information">as information</option>
             <option value="instruction">as an instruction</option>
           </select>
-          {kept.done.length === 0 && <button type="button" className={`${quiet} ${size} ml-s2`} disabled={busy} onClick={() => keep({ done: [], mine: true })}>I'll answer it myself</button>}
+          {kept.done.length === 0 && <button type="button" className={`${quiet} ${size} ml-s2`} disabled={busy} onClick={() => { setPreview(null); keep({ done: [], mine: true }); }}>I'll answer it myself</button>}
           <span className="basis-full text-xs text-ink-3">The channel sees where it went and how. Only you, the owner, can pass something to your supervisors as an instruction.</span>
         </>
       )}
