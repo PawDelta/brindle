@@ -262,6 +262,7 @@ def test_after_push_follows_expansion(db, repo, session, monkeypatch, initial, e
     assert [row.status for row in db.milestones("boss") if row.title == "CI"] == expected
 
 
+@pytest.mark.slow("Two real pipeline merges into an attached second repo are what prove cross-repo arming")
 def test_after_push_scoped_to_repo(db, session, tmp_path, monkeypatch):
     _, part, _ = session
     web, branch = attach_web(db, tmp_path, monkeypatch)
