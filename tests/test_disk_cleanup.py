@@ -1531,6 +1531,27 @@ def test_uplifted_binary_keeps_every_copy_it_could_not_compare(tmp_path):
 
 
 @pytestmark_shared_cache
+def test_shared_cache_keeps_the_copy_a_pooled_checkout_uses(db, shared_cache, tmp_path):
+    from brindle.db import PoolEntry
+
+    root, worktree, target = shared_cache
+    pooled = tmp_path / "pooled"
+    sh(f"git worktree add -q --detach {pooled}", root)
+    db.add_pool_entry(PoolEntry(str(pooled), str(root), "main", "sha", "pool/1", "fp", None, 1, 50.0))
+    _, live = _shared_cache_copy(target / "debug", "1111111111111111")
+    _, pooled_only = _shared_cache_copy(target / "debug", "2222222222222222")   # another dependency version
+    message = {"reason": "compiler-artifact", "filenames": ["@target@/debug/deps/libpkg-1111111111111111.rlib"]}
+    for checkout in (root, worktree):
+        _shared_cache_messages(checkout, message)
+    _shared_cache_messages(pooled, {"reason": "compiler-artifact",
+                                    "filenames": ["@target@/debug/deps/libpkg-2222222222222222.rlib"]})
+
+    disk.prune_caches(db, disk.GB)
+
+    assert all(p.exists() for p in live + pooled_only)
+
+
+@pytestmark_shared_cache
 @pytest.mark.parametrize("failure", ["exit 1", "time limit"])
 def test_shared_cache_failed_mark_keeps_the_repo_even_over_cap(db, shared_cache, monkeypatch, caplog, failure):
     root, worktree, target = shared_cache
@@ -1976,6 +1997,8 @@ def test_cache_sweep_runs_off_the_caller_and_never_twice_at_once(db, monkeypatch
     pytest.param("an idle supervisor doesn't keep it", "idle", False,
                  marks=pytest.mark.variant("an idle agent must not block the cap wipe forever")),
     pytest.param("CARGO_TARGET_DIR sends another repo's work to it", None, True),
+    pytest.param("an override's build holds its lock deep in the cache", None, True,
+                 marks=pytest.mark.variant("a lock below the usual scan depth must still keep the target")),
     # Set up in another process, perhaps under an override the sweep doesn't share.
     pytest.param("setup or a check holds its lease between commands", None, True,
                  marks=pytest.mark.variant("the cap wipe, not just the lock step, must respect a held lease")),
@@ -2026,6 +2049,14 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
         db.add_job(jobs.Job(id="job", owner_agent_id="w1", workspace_id="ws1", repo_root=str(tmp_path / "old"),
                             request_key="request", command_key="command", command_display="cargo test", cwd=".",
                             created_at=1, lifecycle="running"))
+    deep = None
+    if guard and guard.startswith("an override's build"):
+        target = old / "team" / "build"   # the override's target, four folders below the cache
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+        (target / "debug").mkdir(parents=True)
+        (target / "debug" / ".cargo-lock").touch()
+        deep = open(target / "debug" / ".cargo-lock", "rb")
+        fcntl.flock(deep, fcntl.LOCK_EX | fcntl.LOCK_NB)
     if guard and guard.startswith("CARGO_TARGET_DIR"):
         monkeypatch.setenv("CARGO_TARGET_DIR", str(old))   # brindle started with an override: every build goes there
         db.add_workspace(Workspace("ws2", str(tmp_path / "new"), "w", "worktree", "b", "main", str(tmp_path / "wt2"),
@@ -2077,6 +2108,8 @@ def test_shared_caches_are_pruned_to_the_cap_dead_repo_first_then_least_recently
         if guard and guard.startswith("a build holds "):
             fcntl.flock(build, fcntl.LOCK_EX | fcntl.LOCK_NB)
         disk.trim_caches(db)
+    if deep:
+        deep.close()
     assert rebuilt or not guard or not guard.startswith("a profile is replaced")
     for f in rebuilt:
         f.close()

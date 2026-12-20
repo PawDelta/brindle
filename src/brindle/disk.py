@@ -1165,17 +1165,32 @@ _CARGO_LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")   # 
 
 
 def _lock_files(cache: Path) -> set[Path]:
-    return {lock for name in _CARGO_LOCKS for depth in ("", "*/", "*/*/", "*/*/*/")
-            for lock in cache.glob(depth + name)}
+    from brindle import build_caches
+
+    roots = [cache]
+    # A CARGO_TARGET_DIR override can put the target (and its locks) deeper in the cache.
+    override = os.environ.get("CARGO_TARGET_DIR")
+    if override and build_caches.managed_cache(override) == cache.resolve():
+        roots.append(Path(override).expanduser().resolve())
+    return {lock for root in roots for name in _CARGO_LOCKS for depth in ("", "*/", "*/*/", "*/*/*/")
+            for lock in root.glob(depth + name)}
 
 
 def _cache_dirs(folder: Path) -> list[Path]:
     return [p for p in folder.iterdir() if not _redirected(p) and p.is_dir()]
 
 
+def _pooled(db) -> list[tuple[str, str, float]]:
+    """Pooled checkouts (ready or still being set up): real worktrees that build
+    in the shared cache, recorded apart from workspaces."""
+    return list(db.conn.execute("SELECT path, repo_root, created_at FROM pool_entries"))
+
+
 def _cache_checkouts(db, root: Path) -> set[Path]:
-    return {root} | {Path(ws.path).resolve() for ws in db.find_workspaces()
-                     if ws.repo_root and Path(ws.repo_root).resolve() == root and Path(ws.path).exists()}
+    found = [(ws.path, ws.repo_root) for ws in db.find_workspaces()]
+    found += [(path, repo) for path, repo, _ in _pooled(db)]
+    return {root} | {Path(path).resolve() for path, repo in found
+                     if repo and Path(repo).resolve() == root and Path(path).exists()}
 
 
 def _known_caches(db, here: str | None) -> dict[str, tuple[Path, float]]:
@@ -1183,12 +1198,13 @@ def _known_caches(db, here: str | None) -> dict[str, tuple[Path, float]]:
 
     used: dict[Path, float] = {}
     live = set()
-    for ws in db.find_workspaces():
-        if not ws.repo_root:
+    found = [(ws.path, ws.repo_root, ws.created_at) for ws in db.find_workspaces()]
+    for path, repo, created_at in found + _pooled(db):
+        if not repo:
             continue
-        root = Path(ws.repo_root).resolve()
-        used[root] = max(used.get(root, 0.0), ws.created_at or 0.0)
-        if Path(ws.path).exists():
+        root = Path(repo).resolve()
+        used[root] = max(used.get(root, 0.0), created_at or 0.0)
+        if Path(path).exists():
             live.add(root)
     for repo, ts in db.conn.execute("SELECT repo_root, MAX(ts) FROM history GROUP BY repo_root"):
         if not repo:
