@@ -489,7 +489,7 @@ def phase_landing_session(db, tmp_path, monkeypatch):
     add_agent(db, ws, "boss")
     db.add_autopilot("boss")
     passing = set()
-    monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a: (cmd in passing, ""))
+    monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a, **kw: (cmd in passing, ""))
     monkeypatch.setattr(git, "dirty_files", lambda *a, **k: [])
     monkeypatch.setattr(git, "out", lambda *a: "head")
     monkeypatch.setattr(workspaces, "workspace_env", lambda *a: {})

@@ -141,7 +141,7 @@ def _run(db: DB, ws: Workspace, cfg: RepoConfig, gate: Gate) -> Outcome:
     clean = not git.dirty_files(ws.path, ignore_python_bytecode=True)
     tree = git.out(["rev-parse", "HEAD^{tree}"], ws.path) if clean else None
     ok, out = gates.run_checked(db, ws, gate.milestone.check_cmd, workspaces.workspace_env(ws, cfg),
-                                cfg.check_timeout, full=True)
+                                cfg.check_timeout, full=True, kind="milestone", session_id=gate.root_id)
     if tree is not None and (git.dirty_files(ws.path, ignore_python_bytecode=True)
                              or git.out(["rev-parse", "HEAD^{tree}"], ws.path) != tree):
         tree = None

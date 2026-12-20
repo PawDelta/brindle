@@ -2261,7 +2261,7 @@ def check_milestones(db: DB, root_id: str, ws: Workspace, position: int | None =
             completed = True
             try:
                 ok, out = gates.run_checked(db, checkout, m.check_cmd, workspaces.workspace_env(checkout, repo_cfg),
-                                            repo_cfg.check_timeout, **opts)
+                                            repo_cfg.check_timeout, kind="milestone", session_id=root_id, **opts)
                 state, why = check_state(ok, out, m.status == "passed" or bool(m.passed_sha or m.ever_passed))
             except Exception as e:
                 completed = False
