@@ -818,11 +818,9 @@ CREATE TABLE IF NOT EXISTS permission_requests (
     hold_until REAL,                -- when the hook stops holding it for the app
     PRIMARY KEY (agent_id, tool_use_id)
 );
--- The history permission_requests lacks (see brindle.permission_asks): one row
--- per permission hook decision, kept after it is answered. ``asked`` is 1 for
--- a request that was left to the person (or settled by a saved action), 0 for
--- one the policy decided itself. Like history it has no foreign keys, so it
--- survives session pruning.
+-- History kept after permission_requests goes away (see brindle.permission_asks).
+-- Each request left to the person or settled by a saved action has its own row.
+-- The migration moves older policy decisions (asked=0) into daily counts.
 CREATE TABLE IF NOT EXISTS permission_asks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -840,6 +838,16 @@ CREATE TABLE IF NOT EXISTS permission_asks (
     wait_seconds REAL               -- NULL when the end of the person's wait wasn't seen
 );
 CREATE INDEX IF NOT EXISTS permission_asks_ts ON permission_asks(ts);
+CREATE TABLE IF NOT EXISTS permission_decision_counts (
+    day INTEGER NOT NULL,           -- UTC days since the Unix epoch
+    repo_root TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    cause TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    timestamps BLOB NOT NULL,       -- packed doubles for exact partial-day windows
+    PRIMARY KEY (day, repo_root, kind, cause, outcome)
+) WITHOUT ROWID;
 -- One row per delegation: which profile brindle would have used without
 -- learning, which it used, and how the task went (see brindle.savings). Local
 -- only, and like history it has no foreign keys, so it survives session
@@ -3302,6 +3310,9 @@ class DB:
                           ("hold_until", "REAL")):
             if col not in request_cols:
                 self.conn.execute(f"ALTER TABLE permission_requests ADD COLUMN {col} {kind}")
+        from brindle.permission_asks import migrate_decisions
+
+        migrate_decisions(self)
         self._move_session_repo_branches()
         self._move_task_wait_noted()
         self._move_agent_roles()
