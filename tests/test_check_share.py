@@ -1,7 +1,7 @@
 import json
 import os
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -20,10 +20,92 @@ def check_workspace(tmp_path, monkeypatch):
                      session_root="owner")
 
 
+@pytest.mark.parametrize("steps", [
+    pytest.param([(1, [((), 0)], 6, 0)], id="lone-run"),
+    pytest.param([(2, [((0, 0), 0)], 3, 0), (2, [((3, 0), 3)], 3, 0),
+                  (1, [((3, 3, 0), 6)], 3, 0), (1, [((3, 3, 3), 9)], 3, 0)],
+                 id="four-arrivals", marks=pytest.mark.variant("queued runs divide a shared CPU budget")),
+    pytest.param([(1, [((), 0)], 6, 0), (1, [((6,), 6)], 6, 0),
+                  (1, [((6, 6), 12), ((6, 6), 12)], 1, 0)],
+                 id="one-at-a-time", marks=pytest.mark.variant("a full reservation waits and eventually starts at width one")),
+    pytest.param([(2, [((6, 6), 12), ((6,), 6)], 3, 0)], id="run-finishes",
+                 marks=pytest.mark.variant("a waiting run adjusts its width when another run releases budget")),
+    pytest.param([(1, [((-12,), 0)], 6, 0)], id="dead-ticket",
+                 marks=pytest.mark.variant("a stale running ticket cannot consume the budget")),
+    pytest.param([(1, [((), None)], 5, 0)], id="windows",
+                 marks=pytest.mark.variant("reserve CPU for other work when kernel ticks are unavailable")),
+    pytest.param([(2, [((6,), 11), ((6,), 11)], 1, 1)], id="fractional-free-budget",
+                 marks=pytest.mark.variant("count waiting while free budget is positive and too small to admit a run")),
+    pytest.param([(1, [((6, 6), 12), ((6, 6), 12)], None, 0)], id="cancelled-wait",
+                 marks=pytest.mark.variant("cancellation during a budget wait releases the slot and never launches")),
+])
+def test_check_width(db, check_workspace, brindle_home, monkeypatch, steps):
+    monkeypatch.setattr(spawn.os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(config, "user_settings", lambda: {"check_utilization": 1.0})
+    monkeypatch.setattr(gates, "ROOM_WAIT_MAX", 1.0)
+    clock = [0.0]
+    waits = []
+
+    def advance(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(gates, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(gates, "threading", SimpleNamespace(Event=lambda: SimpleNamespace(wait=advance)))
+    locks = brindle_home / "locks"
+    queue = locks / "check-queue"
+    queue.mkdir(parents=True)
+    dead_pid = os.getpid() + 1
+    monkeypatch.setattr(check_share.procs, "alive", lambda pid: pid == os.getpid())
+    config_keys = ("BRINDLE_CHECK_CPUS", "PYTEST_XDIST_AUTO_NUM_WORKERS", "VITEST_MAX_WORKERS")
+
+    for i, (waiting, snapshots, expected, idle_wait) in enumerate(steps):
+        waits.clear()
+        samples = iter(snapshots)
+        with ExitStack() as fake_tickets:
+            def measure():
+                [own_ticket] = [t for t in check_share.running_tickets() if t.session_id == "owner"]
+                assert own_ticket.width == 0
+                if not waits:
+                    for _ in range(waiting - 1):
+                        queued = gates._enqueue(queue, time.time(), 1)
+                        fake_tickets.callback(gates._dequeue, queued)
+                widths, load = next(samples)
+                for path in locks.glob("check-running-fake-*.json"):
+                    path.unlink()
+                for j, width in enumerate(widths):
+                    path = locks / f"check-running-fake-{j}.json"
+                    path.write_text(json.dumps({
+                        "pid": dead_pid if width < 0 else os.getpid(), "width": abs(width),
+                        "started_at": time.time(), "session_id": "fake", "kind": "review",
+                    }), encoding="utf-8")
+                return load
+
+            def check(cmd, cwd, env, cap):
+                [own_ticket] = [t for t in check_share.running_tickets() if t.session_id == "owner"]
+                assert own_ticket.width == expected
+                assert {int(env[key]) for key in config_keys} == {expected}
+                return True, "ok"
+
+            monkeypatch.setattr(spawn, "_check_load", measure)
+            monkeypatch.setattr(autopilot, "run_check", check)
+            if expected is None:
+                with pytest.raises(gates.Abandoned):
+                    gates._run_queued(db, check_workspace, f"suite-{i}", {}, 30,
+                                      cancel=lambda: bool(waits), session_id="owner")
+                with gates._check_slot(1, cancel=lambda: True):
+                    assert all(t.session_id != "owner" for t in check_share.running_tickets())
+            else:
+                assert gates._run_queued(db, check_workspace, f"suite-{i}", {}, 30, session_id="owner") == (True, "ok")
+        assert len(waits) == len(snapshots) - 1
+    [recorded_idle_wait] = db.conn.execute("SELECT COALESCE(SUM(idle_budget_wait_seconds), 0) "
+                                           "FROM check_share_counters").fetchone()
+    assert recorded_idle_wait == sum(step[3] for step in steps)
+
+
 @pytest.mark.variant("a merge gate's live ticket must carry its owner, kind, and actual worker width")
 def test_merge_gate_records_running_ticket(db, repo, check_workspace, monkeypatch):
     ws = workspaces.create(db, str(repo), "feat", session_root=check_workspace.session_root).workspace
-    monkeypatch.setattr(config, "check_xdist_workers", lambda slots: 3)
 
     def check(cmd, cwd, env, cap):
         [ticket] = check_share.running_tickets()

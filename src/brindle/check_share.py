@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from brindle import private_file, procs
+from brindle import filelock, private_file, procs
 from brindle.config import brindle_home
 
 if TYPE_CHECKING:
@@ -43,12 +44,19 @@ def owning_session(db: DB, ws: Workspace) -> str | None:
 
 @contextmanager
 def running_ticket(lock_dir: Path, *, width: int, session_id: str | None, kind: CheckKind):
-    """Publish one ticket for the lifetime of the acquired slot."""
+    """Publish one slot holder's ticket and yield a way to update its width.
+
+    A zero width means the slot holder is still waiting for CPU budget.
+    """
     ticket = RunningTicket(os.getpid(), width, time.time(), session_id, kind)
     path = lock_dir / f"check-running-{uuid.uuid4().hex}.json"
-    private_file.write_text(path, json.dumps(asdict(ticket)))
+
+    def publish_width(width: int) -> None:
+        private_file.write_text(path, json.dumps(asdict(replace(ticket, width=width))))
+
+    publish_width(width)
     try:
-        yield
+        yield publish_width
     finally:
         path.unlink(missing_ok=True)
 
@@ -60,8 +68,34 @@ def running_tickets() -> list[RunningTicket]:
         try:
             with private_file.open_shared(path) as f:
                 ticket = RunningTicket(**json.load(f))
-            if type(ticket.pid) is int and ticket.pid > 0 and procs.alive(ticket.pid):
+            if (type(ticket.width) is int and ticket.width >= 0
+                    and type(ticket.pid) is int and ticket.pid > 0 and procs.alive(ticket.pid)):
                 live.append(ticket)
         except (OSError, ValueError, TypeError, OverflowError):
             continue
     return live
+
+
+def queued_count(lock_dir: Path) -> int:
+    """Count the live waiters that have yet to take a slot."""
+    count = 0
+    for path in (lock_dir / "check-queue").glob("*"):
+        if path.name.startswith("."):
+            continue
+        try:
+            with path.open() as f:
+                filelock.acquire(f, blocking=False)
+        except BlockingIOError:
+            count += 1
+        except (FileNotFoundError, PermissionError, IsADirectoryError):
+            continue
+    return count
+
+
+def worker_width(cores: int, capacity: float, measured: float | None, reserved: int,
+                 running: int, waiting: int) -> tuple[float, int]:
+    """Return the unreserved CPU budget and this run's fair width."""
+    non_check_load = max(2, cores // 8) if measured is None else max(0.0, measured - reserved)
+    budget = capacity - non_check_load
+    free = budget - reserved
+    return free, math.floor(min(budget / max(2, running + waiting), free / waiting))

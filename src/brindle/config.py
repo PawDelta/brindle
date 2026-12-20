@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -699,6 +700,17 @@ def user_settings() -> dict:
     for key in opted_out_keys():
         data[key] = False
     return data
+
+
+def check_utilization() -> float:
+    """Fraction of the host's logical CPU capacity available to checks."""
+    try:
+        value = float(user_settings().get("check_utilization", 0.8))
+    except (TypeError, ValueError, OverflowError):
+        return 0.8
+    if math.isnan(value):
+        return 0.8
+    return min(1.0, max(math.nextafter(0.0, 1.0), value))
 
 
 # Telemetry switches whose opt-out is kept in files of their own beside the

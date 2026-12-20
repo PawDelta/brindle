@@ -703,6 +703,7 @@ def machine_has_room(monkeypatch):
 
     monkeypatch.setattr(disk, "free_bytes", lambda path: 1 << 50)
     monkeypatch.setattr(spawn, "_load", lambda: 0.0)
+    monkeypatch.setattr(spawn, "_check_load", lambda: 0.0)
     monkeypatch.setattr(spawn, "pressure", lambda: 1)
     monkeypatch.setattr(tasks, "_wait_in_background", lambda task_id: None)
     monkeypatch.setattr(tasks, "start_in_background", start_once)
