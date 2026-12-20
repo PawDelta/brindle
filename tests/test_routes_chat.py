@@ -91,6 +91,27 @@ def test_rule_account_rejects_stale_reads_and_writes(monkeypatch):
         assert raised.value.code == "account_changed"
 
 
+@pytest.mark.variant("Board routes can bypass the expected-account check even when the helper passes")
+def test_board_account_rejects_stale_reads_and_writes(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api = ThreadApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    db = DB()
+    stale = {"expected_org": api.org, "expected_sub": "usr_previous"}
+    channel = {**stale, "conv": "c_general"}
+    for route, params, body in (
+        (routes_chat.chat_proposals, channel, {}),
+        (routes_chat.chat_order, channel, {}),
+        (routes_chat.chat_put_order, channel, {"columns": {}, "version": 1}),
+        (routes_chat.chat_decide, {**stale, "suggestion": "req_fuzz"}, {"conv": "c_general", "action": "not_now"}),
+    ):
+        with pytest.raises(ServiceError) as raised:
+            route(db, params, body)
+        assert raised.value.code == "account_changed"
+
+
 @pytest.mark.variant("Sender routes can bypass the expected-account check even when the helper passes")
 def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeypatch, tmp_path):
     from brindle.db import Agent, Workspace
