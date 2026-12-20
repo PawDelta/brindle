@@ -234,6 +234,7 @@ def test_switch_moves_pending_supervisor_mail(db, repo, world, monkeypatch):
     assert mail[delivered]["body"] in successor.task
 
 
+@pytest.mark.variant("After the source is resumed with a new goal, a second switch must move the new work, not return the earlier successor")
 def test_reclaimed_source_switches_new_goal(db, repo, world, monkeypatch):
     _session(db, repo)
     monkeypatch.setattr(agents, "_launch", launch)

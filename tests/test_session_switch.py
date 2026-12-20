@@ -171,6 +171,7 @@ def move_paused_workers(db, *, paid_workers=()):
     return session_switch._complete(db, "boss", new)
 
 
+@pytest.mark.variant("A named role worker must keep its role, role routing and milestone link after the move, not fall back to the default developer")
 def test_named_worker_keeps_role_route_and_milestone(db, setup, repo, monkeypatch):
     ws, _, task, _ = setup
     roles = repo / ".brindle" / "agents"
