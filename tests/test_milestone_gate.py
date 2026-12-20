@@ -270,7 +270,7 @@ def test_after_push_merge_record_recovers_after_interruption(db, session, monkey
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head)
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green"))
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     for head in ("old", git.head(home.path)):
         autopilot.check_milestones(db, "boss", home, cfg=RepoConfig(goal_audit=False))
     assert milestone(db, "CI").checked_sha == head

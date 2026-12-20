@@ -1913,16 +1913,30 @@ TIMED_OUT = "(timed out after"   # what run_check's output carries when it kille
 
 
 def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
-              cancel=None, *, full_output: bool = False) -> tuple[bool, str]:
+              cancel=None, *, full_output: bool = False, with_status: bool = False
+              ) -> tuple[bool, str] | tuple[bool, str, bool]:
     """Run one check command, at normal priority (a throttled check only makes
     everything behind it wait longer). Returns (passed, the tail of its
     output, or all output with ``full_output``). ``cancel``, if given, is polled while the command runs; when it
     turns true the command is killed and ``CheckCancelled`` is raised.
     A command this platform's shell can't run (a repo config's check, a
-    milestone set before that was refused) fails with the refusal, unrun."""
+    milestone set before that was refused) fails with the refusal, unrun.
+    With ``with_status``, also return whether the command produced a verdict.
+    In this mode a launch error is returned with its diagnostic."""
+    try:
+        passed, output, completed = _execute_check(cmd, cwd, env, timeout, cancel, full_output)
+    except OSError as e:
+        if not with_status:
+            raise
+        return False, f"$ {cmd}\n(crashed: {e})", False
+    return (passed, output, completed) if with_status else (passed, output)
+
+
+def _execute_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
+                   cancel, full_output: bool) -> tuple[bool, str, bool]:
     refusal = spawn.check_refusal(cmd)
     if refusal:
-        return False, f"$ {cmd}\nNot run: the check {refusal}"
+        return False, f"$ {cmd}\nNot run: the check {refusal}", False
     proc = spawn.start(
         # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
         spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
@@ -1938,7 +1952,7 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
                 proc.communicate(timeout=KILL_WAIT)
             except subprocess.TimeoutExpired:
                 pass   # a grandchild still holds the pipes; don't hang on it
-            return False, f"$ {cmd}\n(timed out after {timeout}s)"
+            return False, f"$ {cmd}\n(timed out after {timeout}s)", False
         returncode = proc.returncode
     else:
         deadline = time.monotonic() + timeout
@@ -1956,13 +1970,13 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
                 except subprocess.TimeoutExpired:
                     pass   # a grandchild still holds the pipes; don't hang on it
                 if timed_out:
-                    return False, f"$ {cmd}\n(timed out after {timeout}s)"
+                    return False, f"$ {cmd}\n(timed out after {timeout}s)", False
                 raise CheckCancelled(cmd)
         returncode = proc.returncode
     output = (stdout or "") + (stderr or "")
     output = output.rstrip() if full_output else tail(output)
     status = "" if returncode == 0 else f"(exit {returncode})"
-    return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p)
+    return returncode == 0, "\n".join(p for p in (f"$ {cmd}", output, status) if p), True
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -2184,10 +2198,8 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     if not ready:
         return False, False
 
-    try:
-        ok, out = run_check(m.check_cmd, checkout.path, env, cfg.check_timeout, full_output=True)
-    except OSError as e:
-        ok, out = False, f"$ {m.check_cmd}\n(crashed: {e})"
+    ok, out, completed = run_check(m.check_cmd, checkout.path, env, cfg.check_timeout,
+                                   full_output=True, with_status=True)
 
     def head_still_matches() -> bool:
         return remote_head(checkout.path, target) == pushed and ci_matches_push()
@@ -2197,7 +2209,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     pending = (report.rstrip().endswith("(exit 8)") or "\tpending\t" in report
                or "no checks reported on the " in report)
     confirmed = False
-    if not pending and head_still_matches():
+    if completed and not pending and head_still_matches():
         commit_state = ci_client.commit_ci_state(checkout.path, pushed, env)
         confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
     out = prefix + tail(report) if out.startswith(prefix) else tail(out)
@@ -2205,7 +2217,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         if db.mark(m.root_id, key) != snapshot:
             return False, False
         if not confirmed:
-            _push_pending(db, m, f"waiting for CI on {pushed}")
+            _push_pending(db, m, f"waiting for CI on {pushed}" if completed else out)
             return False, False
         state, why = check_state(ok, out, bool(m.ever_passed))
         db.record_check(m.id, ok, out, pushed, state=state, state_why=why)

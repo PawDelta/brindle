@@ -2,6 +2,7 @@ import json
 import time
 from concurrent.futures import Future
 from pathlib import Path
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
 
 import pytest
@@ -634,7 +635,7 @@ def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
-    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green"))
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     for pushed, expected in ((git.head(ws.path), "pending"), (both, "passed")):
         autopilot.check_milestones(db, "boss", ws, position=m.position, cfg=RepoConfig(goal_audit=False))
         assert db.milestones("boss")[2].status == expected
@@ -647,7 +648,7 @@ def test_after_push_keeps_parts_across_pass(db, pushed_ci, monkeypatch):
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head)
     monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
-    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green"))
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     contents = {"first": {"merge"}, "only-b": {"b"}}
     monkeypatch.setattr(autopilot, "_push_contains_merges",
                         lambda path, target, pushed, parts: all(end in contents[pushed] for _, end in parts))
@@ -730,7 +731,7 @@ def test_after_push_target_remote_controls_ci(db, pushed_ci, monkeypatch, target
         return json.dumps([{"check_runs": [{"status": "completed", "conclusion": repos[f"{api_host}/{repo}"]}]}])
 
     def command(cmd, path, env, *args, **kwargs):
-        return env.get("GH_HOST") == host and repos.get(env.get("GH_REPO")) == "success", ""
+        return env.get("GH_HOST") == host and repos.get(env.get("GH_REPO")) == "success", "", True
 
     monkeypatch.setattr(ci_client, "_gh", gh)
     monkeypatch.setattr(autopilot, "run_check", command)
@@ -747,10 +748,29 @@ def test_after_push_noninteractive_merge_stays_pending(db, pushed_ci, monkeypatc
     assert db.milestones("boss")[0].status == "pending"
 
 
+def test_after_push_check_never_ran(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci()
+    db.record_check(m.id, True, "green", "previous")
+    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+
+    def communicate(*, timeout):
+        raise TimeoutExpired(m.check_cmd, timeout)
+
+    proc = SimpleNamespace(communicate=communicate)
+    monkeypatch.setattr(autopilot.spawn, "start", lambda *args, **kw: proc)
+    monkeypatch.setattr(autopilot, "_kill_group", lambda proc: None)
+    autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(goal_audit=False))
+    observed, = db.milestones("boss")
+    assert observed.status == "pending" and observed.checked_sha is None
+    assert "timed out" in observed.state_why
+    assert [e["payload"]["regressed"] for e in bus.tail(db, kinds=("autopilot.checked",))] == [[]]
+
+
 def test_after_push_mixed_ci_stays_pending(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
-    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, "(exit 1)"))
+    monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, "(exit 1)", True))
     failed = {"status": "completed", "conclusion": "failure"}
     for checks, states in [([failed, {"status": "in_progress"}], []), ([failed], ["pending"]),
                            ([failed], ["failure", "pending"])]:
@@ -772,7 +792,7 @@ def test_after_push_failure_after_recovery_reported(db, pushed_ci, monkeypatch):
     db.record_check(m.id, True, "green", "previous")
     monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
     for green in (False, True, False, False):
-        monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (green, ""))
+        monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (green, "", True))
         monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success" if green else "failure")
         autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(goal_audit=False))
     reports = [e["payload"]["regressed"] for e in bus.tail(db, kinds=("autopilot.checked",))]
@@ -807,7 +827,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
         passed = green and not pending and env.get("BRINDLE_PUSHED_SHA") == head
         if move:
             head = "moved"
-        return passed, "(exit 8)" if pending else ""
+        return passed, "(exit 8)" if pending else "", True
 
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
     monkeypatch.setattr(ci_client, "_gh", gh)
@@ -875,7 +895,7 @@ def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch)
     for green, readings in [(False, ["old", "new"]), (True, ["new", "old"])]:
         heads = iter(readings)
         monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: next(heads), raising=False)
-        monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (green, ""))
+        monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (green, "", True))
         autopilot._verify_push(db, milestone, ws, RepoConfig(), "678")
         milestone, = db.milestones("boss")
         results.append((milestone.status, milestone.checked_sha))
