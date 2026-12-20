@@ -1875,6 +1875,9 @@ class ChatPendingDTO(_DTO):
     state: Literal["waiting", "refused"] = "waiting"
     code: str | None = None
     at: float | None = None
+    # Present for mutations of an existing message. Ordinary posts keep their original shape.
+    operation: Literal["post", "edit", "delete"] | None = Field(None, exclude_if=lambda value: value is None)
+    seq: int | None = Field(None, exclude_if=lambda value: value is None)
 
 
 class ChatPageDTO(_DTO):
