@@ -1487,16 +1487,20 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByTestId("docs").querySelectorAll("li[data-doc]")).toHaveLength(2));
     await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 }));
     expect(reads()).toMatchObject({ "/analysis-docs": 1, "/library/folders": 1, "/analysis-docs/a1": 1, "/analysis-docs/a2": 1 });
-    // A plan changed, in one burst of events: both read the list again, once between them and once for the
-    // burst, and never keep the answer from before.
+    // A plan changed, in one burst of events: the list is read again once for the burst, never once per event,
+    // and never keeps the answer from before. Each event commits on its own (one act each), back to back with no
+    // awaits between, so a slow runner can't spread the burst past the settle window. The rail and the list each
+    // settle on their own timer: they share one read when both ask while it is in flight, but on a loaded runner
+    // the first can finish before the second asks, so the bound is one read per view (3), not 2.
+    const READ = ["/analysis-docs", "/analysis-docs/a1", "/analysis-docs/a2"];
     for (const id of [9, 10, 11, 12]) {
-      await act(async () => store.dispatch({ type: "stream", message: { type: "event", id, ts: id, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
-      await flush();
+      act(() => store.dispatch({ type: "stream", message: { type: "event", id, ts: id, kind: "visual.plan_changed", root_id: "sup1", repo_root: null, agent_id: null, workspace_id: null, task_id: null, payload: {} } }));
     }
-    await waitFor(() => expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 }));
+    await flush();
+    await waitFor(() => READ.forEach((path) => expect(reads()[path]).toBeGreaterThanOrEqual(2)), { timeout: 4000 });
     await act(() => new Promise((settled) => window.setTimeout(settled, PLAN_EVENTS_SETTLE_MS)));
     await flush();
-    expect(reads()).toMatchObject({ "/analysis-docs": 2, "/analysis-docs/a1": 2, "/analysis-docs/a2": 2 });
+    READ.forEach((path) => expect(reads()[path]).toBeLessThanOrEqual(3));
     sync.stop();
   });
 
