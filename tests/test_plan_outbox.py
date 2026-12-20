@@ -613,6 +613,36 @@ def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db)
                     "waiting"}
 
 
+def test_sent_retention_kept_receipts_do_not_slow_a_delivery_pass(db):
+    doc, history = "org_a/c_general", iter(range(10**6))
+
+    def keep_receipts(n):       # receipts retention must keep (a notice each) pile up beside the pending work
+        db.conn.executemany("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind,state,sent_at) "
+                            "VALUES('usr_me',?,?,'/messages','{\"notices\":[{\"sub\":\"usr_x\"}]}','chat','sent',1)",
+                            [(doc, f"old{next(history)}") for _ in range(n)])
+
+    def steps_of_a_pass():
+        counted = [0]
+        db.conn.set_progress_handler(lambda: counted.__setitem__(0, counted[0] + 1), 10)
+        try:
+            docs = plan_outbox.chat_docs_waiting(db, "usr_me", "org_a/")
+            rows = plan_outbox.deliver_chat(db, "usr_me", doc, _offline)["rows"]
+            launches = plan_outbox.confirmed_launches(db, "usr_me", doc)
+        finally:
+            db.conn.set_progress_handler(None, 0)
+        assert (docs, [r["client_id"] for r in rows], launches) == ([doc], ["waiting"], ["r1"])
+        return counted[0]
+
+    plan_outbox.queue_chat(db, "usr_me", doc, ("waiting", "/messages", {"text": "later"}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("act-accept-r1", "/requests/r1/act", {}), kind="request",
+                           launch={"request": "r1"})
+    db.conn.execute("UPDATE plan_outbox SET state='sent', sent_at=1 WHERE client_id='act-accept-r1'")
+    keep_receipts(20)
+    few = steps_of_a_pass()
+    keep_receipts(3000)
+    assert steps_of_a_pass() <= few * 2
+
+
 @pytest.mark.parametrize("failing", [
     "stat", pytest.param("unlink", marks=pytest.mark.variant("a failed unlink must keep the row tracking its copy"))])
 def test_abandoned_staged_file_survives_a_filesystem_error_until_retention_can_remove_it(db, tmp_path, monkeypatch,

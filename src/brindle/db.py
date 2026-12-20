@@ -3245,6 +3245,12 @@ class DB:
                 c.execute("UPDATE plan_outbox SET attempted=1 WHERE state='waiting' AND "
                           "(prior_match IS NOT NULL OR tail NOT IN ('/comments','/suggestions'))")
         self._migrate_team_chat_f3()        # after the attempted migration: every row before it is a plan's
+        # A delivery pass reads only what is still owed: unsent rows and launches not yet recorded, never the
+        # delivered receipts kept beside them. A query uses one of these by repeating its WHERE term as written.
+        for name, where in (("plan_outbox_pending", "state!='sent'"), ("plan_outbox_launch", "launch IS NOT NULL")):
+            if not self._has_schema_object(name):
+                with self.tx() as c:
+                    c.execute(f"CREATE INDEX IF NOT EXISTS {name} ON plan_outbox(owner, doc, seq) WHERE {where}")
         self._migrate_team_chat_c1()
         # NULL until a send is acknowledged, or for files cached before thread tracking.
         if not any(r["name"] == "thread" for r in self.conn.execute("PRAGMA table_info(chat_files)")):
