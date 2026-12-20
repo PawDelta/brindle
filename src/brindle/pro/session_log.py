@@ -89,13 +89,15 @@ def _owner(db: DB, org: str) -> str | None:
 
 def offered(db: DB, root_id: str) -> bool:
     """Whether a session is offered to the team: not private, a repository with an address, linked to
-    a channel the person is in. Anything it cannot tell is "not offered"."""
+    an active channel the person is in. The channel recorded with the offer is read again from the cache,
+    so an offer made before the channel was archived or left no longer counts. Anything it cannot tell is
+    "not offered"."""
     try:
         found = row(db, root_id)
         if found is None or found["private"] or not found["org"] or not found["conv"]:
             return False
         conv = chat_cache.conv_row(db, found["org"], found["conv"])
-        return bool(conv and not conv.get("ended_at") and _owner(db, found["org"]))
+        return bool(chat_cache.active_channel(conv) and _owner(db, found["org"]))
     except (sqlite3.Error, ValueError, TypeError):
         return False
 
