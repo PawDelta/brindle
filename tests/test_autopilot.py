@@ -604,6 +604,7 @@ def test_phase_landing_unphased_daily_requires_new_pass(db, phase_landing_sessio
         other.conn.close()
 
 
+@pytest.mark.variant("A rewritten push containing only the second worker's patch must stay pending")
 def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     _, ws = root
     autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
