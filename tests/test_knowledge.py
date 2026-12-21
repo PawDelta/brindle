@@ -210,7 +210,11 @@ def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_
     assert sent == ["Decision: ledger", "Backlog"]
 
 
-@pytest.mark.parametrize("when", ["queued", "mid-batch"])
+@pytest.mark.parametrize("when", [
+    pytest.param("queued", marks=pytest.mark.variant(
+        "the switch itself must cancel the row: a switch back to public before delivery must not revive it")),
+    "mid-batch",
+])
 def test_private_decision_queued_before_the_switch_never_leaves(db, monkeypatch, when):
     """A decision queued while the session was public is withdrawn by the switch to private: the waiting row
     is cancelled (a switch back to public does not revive it), and a delivery pass that had already selected
