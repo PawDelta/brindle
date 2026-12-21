@@ -758,6 +758,7 @@ class ChatLink:
         self._joining: set[str] = set()             # joined while connected: read once when the socket confirms
         self._refused: set[str] = set()             # conversations this connection's server refused to subscribe
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
+        self.created: set[str] = set()              # locally created before their first member event
         self._gen = 0                               # moves on when the whole cache is deleted
         self._bootstrap_started = 0
         self._bootstrap_accepted = 0
@@ -1030,9 +1031,10 @@ class ChatLink:
                 return
             gone, saved = got
             members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
-            for conv in self.members - members:
+            for conv in (self.members | self.created.intersection(gone)) - members:
                 self._moved_on(conv)
             self.members = members
+            self.created.difference_update(members)
             conn = self._conn
             detached = [sub for conv in gone for sub in self._detach(conv)]
         await self._unsubscribe(conn, detached)
@@ -1087,6 +1089,7 @@ class ChatLink:
         # one already subscribing finds no member left, so nothing joins after this snapshot.
         self.off = code
         self.members.clear()
+        self.created.clear()
         self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
@@ -1245,12 +1248,20 @@ class ChatLink:
 
     def _moved_on(self, conv: str) -> None:
         self.members.discard(conv)
+        self.created.discard(conv)
         self._refused.discard(conv)     # joining again subscribes again
         self._epoch[conv] = self._epoch.get(conv, 0) + 1
         self._again.discard(conv)
 
     def _epoch_of(self, conv: str) -> tuple[int, int]:
         return self._gen, self._epoch.get(conv, 0)
+
+    def write_memberships(self) -> Callable[[str], bool]:
+        """Pin memberships before a channel name or request lookup identifies the conversation."""
+        gen, epochs = self._gen, self._epoch.copy()
+        known = self.members | self.created
+        return lambda conv: (conv in known and self._epoch_of(conv) == (gen, epochs.get(conv, 0))
+                             and (conv in self.members or conv in self.created))
 
     def still_member(self, conv: str, *, cached: bool = False) -> Callable[[], bool]:
         """A check that the person is still in ``conv`` as they are now: false once they left or were
@@ -1259,8 +1270,7 @@ class ChatLink:
         epoch = self._epoch_of(conv)
         # Writes also check the cache row in their transaction. A creator can write
         # before the first member event puts the conversation in the live set.
-        created = cached and conv not in self.members
-        return lambda: self._epoch_of(conv) == epoch and (created or conv in self.members)
+        return lambda: self._epoch_of(conv) == epoch and (conv in self.members or (cached and conv in self.created))
 
     def _kick(self, conv: str) -> None:
         running = self._catching.get(conv)

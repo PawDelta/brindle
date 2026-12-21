@@ -113,6 +113,44 @@ def test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting
     assert db.conn.execute("SELECT COUNT(*) FROM plan_outbox WHERE kind = 'request' AND state = 'sent'").fetchone()[0] == 2
 
 
+@pytest.mark.variant("Withdrawal can strand either the initial act or the failure report after launch")
+@pytest.mark.parametrize("during", ["lookup", "launch"])
+def test_withdrawn_write_during_request(accepting, monkeypatch, during):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api, _, _, repo = accepting
+    link = chat_link.active()
+    db = DB()
+    request = api.request
+
+    def withdraw():
+        asyncio.run(link.drop(CONV))
+        asyncio.run(link.refresh())
+
+    def lookup(ident):
+        view = request(ident)
+        withdraw()
+        return view
+
+    def offline(*args):
+        raise chat_link.ChatError(503, "unavailable", "offline")
+
+    def failed_launch(*args):
+        withdraw()
+        raise OSError("launch failed")
+
+    if during == "lookup":
+        monkeypatch.setattr(api, "request", lookup)
+        monkeypatch.setattr(api, "outbox_send", offline)
+    else:
+        monkeypatch.setattr(routes_chat, "_start_for_request", failed_launch)
+    with pytest.raises(ServiceError) as error:
+        routes_chat.chat_act(db, {"request": "req_1"}, {"action": "accept", "expect": "submitted", "repo": repo})
+    assert error.value.code == "not_a_member"
+    assert not any(r["state"] == "waiting" for r in plan_outbox.chat_rows(db, api.sub, f"{ORG}/{CONV}"))
+
+
 def test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_starts_nothing(accepting):
     """UC-49: a request about a Library plan (Ask a teammate, D-88) is the message only: Accept needs no
     checkout and starts no session; the server holds the answer."""

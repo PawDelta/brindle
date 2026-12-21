@@ -285,6 +285,7 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
     want = str(name or "").strip().lstrip("#")
     if not want:
         raise VerbError("name a channel (#name or its id)")
+    memberships = ctx.link.write_memberships()
     with _cache_read(ctx.db, ctx.sub, ctx.link):        # the channel is the one of the account the verb runs for
         rows = chat_cache.convs(ctx.db, ctx.org)
     for row in rows:
@@ -297,7 +298,7 @@ def _channel(ctx: _Ctx, name: Any) -> dict:
         if want in (row["conv"], title):
             if ctx.linked is not None and row["conv"] != ctx.linked:
                 break           # the same refusal as a channel the person isn't in: nothing told of it
-            return {**row, "name": title, "live": ctx.link.still_member(row["conv"], cached=True)}
+            return {**row, "name": title, "live": lambda: memberships(row["conv"])}
     if ctx.linked is not None:
         raise VerbError(f"{LINKED_ONLY}: not {name!r}")
     raise VerbError(f"you are in no channel {name!r}; team_list with area chat lists yours")
@@ -693,6 +694,7 @@ def _send_request(ctx: _Ctx, args: Args) -> str:
 
 
 def _request_status(ctx: _Ctx, args: Args) -> str:
+    memberships = ctx.link.write_memberships()
     ident = str(args.get("id") or "").removeprefix("request:")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ident):
         raise VerbError("id is the request's id (request:wr_…)")
@@ -734,7 +736,7 @@ def _request_status(ctx: _Ctx, args: Args) -> str:
         conv = (session_log.row(ctx.db, ctx.root_id) or {}).get("conv")
     if not conv:
         raise VerbError("that request's channel isn't known here")
-    _queue(ctx, {"conv": conv, "live": ctx.link.still_member(conv, cached=True)},
+    _queue(ctx, {"conv": conv, "live": lambda: memberships(conv)},
            uuid.uuid4().hex, f"/act/{ident}", body, "request")
     return f"{action} on request:{ident} queued as this session."
 

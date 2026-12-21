@@ -515,7 +515,8 @@ def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
                    "members": [{"kind": w.kind, "id": w.id} for w in want.members], "idempotency_key": uuid.uuid4().hex}
     conv = _server(link.api.create_conv, request).get("conversation") or {}
     with _cache_write(db, sub, link):
-        chat_cache.keep_created(db, org, conv)
+        if chat_cache.keep_created(db, org, conv):
+            link.created.add(conv["conv"])
         _keep_version(db, org, conv)
         return _conv_dto(chat_cache.conv_row(db, org, conv.get("conv") or ""), conv)
 
@@ -1767,7 +1768,7 @@ def _provider_for(repo: str) -> str:
 
 
 def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str, act: dict,
-              *, launch: dict | None = None) -> dict | None:
+              *, live: Callable[[], bool], launch: dict | None = None) -> dict | None:
     """The act through the outbox, waited on: the server's Request after it, or None when the server
     could not be reached (the row stays waiting and the link sends it). A refusal is raised; its row
     is discarded so the person can act again."""
@@ -1788,7 +1789,8 @@ def _send_act(db: DB, org: str, sub: str, link: Any, view: dict, client_id: str,
             got["reply"] = reply
         return reply
 
-    plan_outbox.queue_chat(db, sub, doc, (client_id, f"/requests/{request}/act", act), kind="request", launch=launch)
+    with conversation_write(db, sub, link, conv, live):
+        plan_outbox.queue_chat(db, sub, doc, (client_id, f"/requests/{request}/act", act), kind="request", launch=launch)
     plan_outbox.deliver_chat(db, sub, doc, send)
     if "reply" in got:
         return got["reply"].get("request") or view
@@ -1960,12 +1962,13 @@ def _never_started(db: DB, root: str, check_checkout: Callable[[], None]) -> boo
 
 def resume_accept(db: DB, link: Any, sub: str, doc: str, request: str) -> None:
     """A link drain may race the original route or another drain. Re-read under the route's lock."""
+    live = link.still_member(doc.split("/", 1)[1], cached=True)
     with _request_lock(request):
         launch = _confirmed_launch(db, sub, doc, request)
         if not launch:
             return
         view = link.api.request(request)["request"]
-        _finish_accept(db, link, sub, doc, launch, view)
+        _finish_accept(db, link, sub, doc, launch, view, live)
 
 
 def _confirmed_launch(db: DB, sub: str, doc: str, request: str) -> dict | None:
@@ -1975,7 +1978,8 @@ def _confirmed_launch(db: DB, sub: str, doc: str, request: str) -> dict | None:
     return json.loads(row["launch"]) if row else None
 
 
-def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: dict) -> tuple[str, str]:
+def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: dict,
+                   live: Callable[[], bool]) -> tuple[str, str]:
     """Consume only this account's confirmed intent, with the request lock held."""
     from brindle.pro import session_log
 
@@ -2002,7 +2006,7 @@ def _finish_accept(db: DB, link: Any, sub: str, doc: str, launch: dict, view: di
         except _LeaveForRetry:
             raise
         except Exception:
-            with db.tx():
+            with conversation_write(db, sub, link, conv, live):
                 clear()
                 plan_outbox.queue_chat(db, sub, doc, (uuid.uuid4().hex, f"/requests/{request}/act",
                                        {"action": "fail", "expect": "working",
@@ -2018,10 +2022,16 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
     from brindle.pro import session_log
 
     org, sub, link = _expected_account(db, params)
+    memberships = link.write_memberships()
     request = params["request"]
     act = ChatActDTO.model_validate(body)
     with _request_lock(request):
         view = _server(link.api.request, request).get("request") or {}
+        conv = str(view.get("conv") or "")
+
+        def live() -> bool:
+            return memberships(conv)
+
         party = view.get("from") if act.action == "delete" else view.get("to")
         if (party or {}).get("sub") != sub:
             raise ServiceError("forbidden", f"{act.action} is not yours to take on this request", 403)
@@ -2038,13 +2048,13 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             raise ServiceError("request_settled", f"the request is {view.get('state')}", 409, state=view.get("state"))
         if act.action in ("reject", "delete"):
             after = _send_act(db, org, sub, link, view, client_id,
-                              {"action": act.action, "expect": act.expect, "reason": act.reason})
+                              {"action": act.action, "expect": act.expect, "reason": act.reason}, live=live)
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         if (view.get("about") or {}).get("plan"):
             # A teammate's request to take a Library plan (UC-48, UC-49, D-88): the answer only. Accepting
             # starts no session and needs no checkout; the plan's owner does not change in this build.
-            after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect})
+            after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect}, live=live)
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, after or view, None, None, pending=after is None)
         doc = f"{org}/{view.get('conv') or ''}"
@@ -2067,7 +2077,7 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             repo = _repo_for(db, view, act.repo)
             _check_branch_free(repo, _branch_for(view))     # before the server accepts anything
             after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect},
-                              launch={"request": request, "repo": repo, "provider": _provider_for(repo)})
+                              live=live, launch={"request": request, "repo": repo, "provider": _provider_for(repo)})
         if after is None:
             _publish(db, org, "request", request=request)
             return _acted(db, org, sub, view, None, None, pending=True)
@@ -2075,7 +2085,7 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
         if not launch or after.get("state") != "working":
             raise ServiceError("request_settled", f"the request is {after.get('state')}", 409,
                                state=after.get("state"))
-        root, provider = _finish_accept(db, link, sub, doc, launch, after)
+        root, provider = _finish_accept(db, link, sub, doc, launch, after, live)
         return _acted(db, org, sub, after, root, provider)
 
 

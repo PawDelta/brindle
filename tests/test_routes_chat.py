@@ -117,6 +117,34 @@ def test_withdrawn_write(db, monkeypatch, withdraw):
         assert plan_outbox.chat_row(db, api.sub, f"{ORG}/", K1) is None
 
 
+@pytest.mark.variant("A pending purge still has a cache row, while a rejoin also restores the live member")
+@pytest.mark.parametrize("rejoin", [True, False])
+def test_withdrawn_write_during_channel_selection(db, monkeypatch, rejoin):
+    from brindle import chat_verbs
+    from brindle.service.errors import ServiceError
+
+    conv = "c_general"
+    link = signed_in(monkeypatch, ThreadApi(convs={conv: []}))
+    ctx = chat_verbs._Ctx(db, ORG, ME["sub"], link, "boss", conv)
+    convs = chat_cache.convs
+
+    def old_rows(db, org):
+        rows = convs(db, org)
+        if rejoin:
+            monkeypatch.setattr(chat_cache, "convs", convs)
+            asyncio.run(link.drop(conv))
+            asyncio.run(link.refresh())
+        return rows
+
+    if not rejoin:
+        link._moved_on(conv)  # drop has begun, its database purge is still pending
+    monkeypatch.setattr(chat_cache, "convs", old_rows)
+    with pytest.raises(ServiceError):
+        row = chat_verbs._channel(ctx, conv)
+        chat_verbs._attach(ctx, row, K1, {"text": "hello"}, [(Path("note.txt"), b"hello")])
+    assert not plan_outbox.chat_rows(db, ctx.sub, f"{ORG}/{conv}")
+
+
 @pytest.mark.variant("A stale member can change the current profile, read marker or refused outbox row")
 def test_member_account_rejects_stale_actions_and_reads(db, monkeypatch, tmp_path):
     from brindle.db import Agent, Workspace
