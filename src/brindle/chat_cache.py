@@ -74,15 +74,48 @@ def files_dir(org: str, conv: str | None = None) -> Path | None:
     return base / conv if conv is not None else base
 
 
-def _remove(folder: Path | None) -> None:
-    if folder is not None:
-        shutil.rmtree(folder, ignore_errors=True)
-
-
-def _unlink(paths: list[str]) -> None:
-    for path in paths:
-        if path:
+def _clean(c: sqlite3.Connection, org: str, path: str, folder: bool) -> None:
+    """Hold the same write transaction as download placement through the ownership check and unlink."""
+    try:
+        if folder:
+            root = Path(path)
+            conv = None if root == files_dir(org) else root.name
+            # A rejoined conversation owns its folder again. Its old downloads are tracked individually.
+            live = c.execute("SELECT 1 FROM chat_convs WHERE org=? AND (? IS NULL OR conv=?) "
+                             "UNION ALL SELECT 1 FROM chat_files WHERE org=? AND (? IS NULL OR conv=?) LIMIT 1",
+                             (org, conv, conv, org, conv, conv)).fetchone()
+            if not live and root == files_dir(org, conv):
+                shutil.rmtree(root, ignore_errors=True)
+                root.lstat()  # only absence confirms success, including after a partial tree removal
+                return
+        elif not c.execute("SELECT 1 FROM chat_files WHERE path=?", (path,)).fetchone():
             Path(path).unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    c.execute("DELETE FROM chat_file_cleanup WHERE org=? AND path=?", (org, path))
+
+
+def pending_files(db: DB) -> bool:
+    return db.conn.execute("SELECT 1 FROM chat_file_cleanup LIMIT 1").fetchone() is not None
+
+
+def sweep_files(db: DB, org: str | None = None) -> bool:
+    """Revisit failed deletions even without a retention policy or a remaining cache owner."""
+    with db.tx() as c:
+        rows = c.execute("SELECT org, path, folder FROM chat_file_cleanup WHERE ? IS NULL OR org=? "
+                         "ORDER BY folder DESC", (org, org)).fetchall()
+        for owner, path, folder in rows:
+            _clean(c, owner, path, folder)
+        return pending_files(db)
+
+
+def _queue_folder(c: sqlite3.Connection, org: str, conv: str | None = None) -> None:
+    """The chat_files delete trigger tracks individual files even if the folder is later reoccupied."""
+    folder = files_dir(org, conv)
+    if folder is not None:
+        c.execute("INSERT OR IGNORE INTO chat_file_cleanup(org, path, folder) VALUES (?, ?, 1)", (org, str(folder)))
 
 
 # -- files (card l2) ---------------------------------------------------------------------------------
@@ -115,7 +148,8 @@ def bind_uploads(db: DB, org: str, conv: str, thread: int, seq: int, files: list
         row = conv_row(db, org, conv)
         if gone or (row and row["floor"] > (thread or seq)):
             paths = _drop_message_files(c, org, conv, thread, seq)
-    _unlink(paths)
+    if paths:
+        sweep_files(db, org)
 
 
 def cached_file(db: DB, org: str, file: str) -> dict[str, Any] | None:
@@ -354,7 +388,8 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
             have, applied = seq, applied + 1
         c.execute("UPDATE chat_convs SET have=?, head=MAX(head, ?, ?) WHERE org=? AND conv=?",
                   (have, have, int(head or 0), org, conv))
-    _unlink(paths)
+    if paths:
+        sweep_files(db, org)
     return applied
 
 
@@ -471,7 +506,8 @@ def replace_message(db: DB, org: str, conv: str, message: dict) -> bool:
                             "WHERE org=? AND conv=? AND thread=0 AND seq=? AND kind='message' AND (deleted=0 OR ?=1)",
                             (*_row_values(message), org, conv, message["seq"],
                              1 if message.get("deleted") else 0)).rowcount > 0
-    _unlink(paths)
+    if paths:
+        sweep_files(db, org)
     return changed
 
 
@@ -525,7 +561,8 @@ def apply_thread(db: DB, org: str, conv: str, root: int, page: dict, *, asked: i
                       "kind, message, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'message', ?, ?)",
                       (org, conv, int(root), reply["seq"], int(root), reply["seq"], *values))
             new += 1
-    _unlink(paths)
+    if paths:
+        sweep_files(db, org)
     head = page.get("root")
     if isinstance(head, dict) and head.get("seq") == int(root):
         replace_message(db, org, conv, head)
@@ -695,9 +732,8 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
             _set(c, org, name, value)
         retired = _retire_offers(c, org, addresses)
     _finish_retired(db, org, retired)
-    _unlink(paths)
-    for conv in gone:
-        _remove(files_dir(org, conv))
+    if gone or paths:
+        sweep_files(db, org)
     return gone, saved
 
 
@@ -933,6 +969,7 @@ def _forget(c: sqlite3.Connection, org: str, conv: str) -> None:
     """A conversation's rows, inside the caller's transaction; its waiting outbox rows become refused."""
     from brindle import plan_outbox
 
+    _queue_folder(c, org, conv)
     for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_owed_mail"):
         c.execute(f"DELETE FROM {table} WHERE org=? AND conv=?", (org, conv))
     plan_outbox.refuse_chat(c, f"{org}/{conv}")
@@ -946,19 +983,21 @@ def forget_conv(db: DB, org: str, conv: str) -> None:
         _forget(c, org, conv)
         retired = _retire_offers(c, org, {}, conv)
     _finish_retired(db, org, retired)
-    _remove(files_dir(org, conv))
+    sweep_files(db, org)
 
 
 def apply_floor(db: DB, org: str, conv: str, floor: int) -> None:
     with db.tx() as c:
         paths = _floor(c, org, conv, floor)
-    _unlink(paths)
+    if paths:
+        sweep_files(db, org)
 
 
 def apply_delete(db: DB, org: str, conv: str, seq: int, thread: int = 0) -> None:
     with db.tx() as c:
         paths = _delete(c, org, conv, seq, thread)
-    _unlink(paths)
+    if paths:
+        sweep_files(db, org)
 
 
 def apply_retention(db: DB, org: str, days: int, now: float) -> int:
@@ -971,13 +1010,13 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
         # the policy (an organization with none would otherwise keep every automatic update for good).
         plan_outbox.prune_sent(c, f"{org}/", now - DAY)
     if not isinstance(days, (int, float)) or days <= 0:
+        sweep_files(db, org)
         return 0
     before = int(now - float(days) * DAY)
     with db.tx() as c:
-        paths = _drop_files(c, org, "at>0 AND at<?", (before,))
+        _drop_files(c, org, "at>0 AND at<?", (before,))
         # A file the message JSON never names (a sent upload whose thread was not fetched) expires by its own stamp.
-        paths.extend(r[0] for r in c.execute("DELETE FROM chat_files WHERE org=? AND at>0 AND at<? RETURNING path",
-                                             (org, before)))
+        c.execute("DELETE FROM chat_files WHERE org=? AND at>0 AND at<?", (org, before))
         # A row from before the stamp existed (at=0) is dated by the thread pointer its upload is bound to
         # (read before the messages below go), else by its bytes' modification time.
         for file, conv, thread, seq, path in c.execute(
@@ -995,12 +1034,11 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
                     continue
             if stamp < before:
                 c.execute("DELETE FROM chat_files WHERE org=? AND file=?", (org, file))
-                paths.append(path)
         gone = c.execute("DELETE FROM chat_messages WHERE org=? AND at>0 AND at<?", (org, before)).rowcount
         _prune_owed(c, org)
         # Staged copies no message will send (a post never sent, or a discarded one) expire with the rest.
         plan_outbox.sweep_abandoned_files(c, f"{org}/", before)
-    _unlink(paths)
+    sweep_files(db, org)
     return gone
 
 
@@ -1044,6 +1082,7 @@ def forget_org(db: DB, org: str) -> None:
 
     with db.tx() as c:
         _keep_legacy_heads(db, org)
+        _queue_folder(c, org)
         for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_owed_mail", "chat_person"):
             c.execute(f"DELETE FROM {table} WHERE org=?", (org,))
         plan_outbox.refuse_chat(c, f"{org}/", prefix=True)
@@ -1054,7 +1093,7 @@ def forget_org(db: DB, org: str) -> None:
         c.execute("DELETE FROM chat_sessions WHERE org=?", (org,))
         c.executemany("INSERT INTO chat_sessions (root_id, private) VALUES (?, 1)", private)
         c.execute("UPDATE chat_sessions SET tag='' WHERE org='' AND tag!=''")
-    _remove(files_dir(org))
+    sweep_files(db, org)
 
 
 # -- search (c1, section 5.4) -------------------------------------------------------------------------

@@ -2139,6 +2139,7 @@ class AccountLink:
         self._wait = wait
         self._db_factory = db_factory
         self._read_signin = signin
+        self._pending_files = False
         self.link: ChatLink | None = None
         # ``_UNCHECKED`` until a check gives a definitive answer: None means checked and signed out, so
         # the first answer, signed out or not, always cleans up what an earlier run left behind.
@@ -2173,7 +2174,20 @@ class AccountLink:
                         log.warning("brindle: the Team chat link couldn't follow the sign-in", exc_info=True)
             await self._rest()
 
+    def _sweep_files(self) -> None:
+        db = self._db_factory()
+        try:
+            self._pending_files = chat_cache.sweep_files(db)
+        finally:
+            if self._db_factory is DB:
+                db.conn.close()
+
     def _read(self) -> tuple[str, tuple[str, str] | None]:
+        if self._pending_files:
+            try:
+                self._sweep_files()
+            except Exception:  # noqa: BLE001 - a cleanup failure must not mask a change of account
+                log.debug("brindle: chat attachment cleanup failed", exc_info=True)
         # The generation first: a sign-in replaced between the two reads leaves the link pinned to the
         # older generation, which its first send finds replaced, so the next check starts it afresh.
         signin = self._read_signin()
@@ -2233,6 +2247,7 @@ class AccountLink:
 
         db = self._db_factory()
         try:
+            chat_cache.sweep_files(db)
             for other in sorted({*chat_cache.orgs(db), *([old] if old else [])}):
                 if other != old and keep and other == keep[0]:
                     cached = chat_cache.person(db, other, "me") or {}
@@ -2242,6 +2257,7 @@ class AccountLink:
                 with cache_lock:
                     chat_cache.forget_org(db, other)
                 bus.publish(db, "chat.changed", org=other, what="state")
+            self._pending_files = chat_cache.pending_files(db)
         finally:
             if self._db_factory is DB:
                 db.conn.close()
