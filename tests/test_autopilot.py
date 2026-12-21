@@ -2321,7 +2321,7 @@ def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):
     unknown = {"number": 391, "state": "unknown", "done": 0, "total": 0}
     now = 1.0
     db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('boss', 'feat', ?, 1)", (url,))
-    monkeypatch.setattr(session_review, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(session_review, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
     monkeypatch.setattr(session_review, "_pr_pool", pool)
     monkeypatch.setattr(session_review, "_pr_cache", {})
     monkeypatch.setattr(session_review, "_pr_flights", {})
