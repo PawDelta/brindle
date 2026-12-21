@@ -1062,14 +1062,18 @@ def worktree_for_branch(root: str | Path, branch: str) -> str | None:
     return None
 
 
-def add_worktree(root: str | Path, path: str | Path, branch: str, start: str) -> str:
+def add_worktree(root: str | Path, path: str | Path, branch: str, start: str, *, exclusive: bool = False) -> str:
     """Check out ``branch`` at ``path``. Reuses a local or remote branch of that
     name when one exists; otherwise creates it from ``start``.
-    Returns ``"existing"``, ``"remote"`` or ``"new"``."""
+    Returns ``"existing"``, ``"remote"`` or ``"new"``. ``exclusive``: only ever a
+    new branch, which git refuses to make when the name is taken by then."""
     elsewhere = worktree_for_branch(root, branch)
     if elsewhere:
         raise GitError(f"branch {branch!r} is already checked out at {elsewhere}")
     Path(path).parent.mkdir(parents=True, exist_ok=True)
+    if exclusive:
+        run(["worktree", "add", "--no-track", "-b", branch, str(path), start], root)
+        return "new"
     if branch_exists(root, branch):
         run(["worktree", "add", str(path), branch], root)
         return "existing"
@@ -1078,6 +1082,18 @@ def add_worktree(root: str | Path, path: str | Path, branch: str, start: str) ->
         return "remote"
     run(["worktree", "add", "--no-track", "-b", branch, str(path), start], root)
     return "new"
+
+
+def set_worktree_value(path: str | Path, key: str, value: str) -> None:
+    """Keep ``key`` in the linked worktree ``path``'s own config, which goes when the worktree is removed."""
+    run(["config", "extensions.worktreeConfig", "true"], path)
+    run(["config", "--worktree", key, value], path)
+
+
+def worktree_value(path: str | Path, key: str) -> str | None:
+    """``key`` from the worktree ``path``'s own config; None when unset or unreadable."""
+    proc = run(["config", "--worktree", "--get", key], path, check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else None
 
 
 def install_attribution_hook(path: str | Path) -> None:

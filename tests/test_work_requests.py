@@ -525,8 +525,12 @@ def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer
     "accept",
     pytest.param("queued", marks=pytest.mark.variant(
         "A checkout made on the branch while an accept waits offline must be refused at the reservation")),
+    pytest.param("raced", marks=pytest.mark.variant(
+        "A checkout made after the branch check, before the worktree is placed, must not be adopted")),
     pytest.param("own", marks=pytest.mark.variant(
         "The worktree a retired reservation of this request made is its own, and the fresh start recovers it")),
+    pytest.param("replaced", marks=pytest.mark.variant(
+        "A checkout made again at the retired reservation's path is not its own: its path proves nothing")),
 ])
 def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_reserve(
         accepting, monkeypatch, tmp_path, when):
@@ -563,6 +567,18 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
         asyncio.run(link.drain_outbox())
         assert launched == [] and session_log.session_for_request(db, "req_1") is None
         assert api.requests["req_1"]["state"] == "failed"
+    elif when == "raced":
+        checks = sessions._launch_checks
+
+        def checkout_meanwhile(*args, **kwargs):      # runs after the branch check, before placing
+            dirty_checkout()
+            return checks(*args, **kwargs)
+
+        monkeypatch.setattr(sessions, "_launch_checks", checkout_meanwhile)
+        client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
+        asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+        assert launched == [] and session_log.session_for_request(db, "req_1") is None
+        assert api.requests["req_1"]["state"] == "failed"
     else:
         monkeypatch.setattr(tmux, "agent_panes", lambda: [])
         _queue_accept(db, api, repo)
@@ -577,13 +593,21 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
         reserved = json.loads(db.conn.execute(
             "SELECT launch FROM plan_outbox WHERE client_id='act-accept-req_1'").fetchone()["launch"])["root"]
         made = db.get_workspace(db.get_agent(reserved).workspace_id).path
+        if when == "replaced":      # removed, then the same branch checked out at the same path, and dirtied
+            git.run(["worktree", "remove", "--force", made], repo)
+            mine = Path(made)
+            dirty_checkout()
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())
-        root, = launched
-        assert root != reserved and session_log.session_for_request(db, "req_1") == root
-        assert db.get_workspace(db.get_agent(root).workspace_id).path == made
-        return
+        if when == "own":
+            root, = launched
+            assert root != reserved and session_log.session_for_request(db, "req_1") == root
+            assert db.get_workspace(db.get_agent(root).workspace_id).path == made
+            return
+        asyncio.run(signed_in(monkeypatch, api).drain_outbox())     # sends the failure the first one queued
+        assert launched == [] and session_log.session_for_request(db, "req_1") is None
+        assert api.requests["req_1"]["state"] == "failed"
     assert (mine / "README.md").read_text() == "the person's unsaved work\n"
-    assert not db.conn.execute("SELECT 1 FROM agents").fetchone()
+    assert all(a["status"] == "failed" for a in db.conn.execute("SELECT status FROM agents").fetchall())
 
 
 @pytest.mark.variant("A repeated online Accept must return the original session without another server action")

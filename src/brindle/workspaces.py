@@ -483,10 +483,13 @@ def create(
     session_root: str | None = None,
     setup_anyway: bool = False,
     defer_setup: bool = False,
+    exclusive: bool = False,
 ) -> Created:
     """``reuse_registered`` (assign/handoff): a branch that already has a
     registered workspace reuses it, or is refused while a worker is live in
     it. Otherwise (``brindle new``) a taken branch is an error from git.
+    ``exclusive``: ``branch`` must be new, made here by git (which refuses a
+    name taken by then), never an existing local or remote branch or a pool entry.
     Setup waits while free disk is low (``setup_admitted``; ``setup_anyway``:
     run it regardless). ``defer_setup``: the worktree's services and setup
     commands don't run here; the result's ``finish`` runs them."""
@@ -528,6 +531,7 @@ def create(
     pool_workspace = None
     eligible_pool_claim = (
         run_setup
+        and not exclusive
         and not git.branch_exists(repo_root, branch)
         and not git.remote_branch_exists(repo_root, branch)
         and (start is None or _is_base_tip(repo_root, base, start_sha))
@@ -597,7 +601,7 @@ def create(
         path = str(wt_root / git.worktree_folder(wt_root, branch))
         if os.path.exists(path):
             raise WorkspaceError(f"{path} already exists; remove it or choose another branch")
-        how = git.add_worktree(repo_root, path, branch, start_point)
+        how = git.add_worktree(repo_root, path, branch, start_point, **({"exclusive": True} if exclusive else {}))
         git.install_attribution_hook(path)
         git.set_base(repo_root, branch, base)
 
@@ -662,14 +666,29 @@ def gh_pr_view(repo_path: str, number: int) -> dict:
 
 def checkout_for(db: DB, repo_path: str, *, branch: str | None = None,
                  worktree: str | None = None,
-                 deferred: list[Callable[[], SetupResult | None]] | None = None) -> Workspace:
+                 deferred: list[Callable[[], SetupResult | None]] | None = None,
+                 fresh: bool = False) -> Workspace:
     """The checkout a supervisor should run in for ``branch`` and/or
     ``worktree`` (a path): the worktree where it already is, else a new one.
     Created worktrees are brindle's own (like ``brindle new``) unless ``worktree``
     names where to put it. The repo's ``.brindle`` config applies there either
     way (see ``config.config_root``). ``deferred``: a worktree created here
-    leaves its setup (``Created.finish``) on it, for after the supervisor starts."""
+    leaves its setup (``Created.finish``) on it, for after the supervisor starts.
+    ``fresh`` (with ``branch`` alone): always a new worktree on a new branch,
+    refused if the branch exists by the time git makes it; nothing is adopted."""
     repo_root = git.main_repo_root(repo_path)
+    if fresh:
+        if worktree or not branch:
+            raise WorkspaceError("a fresh checkout is made for a branch alone")
+        from brindle import session_sync
+
+        made = create(db, repo_path, branch, apply_prefix=False, start=session_sync.fresh_start(repo_root),
+                      defer_setup=deferred is not None, exclusive=True)
+        if made.finish is not None and deferred is not None:
+            deferred.append(made.finish)
+        from brindle import codemap
+        codemap.seed_session(made.workspace.path, made.workspace.repo_root)
+        return made.workspace
     if worktree:
         path = Path(worktree).expanduser().resolve()
         if (path / ".git").exists():
