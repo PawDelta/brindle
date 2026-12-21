@@ -1505,6 +1505,10 @@ def remote_gh_env(cwd: str, remote: str) -> dict[str, str] | None:
     url = remote_url(cwd, remote)
     if not url:
         return None
+    return _github_env_for_url(url)
+
+
+def _github_env_for_url(url: str) -> dict[str, str] | None:
     match = re.fullmatch(r"(?:(?:https?|ssh|git)://(?:[^/@]+@)?([\w.-]+)(?::(\d+))?/|"
                          r"(?:[\w.-]+@)?([\w.-]+):)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
     if not match:
@@ -1729,13 +1733,19 @@ def origin_url(cwd: str) -> str | None:
     return remote_url(cwd, "origin")
 
 
-def remote_url(cwd: str, remote: str) -> str | None:
+def remote_url(cwd: str, remote: str, *, push: bool = False) -> str | None:
     try:
-        proc = git.run(["remote", "get-url", "--", remote], cwd, check=False)
+        proc = git.run(["remote", "get-url", *(["--push"] if push else []), "--", remote], cwd, check=False)
     except git.GitError:
         return None
     url = (proc.stdout or "").strip()
     return url if proc.returncode == 0 and url else None
+
+
+def remote_repository(cwd: str, remote: str, *, push: bool = False) -> str | None:
+    url = remote_url(cwd, remote, push=push)
+    env = _github_env_for_url(url) if url else None
+    return env["GH_REPO"].casefold() if env else url
 
 
 def origin_repo(url: str) -> str | None:

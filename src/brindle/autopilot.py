@@ -2197,20 +2197,50 @@ def _push_pending(db: DB, m: Milestone, why: str) -> None:
                     "checked_at=NULL, checked_sha=NULL WHERE id=?", (why, why, m.id))
 
 
-def invalidate_pushed_checks(db: DB, root_id: str, url: str, head_ref: str, sha: str) -> None:
-    """Reopen affected home-repo milestones while recording the session's push."""
-    targets = {f"origin/{head_ref}"}
-    if number := re.search(r"/pull/(\d+)/?$", url):
-        targets.add(number.group(1))
+def _push_observation(db: DB, m: Milestone) -> tuple[float, str | None, int]:
+    value = json.loads(db.mark(m.root_id, f"push_generation:{m.id}") or "0")
+    return (0, None, value) if isinstance(value, int) else tuple(value)
+
+
+def invalidate_pushed_checks(db: DB, root_id: str, url: str | None, head_ref: str | None, sha: str,
+                             *, observed_at: float | None = None, previous: str | None = None,
+                             repository: str | None = None) -> None:
+    """Fence CI on a pushed ref, or on a fresh forge observation of a changed head."""
+    from brindle import ci_client
+
+    number = re.search(r"/pull/(\d+)/?$", url or "")
+    root = db.get_agent(root_id)
+    workspace = db.get_workspace(root.workspace_id) if root else None
+    repositories: dict[str, str | None] = {}
+    destination = repository
+    when = observed_at if observed_at is not None else time.time()
     reopened = False
     for m in db.milestones(root_id):
-        if m.repo or push_target(db, m) not in targets:
+        target = push_target(db, m)
+        if m.repo or not target:
             continue
-        # A push can restore the previously recorded head after an external reset.
-        # Fence every in-flight observation, even if this row already verifies sha.
-        db.conn.execute("INSERT INTO agent_marks(agent_id, kind, value) VALUES (?, ?, '1') "
-                        "ON CONFLICT(agent_id, kind) DO UPDATE SET value=value+1",
-                        (root_id, f"push_generation:{m.id}"))
+        last_read, last_head, generation = _push_observation(db, m)
+        if observed_at is not None and (when <= last_read or when < (m.checked_at or 0)):
+            continue
+        if target.isdecimal():
+            if not number or number.group(1) != target:
+                continue
+        else:
+            remote, _, branch = target.partition("/")
+            if branch != head_ref or workspace is None:
+                continue
+            if not repositories and observed_at is None:
+                destination = ci_client.remote_repository(workspace.path, "origin", push=True)
+            if remote not in repositories:
+                repositories[remote] = ci_client.remote_repository(workspace.path, remote)
+            if not destination or destination != repositories[remote]:
+                continue
+        changed = (observed_at is None or sha != (last_head or previous or sha)
+                   or m.checked_sha is not None and m.checked_sha != sha)
+        db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES (?, ?, ?)",
+                        (root_id, f"push_generation:{m.id}", json.dumps([when, sha, generation + int(changed)])))
+        if not changed:
+            continue
         if m.checked_sha != sha:
             _push_pending(db, m, f"waiting for CI on {sha}")
             reopened = True
@@ -2357,8 +2387,8 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
             return True
         return False
 
-    def push_generation() -> str | None:
-        return db.mark(m.root_id, f"push_generation:{m.id}")
+    def push_generation() -> int:
+        return _push_observation(db, m)[2]
 
     with db.tx():
         if landing_pending():
@@ -2403,9 +2433,12 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
         if landing_pending() or db.mark(m.root_id, key) != snapshot or push_generation() != generation:
             return False, False
         if pushed is None or contains is None:
-            # An unreadable remote cannot clear a failure or prove that another push is needed.
-            if db.conn.execute("SELECT 1 FROM milestones WHERE id=? AND status='passed'", (m.id,)).fetchone():
-                _push_pending(db, m, "waiting for remote verification")
+            # A failed verdict still blocks its own head, or an unknown head.
+            # A different advertised commit needs verification of its own.
+            if db.conn.execute("SELECT 1 FROM milestones WHERE id=? AND (status='passed' OR "
+                               "(status='failed' AND ? IS NOT NULL AND checked_sha IS NOT ?))",
+                               (m.id, pushed, pushed)).fetchone():
+                _push_pending(db, m, f"waiting for CI on {pushed}" if pushed else "waiting for remote verification")
         elif waiting:
             _push_pending(db, m, "waiting for push")
         elif not ready or m.checked_sha != pushed:

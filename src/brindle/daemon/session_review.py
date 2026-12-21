@@ -42,6 +42,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
@@ -373,6 +374,7 @@ def adopt_head_pr(db: DB, root_id: str) -> None:
     with _pr_lock:
         if url in _pr_closed:
             return  # An older in-flight HEAD lookup may still report the retired PR.
+        observation = _pr_observed.get(url)
     with db.tx() as conn:
         if _has_open_session_pr(db, root_id) or _pr_tracked_elsewhere(db, root_id, url):
             return
@@ -386,6 +388,8 @@ def adopt_head_pr(db: DB, root_id: str) -> None:
         # Every adopted PR is managed outside brindle (its head may be another branch or a fork): Push is refused.
         conn.execute("INSERT INTO session_pr_heads (root_id, branch, head_ref) VALUES (?, ?, ?)",
                      (root_id, ws.branch, found.get("headRefName") or ws.branch))
+        if observation:
+            observation.invalidate(db, root_id, url)
     _pr_pool.submit(_add_adopted_pr_footer, found, head, ws.path)
 
 
@@ -487,18 +491,51 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
 
 @sweep_timing.timed("read_pr_checks")
 def _read_pr_state(url: str, cwd: str) -> None:
+    observed_at = time.time()
     try:
         # The pool's threads copy no context: bound the read with its own slot.
         with spawn.deadline(workspaces.PR_CHECKS_SECONDS):
             payload = workspaces.pull_request_checks(url, cwd)
-        _set_pr_state(url, payload)
+        _set_pr_state(url, payload, observed_at)
     except Exception:  # noqa: BLE001 - an unreadable PR is just unknown
         log.exception("brindle: couldn't read a session PR's checks")
         _set_pr_state(url, None)
 
 
-def _set_pr_state(url: str, payload: dict | None) -> dict[str, Any] | None:
+@dataclass(frozen=True)
+class _ObservedHead:
+    started: float
+    sha: str
+    branch: str | None
+    repository: str | None
+
+    def invalidate(self, db: DB, root_id: str, url: str, previous: str | None = None) -> None:
+        autopilot.invalidate_pushed_checks(db, root_id, url, self.branch, self.sha, observed_at=self.started,
+                                          previous=previous, repository=self.repository)
+
+
+_pr_observed: dict[str, _ObservedHead] = {}
+
+
+def _note_pr_head(url: str, sha: str, payload: dict, observed_at: float) -> None:
+    """Keep the newest lookup by start time. Caller holds _pr_lock."""
+    if url in _pr_observed and observed_at <= _pr_observed[url].started:
+        return
+    pr = urlsplit(url)
+    repository = None
+    owner = (payload.get("headRepositoryOwner") or {}).get("login")
+    name = (payload.get("headRepository") or {}).get("name")
+    if owner and name:
+        repository = f"{pr.netloc}/{owner}/{name}".casefold()
+    elif payload.get("isCrossRepository") is False:
+        repository = (pr.netloc + pr.path.partition("/pull/")[0]).casefold()
+    _pr_observed[url] = _ObservedHead(observed_at, sha, payload.get("headRefName"), repository)
+
+
+def _set_pr_state(url: str, payload: dict | None, observed_at: float | None = None) -> dict[str, Any] | None:
     with _pr_lock:
+        if observed_at is not None and payload and payload.get("state") == "OPEN" and payload.get("headRefOid"):
+            _note_pr_head(url, payload["headRefOid"], payload, observed_at)
         if payload and payload.get("state") == "CLOSED":
             _pr_closed.add(url)
         else:
@@ -563,6 +600,7 @@ _head_changed: set[tuple[str, str]] = set()      # lookups whose answer changed,
 def _read_head_pr(key: tuple[str, str]) -> None:
     sha, cwd = key
     started = time.monotonic()
+    observed_at = time.time()
     try:
         with spawn.deadline(workspaces.PR_CHECKS_SECONDS):
             found = workspaces.open_pull_requests_at_head(sha, cwd)
@@ -579,6 +617,7 @@ def _read_head_pr(key: tuple[str, str]) -> None:
                 _pr_closed.remove(url)  # A fresh open-only search confirmed it reopened.
                 _pr_cache.pop(url, None)
             candidates.append(pr)
+            _note_pr_head(url, sha, pr, observed_at)
         if found:
             found = candidates or None
         before = _head_cache[key][1] if key in _head_cache else None
@@ -702,8 +741,9 @@ def _reconcile_pr_merge(db: DB, row, ws: Workspace) -> bool:
         if not db.conn.execute("UPDATE session_pr_merges SET owner = ? WHERE url = ?"
                                " AND state = 'merging' AND owner IS ?", (owner, url, attempt["owner"])).rowcount:
             return True
+        observed_at = time.time()
         payload = workspaces.pull_request_checks(url, ws.repo_root)
-        _set_pr_state(url, payload)
+        _set_pr_state(url, payload, observed_at)
         finished = payload and payload.get("state") in ("MERGED", "CLOSED")
         error = None if finished else "The automatic PR merge was interrupted. Check the PR on GitHub before merging it."
         db.conn.execute("UPDATE session_pr_merges SET state = ?, error = ? WHERE url = ? AND owner = ?",
@@ -720,8 +760,7 @@ def record_push(db: DB, root_id: str, branch: str, url: str, head_ref: str, sha:
     """Record the push and expire its CI verdicts in the caller's transaction."""
     recorded = db.conn.execute("UPDATE session_prs SET pushed_sha=? WHERE root_id=? AND branch=? AND url=? "
                                "AND merged_at IS NULL", (sha, root_id, branch, url))
-    if recorded.rowcount:
-        autopilot.invalidate_pushed_checks(db, root_id, url, head_ref, sha)
+    autopilot.invalidate_pushed_checks(db, root_id, url if recorded.rowcount else None, head_ref, sha)
 
 
 def _reconcile_push(db: DB, row, ws: Workspace, departed: str | None) -> None:
@@ -782,8 +821,9 @@ def _auto_merge_session_pr(db: DB, row, ws: Workspace) -> None:
             return
         acting = False
         try:
+            observed_at = time.time()
             payload = workspaces.pull_request_checks(url, ws.repo_root)
-            fresh = _set_pr_state(url, payload)
+            fresh = _set_pr_state(url, payload, observed_at)
             if not payload or payload.get("state") != "OPEN" or not fresh or fresh["state"] != "ready":
                 return
             head = payload.get("headRefOid")
@@ -840,6 +880,7 @@ def refresh_pr_states(db: DB) -> None:
             _ask_pr_state(row["url"], ws.repo_root)
             with _pr_lock:
                 closed = row["url"] in _pr_closed
+                observation = _pr_observed.get(row["url"])
             if closed:
                 # A closed, unmerged PR cannot accept the session's next work.
                 # A HEAD search alone cannot prove this: an open PR may merely
@@ -863,6 +904,11 @@ def refresh_pr_states(db: DB) -> None:
                                     del _head_cache[key]
                     bus.publish_agent(db, "session.pr_checks", row["root_id"], url=row["url"], closed=True)
                 continue
+            if observation:
+                with db.tx() as c:
+                    if c.execute("SELECT 1 FROM session_prs WHERE root_id=? AND branch=? AND url=? "
+                                 "AND merged_at IS NULL", (root.id, row["branch"], row["url"])).fetchone():
+                        observation.invalidate(db, root.id, row["url"], row["pushed_sha"])
             _auto_merge_session_pr(db, row, ws)
     with _pr_lock:
         found = {_head_roots[k] for k in _head_changed if k in _head_roots}

@@ -1002,6 +1002,16 @@ def test_after_push_unreadable_remote_keeps_block(db, pushed_ci, monkeypatch):
         assert not autopilot.ready_to_publish(db, row)
 
 
+def test_after_push_failed_verdict_new_head_unreadable(db, pushed_ci, monkeypatch):
+    ws, m = pushed_ci(mock_contains=False)
+    db.record_check(m.id, False, "red", "previous")
+    monkeypatch.setattr(git, "background_fetch", lambda *args: False)
+    autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "678")
+    row, = db.milestones("boss")
+    assert (row.status, row.checked_sha) == ("pending", None)
+    assert not autopilot.ready_to_publish(db, row)
+
+
 def test_after_push_failure_not_redelivered(db, pushed_ci, monkeypatch):
     from brindle import cli
 

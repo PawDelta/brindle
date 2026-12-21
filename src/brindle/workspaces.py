@@ -1229,7 +1229,8 @@ def pull_request_checks(url: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state,mergeable,statusCheckRollup,headRefOid"],
+        out = spawn.read(["gh", "pr", "view", url, "--json",
+                          "state,mergeable,statusCheckRollup,headRefOid,headRefName,headRepository,headRepositoryOwner,isCrossRepository"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1349,7 +1350,8 @@ def open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
 def _search_open_pull_requests(sha: str, cwd: str, *, limit: int | None = None) -> list[object] | None:
     if not shutil.which("gh"):
         return None
-    args = ["gh", "pr", "list", "--state", "open", "--search", sha, "--json", "number,title,url,headRefName,headRefOid"]
+    args = ["gh", "pr", "list", "--state", "open", "--search", sha, "--json",
+            "number,title,url,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository"]
     if limit is not None:
         args += ["--limit", str(limit)]
     try:
@@ -1461,7 +1463,8 @@ def _default_pr_body(ws: Workspace, target: str, head: str) -> str:
 
 
 def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = False,
-                      body: str | None = None, sha: str | None = None) -> str | None:
+                      body: str | None = None, sha: str | None = None, *,
+                      on_pushed: Callable[[str], None] | None = None) -> str | None:
     """Push (``sha``: exactly that commit), then open a PR with ``gh``: its
     URL (or the one already open for the branch), or None when ``gh`` isn't
     there or can't open one. Refuse to push a head with no changes to land."""
@@ -1481,6 +1484,8 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
         if draft:
             args.append("--draft")
     git.push(ws.path, ws.branch, head)
+    if on_pushed:
+        on_pushed(head)
     if not args:
         return None
     proc = spawn.action(args, cwd=ws.path)

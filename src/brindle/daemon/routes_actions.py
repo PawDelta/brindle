@@ -1278,7 +1278,7 @@ def open_session_pr(db: DB, params: dict, body: Body) -> Any:
                                key).fetchone()
         passed = (prep["sha"], json.loads(prep["checks"] or "[]")) if prep else None
         with _checked(db, ws, job, passed=passed, root_id=root.id) as head, _refusal_said(ws):
-            url = workspaces.open_pull_request(ws, title, draft, body=text, sha=head)
+            url = _open_session_pull_request(db, key, ws, title, text, head, draft)
         if url is None:     # the person opens it from the compare page: no PR to record yet
             url = workspaces.compare_url(ws)
         else:
@@ -1346,6 +1346,15 @@ def _end_pr_work(key: tuple[str, str]) -> None:
         _PR_WORK.discard(key)
 
 
+def _open_session_pull_request(db: DB, key: tuple[str, str], ws: Workspace, title: str | None,
+                               body: str | None, sha: str, draft: bool = False) -> str | None:
+    def pushed(head: str) -> None:
+        with db.tx():
+            autopilot.invalidate_pushed_checks(db, key[0], None, key[1], head)
+
+    return workspaces.open_pull_request(ws, title, draft, body=body, sha=sha, on_pushed=pushed)
+
+
 def _record_pr(db: DB, key: tuple[str, str], url: str, pushed: str | None) -> None:
     with db.tx() as c:
         c.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
@@ -1357,7 +1366,7 @@ def _record_pr(db: DB, key: tuple[str, str], url: str, pushed: str | None) -> No
                   (*key, url, pushed, time.time()))
         c.execute(f"DELETE FROM session_pr_heads WHERE {_SESSION_PR}", key)  # brindle opened it on the session branch
         if pushed:
-            autopilot.invalidate_pushed_checks(db, key[0], url, key[1], pushed)
+            autopilot.invalidate_pushed_checks(db, key[0], url, None, pushed)
     bus.publish_agent(db, "session.pr_opened", key[0], url=url)
 
 
@@ -1646,7 +1655,7 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
     body = "\n".join([f"Phase {phase!r} of the session's goal, at {sha[:12]}, the commit its checks passed on.",
                       "", *(f"- [x] {m.title}" for m in done)])
     _check_phase_publication(db, root, ws, phase, sha)
-    url = workspaces.open_pull_request(ws, title, body=body, sha=sha)
+    url = _open_session_pull_request(db, key, ws, title, body, sha)
     if url is None:
         raise workspaces.WorkspaceError(f"pushed {sha[:12]}, but gh couldn't open the PR: {workspaces.compare_url(ws)}")
     _record_pr(db, key, url, sha)

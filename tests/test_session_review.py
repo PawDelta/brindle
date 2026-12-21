@@ -1,8 +1,72 @@
 from pathlib import Path
 
-from brindle import agents, autopilot, ci_client, git
-from test_daemon_actions import _commit, _send, lead
+from brindle import agents, autopilot, bus, ci_client, git, workspaces
+from brindle.daemon import session_review
+from test_daemon_actions import _commit, _send, lead, session_pr_forge
 from test_autopilot import add_agent
+
+
+BRANCH_CHECK = "echo %BRINDLE_PUSHED_SHA%" if autopilot.pidctl.WINDOWS else "echo $BRINDLE_PUSHED_SHA"
+
+
+def test_after_push_outside_push_invalidates(db, session_pr_forge, monkeypatch):
+    forge = session_pr_forge
+    db.add_autopilot("lead")
+    autopilot.set_goal(db, "lead", "Publish", [("CI", "gh pr checks 42", None, None, None, None, "42")])
+    row, = db.milestones("lead")
+    db.record_check(row.id, True, "", "head")
+    db.update_autopilot("lead", state="done")
+    forge.payload.update(headRefOid="outside", statusCheckRollup=[])
+    session_review.refresh_pr_states(db)
+    observed, = db.milestones("lead")
+    assert observed.status == "pending" and not autopilot.ready_to_publish(db, observed)
+    assert db.get_autopilot("lead").state == "running"
+
+    def push_during_read():
+        with db.tx():
+            session_review.record_push(db, "lead", "sess", forge.url, "sess", "newer")
+        db.record_check(row.id, True, "", "newer")
+
+    forge.read_hook = push_during_read
+    monkeypatch.setattr(session_review, "PR_STATE_TTL", 0)
+    session_review.refresh_pr_states(db)
+    observed, = db.milestones("lead")
+    assert (observed.status, observed.checked_sha) == ("passed", "newer")
+
+
+def test_after_push_compare_url_push_invalidates(db, lead, monkeypatch):
+    base = git.head(lead.path)
+    head = _commit(Path(lead.path), "work.txt", "ready")
+    autopilot.set_goal(db, "lead", "Publish", [
+        ("CI", BRANCH_CHECK, None, None, None, None, f"origin/{lead.branch}")])
+    row, = db.milestones("lead")
+    db.record_check(row.id, True, "", base)
+    db.update_autopilot("lead", state="done", audit_sha=head, audit_ok=1)
+    which = workspaces.shutil.which
+    monkeypatch.setattr(workspaces.shutil, "which", lambda name, **kw: None if name == "gh" else which(name, **kw))
+    monkeypatch.setattr(git, "remote_web_url", lambda *args: "https://github.com/o/r")
+    assert _send("POST", "/v1/sessions/lead/pr", {"title": "Ship it"})[0] == 202
+    job = bus.tail(db, kinds=("job.done", "job.failed"))[-1]
+    assert "/compare/" in job["payload"]["result"]["url"]
+    assert git.out(["ls-remote", "origin", lead.branch], lead.path).split()[0] == head
+    observed, = db.milestones("lead")
+    assert observed.status == "pending" and not autopilot.ready_to_publish(db, observed)
+
+
+def test_after_push_remote_alias_invalidates(db, lead):
+    for remote, url in [("origin", "git@github.com:o/r.git"), ("mirror", "https://github.com/o/r"),
+                        ("fork", "https://github.com/fork/r")]:
+        git.run(["remote", "set-url" if remote == "origin" else "add", remote, url], lead.path)
+    autopilot.set_goal(db, "lead", "Publish", [
+        (remote, BRANCH_CHECK, None, None, None, None, f"{remote}/topic/fix")
+        for remote in ("mirror", "fork")])
+    for m in db.milestones("lead"):
+        db.record_check(m.id, True, "", "old")
+    with db.tx():
+        autopilot.invalidate_pushed_checks(db, "lead", "https://github.com/o/r/pull/7", "topic/fix", "new")
+    alias, fork = db.milestones("lead")
+    assert alias.status == "pending" and not autopilot.ready_to_publish(db, alias)
+    assert (fork.status, fork.checked_sha) == ("passed", "old")
 
 
 def test_after_push_brindle_push_invalidates(db, lead, monkeypatch):
