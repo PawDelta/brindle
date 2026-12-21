@@ -260,18 +260,42 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
    person's without one). A decided card stays where it was, saying what was decided, until the board is read again. */
 export type BoardProposalsProps = { conv?: string | null; client: Pick<DaemonClient, "chatProposals" | "chatDecide"> };
 
-function useProposals(chat: LibraryChat | null, props?: BoardProposalsProps | null): ChatProposalDTO[] {
-  const [got, setGot] = useState<{ conv: string; chat: LibraryChat; list: ChatProposalDTO[] } | null>(null);
+function useProposals(chat: LibraryChat | null, props?: BoardProposalsProps | null) {
+  const [got, setGot] = useState<{
+    conv: string; chat: LibraryChat; list: ChatProposalDTO[]; more?: () => void; loading: boolean; failed: boolean;
+  } | null>(null);
   const conv = props?.conv ?? "", client = props?.client;
   useEffect(() => {
     if (!client || !chat?.fresh(conv)) return;
-    let live = true;
-    client.chatProposals(conv || undefined, chat.account).then((r) => {
-      if (live && chat.fresh(conv)) setGot({ conv, chat, list: (r.proposals ?? []).filter((p) => chat.fresh(p.conv)) });
-    }, () => undefined);
+    let live = true, busy = false;
+    const cards = new Map<string, ChatProposalDTO>();
+    const load = async (cursor?: string) => {
+      if (!live || busy || !chat.fresh(conv)) return;
+      busy = true;
+      if (cursor) setGot((old) => old && { ...old, loading: true, failed: false });
+      try {
+        const page = await client.chatProposals(conv || undefined, chat.account, undefined, cursor);
+        if (!live || !chat.fresh(conv)) return;
+        for (const p of page.proposals ?? []) {
+          if (chat.fresh(p.conv)) cards.set(p.proposal, p);
+        }
+        const next = page.next_cursor;
+        setGot({ conv, chat, list: [...cards.values()], loading: false, failed: false,
+          more: next ? () => load(next) : undefined });
+      } catch {
+        if (cursor && live && chat.fresh(conv)) setGot((old) => old && { ...old, loading: false, failed: true });
+      } finally {
+        busy = false;
+      }
+    };
+    void load();
     return () => { live = false; };
   }, [client, conv, chat]);
-  return got && got.conv === conv ? got.list.filter((p) => got.chat.fresh(p.conv)) : [];
+  return {
+    list: got && got.conv === conv ? got.list.filter((p) => got.chat.fresh(p.conv)) : [],
+    more: got && got.chat === chat && got.conv === conv ? got.more : undefined,
+    loading: got?.loading, failed: got?.failed,
+  };
 }
 
 /* The arrows (the keyboard path) and the drag handle's label for a card in an ordered column. */
@@ -401,7 +425,7 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, ownersh
             if (!local.has(d.id)) ids.push(d.id);
             return index;
           });
-          const proposals = column.id === "drafting" && proposing ? proposed : [];
+          const proposals = column.id === "drafting" && proposing ? proposed.list : [];
           const drop = (index: number) => (e: DragEvent) => {
             e.preventDefault();
             const from = dragging;
@@ -422,6 +446,12 @@ function Board({ docs, localIds, queue, records: read, folderOf, onOpen, ownersh
                 <small className="ml-auto font-mono text-[11px] tracking-normal">{cards.length + proposals.length}</small>
               </h5>
               {proposing && proposals.map((p) => <ProposalCard key={p.proposal} proposal={p} client={proposing.client} />)}
+              {column.id === "drafting" && proposed.more && (
+                <button type="button" data-testid="more-proposals" disabled={proposed.loading} onClick={proposed.more}
+                  className="rounded border border-line px-2 py-1 text-xs text-ink-2 hover:text-ink disabled:opacity-50">
+                  {proposed.loading ? "Loading…" : proposed.failed ? "Couldn’t load older proposals. Try again" : "Load older proposals"}
+                </button>
+              )}
               {cards.map((d, i) => {
                 const index = positions[i];
                 const arrows = key && board.order && !local.has(d.id)
