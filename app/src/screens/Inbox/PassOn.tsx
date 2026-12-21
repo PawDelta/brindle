@@ -47,10 +47,11 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
   // The Inbox excerpt can be shortened or out of date. Review the exact message
   // before sending, and fetch it again after a rejected or partial batch.
   useEffect(() => {
-    if (how !== "instruction" || !offer || preview !== null) return;
+    if (how !== "instruction" || !offer || preview !== null || !fresh()) return;
     let live = true;
     const query = { after: chat.seq! - 1, limit: 1 };
-    const page = chat.root ? client.chatThread(chat.conv, chat.root, query) : client.chatMessages(chat.conv, query);
+    const actor = { org, sub: person, gen };
+    const page = chat.root ? client.chatThread(chat.conv, chat.root, query, actor) : client.chatMessages(chat.conv, query, actor);
     void page.then((got) => {
       if (!live || !fresh()) return;
       const message = got.messages?.find((m) => m.seq === chat.seq);
@@ -58,7 +59,7 @@ function AccountPassOn({ item, client, onSee, account, batch }: Props & { accoun
       else setPreview(message.text);
     }, (e) => { if (live && fresh()) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
-  }, [client, chat.conv, chat.root, chat.seq, fresh, how, offer, preview]);
+  }, [client, chat.conv, chat.root, chat.seq, org, person, gen, fresh, how, offer, preview]);
 
   // The person's sessions in the channel's Active work, on this machine.
   useEffect(() => {

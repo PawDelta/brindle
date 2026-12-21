@@ -44,7 +44,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -754,7 +754,8 @@ def anchor_of(rule: LearnedRule) -> str:
 _REVIEWED_IN = re.compile(r"^Review of (?P<branch>\S+) \(workspace (?P<ws>\S+)\)")
 
 
-def _shareable(db: DB, ids: set[int], org: str) -> set[int]:
+@contextmanager
+def _shareable(db: DB, ids: set[int], org: str) -> Iterator[set[int]]:
     """The ids, of the findings' history rows ``ids``, of those known to come from a session that isn't
     private. Each is traced from its own review: the reviewer that wrote it, else the agents of the
     workspace it names, as long as that workspace (and agent) already existed when it was written. A
@@ -766,35 +767,27 @@ def _shareable(db: DB, ids: set[int], org: str) -> set[int]:
     from brindle import chat_cache
     from brindle.pro import session_log
 
-    if not ids:
-        return set()
-    on_since = chat_cache.person(db, org, "on_since")
     agents = {r["id"]: r for r in db.conn.execute(
-        "SELECT a.id, a.parent_id, a.workspace_id, a.created_at, COALESCE(s.private, 0) AS private "
-        "FROM agents a LEFT JOIN chat_sessions s ON s.root_id = a.id")}
+        "SELECT id, parent_id, workspace_id, created_at FROM agents")}
     workspaces = {r["id"]: r for r in db.conn.execute("SELECT id, branch, created_at FROM workspaces")}
     written = db.conn.execute(
         "SELECT id, agent_id, ts, branch, result FROM history WHERE id IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(ids)),)).fetchall()
 
-    def owner(agent_id: str) -> str:
-        """``private``, ``public``, or ``unknown`` (an ancestor that is gone, or a loop)."""
+    def lineage(agent_id: str) -> set[str] | None:
+        """Every agent up to the root, or None for a missing ancestor or loop."""
         node, seen = agent_id, set()
         while node not in seen:
             seen.add(node)
             a = agents.get(node)
             if a is None:
-                return "unknown"
-            if a["private"]:
-                return "private"
+                return None
             if a["parent_id"] is None:
-                found = session_log.row(db, node)
-                return "private" if session_log.started_before_chat(found, org, on_since, a["created_at"]) \
-                    else "public"
+                return seen
             node = a["parent_id"]
-        return "unknown"
+        return None
 
-    out = set()
+    owners: dict[int, set[str]] = {}
     for row in written:
         traced = [row["agent_id"]] if row["agent_id"] in agents else []
         m = _REVIEWED_IN.match(row["result"] or "")
@@ -803,10 +796,31 @@ def _shareable(db: DB, ids: set[int], org: str) -> set[int]:
         if ws is not None and ws["branch"] == branch and ws["created_at"] <= row["ts"]:
             traced += [a["id"] for a in agents.values()
                        if a["workspace_id"] == ws["id"] and a["created_at"] <= row["ts"]]
-        owners = {owner(a) for a in traced}
-        if owners == {"public"}:
-            out.add(row["id"])
-    return out
+        nodes = set()
+        for agent_id in traced:
+            path = lineage(agent_id)
+            if path is None:
+                break
+            nodes.update(path)
+        else:
+            if nodes:
+                owners[row["id"]] = nodes
+
+    # The switch uses striped locks. Take each once in a consistent order and
+    # hold them from the privacy read through this batch's dispatch.
+    nodes = {node for path in owners.values() for node in path}
+    with ExitStack() as stack:
+        for lock in sorted({session_log._lock(node) for node in nodes}, key=id):
+            stack.enter_context(lock)
+        on_since = chat_cache.person(db, org, "on_since")
+        private = set()
+        for node in nodes:
+            found = session_log.row(db, node)
+            a = agents[node]
+            if (found and found["private"]) or (a["parent_id"] is None and session_log.started_before_chat(
+                    found, org, on_since, a["created_at"])):
+                private.add(node)
+        yield {fid for fid, path in owners.items() if path.isdisjoint(private)}
 
 
 class Team:
@@ -861,24 +875,27 @@ class Team:
             grouped[f.id] = None if own is None else (
                 worded.get(as_saved(own.title), set()) | worded.get(as_saved(rule.title), set())
                 | {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id})
-        shareable = _shareable(self.db, {f.id for f, _r, _m in filed}.union(*(g for g in grouped.values() if g)),
-                               self.org)
-        rows = []
-        for f, rule, matched in filed:
-            if f.id not in shareable:
-                continue
-            sources = grouped[f.id]
-            words = f"{rule.title}: {rule.rule}" if sources is not None and sources <= shareable else f.text
-            summary = mask(_one_line(words))[:SUMMARY_CHARS]
-            rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
-                         "summary": summary, "seen_at": int(time.time())})
         sent = 0
-        for start in range(0, len(rows), FINDINGS_PER_CALL):
-            if not self.linked():
-                break
-            batch = rows[start:start + FINDINGS_PER_CALL]
-            self.api.upload_findings(self.address, batch)
-            sent += len(batch)
+        for start in range(0, len(filed), FINDINGS_PER_CALL):
+            batch = filed[start:start + FINDINGS_PER_CALL]
+            ids: set[int] = set()
+            for f, _, _ in batch:
+                ids.update(grouped[f.id] or {f.id})
+            with _shareable(self.db, ids, self.org) as shareable:
+                rows = []
+                for f, rule, matched in batch:
+                    if f.id not in shareable:
+                        continue
+                    sources = grouped[f.id]
+                    words = f"{rule.title}: {rule.rule}" if sources is not None and sources <= shareable else f.text
+                    rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
+                                 "summary": mask(_one_line(words))[:SUMMARY_CHARS], "seen_at": int(time.time())})
+                if not rows:
+                    continue
+                if not self.linked():
+                    break
+                self.api.upload_findings(self.address, rows)
+                sent += len(rows)
         return sent
 
     def push_index(self) -> bool:
