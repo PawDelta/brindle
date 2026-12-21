@@ -780,6 +780,7 @@ def _uncached_thread(conv: str) -> tuple[FakeApi, DB, ChatLink, dict, dict]:
     return api, db, link, stale, {"t": "edit", "seq": 3, "at": 3, "by": stale["by"], "target": 1, "root": 1}
 
 
+@pytest.mark.variant("A higher floor must trigger publication even when the page applies zero events")
 def test_floor_only_page_announces_expired_channel_and_thread_once():
     from brindle import bus
 
