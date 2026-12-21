@@ -199,6 +199,40 @@ def test_shell_provider_cannot_keep_or_reopen_a_team_chat_offer(tmp_path, monkey
     assert not _waiting_status_events(db)
 
 
+def test_queued_tag_follows_rename_but_private_finish_keeps_published_tag(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
+
+    class Quiet(Server):
+        def session_status(self, session, body):
+            reply = super().session_status(session, body)
+            if body["event"] == "state":
+                session_log.set_tag(db, session, "later")  # local edit before the answer comes back
+            return reply
+
+        def log_delete(self, session):
+            return {}
+
+    server = Quiet()
+    session_log.set_tag(db, "root_1", "old")
+    assert session_log.queue_status(db, "root_1", "start")
+    deliver(db, server)
+    assert session_log.queue_status(db, "root_1", "renew")
+    session_log.set_tag(db, "root_1", "new")
+    deliver(db, server)
+    assert [body["tag"] for _, body in server.got] == ["old", "new"]
+    assert session_log.row(db, "root_1")["tag"] == "new"
+
+    assert session_log.queue_status(db, "root_1", "state")
+    deliver(db, server)
+    assert session_log.row(db, "root_1")["tag"] == "later"
+
+    session_log.set_private(db, "root_1", True)
+    session_log.set_tag(db, "root_1", "personal")
+    deliver(db, server)
+    assert [(body["event"], body["tag"]) for _, body in server.got[-1:]] == [("finish", "new")]
+    assert session_log.row(db, "root_1")["tag"] == "personal"
+
+
 def _waiting_status_events(db: DB) -> list[str]:
     rows = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind='session' AND state='waiting' "
                            "AND tail='/status' ORDER BY seq").fetchall()
