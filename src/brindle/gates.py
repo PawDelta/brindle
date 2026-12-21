@@ -25,7 +25,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 
 import shutil
 from dataclasses import dataclass, field
@@ -568,35 +568,34 @@ def supervisor_id(db: DB, ws: Workspace) -> str | None:
 
 
 def tell(db: DB, to_id: str, text: str, sender_id: str | None = None, *,
-         receipt: Callable[[str], None] | None = None) -> None:
+         receipt: Callable[[str], None] | None = None,
+         dispatch: Callable[[], AbstractContextManager] | None = None) -> None:
     """Send ``text`` to an agent, or leave it queued for its next Stop when
     it can't be reached right now. ``receipt``: as ``agents.send_message``'s, for a
     teammate's message too; the queued fallback tells it ``"sent"`` in its own write."""
     from brindle import agents, tmux
 
     try:
-        agents.send_message(db, to_id, text, sender_id=sender_id, receipt=receipt)
+        agents.send_message(db, to_id, text, sender_id=sender_id, receipt=receipt,
+                            **({"dispatch": dispatch} if dispatch is not None else {}))
     except agents.RemoteShellDelivery:
         return
     except (agents.AgentError, tmux.TmuxError):
-        if receipt is None:
+        with agents._receipted(db, receipt, dispatch):
             db.enqueue(to_id, text, sender_id)
-            return
-        with db.tx():
-            db.enqueue(to_id, text, sender_id)
-            receipt("sent")
 
 
 def tell_remote(db: DB, to_id: str, text: str, *, kind: str, handle: str, tag: str | None = None,
                 channel: str | None = None, ref: str | None = None,
-                receipt: Callable[[str], None] | None = None) -> None:
+                receipt: Callable[[str], None] | None = None,
+                dispatch: Callable[[], AbstractContextManager] | None = None) -> None:
     """A teammate's message (Team chat) to a session's lead, through ``tell``: its sender is the remote id
     ``remote:<kind>:<handle>[.<tag>]`` (wake.remote_sender), never the person's, so every delivery names it
     as a remote teammate's, information only (docs/design/team-chat/spec.md, 5.11). ``receipt``: ``tell``'s."""
     from brindle import wake
 
     tell(db, to_id, wake.remote_body(text, channel, ref), sender_id=wake.remote_sender(kind, handle, tag),
-         receipt=receipt)
+         receipt=receipt, **({"dispatch": dispatch} if dispatch is not None else {}))
 
 
 @contextmanager

@@ -1073,11 +1073,12 @@ def test_uc23_instruction_text_must_match_the_cached_message(db, tmp_path, monke
 
 
 def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp_path, monkeypatch):
+    from brindle import visual_offers
     from brindle.daemon.routes_chat import chat_session_tell
     from brindle.pro import session_log
     from brindle.service.errors import ServiceError
 
-    _, _, _, api = pane_session(db, tmp_path, monkeypatch, "claude", failing=[])
+    tell, _, link, api = pane_session(db, tmp_path, monkeypatch, "claude", failing=[])
     mine = {"root": "boss", "expected_org": api.org, "expected_sub": api.sub}
     body = {"conv": "c_general", "seq": 1, "as": "instruction", "expected_text": "ship it 1"}
     with pytest.raises(ServiceError) as stale:
@@ -1103,6 +1104,19 @@ def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp
     assert not db.conn.execute("SELECT 1 FROM inbox WHERE agent_id='boss'").fetchone()
     session_log.record_request(db, "boss", "req", "c_general", api.org, None, sub=api.sub)
     assert chat_session_tell(db, mine, body)["queued"]
+
+    def edit_during_dispatch(*args, **kwargs):
+        db.conn.execute("UPDATE chat_messages SET message=json_set(message, '$.text', 'edited') "
+                        "WHERE conv='c_general' AND seq=2")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(visual_offers, "person_spoke", edit_during_dispatch)
+        assert tell(2).status_code == 409
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0] == 1
+    link._moved_on("c_general")  # removal is live while the old message is still cached
+    with pytest.raises(ServiceError) as removed:
+        chat_session_tell(db, mine, {**body, "seq": 2, "expected_text": "edited"})
+    assert removed.value.code == "not_a_member"
     assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='boss'").fetchone()[0] == 1
 
 
@@ -1110,6 +1124,8 @@ def test_pass_account_checks_the_sender_and_destination_through_dispatch(db, tmp
     pytest.param("buffer", marks=pytest.mark.variant(
         "A failed buffer load must release the delivery claim before any pane write is attempted")),
     "pane moved",
+    pytest.param("removed", marks=pytest.mark.variant(
+        "Membership can end after the paste claim while the pane itself remains valid")),
 ])
 def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_once(db, tmp_path, monkeypatch, cut):
     """The paste stopped before anything was written into the pane: preparing it failed, or the pane changed
@@ -1118,20 +1134,27 @@ def test_uc23_instruction_replay_after_a_paste_that_wrote_nothing_delivers_it_on
     of it is answered as delivered."""
     tell, ran, link, api = pane_session(db, tmp_path, monkeypatch, "shell",
                                         failing=["load-buffer"] if cut == "buffer" else [])
-    if cut == "pane moved":
+    if cut in ("pane moved", "removed"):
         set_mark = DB.set_mark
 
         def moving(self, agent, kind, value):
             if value.startswith("pasting:"):
-                db.conn.execute("UPDATE agents SET tmux_window='w2' WHERE id=?", (agent,))
+                if cut == "removed":
+                    link._moved_on("c_general")
+                else:
+                    db.conn.execute("UPDATE agents SET tmux_window='w2' WHERE id=?", (agent,))
             elif value.startswith("sending:"):     # recording that the refused paste wrote nothing fails too
                 raise sqlite3.OperationalError("disk I/O error")
             set_mark(self, agent, kind, value)
 
         monkeypatch.setattr(DB, "set_mark", moving)
 
-    assert tell(1).status_code >= 500
+    status = tell(1).status_code
+    assert status == 403 if cut == "removed" else status >= 500
     assert "paste-buffer" not in ran
+    if cut == "removed":
+        monkeypatch.setattr(DB, "set_mark", set_mark)
+        asyncio.run(link.refresh())
     assert [tell(1).status_code, tell(1).status_code] == [200, 200]
     assert ran.count("paste-buffer") == 1
     asyncio.run(link.deliver("c_general"))

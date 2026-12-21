@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -914,7 +914,8 @@ def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
 PASS_ON_MARK = "pass-on:"     # agent_marks kind prefix: a pass by account, message, mode and session
 
 
-def _pass_once(db: DB, root_id: str, mark: str, text: str, remote: dict | None = None) -> None:
+def _pass_once(db: DB, root_id: str, mark: str, text: str, remote: dict | None,
+               dispatch: Callable[[], AbstractContextManager]) -> None:
     """A message to ``root_id``, delivered at most once per ``mark`` (its account, mode, message and
     session): the app sends a pass again when a reply is lost or a later write failed. Returns once it is
     delivered, now or by an earlier attempt. 409 ``pass_unsettled`` while another attempt is delivering it,
@@ -925,13 +926,16 @@ def _pass_once(db: DB, root_id: str, mark: str, text: str, remote: dict | None =
 
     token = uuid.uuid4().hex
     claim = f"sending:{token}"
-    if remote is None and supervisor.is_native_supervisor(db.get_agent(root_id)):
-        # Only queued: the message and its mark are one write, both or neither (db.enqueue joins it).
-        with db.tx():
+    with dispatch():
+        if remote is None and supervisor.is_native_supervisor(db.get_agent(root_id)):
+            # Only queued: the message and its mark are one write, both or neither (db.enqueue joins it).
             if db.mark(root_id, mark) is None:
                 supervisor.queue_person_message(db, root_id, text)
                 db.set_mark(root_id, mark, "sent")
-    elif db.add_mark(root_id, mark, claim):
+            claimed = False
+        else:
+            claimed = db.add_mark(root_id, mark, claim)
+    if claimed:
         # Perhaps typed into a pane, so outside any transaction. The claim stands for nothing dispatched yet:
         # send_message's receipt settles it with the inbox row that queues or records the message, or marks
         # it unknown just before a paste, so only a failure that reached nobody releases it here: one before
@@ -946,9 +950,9 @@ def _pass_once(db: DB, root_id: str, mark: str, text: str, remote: dict | None =
 
         try:
             if remote is None:
-                agents.send_message(db, root_id, text, person=True, receipt=receipt)
+                agents.send_message(db, root_id, text, person=True, receipt=receipt, dispatch=dispatch)
             else:
-                gates.tell_remote(db, root_id, text, **remote, receipt=receipt)
+                gates.tell_remote(db, root_id, text, **remote, receipt=receipt, dispatch=dispatch)
         except BaseException:
             db.clear_mark_if(root_id, mark, held[0])
             raise
@@ -978,11 +982,15 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
     destination()
     tell = ChatTellDTO.model_validate(body)
     live = link.still_member(tell.conv, cached=True)
+
+    def source() -> dict:
+        found, _ = chat_cache.window(db, org, tell.conv, thread=tell.root or 0, after=tell.seq - 1, limit=1)
+        return (found[0].get("message") or {}) if found and found[0]["seq"] == tell.seq else {}
+
     with _cache_read(db, sub, link):
         cached = _conv(db, org, {"conv": tell.conv})
-        found, _ = chat_cache.window(db, org, cached["conv"], thread=tell.root or 0, after=tell.seq - 1, limit=1)
+        message = source()
         root_id, session = destination()
-    message = (found[0].get("message") or {}) if found and found[0]["seq"] == tell.seq else {}
     text = str(message.get("text") or "")
     if not text:
         raise ServiceError("not_found", "that message isn't on this machine", 404)
@@ -999,7 +1007,21 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
         ident = f"chat:{cached['conv']}:{tell.root}:{tell.seq}" if tell.root else f"chat:{cached['conv']}:{tell.seq}"
         mark += ":information"
         remote = dict(kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
-    _pass_once(db, root_id, mark, text, remote)
+
+    @contextmanager
+    def dispatch():
+        # Pin the original membership across preparation, including a leave and rejoin.
+        with conversation_write(db, sub, link, tell.conv, live):
+            current = source()
+            destination()
+            if current.get("text") != text or current.get("by") != message.get("by"):
+                raise ServiceError("message_changed", "Review the current message before passing it on.", 409)
+            yield
+            # drop() advances the epoch without waiting for the database purge.
+            if not live():
+                raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
+
+    _pass_once(db, root_id, mark, text, remote, dispatch)
     key = hashlib.sha256(f"{root_id}\0{mark}".encode()).hexdigest()[:32]
     # The channel sees where it went and how (UC-23): recorded on the server, in order with the messages.
     with conversation_write(db, sub, link, cached["conv"], live):
