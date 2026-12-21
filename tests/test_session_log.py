@@ -585,6 +585,7 @@ def test_private_finish_after_a_goal_change_repeats_only_the_delivered_goal(tmp_
     db.update_agent("root_1", task="rename the billing tables")     # never reaches the server
     assert session_log.queue_status(db, "root_1", "state")           # still waiting at the switch: dropped
     session_log.set_private(db, "root_1", True)
+    session_log.set_private(db, "root_1", True)     # still offline, the safe close is already queued
     deliver(db, server)
     assert [(kind, b.get("event"), b.get("goal")) for kind, b in server.got] == [
         ("status", "start", "ship the search index"), ("status", "finish", "ship the search index"),

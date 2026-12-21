@@ -523,7 +523,10 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
                     where = doc(before["org"], root_id)
                     if delete_log and owner and before["conv"] and not before["sent"].get("finished"):
                         finish = _private_finish(db, root_id, before, owner)
-                    c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (where,))
+                    # The first switch withdrew ordinary uploads. Repeating it must keep the safe
+                    # finish in front of its delete, even after the channel has been cleared.
+                    if not before["private"]:
+                        c.execute(f"DELETE FROM plan_outbox WHERE doc=? AND {_DROPPABLE}", (where,))
                     if finish is not None and owner:
                         _queue(db, before["org"], owner, root_id, "/status", finish)
                     if delete_log and owner:
