@@ -99,14 +99,14 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
               const stale = begin();
               const again = await client.chatSendAgain(pending.client_id);
               if (stale()) return;
-              store.dispatch({ type: "chat_pending", pending: { ...pending, ...again,
+              store.dispatch({ type: "chat_pending", mode: "resend", pending: { ...pending, ...again,
                 ...(operation === "request" ? { operation, text: pending.text } : {}) } });
             })}>Send again</button>
             <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
               const stale = begin();
               await client.chatDiscard(pending.client_id);
               if (stale()) return;
-              store.dispatch({ type: "chat_pending", pending, gone: true });
+              store.dispatch({ type: "chat_pending", mode: "discard", pending });
             })}>Discard</button>
           </div>
         ) : <p className="text-[11.5px] text-ink-3" data-state="waiting">Sending…</p>}

@@ -642,6 +642,32 @@ async function choose(picker: HTMLElement, sub: string, kind: "person" | "team" 
 }
 
 describe("Chat screens", () => {
+  it("keeps refusal actions when a refresh beats the initial POST response", async () => {
+    const conv = "c_search";
+    const { client, daemon } = chatApp([channelRow(conv, { name: "search" })]);
+    fireEvent.click(await sidebarRow(conv));
+    const box = (await screen.findByTestId("composer")).querySelector("textarea")!;
+    const posted = deferred<ChatPendingDTO>();
+    const release = deferred<void>();
+    const post = client.chatPost.bind(client);
+    vi.spyOn(client, "chatPost").mockImplementationOnce(async (...args) => {
+      const pending = await post(...args);
+      posted.done(pending);
+      await release.promise;
+      return pending;
+    });
+    fireEvent.change(box, { target: { value: "First message" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const pending = await posted.promise;
+    daemon.data.chat!.pending = [{ ...pending, state: "refused", code: "not_member" }];
+    act(() => { daemon.publish("chat.changed", { payload: { org: "o_acme", what: "pending", conv, client_id: pending.client_id } }); });
+    await waitFor(() => expect(screen.getByTestId("pending-row").dataset.state).toBe("refused"));
+    await act(async () => { release.done(); });
+    const row = screen.getByTestId("pending-row");
+    expect(row.dataset.state).toBe("refused");
+    expect(within(row).getAllByRole("button")).toHaveLength(2);
+  });
+
   it("recovers refused edits and deletes from the outbox on refresh", async () => {
     const conv = "c_search";
     const { daemon } = chatApp([channelRow(conv, { name: "search", head: 42 })]);

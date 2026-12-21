@@ -71,11 +71,7 @@ export function AskTeammate({ client, docId, title, convs, account }: AskTeammat
     try {
       const pending = await client.chatAskTeammate(conv, request, account);
       if (!fresh()) return;
-      // A channel refresh may already have reported the refusal before the 202 arrived.
-      const rows = store.getState().chat.open[conv]?.pending;
-      if (!rows?.some((p) => p.client_id === pending.client_id)) {
-        store.dispatch({ type: "chat_pending", pending: { ...pending, conv, operation: "request", text: request.title } });
-      }
+      store.dispatch({ type: "chat_pending", pending: { ...pending, conv, operation: "request", text: request.title } });
       setState("queued");
     } catch (e) {
       if (!fresh()) return;

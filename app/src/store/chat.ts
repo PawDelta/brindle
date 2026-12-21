@@ -437,7 +437,7 @@ export type ChatAction =
   /* A row shown that the person picked (a search hit): held, so the live tail's bound never drops it. */
   | { type: "chat_hold"; conv: string; root?: number; opened: number; seq: number }
   | { type: "chat_close"; conv: string; root?: number }
-  | { type: "chat_pending"; pending: ChatPendingDTO; gone?: boolean }
+  | { type: "chat_pending"; pending: ChatPendingDTO; mode?: "insert" | "resend" | "discard" }
   | { type: "chat_read"; conv: string; read_seq: number; mentions: number }
   | { type: "chat_me"; me: ChatMeDTO };
 
@@ -623,11 +623,13 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
 
-function withPending(w: ChatWindow, pending: ChatPendingDTO, gone: boolean): ChatWindow {
+function withPending(w: ChatWindow, { pending, mode = "insert" }: Extract<ChatAction, { type: "chat_pending" }>): ChatWindow {
   const rest = w.pending.filter((p) => p.client_id !== pending.client_id);
-  if (gone || w.messages.some((m) => m.client_id === pending.client_id)) {
+  if (mode === "discard" || w.messages.some((m) => m.client_id === pending.client_id)) {
     return rest.length === w.pending.length ? w : { ...w, pending: rest };
   }
+  // A refresh can report a refusal before the initial POST returns its waiting row.
+  if (mode === "insert" && rest.length !== w.pending.length) return w;
   return { ...w, pending: [...rest, pending] };
 }
 
@@ -710,7 +712,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       if (!p.conv) return state;
       const w = chatWindow(state, p.conv, p.root ?? undefined);
       if (!w) return state;
-      const next = withPending(w, p, !!action.gone);
+      const next = withPending(w, action);
       if (next === w) return state;
       return p.root
         ? { ...state, threads: { ...state.threads, [threadKey(p.conv, p.root)]: next } }
