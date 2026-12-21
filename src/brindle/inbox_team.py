@@ -64,6 +64,7 @@ MAX_KEYS = 200                      # per POST /me/inbox/read
 
 _lock = threading.Lock()
 _seen: dict[str, list[dict]] = {}      # account sub -> the feed rows as last read
+_expired_before: dict[tuple[str, str], int] = {}  # (account, org) -> last message retention cutoff
 _read_versions: dict[str, int] = {}   # acknowledgements and removals since a feed request began
 _polls_begun = 0                      # feed reads begun, in order (any account)
 _polls_applied: dict[str, int] = {}   # account sub -> the newest begun read whose rows were kept
@@ -133,6 +134,7 @@ def _chat_row(r: dict) -> dict | None:
         sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
         waiting=r.get("waiting") is True, request=request, session=session, id=perm)
     return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
+            "at": _int(r.get("at")) or _int(r.get("created_at")),
             "excerpt": _text(r.get("excerpt")) or "", "chat": chat.model_dump()}
 
 
@@ -215,6 +217,8 @@ def poll(db: DB, *, client=None, store=None) -> bool:
         if version != _read_versions.get(sub, 0) or ticket < _polls_applied.get(sub, 0):
             return False
         _polls_applied[sub] = ticket
+        # Check at installation time, including for a feed already in flight when the sweep ran.
+        rows = _retained(sub, rows)
         previous = _seen.get(sub)
         threads = _change_threads(rows)
         if threads and (previous is None or threads != _change_threads(previous)):
@@ -230,6 +234,27 @@ def poll(db: DB, *, client=None, store=None) -> bool:
     return changed
 
 
+def _message_chat(row: dict) -> dict | None:
+    return None if row["kind"] in ("work_request", "permission") else row.get("chat")
+
+
+def _retained(sub: str, rows: list[dict]) -> list[dict]:
+    return [r for r in rows if not (chat := _message_chat(r))
+            or not 0 < r["at"] < _expired_before.get((sub, chat["org"]), 0)]
+
+
+def expire_messages(db: DB, sub: str, org: str, before: int) -> None:
+    """An excerpt can outlive its message or arrive without it, even after a sweep."""
+    with _lock:
+        _expired_before[sub, org] = max(before, _expired_before.get((sub, org), 0))
+        rows = _seen.get(sub, [])
+        kept = _retained(sub, rows)
+        if len(kept) == len(rows):
+            return
+        _seen[sub] = kept
+    bus.publish(db, CHANGED)
+
+
 def forget_conv(db: DB, sub: str, org: str, conv: str | None) -> None:
     """Evict one conversation's excerpts, or the whole org's on reset.
     Work and permission requests have their own lifetimes."""
@@ -237,8 +262,7 @@ def forget_conv(db: DB, sub: str, org: str, conv: str | None) -> None:
         # Even the first poll for this account could be carrying a message from before removal.
         _read_versions[sub] = _read_versions.get(sub, 0) + 1
         rows = _seen.get(sub, [])
-        kept = [r for r in rows if r["kind"] in ("work_request", "permission")
-                or not (chat := r.get("chat")) or chat["org"] != org
+        kept = [r for r in rows if not (chat := _message_chat(r)) or chat["org"] != org
                 or (conv is not None and chat["conv"] != conv)]
         if len(kept) == len(rows):
             return
@@ -423,6 +447,7 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
 def clear() -> None:
     with _lock:
         _seen.clear()
+        _expired_before.clear()
         _read_versions.clear()
         _polls_applied.clear()
         _unattributed.clear()
