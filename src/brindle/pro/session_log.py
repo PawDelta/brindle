@@ -370,6 +370,8 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
                 current[0]["org"], current[0]["conv"], current[1]) != (first[0]["org"], first[0]["conv"], first[1]):
             return False
         found, owner = current
+        if found["tag"]:  # A rename may have committed while the body was being built.
+            body["tag"] = found["tag"]
         if "published" in found["sent"]:
             sent["published"] = found["sent"]["published"]      # what the server holds stays known
         with db.tx() as c:
@@ -506,13 +508,40 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
         return {"private": False, "delete_log": False, "org": before["org"] if before else None}
 
 
-def set_tag(db: DB, root_id: str, tag: str) -> None:
-    """The tag the person typed, or the server's choice: later messages and statuses carry it. It is
-    metadata only: a row made by a tag is no consent to share (``_context`` decides at offer time)."""
+def _validate_tag(tag: str) -> None:
     if not TAG.match(tag):
         raise ValueError("a tag is 1 to 16 lower-case letters, digits and dashes, starting with a letter or digit")
+
+
+def set_tag(db: DB, root_id: str, tag: str) -> None:
+    """A local tag is metadata only. It grants no consent and changes no published status."""
+    _validate_tag(tag)
     with db.tx() as c:
         _save(c, root_id, tag=tag)
+
+
+def confirm_tag(db: DB, root_id: str, tag: str, org: str, owner: str, conv: str) -> bool:
+    """Commit under the caller's delivery and session locks, checking cache ownership in the write."""
+    _validate_tag(tag)
+    with db.tx() as c:
+        found = row(db, root_id)
+        if (not found or found["private"] or found["org"] != org or found["conv"] != conv
+                or _owner(db, org) != owner):
+            return False
+        _save(c, root_id, tag=tag)
+        published = found["sent"].get("published")
+        if isinstance(published, dict) and published.get("org") == org and published.get("conv") == conv:
+            _save(c, root_id, sent={**found["sent"], "published": {**published, "tag": tag}})
+        # A normal close clears conv before dispatch. Preserve the rename in waiting
+        # rows now, leaving any earlier offer through its finish untouched.
+        where = doc(org, root_id)
+        c.execute("UPDATE plan_outbox SET payload=json_set(payload, '$.tag', ?) "
+                  "WHERE owner=? AND doc=? AND kind='session' AND tail='/status' AND state='waiting' "
+                  "AND json_extract(payload, '$.conv')=? AND seq > ("
+                  "SELECT coalesce(max(seq), 0) FROM plan_outbox WHERE owner=? AND doc=? "
+                  "AND kind='session' AND tail='/status' AND state='waiting' "
+                  "AND json_extract(payload, '$.event')='finish')", (tag, owner, where, conv, owner, where))
+        return True
 
 
 def forget(db: DB, root_id: str) -> None:
@@ -743,11 +772,19 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
                     "SELECT 1 FROM plan_outbox WHERE doc=? AND client_id=? AND kind='session' "
                     "AND tail='/status' AND state='waiting'", (doc(found["org"], root_id), key)).fetchone() is None):
                 return {}
+            # A queued renewal can predate a rename. A finish, even after reopening in
+            # the same channel, must carry only the fields captured when closing.
+            current = (found and not found["private"] and found["conv"] and found["conv"] == body.get("conv")
+                       and body.get("event") != "finish"
+                       and (not account or (found["org"], _owner(db, found["org"])) == account))
+            if current and found["tag"]:
+                body["tag"] = found["tag"]
             if key is not None:
                 # From here the server may hold this status even if no answer comes back (``_private_finish``).
                 with db.tx() as c:
-                    c.execute("UPDATE plan_outbox SET attempted=1 WHERE doc=? AND client_id=? AND kind='session' "
-                              "AND tail='/status'", (doc(found["org"], root_id), key))
+                    c.execute("UPDATE plan_outbox SET attempted=1, payload=json_set(payload, '$.tag', ?) "
+                              "WHERE doc=? AND client_id=? AND kind='session' AND tail='/status'",
+                              (body["tag"], doc(found["org"], root_id), key))
             try:
                 reply = api.session_status(root_id, body)
             except ChatError as e:
@@ -756,22 +793,25 @@ def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,
                     raise
                 body = {**body, "tag": suggest}
                 reply = api.session_status(root_id, body)
+            if not current:
+                return reply
             fields: dict[str, Any] = {}
             if isinstance(reply.get("tag"), str) and TAG.match(reply["tag"]):
                 fields["tag"] = reply["tag"]
             if isinstance(reply.get("session_conv"), str):
                 fields["session_conv"] = reply["session_conv"]
-            found = row(db, root_id) or {}
-            if found.get("org"):
+            with db.tx() as c:
+                live = row(db, root_id)
+                if (not live or live["private"] or live["org"] != found["org"] or live["conv"] != found["conv"]
+                        or (account and _owner(db, account[0]) != account[1])):
+                    return reply
                 # What the server now holds of the session, for a private switch's finish to repeat and no more.
                 held = {k: body[k] for k in PUBLISHED if isinstance(body.get(k), str)}
-                fields["sent"] = {**found["sent"], "published": {**held, "tag": fields.get("tag", held.get("tag")),
-                                                                 "org": found["org"]}}
-            if fields:
-                with db.tx() as c:
-                    if account and _owner(db, account[0]) != account[1]:
-                        return reply
-                    _save(c, root_id, **fields)
+                fields["sent"] = {**live["sent"], "published": {**held, "tag": fields.get("tag", held.get("tag")),
+                                                                "org": found["org"]}}
+                if live["tag"] != found["tag"]:
+                    fields.pop("tag", None)
+                _save(c, root_id, **fields)
                 if fields.get("tag") not in (None, found.get("tag")):
                     changed = found.get("org") or ""
         if changed is not None:

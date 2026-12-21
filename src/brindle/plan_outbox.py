@@ -593,6 +593,11 @@ def refuse_chat(conn, doc_or_prefix, *, prefix=False):
                  f"  OR (state='refused' AND {_AUTOMATIC} AND payload!='{{}}'))", args)
 
 
+def chat_delivery_lock(db, owner, doc):
+    """Serialize a direct server mutation with delivery of this account's queued rows."""
+    return _locks[hash((db.path, owner, doc)) % len(_locks)]
+
+
 def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
     """Persist before sending, then send the doc's waiting chat rows in order, one at a time.
 
@@ -607,7 +612,7 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
     if item:
         queue_chat(db, owner, doc, item, kind=kind)
     busy = None
-    with _locks[hash((db.path, owner, doc)) % len(_locks)]:
+    with chat_delivery_lock(db, owner, doc):
         waiting = conn.execute("SELECT * FROM plan_outbox o WHERE owner=? AND doc=? AND kind!='plan' "
                                f"AND {_PENDING} AND state='waiting' AND NOT {_STAGED} ORDER BY seq",
                                (owner, doc)).fetchall()

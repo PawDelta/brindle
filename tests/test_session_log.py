@@ -199,6 +199,103 @@ def test_shell_provider_cannot_keep_or_reopen_a_team_chat_offer(tmp_path, monkey
     assert not _waiting_status_events(db)
 
 
+def test_queued_tag_follows_rename_but_private_finish_keeps_published_tag(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
+
+    class Quiet(Server):
+        def session_status(self, session, body):
+            reply = super().session_status(session, body)
+            if body["event"] == "state":
+                session_log.set_tag(db, session, "later")  # local edit before the answer comes back
+            return reply
+
+        def log_delete(self, session):
+            return {}
+
+    server = Quiet()
+    session_log.set_tag(db, "root_1", "old")
+    assert session_log.queue_status(db, "root_1", "start")
+    deliver(db, server)
+    assert session_log.queue_status(db, "root_1", "renew")
+    session_log.set_tag(db, "root_1", "new")
+    deliver(db, server)
+    assert [body["tag"] for _, body in server.got] == ["old", "new"]
+    assert session_log.row(db, "root_1")["tag"] == "new"
+
+    assert session_log.queue_status(db, "root_1", "state")
+    deliver(db, server)
+    assert session_log.row(db, "root_1")["tag"] == "later"
+
+    session_log.set_private(db, "root_1", True)
+    session_log.set_tag(db, "root_1", "personal")
+    deliver(db, server)
+    assert [(body["event"], body["tag"]) for _, body in server.got[-1:]] == [("finish", "new")]
+    assert session_log.row(db, "root_1")["tag"] == "personal"
+
+
+@pytest.mark.parametrize("closure", [
+    pytest.param("private", marks=pytest.mark.variant("Withdrawal repeats the confirmed rename before another status")),
+    pytest.param("finish", marks=pytest.mark.variant("Closing clears the offer before a queued renewal is sent")),
+    pytest.param("pending", marks=pytest.mark.variant("A close races the server's rename response")),
+])
+def test_queued_tag_confirmed_rename_survives_closing_the_offer(tmp_path, monkeypatch, closure):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_chat
+
+    closing = threading.Event()
+    lock = session_log._lock
+
+    def close():
+        other = DB()
+        try:
+            assert session_log.queue_status(other, "root_1", "finish")
+        finally:
+            other.conn.close()
+            closing.set()
+
+    def observe_lock(root_id):
+        guard = lock(root_id)
+        if guard.locked():  # The close must wait for confirmation. Otherwise let it finish first.
+            closing.set()
+        return guard
+
+    class Renaming(Server):
+        def rename_tag(self, session, tag):
+            if closure == "pending":
+                monkeypatch.setattr(session_log, "_lock", observe_lock)
+                jobs.append(pool.submit(close))
+                closing.wait()
+            return {"tag": tag}
+
+        def log_delete(self, session):
+            return {}
+
+    db = _offered_session(tmp_path, monkeypatch)
+    server = Renaming()
+    link = SimpleNamespace(org="org_1", api=server)
+    monkeypatch.setattr(routes_chat, "_account", lambda db: (link.org, "usr_me", link))
+    session_log.set_tag(db, "root_1", "old")
+    assert session_log.queue_status(db, "root_1", "start")
+    deliver(db, server)
+    assert session_log.queue_status(db, "root_1", "renew")
+    jobs = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = routes_chat.chat_session_tag(db, {"root": "root_1"}, {"tag": "new"})
+        for job in jobs:
+            job.result()
+    if closure == "private":
+        session_log.set_private(db, "root_1", True)
+        session_log.set_tag(db, "root_1", "personal")
+    elif closure == "finish":
+        assert session_log.queue_status(db, "root_1", "finish")
+    deliver(db, server)
+    expected = [] if closure == "private" else [("renew", "new")]
+    assert [(body["event"], body["tag"]) for _, body in server.got[1:]] == [*expected, ("finish", "new")]
+    assert result["tag"] == "new"
+
+
 def _waiting_status_events(db: DB) -> list[str]:
     rows = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind='session' AND state='waiting' "
                            "AND tail='/status' ORDER BY seq").fetchall()
