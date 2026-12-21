@@ -696,11 +696,11 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
     queued = 0
     for e in events:
         asked = {}
+        thread = 0
         if e.get("t") == "message":
             seq = e.get("seq")
             if not isinstance(seq, int) or seq <= 0:
                 continue
-            # The event nominates recipients only. A previous delivery can block on a pane.
             message = e
             ref = f"chat:{e.get('id') or conv + ':' + str(seq)}"
         elif e.get("t") == "thread" and isinstance(e.get("root"), int):
@@ -712,7 +712,8 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
                 # Once per thread, through its newest reply among these, so each finds the question before it.
                 fill(e["root"], max(int(t.get("thread_seq") or 0) for t in events
                                     if t.get("t") == "thread" and t.get("root") == e["root"]))
-            message = _cached_message(db, org, conv, seq, thread=e["root"]) or {}
+            thread = e["root"]
+            message = _cached_message(db, org, conv, seq, thread=thread) or {}
             asked = _question_before(db, org, conv, e["root"], seq)
             ref = f"chat:{conv}:{e['root']}:{seq}"
         else:
@@ -726,21 +727,24 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
             _, handle, _ = _who(by)
             notices[asker["session"]] = f"{handle} answered your question in its thread."
         # A direct mention gives the asker the reply itself instead of a second notice.
-        notices.update(_mentions(message, me))
+        mentions = _mentions(message, me)
+        notices.update(mentions)
         for root_id, text in sorted(notices.items()):
             if not root_id or offered_channel(db, root_id) != (org, conv):
                 continue
-            if e.get("t") == "message":
-                current = _cached_message(db, org, conv, seq)
-                if not current or (e.get("id") and current.get("id") != e["id"]):
+            sender = by
+            if root_id in mentions:
+                # A previous delivery can block on a pane while the message or reply changes.
+                current = _cached_message(db, org, conv, seq, thread=thread)
+                if not current or (message.get("id") and current.get("id") != message["id"]):
                     continue
                 text = _mentions(current, me).get(root_id, "")
                 if not text or not isinstance(current.get("by"), dict):
                     continue
-                by = current["by"]
-            if by.get("sub") == me and by.get("session") == root_id:
+                sender = current["by"]
+            if sender.get("sub") == me and sender.get("session") == root_id:
                 continue
-            kind, handle, tag = _who(by)
+            kind, handle, tag = _who(sender)
             if not still() or _owner(db, org) != me:
                 return queued
             gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
