@@ -192,21 +192,27 @@ function useInConversation(conv: string | undefined): boolean {
    account it was read for: when access goes (the account changes, chat goes off) or a read is refused, the
    request is dropped at once, and an answer to a read begun under an earlier account is never shown. */
 export function useWorkRequest(client: DaemonClient, request: string | null | undefined) {
+  const store = useContext(StoreContext);
   const access = useRequestAccess();
   const [read, setRead] = useState<{ key: string; dto: ChatRequestDTO } | null>(null);
   const [repos, setRepos] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ key: string; message: string } | null>(null);
   const [turn, setTurn] = useState(0);
   const key = `${access ?? ""}|${request ?? ""}`;
   useEffect(() => {
     if (!request || access === null) { setRead(null); setError(null); return; }
+    const account = store && verifiedChatAccount(store.getState().chat);
+    // The store may have advanced between rendering this request and running the effect.
+    if (store && (!account || JSON.stringify(account) !== access)) return;
     let live = true;
-    client.chatRequest(request).then(
-      (r) => { if (live) { setRead({ key, dto: r }); setError(null); } },
-      (e: unknown) => { if (live) { setRead(null); setError(e instanceof Error ? e.message : String(e)); } },
+    const fresh = () => live && (!store || (account && chatAccountFresh(store.getState().chat, account)));
+    const result = account ? client.chatRequest(request, account) : client.chatRequest(request);
+    result.then(
+      (r) => { if (fresh()) { setRead({ key, dto: r }); setError(null); } },
+      (e: unknown) => { if (fresh()) { setRead(null); setError({ key, message: e instanceof Error ? e.message : String(e) }); } },
     );
     return () => { live = false; };
-  }, [client, request, turn, access, key]);
+  }, [client, request, turn, access, key, store]);
   const member = useInConversation(read?.dto.conv);
   // Out of the conversation: dropped, and an answer still in flight is dropped as it lands (the same check).
   useEffect(() => { if (read && !member) setRead(null); }, [read, member]);
@@ -228,7 +234,7 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     client.repos().then((rs) => { if (live) setRepos(rs.map((r) => r.repo_root)); }, () => undefined);
     return () => { live = false; };
   }, [client]);
-  return { request: got, repos, error: access === null ? null : error, reload: () => setTurn((t) => t + 1) };
+  return { request: got, repos, error: error?.key === key ? error.message : null, reload: () => setTurn((t) => t + 1) };
 }
 
 /* The card in a message of kind `work_request` (MessageRow): read when shown; its title until then. */
