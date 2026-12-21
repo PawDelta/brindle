@@ -52,9 +52,9 @@ function live(request: ChatRequestDTO) {
     }),
     onBus: (l: (e: { kind: string; payload: Record<string, unknown> }) => void) => { listeners.add(l); return () => void listeners.delete(l); },
   } as unknown as DaemonClient;
-  const change = (next: ChatRequestDTO) => act(() => {
+  const change = (next: ChatRequestDTO, event: Record<string, unknown> = { what: "request", request: next.request }) => act(() => {
     now = next;
-    for (const l of [...listeners]) l({ kind: "chat.changed", payload: { org: "o_acme", what: "request", request: next.request } });
+    for (const l of [...listeners]) l({ kind: "chat.changed", payload: { org: "o_acme", ...event } });
   });
   return { client, change };
 }
@@ -83,6 +83,19 @@ it("pending_decision blocks both answers across remount and clears when settled"
   await change({ ...waiting, state: "working", actions: [] });
   await waitFor(() => expect(screen.getByTestId("work-request").dataset.state).toBe("working"));
   expect(screen.getByTestId("work-request").querySelector('[data-state="pending"]')).toBeNull();
+});
+
+it("pending_drain restores both actions when replay is refused during the initial read", async () => {
+  const submitted = { ...waiting, conv: "c_general" };
+  const { client, change } = live(submitted);
+  let finish!: (value: ChatRequestDTO) => void;
+  vi.mocked(client.chatRequest).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  render(<WorkRequestPage client={client} request={waiting.request} navigate={() => undefined} />);
+  change(submitted, { what: "pending", conv: submitted.conv });
+  await act(async () => finish({ ...submitted, pending_decision: "accept", actions: [] }));
+  const card = screen.getByTestId("work-request");
+  expect(within(card).queryAllByRole("button")).toHaveLength(2);
+  expect(card.querySelector('[data-state="pending"]')).toBeNull();
 });
 
 it("detail_actor: a stale page cannot read another organization's request with the same id", async () => {

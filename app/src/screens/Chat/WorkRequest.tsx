@@ -196,7 +196,7 @@ function useInConversation(conv: string | undefined): boolean {
 export function useWorkRequest(client: DaemonClient, request: string | null | undefined) {
   const store = useContext(StoreContext);
   const access = useRequestAccess();
-  const [read, setRead] = useState<{ key: string; dto: ChatRequestDTO } | null>(null);
+  const [read, setRead] = useState<{ key: string; turn: number; dto: ChatRequestDTO } | null>(null);
   const [repos, setRepos] = useState<string[]>([]);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
   const [turn, setTurn] = useState(0);
@@ -210,7 +210,7 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     const fresh = () => live && (!store || (account && chatAccountFresh(store.getState().chat, account)));
     const result = account ? client.chatRequest(request, account) : client.chatRequest(request);
     result.then(
-      (r) => { if (fresh()) { setRead({ key, dto: r }); setError(null); } },
+      (r) => { if (fresh()) { setRead({ key, turn, dto: r }); setError(null); } },
       (e: unknown) => { if (fresh()) { setRead(null); setError({ key, message: e instanceof Error ? e.message : String(e) }); } },
     );
     return () => { live = false; };
@@ -219,6 +219,7 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
   // Out of the conversation: dropped, and an answer still in flight is dropped as it lands (the same check).
   useEffect(() => { if (read && !member) setRead(null); }, [read, member]);
   const got = read?.key === key && member ? read.dto : null;
+  const mayBePending = !got || read?.turn !== turn || !!got.pending_decision;
   /* Read again when the daemon says this request changed (the server's `request` person event: its sender
      withdrew it, answered a question, ...), or the bus lost events. A newer read's answer wins: the one
      before it is dropped above. */
@@ -226,13 +227,16 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
     if (!request) return;
     return client.onBus((e) => {
       const named = e.payload.request;
-      const drained = got?.pending_decision && e.payload.what === "pending" && e.payload.conv === got.conv;
+      // A refused replay emits only a conversation drain. Even the first read can already
+      // contain a stale waiting row before we know its conversation or decision.
+      const drained = mayBePending && e.payload.what === "pending" && !e.payload.client_id &&
+        (!got?.conv || e.payload.conv === got.conv);
       if (e.kind === "resnapshot" || (e.kind === CHAT_CHANGED &&
           (drained || (e.payload.what === "request" && (typeof named !== "string" || named === request))))) {
         setTurn((t) => t + 1);
       }
     });
-  }, [client, request, got?.pending_decision, got?.conv]);
+  }, [client, request, got?.conv, mayBePending]);
   useEffect(() => {
     let live = true;
     client.repos().then((rs) => { if (live) setRepos(rs.map((r) => r.repo_root)); }, () => undefined);
