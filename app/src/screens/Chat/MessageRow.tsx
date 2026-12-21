@@ -164,7 +164,7 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
     // learning is the rule suggestion, marked with the agent's name; a Library item is the board's card.
     const conv = message.id.split(":")[0], rule = message.rule;
     body = rule.area === "library"
-      ? <ProposalCard client={client} proposal={{ proposal: rule.proposal!, conv, what: rule.what, title: rule.title, text: rule.text, proposed_by: rule.proposed_by }} />
+      ? <ProposalCard fromChat client={client} proposal={{ proposal: rule.proposal!, conv, what: rule.what, title: rule.title, text: rule.text, proposed_by: rule.proposed_by }} />
       : <RuleSuggestion message={message} conv={conv} client={client} navigate={navigate} />;
   } else if (!SAID.has(kind)) {
     body = <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink" data-kind="unknown">{message.text ?? ""}</p>;

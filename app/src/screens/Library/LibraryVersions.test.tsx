@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AnalysisDoc } from "../../api/client";
-import type { ChatOrderDTO } from "../../store/chat";
+import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { LibraryBoard } from "./LibraryBoard";
@@ -96,9 +96,9 @@ it("a new account reads its own channel order while the old read is pending", as
 it("UC-84 an outside agent's proposal is a Drafting card with its name, and changes nothing until a person approves it", async () => {
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state: signedIn("a") });
-  const proposal = { proposal: "wr_doc", conv: "c_general", what: "backlog_item", title: "Nightly fuzzing", text: "Fuzz the parser nightly.", proposed_by: "planner-bot" };
-  const chatDecide = vi.fn(async () => ({ decided: "accepted", library: "Nightly fuzzing" }));
-  const chatProposals = vi.fn(async () => ({ proposals: [proposal] }));
+  const proposal = { proposal: "wr_doc", conv: "c_general", what: "backlog_item", title: "Nightly fuzzing", text: "Fuzz the parser nightly.\n".repeat(40) + "<script>end</script>", proposed_by: "planner-bot" };
+  const chatDecide = vi.fn(async () => ({ decided: "accepted", library: "Nightly fuzzing", publication: "queued" as const }));
+  const chatProposals = vi.fn(async (): Promise<{ proposals: ChatProposalDTO[] }> => ({ proposals: [proposal] }));
   const onOpen = vi.fn();
   render(<StoreContext.Provider value={store}><LibraryBoard docs={[plan("p", 1)]} queue={docQueue([])} records={new Map()} folderOf={() => undefined} onOpen={onOpen}
     proposals={{ conv: "c_general", client: { chatProposals, chatDecide } }} /></StoreContext.Provider>);
@@ -106,9 +106,25 @@ it("UC-84 an outside agent's proposal is a Drafting card with its name, and chan
   expect(card.closest("[data-column]")?.getAttribute("data-column")).toBe("drafting");
   expect(card.querySelector("[data-field=proposed-by]")?.textContent).toContain("planner-bot");
   expect(card.querySelector("[data-remote=proposal-title]")).not.toBeNull();   // the agent's words, as data
+  expect(card.querySelector("[data-remote=proposal-text]")?.className).not.toContain("line-clamp");
+  expect(card.querySelector("[data-remote=proposal-text]")?.textContent).toBe(proposal.text);
+  expect(card.querySelector("[data-field=destination]")?.textContent).toContain("org_a");
   expect(chatDecide).not.toHaveBeenCalled();
   fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
-  await vi.waitFor(() => expect(card.getAttribute("data-state")).toBe("approved"));
+  await vi.waitFor(() => expect(card.dataset.state).toBe("queued"));
+  chatProposals.mockResolvedValueOnce({ proposals: [{ ...proposal, publication: "refused", code: "forbidden" }] });
+  await act(async () => store.dispatch({ type: "stream", message: {
+    type: "event", kind: "chat.changed", id: 1, ts: 1, repo_root: null, root_id: null,
+    task_id: null, agent_id: null, workspace_id: null,
+    payload: { org: "org_a", what: "pending", conv: "library" },
+  } }));
+  await within(card).findByRole("alert");
+  expect(card.dataset.state).toBe("refused");
+  fireEvent.click(within(card).getByRole("button"));
+  await vi.waitFor(() => expect(card.dataset.state).toBe("queued"));
+  chatProposals.mockResolvedValueOnce({ proposals: [{ ...proposal, publication: "published" }] });
+  fireEvent.click(within(card).getByRole("button"));
+  await vi.waitFor(() => expect(card.dataset.state).toBe("published"));
   expect(onOpen).not.toHaveBeenCalled();
   await act(async () => { store.dispatch({ type: "chat_state", state: signedIn("b") }); });
   expect(screen.getByTestId("library-proposal").dataset.state).toBe("open");

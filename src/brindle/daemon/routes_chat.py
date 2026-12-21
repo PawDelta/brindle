@@ -1342,12 +1342,28 @@ def _in_repo(card: dict) -> bool:
     return card.get("area") == "learnings" or (card.get("area") == "rules" and card.get("scope") == "repo")
 
 
+def _publication(db: DB, org: str, sub: str, proposal: str) -> dict | None:
+    row = plan_outbox.chat_row_in_doc(db, sub, f"{org}/library", f"proposal-{proposal}")
+    return row if row and row["kind"] == "decision" and row["tail"] == "/library" else None
+
+
 def _decide_proposal(db: DB, org: str, sub: str, link: Any, proposal: str, card: dict, want: Any) -> dict:
     """A person's decision on an outside agent's proposal (UC-84, UC-85): the server's request act, which
     decides a proposal (``accept`` or ``reject``) and writes nothing else. What an accepted one hands back
     is made here as the person's own: a repository rule or a learning as a learned rule in their checkout,
     for them to commit; a Library item through the outbox, created in the organization's Library. A
     proposal that needs a checkout this machine lacks is refused before the server decides it."""
+    if card.get("area") == "library" and want.action == "add":
+        row = _publication(db, org, sub, proposal)
+        if row:
+            # The decision already settled. Only a refused creation needs another send.
+            if row["state"] == "refused":
+                if plan_outbox.resend_chat(db, sub, row["doc"], row["client_id"]) != "moved":
+                    raise ServiceError("conflict", "Library publication changed. Check its status again.", 409)
+                link.wake("library")
+            db.drop_chat_intent(org, sub, proposal)
+            return ChatDecidedDTO(decided="accepted", library=row["body"].get("title") or card.get("title"),
+                                  publication="published" if row["state"] == "sent" else "queued").to_json()
     if want.action == "not_now":
         got = _server(link.api.act, proposal, {"action": "reject", "expect": "submitted",
                                                **({"reason": want.text} if want.text else {})})
@@ -1396,7 +1412,7 @@ def _decide_proposal(db: DB, org: str, sub: str, link: Any, proposal: str, card:
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=(got.get("request") or {}).get("state") or "accepted", rule=got.get("rule"),
-                          committed=committed, library=library).to_json()
+                          committed=committed, library=library, publication="queued" if library else None).to_json()
 
 
 def _begin_intent(db: DB, org: str, sub: str, request: str, guess: dict) -> str | None:
@@ -1467,19 +1483,18 @@ PROPOSALS_SHOWN = 50       # the newest Library proposal cards whose state the b
 
 
 def chat_proposals(db: DB, params: Params, body: Body) -> dict:
-    """The outside agents' Library proposals still waiting on a person (UC-84), newest first: the cards the
-    server posted in the person's conversations (``conv`` narrows it to one), each one's state read from
-    the server, which keeps it. The board shows them as Drafting cards marked with the agent's name; a
-    proposal decided or no longer readable is left out."""
+    """Open proposals and unfinished publications. A single card can also check its sent receipt."""
     org, sub, link = _expected_account(db, params)
     conv = params.get("conv") or None
+    target = params.get("proposal") or None
     with _cache_read(db, sub, link):
         if conv:
             _conv(db, org, {"conv": conv})
         rows = db.conn.execute(
             "SELECT conv, seq, at, message FROM chat_messages WHERE org=? AND (? IS NULL OR conv=?) AND "
+            f"(? IS NULL OR {_rule_field('proposal')}=?) AND "
             f"{_rule_field('proposal')} IS NOT NULL AND {_rule_field('area')}='library' "
-            "ORDER BY at DESC, seq DESC LIMIT ?", (org, conv, conv, PROPOSALS_SHOWN)).fetchall()
+            "ORDER BY at DESC, seq DESC LIMIT ?", (org, conv, conv, target, target, PROPOSALS_SHOWN)).fetchall()
     from brindle.pro.chat_link import ChatError
 
     found: list[ChatProposalDTO] = []
@@ -1491,10 +1506,23 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
             if e.status in (403, 404):        # no longer the person's to see (they left its channel)
                 continue
             raise _refusal(e) from None
-        owed = view.get("state") == "accepted" and db.chat_intent(org, sub, str(rule["proposal"])) is not None
-        if view.get("state") != "submitted" and not owed:       # decided, and nothing left to do here
+        publication = code = None
+        if view.get("state") == "accepted":
+            request = str(rule["proposal"])
+            receipt = _publication(db, org, sub, request)
+            if receipt:
+                publication = {"waiting": "queued", "refused": "refused", "sent": "published"}[receipt["state"]]
+                code = receipt["code"]
+                if publication == "published" and not target:
+                    continue
+            elif db.chat_intent(org, sub, request) is not None:
+                publication = "unfinished"
+            else:
+                continue
+        elif view.get("state") != "submitted":
             continue
         found.append(ChatProposalDTO(proposal=str(rule["proposal"]), conv=row["conv"], seq=row["seq"], at=row["at"],
+                                     publication=publication, code=code,
                                      area="library", what=rule.get("what"), title=str(rule.get("title") or ""),
                                      text=str(rule.get("text") or ""), proposed_by=rule.get("proposed_by")))
     return ChatProposalsDTO(proposals=found).to_json()

@@ -1488,7 +1488,9 @@ def test_r2_an_outside_agents_proposal_changes_nothing_until_a_person_accepts_it
     assert made.status_code == 200, made.text
     queued = db.conn.execute("SELECT tail, payload FROM plan_outbox WHERE kind = 'decision'").fetchall()
     assert [(t, json.loads(p)["name"]) for t, p in queued] == [("/library", "backlog_item.md")]
-    assert client.get("/v1/chat/proposals", params={"conv": CONV}).json()["proposals"] == []
+    assert made.json()["publication"] == "queued"
+    waiting, = client.get("/v1/chat/proposals", params={"conv": CONV}).json()["proposals"]
+    assert waiting["proposal"] == "wr_doc" and waiting["publication"] == "queued"
 
 
 @pytest.mark.variant("A pooled suggestion must return the committed path without mutating the frozen decision reply")

@@ -165,18 +165,7 @@ export interface ChatRuleSuggestion {
   untrusted?: boolean;
 }
 
-/* An outside agent's Library proposal still waiting on a person (UC-84): a Drafting card on the board. */
-export interface ChatProposalDTO {
-  proposal: string;
-  conv: string;
-  seq?: number;
-  at?: number | null;
-  area?: string;
-  what?: string | null;
-  title?: string;
-  text?: string;
-  proposed_by?: string | null;
-}
+export type { ChatProposalDTO } from "../api/schema";
 
 export interface ChatPendingDTO {
   client_id: string;
@@ -419,6 +408,7 @@ export interface ChatState {
   gen: number;                               // bumped on sign-out, org switch and chat off
   opened: number;                            // windows opened so far: each new window's `opened`
   reread: number;                            // bumped when GET /v1/chat should be read again (Chat/useChat.ts)
+  libraryDelivery: number;
 }
 
 /* `chat_open` makes an empty window (or keeps the one already open, and the reads in flight for it);
@@ -447,7 +437,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  convs: {}, removed: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0,
+  convs: {}, removed: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -787,6 +777,7 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
   if (m.type !== "event") return state;
   const e = chatChanged(m);
   if (!e || (state.org !== null && e.org !== state.org)) return state;
+  if (e.what === "pending" && e.conv === "library") return { ...state, libraryDelivery: state.libraryDelivery + 1 };
   const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
   if (e.what === "conv" && e.removed && e.conv && e.org) {
     if (state.org === null) {
