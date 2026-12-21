@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, antigravity, inbox, mcp_server, workspaces
+from brindle import agents, antigravity, inbox, mcp_server, redact, workspaces
 from brindle.db import Agent
 from brindle.providers import Antigravity
 
@@ -98,7 +98,8 @@ def test_promptless_interactive_start_keeps_profile_tools_and_autopilot_context(
               watch=False, autopilot=True, branch=None, worktree=None)
     a, = db.list_agents(ws.id)
     assert a.mode == "interactive" and a.task is None
-    expected = agents._profile_for(db, a, ws).prompt
+    # Delivery masks secret-named env values as words (a CI runner has one set to "root").
+    expected = redact.mask(agents._profile_for(db, a, ws).prompt)
     assert expected and db.pending_count(a.id) == 1
     agents.ready(db, a.id)   # delivers the warm-up itself
     delivered = fake_tmux[0][1]

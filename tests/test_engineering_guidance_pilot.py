@@ -13,6 +13,8 @@ from brindle.db import Agent
 from test_merge_order import add
 
 
+@pytest.mark.variant("supervisor launch assembly runs in other tests, but none checks the shared "
+                     "guidance lands in it exactly once, for a session's chat or a delegated supervisor")
 @pytest.mark.parametrize("mode", ["interactive", "assign"])   # a session's chat; a delegated supervisor
 def test_launched_supervisor_carries_design_and_implementation_guidance_once(db, repo, mode):
     (repo / ".brindle").mkdir(exist_ok=True)
