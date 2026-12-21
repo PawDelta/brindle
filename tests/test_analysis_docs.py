@@ -73,6 +73,7 @@ def test_landing_doc_replay_not_duplicated(db, remote, landing_doc):
     assert not db.conn.execute("SELECT 1 FROM landing_docs").fetchone()
 
 
+@pytest.mark.variant("reusing the checkout for another repository must preserve the collected document's repo key")
 def test_landing_doc_pins_repo_identity(db, remote, landing_doc, monkeypatch):
     expected = landing_doc.keys.get(landing_doc.entitlement().org_id).repo_key(landing_doc._identity())
     monkeypatch.setattr(landing_doc, "_identity", lambda: "b" * 40)
