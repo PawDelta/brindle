@@ -16,6 +16,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -1819,11 +1820,27 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
                                "AND state='sent' AND launch IS NOT NULL", (json.dumps(launch), *where)).rowcount:
             raise _LeaveForRetry("request_settled", "the accepted launch is no longer pending", 409)
 
-    if root and _never_started(db, root):
+    def check_worktree(path: str) -> None:
+        _check_repo(launch["repo"], _about_repo(view))
+        try:
+            workspaces.check_fresh(launch["repo"], path, branch)
+        except workspaces.WorkspaceError as e:
+            raise ServiceError("branch_taken", str(e), 409, branch=branch) from e
+
+    def check_checkout() -> None:
+        # The pane may still be alive even if its worktree has changed since reservation.
+        # Older reservations recorded the repository root alone, without the worktree path.
+        agent = db.get_agent(root)
+        ws = db.get_workspace(agent.workspace_id) if agent else None
+        if not ws or ws.repo_root != launch["workspace"] or ws.path != launch.get("path", ws.path):
+            raise ServiceError("branch_taken", "The reserved checkout changed", 409, branch=branch)
+        check_worktree(ws.path)
+
+    if root and _never_started(db, root, check_checkout):
         # A stop landed between the reservation and the CLI's start: that session never ran, so it
         # is retired (failed, its panes closed) and a fresh one takes its place. A started session is
         # always resumed instead.
-        for key in ("root", "workspace"):
+        for key in ("root", "workspace", "path"):
             launch.pop(key, None)
         db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
                         "AND state='sent' AND launch IS NOT NULL", (json.dumps(launch), *where))
@@ -1847,11 +1864,8 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
             # checkout must still be the worktree made for this attempt, as late as that can be checked:
             # one switched to another branch, or put in its place, since placement starts nothing.
             ws = db.get_workspace(agent.workspace_id)
-            try:
-                workspaces.check_fresh(ws.repo_root, ws.path, branch)
-            except workspaces.WorkspaceError as e:
-                raise ServiceError("branch_taken", str(e), 409, branch=branch) from e
-            keep(root=agent.id, workspace=ws.repo_root)
+            check_worktree(ws.path)
+            keep(root=agent.id, workspace=ws.repo_root, path=ws.path)
 
         started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
                                  new_branch=True, preset=preset, before_launch=check_account, on_row=reserve,
@@ -1859,6 +1873,8 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
         root = started.agent.id
     with cache_lock:
         check_account()
+        # Opening the gate or starting a new CLI can race a branch switch.
+        check_checkout()
         # Both recovery paths treat the request mark as proof that all instructions are queued.
         with db.tx():
             seq = view.get("seq")
@@ -1871,7 +1887,7 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
     return root
 
 
-def _never_started(db: DB, root: str) -> bool:
+def _never_started(db: DB, root: str, check_checkout: Callable[[], None]) -> bool:
     """A reserved root whose CLI did not start, retired here (its leftovers gone) so a fresh one can
     take its place. A status past ``starting`` is the CLI's own hooks, so it ran. While ``starting``,
     only tmux and the launch's own record can say:
@@ -1895,14 +1911,17 @@ def _never_started(db: DB, root: str) -> bool:
             held, _, channel = (db.mark(root, agents.GATE_RELEASING) or "").partition(":")
             for pane in (p for p in tmux.agent_panes() if p.agent == root and p.alive):
                 if pane.launched:
+                    check_checkout()
                     return False
                 if channel and pane.launch and pane.launch == held:
+                    check_checkout()
                     tmux.open_gate(channel, again=True)
                     owned = tmux.NewPane(pane.pane)
                     owned.launch = pane.launch
                     tmux.mark_launched(owned)
                     return False
         elif agent.status != "failed":
+            check_checkout()
             return False
         db.set_status(root, "failed")
         agent.status = "failed"
