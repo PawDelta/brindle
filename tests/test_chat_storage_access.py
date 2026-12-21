@@ -7,7 +7,7 @@ from brindle.pro import auth, chat_link
 from brindle.service.errors import ServiceError
 
 
-def test_sandbox_covers_sqlite_sidecars_before_creation(brindle_home, tmp_path):
+def test_agent_storage_denies_cover_sidecars_and_aliases(brindle_home, tmp_path):
     database = tmp_path / "state.sqlite"
     database.touch()
     brindle_home.mkdir(exist_ok=True)
@@ -18,8 +18,6 @@ def test_sandbox_covers_sqlite_sidecars_before_creation(brindle_home, tmp_path):
         assert str(database) + suffix in denied
     assert str(chat_cache.files_dir("org").parent) in denied
 
-
-def test_agent_file_target_through_alias(brindle_home, tmp_path):
     folder = chat_cache.files_dir("org", "conv")
     folder.mkdir(parents=True)
     alias = tmp_path / "shared"
