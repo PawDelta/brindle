@@ -743,6 +743,38 @@ async function choose(picker: HTMLElement, sub: string, kind: "person" | "team" 
 }
 
 describe("Chat screens", () => {
+  it("rename keeps the displayed version across a chat_state refresh until confirmed", async () => {
+    const conv = "c_search";
+    const { daemon, store } = chatApp([channelRow(conv)]);
+    fireEvent.click(await sidebarRow(conv));
+    const header = within(await screen.findByTestId("channel-header"));
+    fireEvent.click(header.getByText("Rename"));
+    const input = header.getByRole("textbox") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "mine" } });
+    const other = channelRow(conv, { name: "theirs", version: 2 });
+    const state = daemon.data.chat!.state;
+    state.conversations = [other];
+    act(() => store.dispatch({ type: "chat_state", state }));
+    await act(async () => { fireEvent.click(header.getByText("Rename")); });
+    expect(other.name).toBe("theirs");
+    expect(header.getByRole("alert").dataset.state).toBe("conflict");
+    expect(header.getByRole("textbox")).toBe(input);
+    expect(input.value).toBe("mine");
+    await act(async () => { fireEvent.click(header.getByText("Rename")); });
+    expect(other.name).toBe("mine");
+    expect(header.queryByRole("textbox")).toBeNull();
+  });
+
+  it("rename cannot start without a version", async () => {
+    const conv = "c_unversioned";
+    const { store } = chatApp([channelRow(conv)]);
+    fireEvent.click(await sidebarRow(conv));
+    const header = within(await screen.findByTestId("channel-header"));
+    act(() => store.dispatch({ type: "chat_conv", conv, row: channelRow(conv, { version: undefined }) }));
+    fireEvent.click(header.getByText("Rename"));
+    expect(header.queryByRole("textbox")).toBeNull();
+  });
+
   it.each(["keep", "discard", "resend"])("keeps the refreshed outbox state across late POST responses (%s)", async (action) => {
     const conv = "c_search";
     const { client, daemon } = chatApp([channelRow(conv, { name: "search" })]);

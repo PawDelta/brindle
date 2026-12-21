@@ -15,7 +15,7 @@ import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { ActiveWorkPanel, sessionHandle } from "./ActiveWork";
 import { ActiveWorkToggle, ChannelHeader, MuteToggle, convTitle } from "./ChannelHeader";
-import { ConflictNote, conflictOf } from "./conflict";
+import { conflictOf } from "./conflict";
 import { LibraryLink } from "./LibraryLink";   // l2
 import { Members } from "./Members";
 import { MessageList, type Chosen } from "./MessageList";
@@ -94,7 +94,6 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   useEffect(() => {
     if (row.type === "channel") saveLastConv(conv);
   }, [conv, row.type]);
-  const [conflict, setConflict] = useState<{ was: ChatConvDTO; now: ChatConvDTO } | null>(null);
   // The thread open beside the channel, and the message brought into view; the route's when it changes.
   // `at` names a row of the log the route opens: the thread's (a reply, numbered by thread_seq, which can
   // equal a channel message's seq) when a thread is open, else the channel's.
@@ -145,14 +144,19 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
     store.dispatch({ type: "chat_conv", conv, row: merged });
     return true;
   };
-  const rename = async (name: string) => {
-    setConflict(null);
+  const rename = async (name: string, version: number) => {
     try {
-      const next = await client.chatPatch(conv, { name, ...(row.version != null ? { if_version: row.version } : {}) }, requireAccount());
+      const next = await client.chatPatch(conv, { name, if_version: version }, requireAccount());
       applyRename(next);
+      return null;
     } catch (e) {
       const now = conflictOf(e);
-      if (now && applyRename(now)) setConflict({ was: row, now });
+      if (now?.conv === conv) {
+        if (now.version == null) return now;
+        if (applyRename(now)) return now;
+        const latest = current();
+        if (latest) return latest;
+      }
       throw e;
     }
   };
@@ -194,8 +198,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
             {row.type === "channel" && <ActiveWorkToggle open={working} onToggle={() => setWorking((now) => !now)} />}
             {/* UC-45: the channel's board, in this channel's order. */}
             {row.type === "channel" && <button type="button" className={quiet} data-testid="channel-library" onClick={() => navigate({ screen: "knowledge", view: "docs", conv })}>Library</button>}
-          </>}
-          note={conflict && <div className="mt-1"><ConflictNote was={conflict.was} now={conflict.now} /></div>} />
+          </>} />
         {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
         {hold.failed && <p role="alert" data-state="failed" className="px-5 py-1.5 text-[12.5px] text-sap">Couldn't read this conversation just now.</p>}
         <MessageList
