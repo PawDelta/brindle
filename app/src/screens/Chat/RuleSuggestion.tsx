@@ -9,6 +9,7 @@ import type { DaemonClient, TeamRuleScopeKind } from "../../api/client";
 import type { Route } from "../../routes";
 import { button, field, main, quiet } from "../../components/ui";
 import type { ChatPostDTO } from "../../store/chat";
+import { useAccountGuard } from "./Pending";
 
 export interface RuleSuggestionProps {
   message: ChatPostDTO;
@@ -34,6 +35,7 @@ const PROPOSED_SCOPE: Record<TeamRuleScopeKind, (repo: string) => string> = {
 };
 
 export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggestionProps): ReactElement {
+  const { fresh, requireAccount } = useAccountGuard(conv);
   const rule = message.rule ?? {};
   const [text, setText] = useState(rule.text ?? message.text ?? "");
   const [scope, setScope] = useState<TeamRuleScopeKind>("channel");
@@ -48,12 +50,12 @@ export function RuleSuggestion({ message, conv, client, navigate }: RuleSuggesti
   const agent = proposal ? rule.proposed_by || byAgent || "an outside agent" : byAgent;
   const id = proposal ?? rule.suggestion;
   const decide = (action: "add" | "not_now") => {
-    if (!id) return;
+    if (!id || state.kind === "busy" || !fresh()) return;
     setState({ kind: "busy" });
     const body = proposal ? { action, conv } : action === "add" ? { action, scope, text: text.trim(), conv } : { action, conv };
-    client.chatDecide(id, body).then(
-      (got) => setState(action === "add" ? { kind: "added", committed: got.committed } : { kind: "not_now" }),
-      (e: unknown) => setState({ kind: "failed", error: e instanceof Error ? e.message : String(e) }),
+    client.chatDecide(id, body, requireAccount()).then(
+      (got) => fresh() && setState(action === "add" ? { kind: "added", committed: got.committed } : { kind: "not_now" }),
+      (e: unknown) => fresh() && setState({ kind: "failed", error: e instanceof Error ? e.message : String(e) }),
     );
   };
   const seen = [rule.branches ? `${rule.branches} branch${rule.branches === 1 ? "" : "es"}` : "", rule.people ? `${rule.people} ${rule.people === 1 ? "person" : "people"}` : ""].filter(Boolean);

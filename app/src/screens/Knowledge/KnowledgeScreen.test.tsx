@@ -190,6 +190,13 @@ describe("knowledge screen", () => {
 });
 
 describe("team rules", () => {
+  function suggestionStore() {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", link: "live", me: { sub: "u_me" },
+      conversations: [{ conv: "c-search", type: "channel", name: "search" }] } });
+    return store;
+  }
+
   it("r2 a suggestion card adds a team rule with a scope", async () => {
     // The daemon's two routes, as the server answers them: deciding adds the rule to the org library.
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], decisions: [], kbSources: [] });
@@ -209,8 +216,7 @@ describe("team rules", () => {
       return daemon.fetch(input, init);
     };
     const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch });
-    const store = createAppStore();
-    store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", link: "live", me: { sub: "u_me" }, conversations: [] } });
+    const store = suggestionStore();
     const message = { id: "c-search:41", seq: 41, kind: "suggestion", by: { kind: "brindle" }, text: "Set a timeout on every HTTP call.",
       rule: { suggestion: "ab".repeat(16), text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: 2 } };
     render(<StoreContext.Provider value={store}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
@@ -241,7 +247,7 @@ describe("team rules", () => {
     // The server's card for a proposal: its sender names the agent by id alone; `proposed_by` is its name.
     const message = { id: "c-search:42", seq: 42, kind: "suggestion", by: { kind: "agent", agent: "ag_1" }, text: "planner-bot proposed a learning",
       rule: { proposal: "wr_learn", area: "learnings" as const, proposed_by: "planner-bot", repo: "github.com/acme/search", text: "Pin the parser version.", untrusted: true } };
-    render(<StoreContext.Provider value={createAppStore()}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
+    render(<StoreContext.Provider value={suggestionStore()}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
 
     const card = screen.getByTestId("rule-suggestion");
     expect(within(card).getByText("Pin the parser version.").dataset.remote).toBe("proposal-text");   // the agent's words, as data
