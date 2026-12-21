@@ -1,9 +1,9 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { useChatWindow } from "../screens/Chat/useChat";
+import { useChatSync, useChatWindow } from "../screens/Chat/useChat";
 import { FakeDaemon } from "../test/fakeDaemon";
-import type { ChatPostDTO } from "./chat";
+import type { ChatPostDTO, ChatStateDTO } from "./chat";
 import { chatWindow } from "./chat";
 import { type Action, type AppState, createAppStore, initialState, reduce } from "./store";
 import { StoreContext } from "./useStore";
@@ -28,6 +28,89 @@ describe("chat_pages", () => {
   afterEach(cleanup);
 
   const conv = "c_general";
+  function pendingRead() {
+    let finish!: (state: ChatStateDTO) => void;
+    const promise = new Promise<ChatStateDTO>((resolve) => { finish = resolve; });
+    return { promise, finish };
+  }
+
+  it("remembers the first account through an incomplete update before chat loads", async () => {
+    const client = daemonWithChat().client();
+    const state = await client.chatState();
+    const store = createAppStore();
+    const partial = { signed_in: true, org_id: state.org };
+    store.dispatch({ type: "account", account: { ...partial, subject: ME.sub } });
+    const first = pendingRead();
+    const second = pendingRead();
+    client.chatState = () => first.promise;
+    renderHook(() => useChatSync(client, store));
+    await act(async () => {});
+    const before = store.getState().chat;
+    act(() => store.dispatch({ type: "account", account: partial }));
+    expect(store.getState().chat).toBe(before);
+    client.chatState = () => second.promise;
+    await act(async () => store.dispatch({ type: "account", account: { ...partial, subject: "other" } }));
+    await act(async () => first.finish(state));
+    expect(store.getState().chat.on).toBe(false);
+    expect(store.getState().chat.gen).toBeGreaterThan(before.gen);
+    await act(async () => second.finish({ ...state, me: { sub: "other" } }));
+    expect(store.getState().chat.me?.sub).toBe("other");
+  });
+
+  it("accepts the newer connected read after an overlapping connecting response", async () => {
+    const client = daemonWithChat().client();
+    const state = await client.chatState();
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state });
+    const first = pendingRead();
+    const second = pendingRead();
+    client.chatState = () => first.promise;
+    renderHook(() => useChatSync(client, store));
+    await act(async () => {});
+    client.chatState = () => second.promise;
+    await act(async () => store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } }));
+    await act(async () => first.finish({ on: true, org: state.org, link: "connecting" }));
+    expect(store.getState().chat.me).toBeNull();
+    await act(async () => second.finish(state));
+    expect(store.getState().chat.me?.sub).toBe(ME.sub);
+    expect(store.getState().chat.convs[conv]).toBeDefined();
+  });
+
+  it("drops chat immediately on signout and fences a late read across the same person's return", async () => {
+    const client = daemonWithChat().client();
+    const store = createAppStore();
+    const account = { signed_in: true, subject: ME.sub, org_id: "org_a" };
+    store.dispatch({ type: "account", account });
+    const state = await client.chatState();
+    store.dispatch({ type: "chat_state", state });
+    store.dispatch({ type: "chat_open", conv });
+    const before = store.getState().chat;
+    store.dispatch({ type: "account", account: { ...account } });
+    expect(store.getState().chat).toBe(before);
+    const pending = pendingRead();
+    client.chatState = () => pending.promise;
+    renderHook(() => useChatSync(client, store));
+    await act(async () => {});
+    act(() => store.dispatch({ type: "account", account: { signed_in: false } }));
+    const cleared = store.getState().chat;
+    expect(cleared.gen).toBeGreaterThan(before.gen);
+    expect(cleared.on).toBe(false);
+    expect(cleared.me).toBeNull();
+    expect(cleared.convs[conv]).toBeUndefined();
+    expect(cleared.open[conv]).toBeUndefined();
+    act(() => store.dispatch({ type: "account", account: { signed_in: false } }));
+    expect(store.getState().chat).toBe(cleared);
+
+    const returning = pendingRead();
+    client.chatState = () => returning.promise;
+    await act(async () => store.dispatch({ type: "account", account }));
+    await act(async () => pending.finish(state));
+    expect(store.getState().chat.on).toBe(false);
+    await act(async () => returning.finish(state));
+    expect(store.getState().chat.convs[conv]).toBeDefined();
+    expect(store.getState().chat.gen).toBeGreaterThan(before.gen);
+  });
+
   async function open(channel = conv) {
     const daemon = daemonWithChat();
     const client = daemon.client();

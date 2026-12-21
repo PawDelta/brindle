@@ -4,7 +4,7 @@
    to the cache), each opening its message (or its thread). An answer for a query or filters the
    person has since changed is dropped. A message not yet on this device is not found. */
 
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { field } from "../../components/ui";
@@ -53,10 +53,9 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const [since, setSince] = useState("");
   const [thread, setThread] = useState<"" | "only" | "none">("");
   const [people, setPeople] = useState<ChatPrincipalDTO[]>([]);
-  const [hits, setHits] = useState<ChatHitDTO[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const asked = useRef("");
   const names = useAppState((s) => s.chat.convs);
+  const gen = useAppState((s) => s.chat.gen);
+  const reread = useAppState((s) => s.chat.reread);
   const where = scope === "here" ? conv : channel || undefined;
   // A session's log is no channel to pick, unless it is the one the bar was opened in.
   const convs = Object.values(names).filter((c) => c.type !== "session" || c.conv === conv)
@@ -72,23 +71,33 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
     return () => { live = false; };
   }, [client, conv]);
 
+  // A delete or offline sweep can change the cache without changing any conversation row.
+  // Match the answer during render so even the first render after the event hides old snippets.
+  const query = q.trim();
+  const request = useMemo(() => ({ client, query, where, sender, since, thread, gen, reread }),
+    [client, query, where, sender, since, thread, gen, reread]);
+  const [answer, setAnswer] = useState<{ request: typeof request; hits: ChatHitDTO[] | null }>();
+  const current = answer?.request === request ? answer : undefined;
+  const failed = current?.hits === null;
+  const hits = current?.hits?.filter((hit) => {
+    const row = hit.conv && names[hit.conv];
+    return row && (hit.root ?? hit.seq ?? 0) >= (row.floor ?? 0);
+  });
+
   useEffect(() => {
-    const query = q.trim();
-    const key = [where ?? "", sender, since, thread, query].join("\n");
-    asked.current = key;
-    if (!query) {
-      setHits(null);
-      return;
-    }
+    const { client, query, where, sender, since, thread } = request;
+    if (!query) return;
+    let live = true;
     const filters: ChatSearchFilters = {
       conv: where, sender: sender || undefined, thread: thread || undefined,
       after: since ? Math.floor(Date.now() / 1000) - Number(since) : undefined,
     };
     client.chatSearch(query, filters).then(
-      (got) => { if (asked.current === key) { setFailed(false); setHits(got.hits); } },
-      () => { if (asked.current === key) setFailed(true); },
+      (got) => { if (live) setAnswer({ request, hits: got.hits }); },
+      () => { if (live) setAnswer({ request, hits: null }); },
     );
-  }, [client, q, where, sender, since, thread]);
+    return () => { live = false; };
+  }, [request]);
 
   // The channel filter and the scope choice say the same thing two ways: this conversation is "here".
   const pickChannel = (value: string) => {
