@@ -402,29 +402,23 @@ PUBLISHED = ("repo", "branch", "tag", "goal", "conv")
 def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str) -> dict[str, Any] | None:
     """The ``finish`` the switch to private queues, built only from what the server is known or may be known to
     hold, never from the session as it is now (a goal set since would be published by the very switch that
-    withdraws it). Read before the switch drops the waiting rows. A status the server confirmed: that status
-    again, finished. None confirmed but one sent whose answer never came (or one delivered before its body was
-    remembered): a minimal close, its repository, branch and tag with no goal. Nothing ever sent: None, since
-    the server holds nothing to close."""
+    withdraws it). Read before the switch drops the waiting rows. Only evidence of the offer the session stands
+    in now counts (its organization and channel): a reopening clears the record, and older receipts say nothing
+    of this offer. A status the server confirmed for it: that status again, finished. None confirmed but one
+    sent whose answer never came: a minimal close, that status's repository, branch and tag with no goal.
+    Otherwise None: the server holds nothing of this offer to close."""
     published = before["sent"].get("published")
-    if isinstance(published, dict) and published.get("org") == before["org"]:
+    if (isinstance(published, dict) and published.get("org") == before["org"]
+            and published.get("conv") == before["conv"]):
         base, goal = published, published.get("goal") if isinstance(published.get("goal"), str) else ""
     else:
-        where = doc(before["org"], root_id)
         tried = db.conn.execute("SELECT payload FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
-                                "AND tail='/status' AND state='waiting' AND attempted=1 ORDER BY seq DESC LIMIT 1",
-                                (where, owner)).fetchone()
-        if tried is not None:
-            base = json.loads(tried["payload"])
-        elif db.conn.execute("SELECT 1 FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
-                             "AND tail='/status' AND state='sent' LIMIT 1", (where, owner)).fetchone():
-            try:
-                base = status_body(db, root_id, "finish")
-            except ValueError:
-                return None
-        else:
+                                "AND tail='/status' AND state='waiting' AND attempted=1 "
+                                "AND json_extract(payload, '$.conv')=? ORDER BY seq DESC LIMIT 1",
+                                (doc(before["org"], root_id), owner, before["conv"])).fetchone()
+        if tried is None:
             return None
-        goal = ""
+        base, goal = json.loads(tried["payload"]), ""
     fields = {k: base[k] for k in ("repo", "branch", "tag", "conv") if isinstance(base.get(k), str)}
     if not {"repo", "branch", "tag"} <= fields.keys():
         return None

@@ -425,11 +425,23 @@ class Unanswered(Deleting):
     pytest.param("never", marks=pytest.mark.variant(
         "A start dropped before it was ever sent must not be followed by a finish publishing the goal")),
     "uncertain",
+    pytest.param("reopened", marks=pytest.mark.variant(
+        "Receipts of an earlier offer, finished and reopened since, are no evidence the new start went out")),
 ])
 def test_private_finish_before_first_delivery_publishes_nothing_the_server_never_had(tmp_path, monkeypatch,
                                                                                      delivery):
     db = _offered_session(tmp_path, monkeypatch)
     db.update_agent("root_1", task="rename the billing tables")
+    if delivery == "reopened":
+        earlier = Deleting()
+        earlier.up = True
+        assert session_log.queue_status(db, "root_1", "start")
+        deliver(db, earlier)
+        session_log.set_private(db, "root_1", True)
+        deliver(db, earlier)                                # the earlier offer's finish and delete went out
+        session_log.set_tag(db, "root_1", "billing")       # changed while private: never sent
+        session_log.set_private(db, "root_1", False)
+        session_log.note_offered(db, "root_1", "org_1", CONV)
     assert session_log.queue_status(db, "root_1", "start")
     if delivery == "uncertain":
         lost = Unanswered()
@@ -442,7 +454,7 @@ def test_private_finish_before_first_delivery_publishes_nothing_the_server_never
     finishes = [{k: b[k] for k in ("event", "goal", "repo", "tag", "conv")} for kind, b in server.got
                 if kind == "status"]
     # Never sent: the server holds nothing to close. Sent without an answer: a minimal close, without the goal.
-    assert finishes == ([] if delivery == "never" else
+    assert finishes == ([] if delivery != "uncertain" else
                         [{"event": "finish", "goal": "", "repo": "github.com/acme/search", "tag": "main", "conv": CONV}])
     assert server.deleted == ["root_1"]     # the log delete is kept either way
 
