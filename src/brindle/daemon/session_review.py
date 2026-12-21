@@ -45,7 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
-from brindle import disk, paths, sweep_timing
+from brindle import disk, identity_lock, paths, sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
@@ -860,10 +860,10 @@ def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent, cwd: str)
     if told and not any(name in told for name, _ in unseen):
         record()        # more checks of the run it was told about: no news
         return
-    if not agents.is_alive(root):
-        return
-    now = workspaces.pull_request_checks(url, cwd)
-    if not now or now.get("headRefOid") != head:
+    if not agents.is_alive(root) or identity_lock.locked_by(root.id):
+        return      # the send would be refused: GitHub isn't asked for it every sweep
+    now = _set_pr_state(url, workspaces.pull_request_checks(url, cwd))    # a moved head is known at once
+    if not now or now["state"] != "failed" or now.get("head_sha") != head:
         return
     failed = ", ".join(state.get("failed_checks") or []) or "one or more checks"
     body = (f"CI failed on your PR {url} (commit {head[:12]}): {failed}. Find the cause"

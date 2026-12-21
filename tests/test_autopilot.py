@@ -1681,6 +1681,7 @@ def test_session_pr_state_of_a_payload(payload, expected):
     False,
 ])
 def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch, recorded):
+    from brindle import identity_lock
     from brindle.daemon import session_review
 
     class Inline:
@@ -1705,8 +1706,15 @@ def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch, 
     monkeypatch.setattr(session_review, "_pr_cache", {})
     monkeypatch.setattr(session_review, "_pr_flights", {})
     monkeypatch.setattr(session_review, "_pr_changed", set())
-    monkeypatch.setattr(workspaces, "pull_request_checks", lambda u, cwd: answers[-1])    # GitHub now
+    reads, locked = [], [None]
+
+    def github(u, cwd):                         # GitHub now
+        reads.append(u)
+        return answers[-1]
+
+    monkeypatch.setattr(workspaces, "pull_request_checks", github)
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: alive[0])
+    monkeypatch.setattr(identity_lock, "locked_by", lambda agent_id, fresh=False: locked[0])
     told = lambda: db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id = 'boss'").fetchone()[0]
 
     def sweep(payload):
@@ -1716,10 +1724,17 @@ def test_failed_pr_ci_tells_the_supervisor_once_per_head(db, root, monkeypatch, 
 
     sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
     assert told() == 0                          # not running: nothing claimed, told later
-    alive[0] = True
+    alive[0], locked[0] = True, "another account"
+    reads.clear()
+    session_review.refresh_pr_states(db)
+    session_review.refresh_pr_states(db)
+    assert told() == 0 and reads == []          # a send the identity lock refuses doesn't ask GitHub every sweep
+    locked[0] = None
     answers[:] = [{**_rollup(None), "headRefOid": "d" * 40}]
     session_review.refresh_pr_states(db)        # back while the cached read still says the replaced commit failed
+    session_review.refresh_pr_states(db)
     assert told() == 0                          # not asked to fix a commit that's no longer the PR's head
+    assert len(reads) == 1                      # and the moved head, once read, isn't read again each sweep
     sweep({**_rollup("FAILURE"), "headRefOid": "a" * 40})
     first = told()
     assert first > 0
