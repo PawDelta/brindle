@@ -626,6 +626,10 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
             # name, for the message that names it to say so), and a message the notices the server
             # answered (a mentioned person who is not in the conversation: card c2).
             kept = {"id": reply["id"]} if row["kind"] == "file" and isinstance(reply.get("id"), str) else {}
+            if row["tail"] == "/prefs" and "muted" in body:
+                # A bootstrap spanning this delivery must preserve the local mute. Keep only
+                # the fact that the row changed it, so follow-only receipts do not count.
+                kept = {"mute_changed": True}
             if kept and body.get("masked"):
                 kept |= {"masked": True, "name": body.get("name")}
             if row["tail"] == "/messages" and isinstance(reply.get("notices"), list) and reply["notices"]:
