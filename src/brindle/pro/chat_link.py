@@ -1546,14 +1546,17 @@ class ChatLink:
 
         me = self.me.get("sub")
 
-        def for_me(e: dict) -> bool:
-            if e.get("t") == "thread" and isinstance(e.get("root"), int):    # a reply: to a session's question?
-                return session_log.asks_in(db, self.org, conv, e["root"], str(me))
+        def mentions_me(e: dict) -> bool:
             return e.get("t") == "message" and any(isinstance(m, dict) and m.get("sub") == me and m.get("session")
                                                    for m in e.get("mentions") or [])
 
-        if not me or not any(for_me(e) for e in events):
+        if not me:
             return
+        if not any(mentions_me(e) for e in events):
+            # Pointers omit mentions, even for sessions new to the thread.
+            pointers = any(e.get("t") == "thread" and isinstance(e.get("root"), int) for e in events)
+            if not pointers or not session_log.has_channel_session(db, self.org, conv):
+                return
         live = self.still_member(conv)      # the membership these events were applied for
 
         def deliver() -> None:
@@ -1563,7 +1566,7 @@ class ChatLink:
 
             def fill(root: int, through: int) -> None:
                 # The channel's log holds only the reply's pointer: the thread is read, through the reply,
-                # for the question before it. Unread (offline), the cached replies are all there is to go by.
+                # for its mentions and the question before it. Offline, use the cached replies.
                 def keep(page: dict, asked: int) -> int | None:
                     with cache_lock:
                         if self._stopping or self.off or not live():

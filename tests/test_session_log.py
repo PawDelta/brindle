@@ -1191,6 +1191,36 @@ def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
     assert "agent" not in first                         # never as one of this session's agents
 
 
+def test_s2_reply_mention_reaches_session_once_with_or_without_a_question(tmp_path, monkeypatch):
+    from test_chat_link import FakeApi, FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    db = _offered_session(tmp_path, monkeypatch)
+    me = {"kind": "person", "sub": "usr_me", "session": "root_1"}
+    jon = {"kind": "person", "sub": "usr_jon", "handle": "jon"}
+
+    class Api(FakeApi):
+        def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
+            return {"replies": [{"seq": 1, "root": root, "id": f"r{root}", "at": root + 1, "by": jon,
+                                 "text": f"Review patch {root}", "mentions": [me]}], "more": False}
+
+    link = ChatLink(Api(org="org_1"), FakeTransport())
+    link.me = {"sub": "usr_me"}
+    link.members.add(CONV)
+    for root, author, kind in [(1, jon, "update"), (3, me, "question")]:
+        events = [{"t": "message", "seq": root, "id": f"m{root}", "at": root, "by": author,
+                   "kind": kind, "text": "Ready?"},
+                  {"t": "thread", "seq": root + 1, "at": root + 1, "by": jon, "root": root, "thread_seq": 1}]
+        link._apply(db, CONV, link._epoch_of(CONV), {"events": events, "head": root + 1})
+        for running in [t for t in threading.enumerate() if t.name == "brindle-chat-mail"]:
+            running.join()
+
+    mail = db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id='root_1' ORDER BY rowid").fetchall()
+    assert [row["sender_id"] for row in mail] == ["remote:person:jon"] * 2
+    assert "Review patch 1" in mail[0]["body"] and "Review patch 3" in mail[1]["body"]
+
+
 def test_s2_an_answer_to_a_question_asked_as_a_reply_reaches_the_session_that_asked(tmp_path, monkeypatch):
     # F-inbox-supervisors-9 (spec.md UC-40; mock.html's "Generation numbers" thread): the session's question
     # is a reply in the thread of its own update, and the member's answer in that thread is passed to it.

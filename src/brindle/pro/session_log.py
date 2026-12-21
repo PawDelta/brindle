@@ -627,25 +627,19 @@ def _who(by: dict) -> tuple[str, str, str | None]:
     return kind, handle, (str(by["tag"]) if by.get("tag") else None)
 
 
-def _cached_message(db: DB, org: str, conv: str, seq: int) -> dict | None:
-    found = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq=?",
-                            (org, conv, seq)).fetchone()
+def _cached_message(db: DB, org: str, conv: str, seq: int, *, thread: int = 0) -> dict | None:
+    found = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq=?",
+                            (org, conv, thread, seq)).fetchone()
     try:
         return json.loads(found[0]) if found and found[0] else None
     except ValueError:
         return None
 
 
-def asks_in(db: DB, org: str, conv: str, root: int, me: str) -> bool:
-    """Whether thread ``root`` may hold a question of one of the person's sessions: its root is the
-    person's, or the cache holds a ``thread`` pointer of the person's into it (a reply they or a session
-    of theirs posted there). A channel's log holds only pointers, so only then is the thread read."""
-    by = (_cached_message(db, org, conv, root) or {}).get("by")
-    if isinstance(by, dict) and by.get("sub") == me:
-        return True
-    return db.conn.execute("SELECT 1 FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND kind='thread' "
-                           "AND by_sub=? AND json_extract(message, '$.root')=? LIMIT 1",
-                           (org, conv, me, int(root))).fetchone() is not None
+def has_channel_session(db: DB, org: str, conv: str) -> bool:
+    """Cheap prefilter for reading replies. Each recipient's offer is validated at delivery."""
+    return db.conn.execute("SELECT 1 FROM chat_sessions WHERE org=? AND conv=? AND private=0 LIMIT 1",
+                           (org, conv)).fetchone() is not None
 
 
 def _question_before(db: DB, org: str, conv: str, root: int, thread_seq: int) -> dict:
@@ -673,7 +667,7 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
     sessions is queued for that session's lead, and a reply in a thread answering a question a session
     asked there (its root, or a reply before it) is a notice to it; both through ``gates.tell_remote``, as a
     teammate's information. ``fill(root, through)`` first reads a thread's replies into the cache, through
-    reply ``through``, where a reply pointer may answer a question of the person's sessions. ``live()``
+    reply ``through``, to resolve mentions and any preceding question. ``live()``
     (``ChatLink.still_member`` for the membership the events were applied in) is checked before each
     delivery: once the person left or was removed, nothing more is queued, though the cache may still
     hold the conversation while it is dropped. How many were queued."""
@@ -689,39 +683,46 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
         name = None
     queued = 0
     for e in events:
-        by = e.get("by") if isinstance(e.get("by"), dict) else {}
-        if e.get("t") == "message" and isinstance(e.get("text"), str) and e["text"]:
-            roots = {m.get("session") for m in e.get("mentions") or []
-                     if isinstance(m, dict) and m.get("sub") == me and isinstance(m.get("session"), str)}
-            roots.discard(by.get("session") if by.get("sub") == me else None)   # never a session's own words
+        asked = {}
+        if e.get("t") == "message":
+            message = e
             ref = f"chat:{e.get('id') or conv + ':' + str(e.get('seq'))}"
-            for root_id in sorted(roots):
-                if not root_id or offered_channel(db, root_id) != (org, conv):
-                    continue
-                if not still():
-                    return queued
-                kind, handle, tag = _who(by)
-                gates.tell_remote(db, root_id, e["text"], kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
-                queued += 1
         elif e.get("t") == "thread" and isinstance(e.get("root"), int):
-            if fill is not None and e["root"] not in filled and asks_in(db, org, conv, e["root"], me):
+            seq = int(e.get("thread_seq") or 0)
+            if e["root"] <= 0 or seq <= 0:
+                continue
+            if fill is not None and e["root"] not in filled:
                 filled.add(e["root"])
                 # Once per thread, through its newest reply among these, so each finds the question before it.
                 fill(e["root"], max(int(t.get("thread_seq") or 0) for t in events
                                     if t.get("t") == "thread" and t.get("root") == e["root"]))
-            asked = _question_before(db, org, conv, e["root"], int(e.get("thread_seq") or 0))
-            asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
-            root_id = asker.get("session")
-            if (asker.get("sub") == me and isinstance(root_id, str)
-                    and not (by.get("sub") == me and by.get("session") == root_id)
-                    and offered_channel(db, root_id) == (org, conv)):
-                if not still():         # left while the thread was read: its pages stopped short
-                    return queued
-                kind, handle, tag = _who(by)
-                gates.tell_remote(db, root_id, f"{handle} answered your question in its thread.", kind=kind,
-                                  handle=handle, tag=tag, channel=name,
-                                  ref=f"chat:{conv}:{e['root']}:{int(e.get('thread_seq') or 0)}")
-                queued += 1
+            message = _cached_message(db, org, conv, seq, thread=e["root"]) or {}
+            asked = _question_before(db, org, conv, e["root"], seq)
+            ref = f"chat:{conv}:{e['root']}:{seq}"
+        else:
+            continue
+
+        by = message.get("by") if isinstance(message.get("by"), dict) else e.get("by")
+        by = by if isinstance(by, dict) else {}
+        kind, handle, tag = _who(by)
+        notices = {}
+        asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
+        if asker.get("sub") == me and isinstance(asker.get("session"), str):
+            notices[asker["session"]] = f"{handle} answered your question in its thread."
+        # A direct mention gives the asker the reply itself instead of a second notice.
+        if isinstance(message.get("text"), str) and message["text"]:
+            for m in message.get("mentions") or []:
+                if isinstance(m, dict) and m.get("sub") == me and isinstance(m.get("session"), str):
+                    notices[m["session"]] = message["text"]
+        for root_id, text in sorted(notices.items()):
+            if not root_id or (by.get("sub") == me and by.get("session") == root_id):
+                continue
+            if offered_channel(db, root_id) != (org, conv):
+                continue
+            if not still() or _owner(db, org) != me:
+                return queued
+            gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
+            queued += 1
     return queued
 
 
