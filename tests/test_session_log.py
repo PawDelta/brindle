@@ -1452,6 +1452,34 @@ def test_late_link_private_boundary_an_unreadable_transcript_at_a_new_offer_leav
 
 
 @pytest.mark.parametrize("loss", [
+    pytest.param("uploader", marks=pytest.mark.variant("The uploader finds the new origin unlinked")),
+    pytest.param("cache", marks=pytest.mark.variant("The channel disappears before the next upload")),
+])
+def test_origin_switch_finishes_only_the_status_the_channel_received(tmp_path, monkeypatch, loss):
+    db = DB()
+    native_session(db, tmp_path, monkeypatch)
+    db.update_agent("root_1", task="ship search")
+    uploader = session_log.Uploader(lambda: db, live=lambda db: {"root_1": db.get_agent("root_1")}, holds=object())
+    uploader.org = "org_1"
+    uploader.tick(1)
+    server = Server()
+    deliver(db, server)
+    [(_, start)] = server.got
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/billing")
+    db.update_agent("root_1", task="change billing")
+    db.conn.execute("UPDATE workspaces SET branch='billing' WHERE id='ws'")
+    if loss == "cache":
+        chat_cache.forget_conv(db, "org_1", CONV)
+    else:
+        uploader.tick(2)
+    deliver(db, server)
+    [_, (_, finish)] = server.got
+    assert finish["event"] == "finish"
+    for field in ("repo", "branch", "goal", "tag", "conv"):
+        assert finish[field] == start[field]
+
+
+@pytest.mark.parametrize("loss", [
     pytest.param("removed", marks=pytest.mark.variant("Removed from the channel, then added back")),
     pytest.param("unlinked", marks=pytest.mark.variant("The channel's links drop the repository, then name it")),
     pytest.param("bootstrap", marks=pytest.mark.variant("A reconnect's bootstrap unlinks it, the next links it")),
