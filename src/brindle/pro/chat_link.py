@@ -1526,12 +1526,18 @@ class ChatLink:
         def put(db: DB) -> bool:
             if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
+            replaced = False
             if found:
-                if chat_cache.replace_message(db, self.org, conv, found[0]):
+                replaced = chat_cache.replace_message(db, self.org, conv, found[0])
+                if replaced:
                     self._publish(db, "message", conv=conv, seq=seq)
             elif any(r["seq"] == seq for r in chat_cache.messages(db, self.org, conv, seq - 1, 1)):
                 return False        # an answer without the message the cache still holds: read again later
             chat_cache.settle_reread(db, self.org, conv, 0, seq)
+            if replaced and not found[0].get("deleted"):
+                state = chat_cache.owed_state(db, self.org, conv, seq)
+                if state is not None and not state[0]:
+                    self._mail(db, conv, [{**found[0], "t": "message"}], owed=True)
             return True
 
         return await self._db(put)

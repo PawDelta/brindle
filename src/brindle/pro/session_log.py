@@ -814,8 +814,6 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
             pointer = e["seq"] if state is not None else None
             got, stopped = _deliver_one(db, org, conv, e, message, asked, thread, seq, ref, me, name, still,
                                         done, pointer=pointer)
-            if not stopped and pointer is not None:
-                chat_cache.owed_settled(db, org, conv, pointer)
         queued += got
         if stopped:
             return queued
@@ -849,6 +847,10 @@ def _deliver_one(db: DB, org: str, conv: str, e: dict, message: dict, asked: dic
         if root_id in mentions:
             # A previous delivery can block on a pane while the message or reply changes.
             current = _cached_message(db, org, conv, seq, thread=thread)
+            if current is None and not thread and pointer is not None:
+                # An edit hides the text until its reread. Leave this event owed, including when
+                # earlier sessions already received it. Deleted rows are excluded by owed_mail.
+                return queued, False
             if not current or (message.get("id") and current.get("id") != message["id"]):
                 continue
             text = _mentions(current, me).get(root_id, "")
@@ -869,6 +871,8 @@ def _deliver_one(db: DB, org: str, conv: str, e: dict, message: dict, asked: dic
         gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ref,
                           receipt=receipt)
         queued += 1
+    if pointer is not None:
+        chat_cache.owed_settled(db, org, conv, pointer)
     return queued, False
 
 
