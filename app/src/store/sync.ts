@@ -29,6 +29,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   let running: Promise<void> | null = null;
   let again = false;
   let lastOwner: ChatAccount | null | undefined;
+  let lastRejoins = store.getState().chat.rejoins;
   const busy = new BusyReads(() => store.getState());
 
   /* True when the reads were answered busy and now wait for their lane to free. */
@@ -37,6 +38,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
     const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since, chat } = store.getState();
     const chatOwner = verifiedChatAccount(chat);
     lastOwner = chatOwner;
+    lastRejoins = chat.rejoins;
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
     const lanes = busy.mark();
@@ -60,7 +62,13 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
         return false;
       }
       busy.clear();
-      store.dispatch({ type: "snapshot", workspaces, inbox, began, since, chatOwner });
+      // Rejoining makes the conversation visible again, but a mention from the
+      // previous membership must never reach the notification watcher.
+      const { rejoins } = store.getState().chat;
+      const currentInbox = rejoins === chat.rejoins ? inbox : inbox.filter((item) =>
+        !item.chat || item.kind === "chat_work_request" || item.kind === "permission"
+        || rejoins.get(item.chat.conv) === chat.rejoins.get(item.chat.conv));
+      store.dispatch({ type: "snapshot", workspaces, inbox: currentInbox, began, since, chatOwner });
       return false;
     } catch (e) {
       // Busy: the rows shown stay, with no error, and the store stays stale: read again once the
@@ -109,13 +117,13 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       } else if (!busy.holding && store.getState().stale) void refresh();
     },
   });
-  // Startup and direct account switches can both race an Inbox read. Queue one
-  // read for the new owner, even if the previous owner's read is still running.
+  // Queue a fresh read for the new owner or membership even during an older read.
   const unsubscribe = store.subscribe(() => {
     if (lastOwner === undefined) return;
     const { chat } = store.getState();
-    if (lastOwner && chatAccountFresh(chat, lastOwner)) return;
+    if (lastOwner && chatAccountFresh(chat, lastOwner) && lastRejoins === chat.rejoins) return;
     lastOwner = verifiedChatAccount(chat);
+    lastRejoins = chat.rejoins;
     if (lastOwner && !busy.holding) void refresh();
   });
   stream.start();

@@ -371,33 +371,47 @@ describe("Chat draft_isolation", () => {
     expect(screen.queryByTestId("attachment-chip")).toBeNull();
   });
 
-  it("draft_isolation an upload answered after a direct switch posts nothing for the old person", async () => {
+  it.each(["direct switch", "rejoin"])("draft_isolation an upload spanning a %s requires fresh files on resubmit", async (change) => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: as("usr_a") });
     const upload = deferred<{ file: string }>();
-    const chatUpload = vi.fn(() => upload.promise);
-    const chatPost = vi.fn(async () => waiting);
+    let staged = 0;
+    const chatUpload = async () => ++staged === 2 ? upload.promise : { file: `f${staged}` };
+    const posts: string[][] = [];
+    const chatPost = async (_conv: string, body: { files: string[] }) => {
+      posts.push(body.files);
+      return waiting;
+    };
     const { client: base } = fakeChat([]);
     render(<StoreContext.Provider value={store}><ChannelView client={{ ...base, chatUpload, chatPost } as unknown as DaemonClient} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
     const input = await box("Message #general");
     fireEvent.change(input, { target: { value: "keep me" } });
-    fireEvent.change(screen.getByTestId("chat-file-picker"), { target: { files: [new File(["a"], "a.txt"), new File(["b"], "b.txt")] } });
-    await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(2));
+    fireEvent.change(screen.getByTestId("chat-file-picker"), { target: { files: ["a", "b", "c"].map((s) => new File([s], s + ".txt")) } });
+    await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(3));
     fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(chatUpload).toHaveBeenCalled());
+    await waitFor(() => expect(staged).toBe(2));
 
-    act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
-    expect((await box("Message #general")).value).toBe("");                  // b sees none of a's draft
-    expect(screen.queryAllByTestId("attachment-chip")).toHaveLength(0);
-    await act(async () => { upload.done({ file: "f1" }); await upload.promise; });
-    expect(chatUpload).toHaveBeenCalledTimes(1);                             // no second file for a gone account
-    expect(chatPost).not.toHaveBeenCalled();
+    if (change === "direct switch") {
+      act(() => store.dispatch({ type: "chat_state", state: as("usr_b") }));
+      expect((await box("Message #general")).value).toBe("");
+      expect(screen.queryAllByTestId("attachment-chip")).toHaveLength(0);
+    } else {
+      act(() => {
+        store.dispatch({ type: "chat_state", state: { ...as("usr_a"), conversations: [] } });
+        store.dispatch({ type: "chat_state", state: as("usr_a") });
+      });
+    }
+    await act(async () => { upload.done({ file: "f2" }); await upload.promise; });
+    expect(staged).toBe(2);
+    expect(posts).toEqual([]);
     expect(pendingOf(store)).toEqual([]);
 
-    // Nothing was sent, so a's draft is still there for a: its text and both files.
-    act(() => store.dispatch({ type: "chat_state", state: as("usr_a") }));
-    expect((await box("Message #general")).value).toBe("keep me");
-    expect(screen.getAllByTestId("attachment-chip")).toHaveLength(2);
+    if (change === "direct switch") act(() => store.dispatch({ type: "chat_state", state: as("usr_a") }));
+    const restored = await box("Message #general");
+    expect(restored.value).toBe("keep me");
+    expect(screen.getAllByTestId("attachment-chip")).toHaveLength(3);
+    await act(async () => { fireEvent.keyDown(restored, { key: "Enter" }); });
+    expect(posts).toEqual([["f3", "f4", "f5"]]);
   });
 
   it("draft_isolation connecting_switch an upload answered after A, connecting without me, then B posts nothing as B", async () => {
@@ -775,7 +789,7 @@ async function choose(picker: HTMLElement, sub: string, kind: "person" | "team" 
 describe("Chat screens", () => {
   it.each(["mention", "document"])("a lost response after a committed post preserves the %s across remounts", async (kind) => {
     const conv = "c_lost";
-    const { client, daemon } = chatApp([channelRow(conv), channelRow("c_elsewhere")],
+    const { client, daemon, store } = chatApp([channelRow(conv), channelRow("c_elsewhere")],
       { libraryDocs: [{ doc_id: "doc_plan", title: "Cache plan", kind: "plan" }] });
     fireEvent.click(await sidebarRow(conv));
     const box = (await screen.findByTestId("composer")).querySelector("textarea")!;
@@ -801,6 +815,11 @@ describe("Chat screens", () => {
     expect(daemon.data.chat!.pending).toHaveLength(1);
     fireEvent.click(await sidebarRow("c_elsewhere"));
     expect(screen.queryByTestId("library-linked")).toBeNull();
+    // Even after rejoining, an ambiguous POST must replay the committed payload.
+    act(() => {
+      store.dispatch({ type: "chat_conv", conv, row: null });
+      store.dispatch({ type: "chat_conv", conv, row: channelRow(conv) });
+    });
     const directory = deferred<Awaited<ReturnType<typeof client.chatPeople>>>();
     vi.spyOn(client, "chatPeople").mockImplementation(() => directory.promise);
     fireEvent.click(await sidebarRow(conv));

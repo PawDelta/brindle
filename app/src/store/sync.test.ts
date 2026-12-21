@@ -71,9 +71,10 @@ describe("startSync", () => {
   it.each([
     ["sign-out", original, signedOut],
     ["same-org switch", original, other],
+    ["rejoin", original, original],
     ["initial sign-out", null, signedOut],
     ["connecting to known account", { on: true, org: "o_acme" }, other],
-  ] as const)("keeps only non-chat updates from a read spanning %s", async (_, start, next) => {
+  ] as const)("keeps only non-chat updates from a read spanning %s", async (change, start, next) => {
     const { daemon, client, store, sync } = setup();
     if (start) store.dispatch({ type: "chat_state", state: start });
     await flush();
@@ -87,6 +88,7 @@ describe("startSync", () => {
     const fresh = { ...mention, excerpt: "current account" };
     daemon.data.inbox = [fresh];
     const read = sync.refresh();
+    if (change === "rejoin") store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
     store.dispatch({ type: "chat_state", state: next });
     let first: ReturnType<typeof store.getState> | undefined;
     onTestFinished(store.subscribe(() => { first ??= store.getState(); }));
@@ -98,6 +100,7 @@ describe("startSync", () => {
     if (!next.on) store.dispatch({ type: "chat_state", state: other });
     await sync.idle();
     expect(store.getState().inbox).toEqual([fresh]);
+    if (change === "rejoin") expect(bodies.join(" ")).toContain(fresh.excerpt);
   });
 
   it.each(["removal", "inbox_reset"])("drops revoked excerpts from stale Inbox data after %s", async (mode) => {
