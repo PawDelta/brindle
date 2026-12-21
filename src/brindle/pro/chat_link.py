@@ -759,6 +759,9 @@ class ChatLink:
         self._refused: set[str] = set()             # conversations this connection's server refused to subscribe
         self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
         self._gen = 0                               # moves on when the whole cache is deleted
+        self._bootstrap_started = 0
+        self._bootstrap_accepted = 0
+        self._bootstrap_lock = asyncio.Lock()
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
         self._catching: dict[str, asyncio.Task] = {}
         self._again: set[str] = set()                # conversations whose head rose during a catch-up
@@ -996,36 +999,40 @@ class ChatLink:
         # Team chat switched off while it is in flight is newer than it too: its answer is dropped
         # whole, so a late "on" never brings back the cache the switch deleted.
         gen = self._gen
+        self._bootstrap_started += 1
+        request = self._bootstrap_started
         read_at, versions, receipts, reads = await self._db(chat_cache.bootstrap_base, self.org)
         epochs = dict(self._epoch)
         try:
             boot = await self._server(self.api.bootstrap)
         except ChatError as e:
             # Repeating a shutdown for an old refusal would invalidate a newer reactivation.
-            if self._gen != gen and e.code in OFF:
+            if (self._gen != gen or request < self._bootstrap_accepted) and e.code in OFF:
                 return
             raise
         me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
         if self.expected_sub and me.get("sub") != self.expected_sub:
             # Credentials changed before the account monitor could replace this link.
             raise ChatError(403, "account_changed")
-        # Stale, it returns quietly and is no refusal: the switch-off already did its work, and calling
-        # it again would move the generation under a bootstrap read since, which may be bringing chat back.
-        if self._gen != gen:
-            return
-        # Set before the save publishes `state`; a switch-off after this sets ``off`` again and moves
-        # the generation, so the save below and everything after it stand down.
-        self.off = None
-        self.me = me
-        self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
-        got = await self._db(self._save, boot, read_at, versions, receipts, reads, gen)
-        if got is None or self._gen != gen:
-            return
-        gone, saved = got
-        members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
-        for conv in self.members - members:
-            self._moved_on(conv)
-        self.members = members
+        # A newer bootstrap may have retired removal markers that this one still needs.
+        # Order the cache save and live membership update together, leaving server reads concurrent.
+        async with self._bootstrap_lock:
+            if self._gen != gen or request < self._bootstrap_accepted:
+                return
+            # The database thread can finish the save even if this caller is cancelled.
+            self._bootstrap_accepted = request
+            # Set before the save publishes `state`; a switch-off after this moves the generation.
+            self.off = None
+            self.me = me
+            self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
+            got = await self._db(self._save, boot, read_at, versions, receipts, reads, gen)
+            if got is None or self._gen != gen:
+                return
+            gone, saved = got
+            members = {conv for conv in saved if self._epoch.get(conv, 0) == epochs.get(conv, 0)}
+            for conv in self.members - members:
+                self._moved_on(conv)
+            self.members = members
         for conv in gone:
             await self._unsubscribe(conv)
         await self._register_device(gen)
