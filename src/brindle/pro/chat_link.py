@@ -1086,6 +1086,7 @@ class ChatLink:
         # one already subscribing finds no member left, so nothing joins after this snapshot.
         self.off = code
         self.members.clear()
+        self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
         detached = [sub for sub, conv in self._subs.items() if conv]
@@ -1260,6 +1261,7 @@ class ChatLink:
         if running is not None and not running.done():
             self._again.add(conv)       # the running catch-up may have read the head before this one
             return
+        self._again.discard(conv)      # a new task covers any wake left by a failed one
         self._catching[conv] = asyncio.get_running_loop().create_task(self._catch_up_in_turn(conv))
 
     def _serial(self, conv: str) -> asyncio.Lock:
@@ -1280,13 +1282,21 @@ class ChatLink:
 
     async def _catch_up_in_turn(self, conv: str) -> int:
         async with self._turn():
-            try:
-                return await self.catch_up(conv)
-            except ChatError as e:      # a membership refusal was handled, against its epoch, by catch_up
-                log.debug("brindle: catching up %s was refused: %s", conv, e)
-            except Exception:  # noqa: BLE001 - unknown: nothing is deleted, the next connect catches up
-                log.debug("brindle: catching up %s failed", conv, exc_info=True)
-        return 0
+            applied = 0
+            while conv in self.members:
+                epoch = self._epoch_of(conv)
+                try:
+                    applied += await self.catch_up(conv)
+                except ChatError as e:      # catch_up handled membership refusals against their epoch
+                    log.debug("brindle: catching up %s was refused: %s", conv, e)
+                except Exception:  # noqa: BLE001 - unknown: nothing is deleted, the next connect catches up
+                    log.debug("brindle: catching up %s failed", conv, exc_info=True)
+                # Leaving clears old wakes. A wake after rejoining belongs to a fresh catch-up,
+                # still owned by this task so disconnect waits for it too.
+                if self._epoch_of(conv) == epoch or conv not in self._again:
+                    break
+                self._again.discard(conv)
+            return applied
 
     async def _since_joined(self, conv: str) -> None:
         """A conversation joined while connected: the bootstrap that listed it was read before its
@@ -1325,15 +1335,20 @@ class ChatLink:
         """``events(after=have)`` while ``have < head``; each page applied in one transaction that moves
         ``have``. Returns how many events were applied."""
         applied, owed = 0, True
-        while conv in self.members:
-            epoch = self._epoch_of(conv)
+        used_wake = False
+        live = self.still_member(conv)
+        epoch = self._epoch_of(conv)
+        while live():
             try:
                 async with self._serial(conv):
-                    epoch = self._epoch_of(conv)        # the membership as it stands once the lock is held
+                    if not live():
+                        return applied
                     if owed:        # a read of an edit that failed before, or before a restart
                         owed = False
                         await self.reread_pending(conv, epoch)
                     row = await self._db(chat_cache.conv_row, self.org, conv) or {}
+                    if not live():
+                        return applied
                     have, head = int(row.get("have") or 0), int(row.get("head") or 0)
                     if have >= head:
                         if conv in self._again:
@@ -1341,7 +1356,21 @@ class ChatLink:
                             owed = True     # a kick can be for a read owed since this began (``reread_soon``)
                             continue
                         return applied
-                    page = await self._server(self.api.events, conv, have, PAGE)
+                    try:
+                        page = await self._server(self.api.events, conv, have, PAGE)
+                    except Exception as e:
+                        if isinstance(e, ChatError) and (
+                            e.code in ("not_a_member", "account_changed")
+                            or (e.status < 500 and e.status not in (408, 429))
+                        ):
+                            raise
+                        # Honor one coalesced wake in this task. Further failures wait for a fresh
+                        # dispatch, even if notifications keep arriving during every read.
+                        if used_wake or conv not in self._again or not live():
+                            raise
+                        self._again.discard(conv)
+                        used_wake = owed = True
+                        continue
                     self.stats["fetches"] += 1
                     got = await self._take_page(conv, epoch, page, have)
             except ChatError as e:
@@ -1350,7 +1379,7 @@ class ChatLink:
                 got = _REMOVED
             if got is _REMOVED:
                 # Removed, and maybe added back while a read was pending: only the membership it read is dropped.
-                if self._epoch_of(conv) == epoch and conv in self.members:
+                if live():
                     await self.drop(conv)
                 return applied
             if not got:     # discarded (the conversation moved on), or a gap in the page
