@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import type { ChatHitDTO, ChatPageDTO, ChatPostDTO } from "../../store/chat";
@@ -17,6 +17,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   Element.prototype.scrollIntoView = original;
 });
 
@@ -97,6 +98,37 @@ async function search(all = false) {
 }
 
 describe("search_navigation", () => {
+  it("unresolved_read waits for the older hit before tracking the end of the new channel", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1000);
+    let release!: () => void;
+    const page = new Promise<void>((done) => { release = done; });
+    const { client, older } = fakeClient({ conv: "c_b", seq: 5, snippet: "message 5" },
+      { c_a: conversation("c_a", 1, 0), c_b: conversation("c_b", 130, 0) }, page);
+    let read = 0;
+    client.chatRead = async (conv, seq) => {
+      if (conv === "c_b") read = seq;
+      return { conv, read_seq: seq, mentions: 0 };
+    };
+    render(<Routed client={client} start="c_a" />);
+    await screen.findByText("c_a message 1");
+    const results = await search(true);
+    await act(async () => { fireEvent.click(results.getAllByRole("button")[0]); });
+    expect(older).toHaveLength(1);
+    const log = channelLog();
+    expect.soft(read).toBe(0);
+    expect.soft(log.scrollTop).toBe(0);
+    fireEvent.scroll(log, { target: { scrollTop: 1000 } });
+    expect(read).toBe(0);
+
+    log.scrollTop = 0;
+    await act(async () => { release(); });
+    expect(scrolled).toContain(rowIn(log, 5));
+    expect(read).toBe(0);
+    await act(async () => { fireEvent.scroll(log, { target: { scrollTop: 1000 } }); });
+    expect(read).toBe(130);
+  });
+
   it("search_actor keeps a same-org daemon switch out of the rendered search and directory", async () => {
     const hit = { conv: "c_a", seq: 1, snippet: "B private result" };
     const { client } = fakeClient(hit, { c_a: conversation("c_a", 1, 0) });

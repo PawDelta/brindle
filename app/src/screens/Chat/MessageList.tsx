@@ -62,7 +62,8 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
 
   const check = () => {
     const el = host.current;
-    if (!el) return;
+    // Scroll events can arrive while older pages are still loading for a search hit.
+    if (!el || (at && shownAt.current !== at)) return;
     atFoot.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR;
     if (atFoot.current && foot > readSeq) onEnd(foot);
   };
@@ -72,13 +73,12 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
     if (!el) return;
     if (at && shownAt.current !== at) {
       const row = el.querySelector(`[data-seq="${at.seq}"]`);
-      if (row) {
-        shownAt.current = at;
-        row.scrollIntoView?.({ block: "center" });
-        // The message may be at the end, with nothing to scroll: that is read too (c2).
-        check();
-        return;
-      }
+      if (!row) return;
+      shownAt.current = at;
+      row.scrollIntoView?.({ block: "center" });
+      // The message may be at the end, with nothing to scroll: that is read too (c2).
+      check();
+      return;
     }
     if (atFoot.current) el.scrollTop = el.scrollHeight;
     check();
