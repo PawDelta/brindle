@@ -156,7 +156,7 @@ const BEATEN_AT_MOST = 2;
    are saved leaves them saving, and a board opened on the channel meanwhile shows them and adds its moves after
    them, so a newer move is never saved before an older one. A channel's entry goes once its moves are saved. */
 const unsavedOrders = new WeakMap<object, Map<string, Unsaved>>();
-const orderKey = (chat: LibraryChat, conv: string) => JSON.stringify([chat.account, conv]);
+const orderKey = (chat: LibraryChat, conv: string) => JSON.stringify([chat.account, conv, chat.membership(conv)]);
 
 const unsavedShown = (u: Unsaved) => u.moves.reduce(applyMove, u.saved);
 
@@ -221,12 +221,12 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
     if (busy) {
       busy.board = me;
       me.show(unsavedShown(busy));
-    } else sharedOrder(client, conv, chat.account).then((got) => {
+    } else sharedOrder(client, conv, chat.account, chat.membership(conv)).then((got) => {
       if (n !== asked.current || !chat.fresh(conv)) return;
       const joined = unsavedOrders.get(client)?.get(key);
       me.show(joined ? unsavedShown(joined) : got);
     }, () => undefined);
-    if (client.chatWork) sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv, chat.account).then((got) => {
+    if (client.chatWork) sharedChatWork(client as Pick<DaemonClient, "chatWork">, conv, chat.account, chat.membership(conv)).then((got) => {
       if (live && chat.fresh(conv)) setWork({ conv, builders: buildersOf([{ conv, work: got }]) });
     }, () => undefined);
     return () => {
@@ -261,17 +261,17 @@ function useBoardOrder(chat: LibraryChat | null, order?: BoardOrderProps | null)
 export type BoardProposalsProps = { conv?: string | null; client: Pick<DaemonClient, "chatProposals" | "chatDecide"> };
 
 function useProposals(chat: LibraryChat | null, props?: BoardProposalsProps | null): ChatProposalDTO[] {
-  const [got, setGot] = useState<{ conv: string; list: ChatProposalDTO[] } | null>(null);
+  const [got, setGot] = useState<{ conv: string; chat: LibraryChat; list: ChatProposalDTO[] } | null>(null);
   const conv = props?.conv ?? "", client = props?.client;
   useEffect(() => {
     if (!client || !chat?.fresh(conv)) return;
     let live = true;
     client.chatProposals(conv || undefined, chat.account).then((r) => {
-      if (live && chat.fresh(conv)) setGot({ conv, list: (r.proposals ?? []).filter((p) => chat.fresh(p.conv)) });
+      if (live && chat.fresh(conv)) setGot({ conv, chat, list: (r.proposals ?? []).filter((p) => chat.fresh(p.conv)) });
     }, () => undefined);
     return () => { live = false; };
   }, [client, conv, chat]);
-  return got && got.conv === conv ? got.list.filter((p) => chat?.fresh(p.conv)) : [];
+  return got && got.conv === conv ? got.list.filter((p) => got.chat.fresh(p.conv)) : [];
 }
 
 /* The arrows (the keyboard path) and the drag handle's label for a card in an ordered column. */
@@ -301,7 +301,11 @@ function BoardChannelPick({ channel }: { channel: BoardChannelProps }) {
   );
 }
 
+export const localCardIds = (docs: AnalysisDoc[]) => new Set(docs.filter((d) => d.draft || d.local_only).map((d) => d.id));
+
 type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+  /* A whole-order save must also exclude local cards hidden by search or other filters. */
+  localIds?: ReadonlySet<string>;
   /* r2: the channel the order is, with its switcher (absent without one, or while Team chat is off). */
   channel?: BoardChannelProps | null;
   /* UC-84: outside agents' proposals, Drafting cards marked with the agent's name (absent while Team chat is off). */
@@ -320,11 +324,13 @@ export function LibraryBoard(props: LibraryBoardProps) {
   const proposals = chat?.fresh(props.proposals?.conv ?? undefined) ? props.proposals : null;
   const channel = chat && !chat.fresh(props.channel?.conv) ? null : props.channel;
   // Reset the displayed order, builders, notes, drag and proposals together, even on a return to the same account.
-  return <Board key={JSON.stringify([chat?.account, order?.conv, proposals?.conv])} {...props}
+  const key = [chat?.account, order?.conv, order && chat?.membership(order.conv),
+    proposals?.conv, proposals?.conv && chat?.membership(proposals.conv)];
+  return <Board key={JSON.stringify(key)} {...props}
     chat={chat} order={order} proposals={proposals} channel={channel} />;
 }
 
-function Board({ docs, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
+function Board({ docs, localIds, queue, records: read, folderOf, onOpen, ownership: means, ask, order: ordering, channel, builders, navigate, card: focus, proposals: proposing, chat }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const board = useBoardOrder(chat, ordering);
   const proposed = useProposals(chat, proposing);
@@ -353,7 +359,8 @@ function Board({ docs, queue, records: read, folderOf, onOpen, ownership: means,
     return { ...got, footer: got.footer ? <div className="flex flex-wrap items-center gap-1.5">{got.footer}{asking}</div> : asking };
   };
   const sorted = newestFirst(latestRows(docs, records));
-  const local = new Set(docs.filter((d) => d.draft || d.local_only).map((d) => d.id));
+  const local = localCardIds(docs);
+  localIds?.forEach((id) => local.add(id));
   const move = (column: OrderColumn, shown: string[], id: string, index: number) => {
     if (!shown.includes(id)) return;
     const next = board.order && cardMove(board.order, id, column, column, index, shown);

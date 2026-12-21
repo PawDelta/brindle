@@ -31,7 +31,7 @@ import type { ChatConvDTO } from "../../store/chat";
 import { lastConv } from "../../store/storage";
 import { StoreContext } from "../../store/useStore";
 import { LibraryList, type LibraryListClient } from "../Library/LibraryList";
-import { LibraryBoard } from "../Library/LibraryBoard";
+import { LibraryBoard, localCardIds } from "../Library/LibraryBoard";
 import { useOwnership } from "../Library/PlanOwnership";
 import { useAskTeammate } from "../Library/AskTeammate";   // l2
 
@@ -635,6 +635,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   }, [client, repo]);
 
   const docs = listing.state === "loaded" ? listing.docs : EMPTY_DOCS;
+  const localIds = useMemo(() => localCardIds(docs), [docs]);
   /* What each listed design's detail says (its review, its plan's tasks, its folder): read once per
      listing, and again after a change in the sidebar. */
   const [{ records, recordedDocs }, setRecords] = useState(() => ({ records: new Map<string, DesignRecord>(), recordedDocs: EMPTY_DOCS }));
@@ -851,7 +852,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
         />
       )}
       {boardShown && (
-        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed}
+        <LibraryBoard docs={shown} localIds={localIds} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed}
           order={boardConv && "chatOrder" in client ? { conv: boardConv, client: client as DaemonClient } : null}
           channel={"chatOrder" in client ? boardChannelOf : null}
           proposals={ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}

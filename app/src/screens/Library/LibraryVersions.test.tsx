@@ -4,6 +4,7 @@ import type { AnalysisDoc } from "../../api/client";
 import type { ChatOrderDTO, ChatProposalDTO, ChatWorkDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
+import { DocsView, type DocsClient } from "../Knowledge/DocsView";
 import { LibraryBoard } from "./LibraryBoard";
 import { LibraryList } from "./LibraryList";
 import { ProposalCard } from "./ProposalCard";
@@ -55,11 +56,15 @@ it("channel removal clears mounted all-channel proposals and discards late work 
   const work = new Promise<ChatWorkDTO>((resolve) => { finishWork = resolve; });
   const saving = new Promise<ChatOrderDTO>((resolve) => { finishSave = resolve; });
   const saved: ChatOrderDTO[] = [];
+  let channels = ["c", "other"];
   const client = {
     chatOrder: async () => ({ columns: { drafting: ["p", "q"] } }),
     chatPutOrder: async (_conv: string, order: ChatOrderDTO) => { saved.push(order); return saving; },
-    chatWork: async () => work,
-    chatProposals: async () => ({ proposals: ["c", "other"].map((conv) => ({ conv, proposal: conv })) }),
+    chatWork: async () => channels.includes("c") ? work : {},
+    chatProposals: async () => {
+      if (!channels.length) throw new Error("offline");
+      return { proposals: channels.map((conv) => ({ conv, proposal: conv })) };
+    },
     chatDecide: vi.fn(),
   };
   const records = new Map([["r", { tasks: [{ id: "t", title: "t", state: "running" }] }]]);
@@ -73,33 +78,48 @@ it("channel removal clears mounted all-channel proposals and discards late work 
   down();
   await act(async () => { store.dispatch({ type: "chat_conv", conv: "c", row: null }); });
   expect(screen.getAllByTestId("library-proposal").map((p) => p.dataset.proposal)).toEqual(["other"]);
+  expect(screen.queryAllByTestId("card-order")).toHaveLength(0);
+  channels = ["other"];
+  await act(async () => {
+    store.dispatch({ type: "chat_state", state: { ...signedIn("a"), conversations: [{ conv: "c" }, { conv: "other" }] } });
+  });
   await act(async () => {
     finishWork({ people: [{ sub: "a", sessions: [{ session: "private", plan: "r" }] }] });
     finishSave(saved[0]);
   });
-  expect(screen.queryByTestId("card-builder")).toBeNull();
-  expect(screen.queryAllByTestId("card-order")).toHaveLength(0);
-  expect(saved).toHaveLength(1);
+  expect.soft(screen.queryByTestId("card-builder")).toBeNull();
+  expect.soft(saved).toHaveLength(1);
   await act(async () => { store.dispatch({ type: "chat_conv", conv: "other", row: null }); });
+  expect(screen.queryByTestId("library-proposal")).toBeNull();
+  channels = [];
+  await act(async () => { store.dispatch({ type: "chat_conv", conv: "other", row: { conv: "other" } }); });
   expect(screen.queryByTestId("library-proposal")).toBeNull();
 });
 
 it("mixed columns persist only shared neighbors and keep local cards out of reordering", async () => {
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state: signedIn("a") });
-  let persisted: ChatOrderDTO = { columns: { drafting: ["hidden", "q"], approved: ["private", "shared"] } };
+  let persisted: ChatOrderDTO = { columns: { drafting: ["hidden", "secret", "q"], approved: ["private", "shared"] } };
+  const visible = [plan("p"), { ...plan("private"), draft: { repo: "/repo", session: "s" } },
+    { ...plan("local"), local_only: true }, plan("q")];
+  const docs = [...visible.map((d) => ({ ...d, title: "match " + d.title })), plan("hidden"),
+    { ...plan("secret"), draft: { repo: "/repo", session: "hidden" } }];
   const client = {
+    docs: async () => ({ docs }),
+    doc: async () => ({}),
+    docScopes: async () => ({ scopes: [] }),
+    docResults: async () => ({ enough: false }),
     chatOrder: async () => persisted,
     chatPutOrder: async (_conv: string, order: ChatOrderDTO) => (persisted = order),
   };
-  const docs = [plan("p"), { ...plan("private"), draft: { repo: "/repo", session: "s" } },
-    { ...plan("local"), local_only: true }, plan("q")];
   render(<StoreContext.Provider value={store}>
-    <LibraryBoard docs={docs} queue={docQueue([])} records={new Map()} folderOf={() => undefined}
-      onOpen={vi.fn()} order={{ conv: "c", client }} />
+    <DocsView client={client as unknown as DocsClient} conv="c" />
   </StoreContext.Provider>);
   await screen.findAllByTestId("card-order");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "match" } });
   const card = (id: string) => screen.getByTestId("library-board").querySelector<HTMLElement>(`[data-card="${id}"]`)!;
+  expect(card("secret")).toBeNull();
+  expect(card("hidden")).toBeNull();
   const arrows = within(card("p")).getByTestId("card-order");
   await act(async () => { fireEvent.click(within(arrows).getAllByRole("button")[1]); });
   expect(persisted.columns?.drafting).toEqual(["hidden", "q", "p"]);

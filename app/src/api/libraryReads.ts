@@ -55,11 +55,11 @@ export const sharedWorkItems = (client: Pick<DaemonClient, "libraryWorkItems">, 
 export const sharedScopes = (client: Pick<DaemonClient, "docScopes">, repo: string | undefined): Promise<{ scopes: DocScope[] }> =>
   shared(client, `scopes|${repo ?? ""}`, () => client.docScopes(repo));
 
-export const sharedOrder = (client: Pick<DaemonClient, "chatOrder">, conv: string, account: ChatAccount): Promise<ChatOrderDTO> =>
-  shared(client, JSON.stringify(["order", account, conv]), () => client.chatOrder(conv, account));
+export const sharedOrder = (client: Pick<DaemonClient, "chatOrder">, conv: string, account: ChatAccount, membership = 0): Promise<ChatOrderDTO> =>
+  shared(client, JSON.stringify(["order", account, conv, membership]), () => client.chatOrder(conv, account));
 
-export const sharedChatWork = (client: Pick<DaemonClient, "chatWork">, conv: string, account: ChatAccount): ReturnType<DaemonClient["chatWork"]> =>
-  shared(client, JSON.stringify(["chat-work", account, conv]), () => client.chatWork(conv, account));
+export const sharedChatWork = (client: Pick<DaemonClient, "chatWork">, conv: string, account: ChatAccount, membership = 0): ReturnType<DaemonClient["chatWork"]> =>
+  shared(client, JSON.stringify(["chat-work", account, conv, membership]), () => client.chatWork(conv, account));
 
 export const sharedChatLibraryLinks = (client: Pick<DaemonClient, "chatLibraryLinks">, doc: string, generation: number, account: ChatAccount): ReturnType<DaemonClient["chatLibraryLinks"]> =>
   shared(client, JSON.stringify(["chat-library-links", account, generation, doc]), () => client.chatLibraryLinks(doc, account));
