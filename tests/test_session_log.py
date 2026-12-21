@@ -421,7 +421,11 @@ class Unanswered(Deleting):
         raise ChatError(503, "offline", "offline")
 
 
-@pytest.mark.parametrize("delivery", ["never", "uncertain"])
+@pytest.mark.parametrize("delivery", [
+    pytest.param("never", marks=pytest.mark.variant(
+        "A start dropped before it was ever sent must not be followed by a finish publishing the goal")),
+    "uncertain",
+])
 def test_private_finish_before_first_delivery_publishes_nothing_the_server_never_had(tmp_path, monkeypatch,
                                                                                      delivery):
     db = _offered_session(tmp_path, monkeypatch)
