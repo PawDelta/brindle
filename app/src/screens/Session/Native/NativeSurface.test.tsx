@@ -161,6 +161,27 @@ it("withdraw_transcript: a read begun before the access went is dropped when it 
   expect(shown()).toBe(false);
 });
 
+it("withdraw_transcript: a shorter recreated log replaces the old turns on a successful refresh", async () => {
+  let recreated = false;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const read = vi.fn(async (_owner, _device, _session, { after }) => {
+    if (!recreated) return { events: WORKING, head: WORKING.length, more: false };
+    if (after) return { events: [], head: 1, more: false };
+    await pending;
+    return { events: [{ ...WORKING[0], content: "new task" }], head: 1, more: false };
+  });
+  const { view, surface, shown } = transcript(read);
+  await waitFor(() => expect(surface().dataset.state).toBe("loaded"));
+  expect(shown()).toBe(true);
+  recreated = true;
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: "Refresh" })); });
+  expect(shown()).toBe(false);
+  await act(async () => release());
+  expect(surface().dataset.state).toBe("loaded");
+  expect(view.getByTestId("turn").textContent).toContain("new task");
+});
+
 // A refused Refresh (the channel no longer lets this reader read it) clears what was read; a refresh that
 // merely failed (the daemon unreachable) keeps it.
 it.each([[403, false], [404, false], [500, true]])("withdraw_transcript: a refresh answered %i keeps the transcript: %s", async (status, kept) => {
