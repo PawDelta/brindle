@@ -587,7 +587,7 @@ def test_proposal_recovery_a_rule_the_server_accepted_is_written_once_on_the_nex
     assert db.chat_intent(ORG, api.sub, key) is None                # nothing is left owed
 
 
-def test_proposal_recovery_an_accepted_library_proposal_stays_on_the_board_until_its_item_is_queued(
+def test_proposal_recovery_an_accepted_library_proposal_stays_on_the_board_until_published(
         db, recovering, monkeypatch):
     from brindle.daemon import routes_chat
 
@@ -606,11 +606,30 @@ def test_proposal_recovery_an_accepted_library_proposal_stays_on_the_board_until
     with pytest.raises(OSError):
         routes_chat.chat_decide(db, {"suggestion": "wr_doc"}, {"action": "add", "conv": CONV})
     assert api.states["wr_doc"] == "accepted" and boards() == ["wr_doc"]      # still there to finish
+    assert routes_chat.chat_proposals(db, {"conv": CONV}, {})["proposals"][0]["publication"] == "unfinished"
 
     got = routes_chat.chat_decide(db, {"suggestion": "wr_doc"}, {"action": "add", "conv": CONV})
     assert got["library"] == "Nightly fuzzing" and api.acts == ["wr_doc"]
     queued = db.conn.execute("SELECT tail, payload FROM plan_outbox WHERE kind = 'decision'").fetchall()
-    assert [t for t, _p in queued] == ["/library"] and boards() == []
+    assert [t for t, _p in queued] == ["/library"]
+
+    def refuse(tail, body):
+        raise chat_link.ChatError(403, "forbidden", "cannot create")
+
+    doc = f"{ORG}/library"
+    plan_outbox.deliver_chat(db, api.sub, doc, refuse)
+    assert boards() == ["wr_doc"]
+    card, = routes_chat.chat_proposals(db, {"conv": CONV}, {})["proposals"]
+    assert card["publication"] == "refused" and card["code"] == "forbidden"
+    for _ in range(2):
+        result = routes_chat.chat_decide(db, {"suggestion": "wr_doc"}, {"action": "add", "conv": CONV})
+        assert result["publication"] == "queued"
+    row, = plan_outbox.chat_rows(db, api.sub, doc)
+    assert row["state"] == "waiting" and row["body"] == json.loads(queued[0][1])
+    plan_outbox.deliver_chat(db, api.sub, doc, lambda tail, body: {"id": "doc_1"})
+    assert boards() == [] and api.acts == ["wr_doc"]
+    published, = routes_chat.chat_proposals(db, {"conv": CONV, "proposal": "wr_doc"}, {})["proposals"]
+    assert published["publication"] == "published"
 
 
 def _add(kind: str) -> tuple[dict, dict]:

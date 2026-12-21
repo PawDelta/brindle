@@ -3369,6 +3369,22 @@
           "default": null,
           "title": "Library"
         },
+        "publication": {
+          "anyOf": [
+            {
+              "enum": [
+                "queued",
+                "published"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Publication"
+        },
         "rule": {
           "anyOf": [
             {
@@ -6109,6 +6125,18 @@
           "default": null,
           "title": "At"
         },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
         "conv": {
           "title": "Conv",
           "type": "string"
@@ -6128,6 +6156,24 @@
           ],
           "default": null,
           "title": "Proposed By"
+        },
+        "publication": {
+          "anyOf": [
+            {
+              "enum": [
+                "unfinished",
+                "queued",
+                "refused",
+                "published"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Publication"
         },
         "seq": {
           "default": 0,
@@ -6186,6 +6232,18 @@
               "default": null,
               "title": "At"
             },
+            "code": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Code"
+            },
             "conv": {
               "title": "Conv",
               "type": "string"
@@ -6205,6 +6263,24 @@
               ],
               "default": null,
               "title": "Proposed By"
+            },
+            "publication": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "unfinished",
+                    "queued",
+                    "refused",
+                    "published"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Publication"
             },
             "seq": {
               "default": 0,

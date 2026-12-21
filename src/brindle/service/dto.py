@@ -2278,6 +2278,7 @@ class ChatDecidedDTO(_DTO):
     committed: str | None = None
     # An accepted Library proposal (UC-84): the title of the item queued for the organization's Library.
     library: str | None = None
+    publication: Literal["queued", "published"] | None = None
 
 
 class ChatProposalDTO(_DTO):
@@ -2293,6 +2294,8 @@ class ChatProposalDTO(_DTO):
     title: str = ""
     text: str = ""
     proposed_by: str | None = None
+    publication: Literal["unfinished", "queued", "refused", "published"] | None = None
+    code: str | None = None
 
 
 class ChatProposalsDTO(_DTO):

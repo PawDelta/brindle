@@ -801,6 +801,7 @@ export interface ChatDecidedDTO {
   committed?: string | null;
   decided?: string | null;
   library?: string | null;
+  publication?: ("queued" | "published") | null;
   rule?: {
     [k: string]: unknown;
   } | null;
@@ -1138,9 +1139,11 @@ export interface ChatPrivateDTO {
 export interface ChatProposalDTO {
   area?: string;
   at?: number | null;
+  code?: string | null;
   conv: string;
   proposal: string;
   proposed_by?: string | null;
+  publication?: ("unfinished" | "queued" | "refused" | "published") | null;
   seq?: number;
   text?: string;
   title?: string;
