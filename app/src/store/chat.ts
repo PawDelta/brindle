@@ -402,7 +402,6 @@ export interface ChatState {
   me: ChatMeDTO | null;
   settings: Record<string, unknown> | null;
   convs: Record<string, ChatConvDTO>;        // by conv id
-  membershipsKnown: boolean;                // a complete list for this account has arrived
   removed: ReadonlyMap<string, ReadonlySet<string>>; // confirmed losses by org, even before the first GET
   rejoins: ReadonlyMap<string, number>; // membership generation per conversation within this account
   order: string[];                           // sidebar order: channels by name, then DMs by newest
@@ -440,7 +439,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  convs: {}, membershipsKnown: false, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
+  convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -701,7 +700,6 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return replaceWindows({ ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
         me: s.me ?? null, settings: s.settings ?? null, convs, removed, rejoins, order: sidebarOrder(rows),
-        membershipsKnown: !!(s.on && sub && (s.conversations || (!reset && state.membershipsKnown))),
         open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) }, state.convs);
     }
     case "chat_conv": {

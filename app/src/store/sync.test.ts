@@ -105,7 +105,7 @@ describe("startSync", () => {
     const request = { kind: "chat_work_request", item_key: "chat-req:r", reason: "Work", inbox_group: "needs_you",
       chat: { key: "chat-req:r", org: original.org, conv: "c_general", request: "r", waiting: true } };
     daemon.data.inbox = [mention, request, waiting];
-    store.dispatch({ type: "chat_state", state: mode === "inbox_reset" ? original : { ...original, conversations: undefined } });
+    store.dispatch({ type: "chat_state", state: original });
     await flush();
     await sync.idle();
     if (mode === "inbox_reset") {

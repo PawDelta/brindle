@@ -14,6 +14,7 @@ import { busyLane } from "../api/errors";
 import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
 import { type ChatAction, type ChatState, initialChat, reduceChat } from "./chat";
+import { verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
@@ -166,8 +167,8 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState): boolean {
   const { org, conv } = item.chat;
   if (org !== chat.org) return false;
   if (item.kind === "chat_work_request" || item.kind === "permission") return true;
-  // A reset clears the removal history. The next complete list still excludes revoked excerpts.
-  return !chat.removed.get(org)?.has(conv) && (!chat.membershipsKnown || Object.hasOwn(chat.convs, conv));
+  // A reset clears removal history. The daemon supplies the full list with the verified account.
+  return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));
 }
 
 export function reduce(state: AppState, action: Action): AppState {
