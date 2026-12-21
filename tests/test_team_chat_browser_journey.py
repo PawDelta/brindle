@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -102,6 +103,40 @@ def test_a_marked_step_is_known_only_when_it_fails_on_an_open_finding_and_marks_
     assert judged(f"{STEP} (F-a-1)", status, allow_known)[0] == outcome
 
 
+def test_only_fully_accounted_known_failures_can_explain_a_runner_exit(repo, monkeypatch):
+    spec = journey.REAL / "a.real.ts"
+    (journey.FINDINGS / "a.md").write_text(finding("F-a-1", "open"))
+    monkeypatch.setattr(journey.tc, "Run", MagicMock())
+    monkeypatch.setattr(journey, "Driver", MagicMock())
+
+    def run(cmd, *, env, **kwargs):
+        test = {"projectName": "chromium", "status": status}
+        suites = [{"specs": [{"title": title, "tests": [test]}]}]
+        report = {"suites": suites, "errors": errors, "stats": stats}
+        Path(env["PLAYWRIGHT_JSON_OUTPUT_NAME"]).write_text(json.dumps(report))
+        return subprocess.CompletedProcess(cmd, code)
+
+    monkeypatch.setattr(journey.subprocess, "run", run)
+
+    def outcome():
+        return journey.report(journey.journey("chromium", spec, False, True, PLAN))
+
+    title, status, stats, errors = STEP, "expected", {"expected": 1}, []
+    code = 1
+    assert outcome() == 1
+    code, errors = 0, [{"message": "global teardown failed"}]
+    assert outcome() == 1
+    title, status, stats = f"{STEP} (F-a-1)", "unexpected", {"unexpected": 1}
+    code = 1
+    assert outcome() == 1
+    errors = []
+    assert outcome() == 0
+    for code in (-9, 2):
+        assert outcome() == 1
+    code, stats = 1, {"unexpected": 2}
+    assert outcome() == 1
+
+
 def test_an_unmarked_failure_drafts_one_finding_once_and_the_draft_keeps_the_run_failing(repo, monkeypatch):
     # A check run (no --draft-findings) fails the step but writes nothing: a merge gate's checkout stays clean.
     outcome, _, detail = judged(STEP, "unexpected", True)
@@ -150,7 +185,7 @@ def test_part_runs_only_that_part_of_a_split_journey_and_expects_only_its_steps(
 
     def fake_part(engine, spec, part, keep, script=None):
         ran.append(part)
-        return [step(other, "expected")]
+        return [step(other, "expected")], 0, {}
 
     monkeypatch.setattr(journey, "_part", fake_part)
     assert journey.main(["--journey", "a", "--part", "2", "--browser", "chromium"]) == 0

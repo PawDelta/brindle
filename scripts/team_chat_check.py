@@ -362,6 +362,8 @@ def run_test(root: Path, entry: str, runner: Runner) -> str | None:
         return None if got.returncode == 0 else f"exit {got.returncode}"
     if k == "pytest":
         got = runner([sys.executable, "-m", "pytest", entry, "-q", "-p", "no:cacheprovider", "-rA"], root, env)
+        if got.returncode != 0:
+            return f"exit {got.returncode}"
         outcomes = OUTCOME.findall(got.stdout)
         if not outcomes:
             return "no test ran (deselected or not collected)"
@@ -374,9 +376,12 @@ def run_test(root: Path, entry: str, runner: Runner) -> str | None:
             got = runner(["npx", "playwright", "test", entry.removeprefix("app/"), "--reporter=json"], app,
                          {**env, "PLAYWRIGHT_JSON_OUTPUT_NAME": str(out)})
             try:
-                stats = json.loads(out.read_text())["stats"]
+                report = json.loads(out.read_text())
+                stats = report["stats"]
             except (OSError, ValueError, KeyError):
                 return f"no report (exit {got.returncode})"
+            if got.returncode != 0 or report.get("errors"):
+                return f"playwright failed (exit {got.returncode}, report errors: {bool(report.get('errors'))})"
             if stats.get("unexpected") or stats.get("skipped") or stats.get("flaky") or not stats.get("expected"):
                 return f"playwright: {stats}"
             return None
@@ -385,11 +390,17 @@ def run_test(root: Path, entry: str, runner: Runner) -> str | None:
         if title:
             cmd += ["-t", _js_pattern(title)]
         got = runner(cmd, app, env)
+        if got.returncode != 0:
+            return f"exit {got.returncode}"
         try:
             report = json.loads(out.read_text())
         except (OSError, ValueError):
             return f"no report (exit {got.returncode})"
-    results = [a for t in report.get("testResults", []) for a in t.get("assertionResults", [])
+    suites = report.get("testResults", [])
+    if (report.get("success") is False or report.get("errors") or report.get("numFailedTests")
+            or report.get("numFailedTestSuites") or any(t.get("status") == "failed" for t in suites)):
+        return "vitest reported a failure"
+    results = [a for t in suites for a in t.get("assertionResults", [])
                if not title or a.get("title") == title]
     if not results:
         return "no test ran"
@@ -406,6 +417,9 @@ def vitest_collected(root: Path, runner: Runner) -> list[Failure]:
             continue
         file, _, title = entry.partition("::")
         got = runner(["npx", "vitest", "list", file.removeprefix("app/"), "--json"], root / "app", _child_env())
+        if got.returncode != 0:
+            failures.append(Failure(card, f"vitest list exit {got.returncode}", file))
+            continue
         try:
             names = [t.get("name", "") for t in json.loads(got.stdout)]
         except ValueError:

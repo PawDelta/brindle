@@ -491,12 +491,13 @@ class ChatApi:
         if not body.get("name"):
             db = DB()
             try:
-                linked = chat_cache.repo_linked(db, self.org, body.get("repo"))
-                if not linked:
-                    raise ChatError(409, "unlinked_repo", "no live channel of the organization links this repository",
-                                    {})
-                return knowledge.send_decision(db, self.org, body.get("idempotency_key"),
-                                               lambda: self._create_decision(body))
+                def send_linked() -> dict:
+                    if not chat_cache.repo_linked(db, self.org, body.get("repo")):
+                        raise ChatError(409, "unlinked_repo",
+                                        "no live channel of the organization links this repository", {})
+                    return self._create_decision(body)
+
+                return knowledge.send_decision(db, self.org, body.get("idempotency_key"), send_linked)
             finally:
                 db.conn.close()
         return self._create_decision(body)
