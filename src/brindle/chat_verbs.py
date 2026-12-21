@@ -146,12 +146,13 @@ def schema(verb: str) -> dict:
 
 
 class _Ctx:
-    def __init__(self, db: Any, org: str, sub: str, link: Any, root_id: str, linked: str | None = None) -> None:
+    def __init__(self, db: Any, org: str, sub: str, link: Any, root_id: str, linked: str | None = None,
+                 request: dict | None = None) -> None:
         self.db, self.org, self.sub, self.link, self.root_id = db, org, sub, link, root_id
         # An ordinary offered session's linked channel: the one channel its chat reads, searches, lists, posts
         # and attachments reach (never a DM or another channel). None for a session kept to its work request,
-        # which _request_scope keeps narrower still.
-        self.linked = linked
+        # which _request_scope keeps narrower still: ``request`` is that request's mark as the verb began.
+        self.linked, self.request = linked, request
 
 
 LINKED_ONLY = "this session's Team chat is its repository's linked channel only"
@@ -476,12 +477,27 @@ def _key(args: Args) -> str:
     return key if re.fullmatch(r"[A-Za-z0-9_-]{8,128}", key) else uuid.uuid4().hex
 
 
+def _check_authority(ctx: _Ctx, conv: str) -> None:
+    """Refuses a write to ``conv`` the session may no longer make: since the verb began it was made private,
+    its repository's channel changed, or the work request it is kept to is no longer its own. Called in the
+    transaction that writes, since the verb may have waited long on the server or its owner."""
+    held = allowed(ctx.db, ctx.root_id) is not None
+    if held and ctx.linked is not None:
+        held = conv == ctx.linked == _linked(ctx.db, ctx.org, ctx.root_id)
+    elif held:
+        held = ctx.request is not None and conv == ctx.request["conv"] and _request_mark(ctx) == ctx.request
+    if not held:
+        raise VerbError("nothing was sent: while this waited, the session was made private, its repository was "
+                        "unlinked from the channel, or its work request changed")
+
+
 def _queue(ctx: _Ctx, row: dict, key: str, tail: str, payload: dict, kind: str) -> None:
     from brindle import plan_outbox
     from brindle.daemon.routes_chat import conversation_write
 
     conv = row["conv"]
     with conversation_write(ctx.db, ctx.sub, ctx.link, conv, row["live"]):
+        _check_authority(ctx, conv)
         plan_outbox.queue_chat(ctx.db, ctx.sub, f"{ctx.org}/{conv}", (key, tail, payload), kind=kind)
     ctx.link.wake(conv)
 
@@ -531,6 +547,7 @@ def _request_scope(ctx: _Ctx, verb: str, args: Args) -> str | None:
     made = _request_mark(ctx)
     if made is None or not made.get("conv") or not isinstance(made.get("seq"), int):
         raise VerbError("this session's accepted request isn't known here, so it can't use Team chat")
+    ctx.request = made
     if verb == "team_post_message":
         # Only the request's own conversation is looked at, by its id: any other channel named gets the same
         # refusal whether or not the owner is in it (_post keeps it to the request's thread after this).
@@ -976,6 +993,9 @@ def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) 
             with _cache_read(db, sub, link):
                 if _linked(db, org, ctx.root_id) != ctx.linked:
                     return None
+        fresh = _Ctx(db, org, sub, link, ctx.root_id, ctx.linked, ctx.request)
+        if ctx.linked is None and _request_mark(fresh) != ctx.request:
+            return None                 # what the owner answered was asked for another request
         repo_root = reqs[0].repo_root if reqs else None
         cfg = load_repo_config(repo_root)
         rules = permissions.all_rules(repo_root)
@@ -984,14 +1004,21 @@ def _still_allowed(db: Any, ctx: _Ctx, reqs: list[Any], required: bool = False) 
             return None
     except (ServiceError, VerbError, OSError, ValueError):
         return None
-    return _Ctx(db, org, sub, link, ctx.root_id, ctx.linked)
+    return fresh
 
 
 def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, found: list[tuple[Any, bytes]]) -> str:
-    """Allowed: each file masked and queued as a ``file`` row, then the message naming them."""
+    """Allowed: each file masked and queued as a ``file`` row, then the message naming them. The session's
+    authority is checked in each of those transactions."""
     from brindle.daemon.routes_chat import masked_note, stage_file
 
-    staged = [stage_file(ctx.db, ctx.org, ctx.sub, ctx.link, row["conv"], p.name, data, live=row["live"])
+    def live() -> bool:         # stage_file asks this in the transaction that writes the file's row
+        if not row["live"]():
+            return False
+        _check_authority(ctx, row["conv"])
+        return True
+
+    staged = [stage_file(ctx.db, ctx.org, ctx.sub, ctx.link, row["conv"], p.name, data, live=live)
               for p, data in found]
     masked = [s["name"] for s in staged if s["masked"]]
     text = masked_note(payload["text"], masked)
