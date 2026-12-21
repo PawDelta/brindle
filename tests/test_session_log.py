@@ -1191,6 +1191,7 @@ def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
     assert "agent" not in first                         # never as one of this session's agents
 
 
+@pytest.mark.variant("A pointer hides a direct mention in an unrelated thread or one that also answers the session")
 def test_s2_reply_mention_reaches_session_once_with_or_without_a_question(tmp_path, monkeypatch):
     from test_chat_link import FakeApi, FakeTransport
 
