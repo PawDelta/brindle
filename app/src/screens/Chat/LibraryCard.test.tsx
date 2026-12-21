@@ -116,8 +116,12 @@ describe("l2 Library in chat", () => {
     const pending = store.getState().chat.open[conv]!.pending[0]!;
     expect(pending.operation).toBe("request");
     expect(pending.text).toContain("Billing plan");
-    const refuse = () => act(() => store.dispatch({ type: "chat_pending",
-      pending: { ...pending, state: "refused", code: "not_member" } }));
+    const refuse = () => {
+      const { gen, open } = store.getState().chat;
+      const w = open[conv]!;
+      act(() => store.dispatch({ type: "chat_page", conv, gen, opened: w.opened, asked: w.asked + 1,
+        page: { messages: [], more: false, pending: [{ ...pending, state: "refused", code: "not_member" }] } }));
+    };
     refuse();
     expect(screen.getByRole("alert").textContent).toContain("not_member");
     expect(container.querySelector('[data-operation="request"]')?.textContent).toContain("Billing plan");
