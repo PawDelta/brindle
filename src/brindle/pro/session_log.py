@@ -827,6 +827,9 @@ class Uploader:
         self._live = live
         self._holds = holds
         self._followers: dict[str, Any] = {}
+        # A finishing session's captured end, kept with the (org, conv) of the offer it was captured for, until
+        # its finish is queued: a failed drain is tried again up to that end, never to a later one.
+        self._finish_ends: dict[str, tuple[tuple[Any, Any], int]] = {}
         self.org: str | None = None
 
     def tick(self, now: float) -> None:
@@ -848,6 +851,7 @@ class Uploader:
         live = self._live(db)
         addresses: dict[str, str | None] = {}
         for root_id in live:
+            self._finish_ends.pop(root_id, None)     # running again: its next finish captures a new end
             try:
                 self._step(db, org, root_id, now, addresses, holds)
             except Exception:  # noqa: BLE001 - one session's trouble never stops the others
@@ -856,11 +860,20 @@ class Uploader:
                                           (org,)).fetchall():
             if root_id not in live:        # it ended (or paused): finished, until it is offered again
                 try:
+                    self.drain_log(db, root_id)
+                except OSError:     # its transcript can't be read: nothing more is shared, the finish still goes
+                    log.debug("brindle: a finishing session's transcript couldn't be read", exc_info=True)
+                except Exception:  # noqa: BLE001 - the last events couldn't be queued: the offer stays open
+                    # and the next tick tries again, before any finish, so no eligible event is lost.
+                    log.debug("brindle: a finishing session's last log events weren't queued", exc_info=True)
+                    continue
+                try:
                     _finish_offer(db, root_id, now)
                 except ValueError:
                     with db.tx() as c:
                         _save(c, root_id, conv="")
                 self._followers.pop(root_id, None)
+                self._finish_ends.pop(root_id, None)
                 tell_session_changed(db, org, root_id)
 
     def _step(self, db: DB, org: str, root_id: str, now: float, addresses: dict, holds: Any) -> None:
@@ -887,9 +900,32 @@ class Uploader:
         settle_permissions(db, root_id, holds)
         self.upload_log(db, root_id)
 
-    def upload_log(self, db: DB, root_id: str) -> int:
+    def drain_log(self, db: DB, root_id: str) -> int:
+        """At a session's finish: every event still to share, through the transcript's end as it stands now,
+        in as many batches as that takes, so nothing written since the last tick is left behind. Each batch
+        is checked as a tick's is: once the session is private or no longer offered, nothing more goes. A drain
+        that failed is tried again up to the end it captured for the same offer, not to the transcript's end then."""
+        found = row(db, root_id) or {}
+        offer = (found.get("org"), found.get("conv"))
+        pending = self._finish_ends.get(root_id)
+        if pending is not None and pending[0] == offer:
+            end = pending[1]
+        else:
+            end = _transcript_end(db, root_id)
+            self._finish_ends[root_id] = (offer, end)
+        queued = 0
+        while True:
+            before = int((row(db, root_id) or {}).get("log_seq") or 0)
+            if before >= end:
+                return queued
+            queued += self.upload_log(db, root_id, until=end)
+            if int((row(db, root_id) or {}).get("log_seq") or 0) <= before:     # refused or nothing read
+                return queued
+
+    def upload_log(self, db: DB, root_id: str, *, until: int | None = None) -> int:
         """A native session's new transcript events, queued for its log; a terminal CLI's session has no
-        structured log and uploads status only. How many events were queued."""
+        structured log and uploads status only. ``until``: read no event past this seq. How many events
+        were queued."""
         from brindle.daemon.routes_read import native_events_path
         from brindle.native import events as native_events
         from brindle.service.errors import ServiceError
@@ -912,8 +948,18 @@ class Uploader:
         # after privacy can leave it behind. In either case resume from the committed boundary.
         if follower is None or str(follower.path) != path or follower.seq != since:
             follower = self._followers[root_id] = native_events.Follower(path, since)
-        events = [e for e in follower.events(LOG_BATCH) if e.get("type") != "delta"]
-        if not events and follower.seq == int(found.get("log_seq") or 0):
+        if until is not None and since >= until:
+            return 0
+        events = follower.events(LOG_BATCH)
+        cursor = follower.seq
+        if until is not None and cursor > until:
+            # Read past the end (a gap, or events appended since it was captured): those wait, and the follower
+            # is read again from the saved position. Lines come in seq order, so nothing up to ``until`` is left.
+            events = [e for e in events if e["seq"] <= until]
+            cursor = until
+            self._followers.pop(root_id, None)
+        events = [e for e in events if e.get("type") != "delta"]
+        if not events and cursor == since:
             return 0
         with _lock(root_id), db.tx() as c:
             # The batch was read before this lock: the person may have gone private (and reopened, moving the
@@ -924,7 +970,7 @@ class Uploader:
                 self._followers.pop(root_id, None)
                 return 0
             queued = _queue_events(db, root_id, events)
-            _save(c, root_id, log_seq=follower.seq)
+            _save(c, root_id, log_seq=cursor)
         if queued:
             _queued(root_id)
         return queued
