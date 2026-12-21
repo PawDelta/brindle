@@ -85,6 +85,32 @@ function seeded(): FakeDaemon {
     } });
 }
 
+it("outside agent reads and changes reject a different member of the same organization", async () => {
+  const client = seeded().client();
+  const other = { org: "o_acme", sub: "u_maya" };
+  const created = await client.chatCreateAgent({ name: "owned", grants: { chat: true } });
+  const id = created.agent;
+  const denied = { code: "account_changed", status: 409 };
+  await expect(client.chatAgents(other)).rejects.toMatchObject(denied);
+  await expect(client.chatCreateAgent({ name: "other", grants: {} }, other)).rejects.toMatchObject(denied);
+  await expect(client.chatPatchAgent(id, { if_version: 1, grants: {} }, other)).rejects.toMatchObject(denied);
+  await expect(client.chatRotateAgent(id, other)).rejects.toMatchObject(denied);
+  await expect(client.chatRevokeAgent(id, other)).rejects.toMatchObject(denied);
+});
+
+it("only refused edits and deletes return on the page with their original target", async () => {
+  const daemon = seeded();
+  const client = daemon.client();
+  const conv = "c_general";
+  const edit = await client.chatEdit(conv, 3, "updated");
+  const removal = await client.chatDelete(conv, 3);
+  const ids = [edit.client_id, removal.client_id];
+  const mutations = async () => (await client.chatMessages(conv)).pending?.filter(p => ids.includes(p.client_id));
+  expect(await mutations()).toEqual([]);
+  for (const row of daemon.data.chat!.pending) if (ids.includes(row.client_id)) row.state = "refused";
+  expect(await mutations()).toMatchObject([{ operation: "edit", seq: 3 }, { operation: "delete", seq: 3 }]);
+});
+
 it("the fake daemon's answers to the Team chat routes", async () => {
   // The fake stamps what it changes with the clock: a fixed one keeps fake.json the same from run to run.
   vi.useFakeTimers({ toFake: ["Date"], now: (AT + 100) * 1000 });

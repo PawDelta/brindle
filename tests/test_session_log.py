@@ -817,6 +817,8 @@ def test_redundant_public_private_delete_delivery_through_the_switch_route_when_
     asyncio.run(chat_link.active().deliver_session("root_1"))     # the link's next pass, through the real outbox
     assert server.deleted == ["root_1"] and waiting_deletes(db) == 0
     assert seen()["log_delete"] is None
+    deliver_as(server)  # A fresh link draining the same database must not send the confirmed delete again.
+    assert server.deleted == ["root_1"]
 
     server.refuse = True                                          # the server refuses a second delete for good
     refused = client.put("/v1/chat/sessions/root_1/private", json={"private": True})

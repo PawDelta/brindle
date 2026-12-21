@@ -285,6 +285,10 @@ def test_mcp_decisions_are_queued_for_the_daemon_without_a_link(db, monkeypatch,
     from brindle.pro import analysis_docs, session_log
 
     _mcp_process(monkeypatch, analysis_docs.SignInBusy("busy") if account == "busy" else account)
+    if not cached:
+        from brindle.pro import chat_link
+
+        monkeypatch.setattr(chat_link, "signed_in_account", lambda: pytest.fail("chat is off, avoid the keychain"))
     if cached:
         _link_channel(db, "org_a", ["github.com/acme/billing" if cached == "unlinked_repo" else "github.com/acme/search"])
     if private:
@@ -314,7 +318,8 @@ def test_pre_activation_decisions_stay_local_until_explicitly_shared(db, repo, m
     assert [r["client_id"] for r in plan_outbox.chat_rows(db, "usr_me", "org_a/library")] == [shared["id"]]
 
 
-@pytest.mark.parametrize("change", ["private", "chat-off"])
+@pytest.mark.parametrize("change", ["private", "chat-off", pytest.param("after-link", marks=pytest.mark.variant(
+    "Chat can turn off after the first positive repository check but before the outbox write"))])
 def test_mcp_decisions_are_rechecked_when_the_daemon_changes_state_during_the_sign_in_read(db, monkeypatch, change):
     """The daemon can make the session private, or switch chat off and drop the cache, while the MCP
     process reads the sign-in: the checks made before it are stale, and nothing may be left waiting."""
@@ -327,10 +332,21 @@ def test_mcp_decisions_are_rechecked_when_the_daemon_changes_state_during_the_si
     def read():
         if change == "private":
             session_log.set_private(db, "lead", True)
-        else:
+        elif change == "chat-off":
             chat_cache.forget_org(db, "org_a")
         return ("org_a", "usr_me")
 
     monkeypatch.setattr(chat_link, "signed_in_account", read)
+    if change == "after-link":
+        linked = chat_cache.repo_linked
+
+        def check_then_switch_off(*args):
+            result = linked(*args)
+            monkeypatch.setattr(chat_cache, "repo_linked", linked)
+            assert result
+            chat_cache.forget_org(db, "org_a")
+            return result
+
+        monkeypatch.setattr(chat_cache, "repo_linked", check_then_switch_off)
     knowledge.record_decision(db, "github.com/acme/search", "cache store", "Use Redis for the cache", session="lead")
     assert plan_outbox.chat_rows(db, "usr_me", "org_a/library") == []
