@@ -714,6 +714,19 @@ def test_preset_enforcement_a_missing_entry_denies_every_call(accepting, policy)
                      "Input from a file, which the parser drops as harmless, is refused like any file redirection")),
     pytest.param("builtin export GIT_EDITOR=id; git commit --allow-empty", id="shell_boundary_unlisted_builtin",
                  marks=pytest.mark.variant("A builtin the setter list missed runs export for it")),
+    # Name-only programs skip the operand check, but the shell still lists and probes the checkout for them.
+    pytest.param("echo {repo}/*", id="shell_boundary_glob_for_a_name_only_program",
+                 marks=pytest.mark.variant("Filename expansion lists the checkout's names into echo's output")),
+    pytest.param("test -e /brindle-fake/owner/secret.txt", id="shell_boundary_test_file_predicate",
+                 marks=pytest.mark.variant("A file predicate tells whether a file outside the worktree exists")),
+    pytest.param("[ -f {rel}/README.md ]", id="shell_boundary_bracket_file_predicate",
+                 marks=pytest.mark.variant("The [ form of test probes a file through a relative path out")),
+    pytest.param("test -? /brindle-fake/owner/secret.txt", id="shell_boundary_test_operator_from_a_pattern",
+                 marks=pytest.mark.variant("A local pattern expands to the worktree's file -e, an operator")),
+    pytest.param("test ] -nt app.p?", id="shell_boundary_test_bracket_named_link",
+                 marks=pytest.mark.variant("To test, ] is a file name: here the worktree's link out of it")),
+    pytest.param("locate secret.txt", id="shell_boundary_locate",
+                 marks=pytest.mark.variant("locate searches names across the whole disk, never just the worktree")),
 ])
 def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_worktree(accepting, command):
     """The Read tool is denied a file of the main checkout; the shell must be too (a plain `cat` used to
@@ -725,6 +738,8 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     (Path(ws.path) / "memo").symlink_to(Path(repo) / "README.md")
     (Path(ws.path) / "-").symlink_to(Path(repo), target_is_directory=True)
     (Path(ws.path) / "-foutward").write_text("")
+    (Path(ws.path) / "-e").write_text("")
+    (Path(ws.path) / "]").symlink_to(Path(repo) / "README.md")
     (Path(ws.path) / "subdir").mkdir()
     (Path(ws.path) / "subdir" / "outdir").symlink_to(Path(repo), target_is_directory=True)
     rel = os.path.relpath(repo, ws.path)
@@ -742,7 +757,8 @@ def test_preset_enforcement_restricted_reads_of_shell_operands_stay_in_the_workt
     # The supported forms with explicit local operands, whatever links the worktree holds.
     for supported in ("grep -n x README.md", "head -n 3 README.md", "find . -name x -type f", "sed -n 1p README.md",
                       "git add README.md", "git commit -m 'costs {a,b} in /tmp'", "git diff HEAD~1 -- README.md",
-                      "git add README.md >/dev/null 2>&1"):
+                      "git add README.md >/dev/null 2>&1", "echo *.md", "test -f README.md", "[ -d subdir ]",
+                      "echo '/brindle-fake/*' *.md"):
         assert decide("Bash", {"command": supported}) == "allow", supported
     assert decide("Bash", {"command": "cd subdir"}) != "deny"    # on its own, into the worktree's own folder
 

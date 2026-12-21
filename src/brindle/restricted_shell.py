@@ -15,7 +15,7 @@ takes shell only in a small positive grammar, and refuses everything else outrig
   may change the shell's state (read, unset, builtin, shopt, trap; printf with -v or a %n
   in its format ...).
 
-Within that grammar, four forms still break the operand reading:
+Within that grammar, these forms still break the operand reading:
 
 - a cd, pushd or popd: later operands are read from somewhere else. Only a cd that is the
   whole command, into a folder of the worktree, passes; the next command then starts there.
@@ -25,7 +25,11 @@ Within that grammar, four forms still break the operand reading:
   like change what an allowed program runs or reads.
 - a git global option other than --no-pager and --no-optional-locks (-c, -C, --git-dir,
   --work-tree, --exec-path ...), and a git argument or option value that names a path outside
-  the worktree (git diff /etc/passwd /dev/null, git tag -F <file>)."""
+  the worktree (git diff /etc/passwd /dev/null, git tag -F <file>).
+- an unquoted pattern (*, ?, [) with a match, or itself, outside the worktree, for any program:
+  the shell lists the names even for one whose operands the read check skips (echo /owner/*).
+- a test or [ file predicate (-e, -f, -d ... and -nt, -ot, -ef) on a file outside the worktree,
+  and locate, which searches names across the whole disk."""
 
 from __future__ import annotations
 
@@ -94,11 +98,21 @@ _GIT_SHORT: dict[str, tuple[str, str]] = {
     "blame": ("bcefhlnpstw", "LSCMO"),
 }
 CLUSTER = "a git short-option cluster it can't read exactly: give each option on its own"
+LOCATE = "locate, which searches names across the whole disk: use find in its worktree"
+_LOCATE = frozenset({"locate", "mlocate", "plocate", "slocate", "glocate"})
+# test and [: the unary operators that look at a file named by the next word, and the binary ones
+# that compare the files on either side.
+_FILE_TESTS = frozenset({"-a", "-b", "-c", "-d", "-e", "-f", "-g", "-h", "-k", "-p", "-r", "-s", "-u", "-w", "-x",
+                         "-G", "-L", "-N", "-O", "-S"})
+_FILE_COMPARISONS = frozenset({"-nt", "-ot", "-ef"})
+# Private-use characters that stand in for the unquoted *, ? and [ of a command (_mark_patterns).
+_MARK = {"*": "\ue000", "?": "\ue001", "[": "\ue002"}
+_MARKS = frozenset(_MARK.values())
 
 
 def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | None:
     """What the restricted preset never allows in shell ``command`` run from ``cwd`` (one of
-    UNREAD, REDIRECT, SHELL_WORD, CD, BRACES, ENVIRONMENT, GIT_GLOBAL, OUTSIDE), as the ``what``
+    UNREAD, REDIRECT, SHELL_WORD, CD, BRACES, ENVIRONMENT, GIT_GLOBAL, OUTSIDE, LOCATE), as the ``what``
     of the preset's deny; None only for a command inside the grammar the module describes."""
     from brindle.native.permissions import _simple_commands
 
@@ -112,18 +126,34 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
     # With no worktree recorded nothing is inside it: every cd and every path-like git argument is refused.
     root = os.path.realpath(worktree) if worktree else ""
     cwd = cwd or worktree or os.sep
-    for words, _after in parsed:
+    # The same commands with each unquoted, unescaped *, ? and [ marked: a word the shell expands.
+    marked = _simple_commands(_mark_patterns(command)) if not _MARKS & set(command) else None
+    if not marked or len(marked) != len(parsed):
+        return UNREAD
+    for (words, _after), (marks, _) in zip(parsed, marked, strict=True):
         # Some shells include the parent directory in dot-pattern expansion.
         # scandir never enumerates that entry, so it cannot verify the matches.
         if any(part.startswith(".") and any(c in part for c in "*?[")
                for word in words for part in re.split(r"[/\\]", word)):
             return OUTSIDE
+        patterns = [bool(_MARKS & set(mark)) for mark in marks]
+        # The shell expands a pattern for every program, name-only ones (echo, printf) included,
+        # whose operands the preset's read check never looks at: each match must be inside.
+        if len(patterns) != len(words) or not all(
+                _names_inside(word, cwd, root) for word, pattern in zip(words, patterns) if pattern):
+            return OUTSIDE
+        whole = len(words)
         words = _program_words(words)
         if words is None or words and "=" in words[0]:    # PATH[0]=x assigns too
             return ENVIRONMENT
         if not words:
             continue
+        patterns = patterns[whole - len(words):]    # the program's words are a suffix of the command's
         program = os.path.basename(words[0])
+        if program in _LOCATE:
+            return LOCATE
+        if program in ("test", "[") and not _predicate_inside(words, patterns, cwd, root):
+            return OUTSIDE
         if program in _CD:
             if len(parsed) != 1 or program != "cd" or len(words) != 2 or not _inside_folder(words[1], cwd, root):
                 return CD
@@ -134,6 +164,59 @@ def refusal(command: str, *, cwd: str | None, worktree: str | None) -> str | Non
             if found:
                 return found
     return None
+
+
+def _mark_patterns(command: str) -> str:
+    """``command`` with each unquoted, unescaped *, ? and [ (one the shell may expand into file
+    names) replaced by its mark (_MARK): a quoted pattern (grep 'a*') stays plain text."""
+    out, i, quote = [], 0, ""
+    while i < len(command):
+        c = command[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif quote == '"':
+            if c == "\\":
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            quote = "" if c == '"' else quote
+        elif c == "\\":
+            out.append(command[i:i + 2])
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+        elif c in _MARK:
+            c = _MARK[c]
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _predicate_inside(words: list[str], patterns: list[bool], cwd: str, root: str) -> bool:
+    """Whether a test or [ command (``words``, its program first; ``patterns`` marks the words the
+    shell expands) looks at no file outside the worktree. A pattern may expand into an operator
+    (a file named -e) and shift every operand, so with one among its arguments each argument must
+    name only what is inside (_names_inside covers every match); otherwise only the files the
+    operators name (_predicate_files)."""
+    if any(patterns[1:]):
+        # Only the [ form's closing ] is no operand: elsewhere ] is a file name like any other.
+        args = words[1:-1] if words[0] == "[" and words[-1] == "]" else words[1:]
+        return all(_names_inside(word, cwd, root) for word in args)
+    return all(_names_inside(word, cwd, root) for word in _predicate_files(words))
+
+
+def _predicate_files(words: list[str]) -> list[str]:
+    """The words a test or [ command (``words``, its program first) names as files: the operand of
+    each unary file operator (-e, -f, -d ...) and both sides of -nt, -ot and -ef."""
+    args = words[1:-1] if words[0] == "[" and words[-1] == "]" else words[1:]
+    files = []
+    for k, arg in enumerate(args):
+        if arg in _FILE_TESTS and k + 1 < len(args):
+            files.append(args[k + 1])
+        elif arg in _FILE_COMPARISONS and 0 < k < len(args) - 1:
+            files += [args[k - 1], args[k + 1]]
+    return files
 
 
 def _has_backtick(command: str) -> bool:
