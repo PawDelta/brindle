@@ -61,12 +61,15 @@ def landing_doc(db, tmp_path, remote, fixed_identity, monkeypatch):
     return up
 
 
-def test_landing_doc_replay_not_duplicated(db, remote, landing_doc):
+def test_landing_doc_replay_not_duplicated(db, remote, landing_doc, monkeypatch):
     db.conn.execute("CREATE TRIGGER interrupted BEFORE DELETE ON landing_docs "
                     "BEGIN SELECT RAISE(ABORT, 'interrupted'); END")
-    with pytest.raises(sqlite3.IntegrityError):
-        landing_doc._drain_landings(db.path)
+    with monkeypatch.context() as first_sender:
+        first_sender.setenv("LANDING_TEST_SECRET", SOURCE["ref"])
+        with pytest.raises(sqlite3.IntegrityError):
+            landing_doc._drain_landings(db.path)
     assert len(remote.docs) == 1
+    assert SOURCE["ref"] not in remote.docs[0]["source"]["ref"]
     db.conn.execute("DROP TRIGGER interrupted")
     landing_doc._drain_landings(db.path)
     assert len(remote.docs) == 1

@@ -390,12 +390,13 @@ class AnalysisDocs:
         if doc.delivery_id:
             # The Library stores and lists source.ref. Keep the branch visible
             # and distinguish separate deliveries even when their files match.
-            ref = f"{body['source'].get('ref', '')}@{doc.delivery_id}"
-            body["source"]["ref"] = ref
+            suffix = f"@{doc.delivery_id}"
+            body["source"]["ref"] = body["source"].get("ref", "") + suffix
             query = urlencode({"scope_kind": "user", "scope_id": ent.sub})
             listed = api("GET", f"/analysis-docs?{query}", client=client, store=store)
             for existing in listed["docs"]:
-                if (existing.get("source") or {}).get("ref") == ref:
+                ref = (existing.get("source") or {}).get("ref")
+                if isinstance(ref, str) and ref.endswith(suffix):
                     doc_id = existing["doc_id"]
                     break
         if doc_id is None:
