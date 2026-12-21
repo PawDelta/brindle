@@ -273,7 +273,7 @@ def _progress_key(doc_id: str) -> str:
     return f"signoffs:{doc_id}"
 
 
-def mark_read(db: DB, keys: list[str], *, client=None, store=None) -> list[str]:
+def mark_read(db: DB, keys: list[str], *, expected_sub: str | None = None, client=None, store=None) -> list[str]:
     """Mark the Inbox rows ``keys`` (as ``items`` and ``review_row`` give them)
     read for the signed-in account, in the Library first: a progress row's key
     stands for every sign-off it covers. Returns the keys now read; the next
@@ -288,6 +288,8 @@ def mark_read(db: DB, keys: list[str], *, client=None, store=None) -> list[str]:
     if signed is None:
         raise ServiceError("signed_out", "sign in to brindle Pro to mark Inbox rows read", 401)
     client, sub, token = signed
+    if expected_sub is not None and expected_sub != sub:
+        raise ServiceError("account_changed", "The Inbox is signed in as another account now", 409)
     with _lock:
         groups = {_progress_key(doc): [r["key"] for r in found]
                   for doc, found in _signoffs(_seen.get(sub, [])).items()}

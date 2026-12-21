@@ -577,7 +577,8 @@ def inbox_read(db: DB, params: dict, body: Body) -> Any:
     keys = _get(body, "item_keys", list, required=True)
     if not keys or len(keys) > inbox_team.MAX_KEYS or not all(isinstance(k, str) and k for k in keys):
         raise ServiceError("invalid", f"item_keys must be 1 to {inbox_team.MAX_KEYS} keys")
-    return {"read": inbox_team.mark_read(db, keys)}
+    expected_sub = _get(body, "expected_sub", required="expected_sub" in body)
+    return {"read": inbox_team.mark_read(db, keys, expected_sub=expected_sub)}
 
 
 def inbox_action(db: DB, params: dict, body: Body) -> Any:
