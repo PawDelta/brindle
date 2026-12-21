@@ -2141,13 +2141,21 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     status_at REAL,
     pending TEXT NOT NULL DEFAULT '[]'
 );
--- Only the remote sequence survives sign-out. Never use it as a local transcript position.
+-- The remote sequence survives sign-out. Never use it as a local transcript position.
 CREATE TABLE IF NOT EXISTS chat_log_heads (
     root_id TEXT NOT NULL,
     org TEXT NOT NULL,
     owner TEXT NOT NULL,
     device TEXT NOT NULL,
     head INTEGER NOT NULL,
+    PRIMARY KEY (root_id, org, owner, device)
+);
+-- The first append can reach the server without an answer. Keep its identity across sign-out.
+CREATE TABLE IF NOT EXISTS chat_log_attempts (
+    root_id TEXT NOT NULL,
+    org TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    device TEXT NOT NULL,
     PRIMARY KEY (root_id, org, owner, device)
 );
 -- A release or assign of a plan's build under way (plan_ownership._give_up), one per plan: the

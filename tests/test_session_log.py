@@ -811,12 +811,15 @@ def test_ordered_delete_withdraws_selected_log_only_after_success(tmp_path, monk
     assert server.got[-1][1]["first"] == 1
 
 
-@pytest.mark.parametrize("paused", [
-    pytest.param(True, marks=pytest.mark.variant("A paused session has no offer row after sign-out")),
-    pytest.param(False, marks=pytest.mark.variant("A live session can already be private on the next tick")),
+@pytest.mark.parametrize("paused,lost", [
+    pytest.param(True, False, marks=pytest.mark.variant("A paused session has no offer row after sign-out")),
+    pytest.param(False, False, marks=pytest.mark.variant("A live session can already be private on the next tick")),
+    pytest.param(False, True, id="first_append", marks=pytest.mark.variant(
+        "The server stored the first batch but sign-out precedes any acknowledgement")),
 ])
-def test_private_signin_deletes_returning_owners_public_log(tmp_path, monkeypatch, paused):
+def test_private_signin_deletes_returning_owners_public_log(tmp_path, monkeypatch, paused, lost):
     from brindle.native.events import EventLog
+    from brindle.pro.chat_link import ChatError
 
     db = DB()
     events = EventLog(native_session(db, tmp_path, monkeypatch))
@@ -830,8 +833,17 @@ def test_private_signin_deletes_returning_owners_public_log(tmp_path, monkeypatc
     if paused:
         running.clear()
     uploader.tick(2)
+    if lost:
+        def unanswered(session, body):
+            Server.log_append(server, session, body)
+            raise ChatError(503, "offline", "offline")
+
+        monkeypatch.setattr(server, "log_append", unanswered)
     deliver(db, server)
     assert server.events
+    if lost:
+        assert session_log.row(db, "root_1")["uploaded_seq"] == 0
+        assert not db.conn.execute("SELECT 1 FROM chat_log_heads WHERE root_id='root_1' AND head<>0").fetchone()
     chat_cache.forget_org(db, "org_1")
     chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": []})
     chat_cache.set_person(db, "org_1", "on_since", 1)
