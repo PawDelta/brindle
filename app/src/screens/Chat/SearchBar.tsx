@@ -12,7 +12,7 @@ import type { ChatConvDTO, ChatHitDTO, ChatPrincipalDTO, ChatSearchFilters } fro
 import { useAppState } from "../../store/useStore";
 import { convTitle } from "./ChannelHeader";
 import { when } from "./MessageRow";
-import { byName, usePerson } from "./people";
+import { byName, useDirectoryAccount, usePerson } from "./people";
 
 /* A hit's sender: their avatar and, after it, the line that names them. */
 function Hit({ hit, where }: { hit: ChatHitDTO; where?: string }): ReactElement {
@@ -55,6 +55,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   const [people, setPeople] = useState<ChatPrincipalDTO[]>([]);
   const names = useAppState((s) => s.chat.convs);
   const gen = useAppState((s) => s.chat.gen);
+  const currentAccount = useDirectoryAccount(conv);
   const reread = useAppState((s) => s.chat.reread);
   const where = scope === "here" ? conv : channel || undefined;
   // A session's log is no channel to pick, unless it is the one the bar was opened in.
@@ -64,12 +65,14 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   // The sender filter's people: from the server, so offline it offers only Anyone.
   useEffect(() => {
     let live = true;
-    client.chatPeople("", conv).then(
-      ({ people: got }) => { if (live) setPeople(got.filter((p) => p.kind === "person" && p.sub)); },
+    const account = currentAccount();
+    if (!account) return;
+    client.chatPeople("", conv, account).then(
+      ({ people: got }) => { if (live && currentAccount()) setPeople(got.filter((p) => p.kind === "person" && p.sub)); },
       () => undefined,
     );
     return () => { live = false; };
-  }, [client, conv]);
+  }, [client, conv, currentAccount]);
 
   // A delete or offline sweep can change the cache without changing any conversation row.
   // Match the answer during render so even the first render after the event hides old snippets.
@@ -86,18 +89,19 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
 
   useEffect(() => {
     const { client, query, where, sender, since, thread } = request;
-    if (!query) return;
+    const account = currentAccount();
+    if (!query || !account) return;
     let live = true;
     const filters: ChatSearchFilters = {
       conv: where, sender: sender || undefined, thread: thread || undefined,
       after: since ? Math.floor(Date.now() / 1000) - Number(since) : undefined,
     };
-    client.chatSearch(query, filters).then(
-      (got) => { if (live) setAnswer({ request, hits: got.hits }); },
-      () => { if (live) setAnswer({ request, hits: null }); },
+    client.chatSearch(query, filters, account).then(
+      (got) => { if (live && currentAccount()) setAnswer({ request, hits: got.hits }); },
+      () => { if (live && currentAccount()) setAnswer({ request, hits: null }); },
     );
     return () => { live = false; };
-  }, [request]);
+  }, [request, currentAccount]);
 
   // The channel filter and the scope choice say the same thing two ways: this conversation is "here".
   const pickChannel = (value: string) => {

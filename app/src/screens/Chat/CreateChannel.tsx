@@ -33,7 +33,12 @@ export function CreateChannel({ client, account, currentAccount, onCreated, onCl
   const [members, setMembers] = useState<Who[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const load = useCallback((q: string) => client.chatPeople(q).then((got) => got.people), [client]);
+  const { org, sub } = account;
+  const load = useCallback(async (q: string) => {
+    if (!currentAccount()) return [];
+    const got = await client.chatPeople(q, undefined, { org, sub });
+    return currentAccount() ? got.people : [];
+  }, [client, currentAccount, org, sub]);
   const clean = channelName(name);
   const ready = direct ? members.length > 0 : clean.length > 0;
 

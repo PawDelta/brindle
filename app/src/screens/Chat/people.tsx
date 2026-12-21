@@ -6,7 +6,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { ChatBy, ChatPostDTO, ChatPrincipalDTO } from "../../store/chat";
-import { useAppState } from "../../store/useStore";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { useAppState, useStore } from "../../store/useStore";
 import { sessionHandle } from "./ActiveWork";
 
 export interface ChatPeople {
@@ -24,19 +25,35 @@ const People = createContext<ChatPeople | null>(null);
 
 export const useChatPeople = () => useContext(People);
 
+// Open remounts on account or generation changes. Keep its rendered identity even if
+// the store switches before an effect starts or a directory answer arrives.
+export function useDirectoryAccount(conv?: string) {
+  const store = useStore();
+  const chat = useAppState((s) => s.chat);
+  const [account] = useState(() => verifiedChatAccount(chat));
+  return useCallback(() => {
+    const now = store.getState().chat;
+    return account && chatAccountFresh(now, account) && (conv === undefined || now.convs[conv]) ? account : null;
+  }, [account, conv, store]);
+}
+
 export function ChatPeopleProvider({ client, conv, channel, children }: { client: DaemonClient; conv: string; channel?: string; children: ReactNode }) {
   const [read, setRead] = useState<{ rows: ReadonlyMap<string, ChatPrincipalDTO>; reads: number }>({ rows: new Map(), reads: 0 });
   const [again, setAgain] = useState(0);
   const asked = useRef(new Set<string>());
   const me = useAppState((s) => s.chat.me);
+  const currentAccount = useDirectoryAccount(conv);
   useEffect(() => {
+    const account = currentAccount();
+    if (!account) return;
     let live = true;
+    const current = () => live && currentAccount();
     Promise.allSettled([
-      Promise.resolve().then(() => client.chatPeople("", conv)).then((got) => got.people ?? []),
-      Promise.resolve().then(() => client.chatMembers(conv)).then((got) => got.members ?? []),
+      Promise.resolve().then(async () => current() ? (await client.chatPeople("", conv, account)).people ?? [] : []),
+      Promise.resolve().then(async () => current() ? (await client.chatMembers(conv, account)).members ?? [] : []),
     ]).then((answers) => {
       const got = answers.flatMap((a) => (a.status === "fulfilled" ? a.value : []));
-      if (!live || got.length === 0) return;
+      if (!current() || got.length === 0) return;
       setRead((before) => {
         const rows = new Map(before.rows);
         for (const p of got) {
@@ -49,7 +66,7 @@ export function ChatPeopleProvider({ client, conv, channel, children }: { client
       });
     });
     return () => { live = false; };
-  }, [client, conv, again]);
+  }, [client, conv, again, currentAccount]);
   const missing = useCallback((sub: string) => {
     if (asked.current.has(sub)) return;
     asked.current.add(sub);
