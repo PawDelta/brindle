@@ -282,7 +282,7 @@ def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | No
                     _switches[root_id] = _switches.get(root_id, 0) + 1
                 return start
             old_org = before["org"] if standing else None
-            finish = _finish_body(db, root_id, old_org) if standing else None
+            finish = _finish_body(db, root_id, old_org, before["conv"]) if standing else None
             if standing:
                 # Committed on its own, before the optional finish: the old offer is closed whatever happens
                 # to that write, so a return to it is a new start.
@@ -300,16 +300,14 @@ def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | No
     raise failed
 
 
-def _finish_body(db: DB, root_id: str, org: str) -> tuple[str, dict[str, Any]] | None:
-    """The owner and ``finish`` body of the offer the session stands in now, or None when either can't be
-    had (no account, no repository address)."""
+def _finish_body(db: DB, root_id: str, org: str, conv: str) -> tuple[str, dict[str, Any]] | None:
+    """Close the old channel from its status snapshot even if retirement already cleared conv."""
     owner = _owner(db, org)
-    if owner is None:
+    found = row(db, root_id)
+    if owner is None or not found or found["org"] != org or _is_shell(db.get_agent(root_id)):
         return None
-    try:
-        return owner, status_body(db, root_id, "finish")
-    except ValueError:
-        return None
+    body = _private_finish(db, root_id, {**found, "conv": conv}, owner, keep_waiting=True)
+    return (owner, body) if body else None
 
 
 # -- what the session is doing ----------------------------------------------------------------------
@@ -420,11 +418,9 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
     first = _offer(db, root_id, finishing=event == "finish")
     if first is None:
         return False
-    body = status_body(db, root_id, event)
-    sent = {"state": body["state"], "milestone": body.get("milestone"), "plan": body.get("plan"),
-            "finished": event == "finish"}
+    body = None if event == "finish" else status_body(db, root_id, event)
     with _lock(root_id):
-        # The body was built before this lock: the person may have gone private (purging what waited, and
+        # A non-finish body was built before this lock: the person may have gone private (purging what waited, and
         # queuing the finish), shared again and been offered elsewhere, or the session may have finished
         # since. The offer is read again here and must be the one the body was built for (no switch since, and
         # the same organization, conversation and account); a body built for an offer that is gone is dropped.
@@ -433,8 +429,17 @@ def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> 
                 current[0]["org"], current[0]["conv"], current[1]) != (first[0]["org"], first[0]["conv"], first[1]):
             return False
         found, owner = current
-        if found["tag"]:  # A rename may have committed while the body was being built.
+        if body is None:
+            # The offer may have ended because the origin changed. Never read live fields to close it.
+            body = _private_finish(db, root_id, found, owner, keep_waiting=True)
+            if body is None:
+                with db.tx() as c:
+                    _save(c, root_id, conv="")
+                return False
+        elif found["tag"]:  # A rename may have committed while the body was being built.
             body["tag"] = found["tag"]
+        sent = {"state": body["state"], "milestone": body.get("milestone"), "plan": body.get("plan"),
+                "finished": event == "finish"}
         if "published" in found["sent"]:
             sent["published"] = found["sent"]["published"]      # what the server holds stays known
         with db.tx() as c:
@@ -467,14 +472,16 @@ _DROPPABLE = "kind='session' AND state IN ('waiting','refused') AND tail IN ('/s
 PUBLISHED = ("repo", "branch", "tag", "goal", "conv")
 
 
-def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str) -> dict[str, Any] | None:
-    """The ``finish`` the switch to private queues, built only from what the server is known or may be known to
+def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str, *,
+                    keep_waiting: bool = False) -> dict[str, Any] | None:
+    """A ``finish`` built only from what the server is known or may be known to
     hold, never from the session as it is now (a goal set since would be published by the very switch that
     withdraws it). Read before the switch drops the waiting rows. Only evidence of the offer the session stands
     in now counts (its organization and channel): a reopening clears the record, and older receipts say nothing
     of this offer. A status the server confirmed for it: that status again, finished. None confirmed but one
     sent whose answer never came: a minimal close, that status's repository, branch and tag with no goal.
-    Otherwise None: the server holds nothing of this offer to close."""
+    Retirement keeps queued statuses ahead of the close, so even an unattempted start needs that minimal
+    close. The private switch drops them. Otherwise None: the server holds nothing of this offer to close."""
     conv = before["conv"]
     if not conv:
         # A local finish clears conv before delivery. Recover only the channel of a
@@ -493,9 +500,9 @@ def _private_finish(db: DB, root_id: str, before: dict[str, Any], owner: str) ->
         base, goal = published, published.get("goal") if isinstance(published.get("goal"), str) else ""
     else:
         tried = db.conn.execute("SELECT payload FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
-                                "AND tail='/status' AND state='waiting' AND attempted=1 "
+                                "AND tail='/status' AND state='waiting' AND (attempted=1 OR ?) "
                                 "AND json_extract(payload, '$.conv')=? ORDER BY seq DESC LIMIT 1",
-                                (doc(before["org"], root_id), owner, conv)).fetchone()
+                                (doc(before["org"], root_id), owner, keep_waiting, conv)).fetchone()
         if tried is None:
             return None
         base, goal = json.loads(tried["payload"]), ""
@@ -1167,12 +1174,12 @@ def finish_retired(db: DB, org: str, retired: list[tuple[str, str]]) -> None:
             found = row(db, root_id)
             if (found and not found["private"] and not found["conv"] and found["org"] == org
                     and found["status_at"] and not found["sent"].get("finished")):
-                got = _finish_body(db, root_id, org)
+                got = _finish_body(db, root_id, org, conv)
                 if got is not None:
                     owner, body = got
                     try:
                         with db.tx() as c:
-                            _queue(db, org, owner, root_id, "/status", {**body, "conv": conv})
+                            _queue(db, org, owner, root_id, "/status", body)
                             _save(c, root_id, sent={**found["sent"], "state": "finished", "finished": True})
                         queued = True
                     except sqlite3.Error:
