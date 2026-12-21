@@ -195,12 +195,31 @@ describe("Chat draft_isolation", () => {
 
   function sender() {
     const store = createAppStore();
-    const chat = { state: as("usr_a"), messages: { c_general: [] }, threads: {}, pending: [], members: {}, people: [],
+    const chat = { state: as("usr_a"), messages: { c_general: [] }, threads: {}, pending: [] as ChatPendingDTO[], members: {}, people: [],
       work: { c_general: { people: [{ sub: "usr_maya", handle: "maya", sessions: [{ session: "s_cache", tag: "cache" }] }], finished: [] } } };
     const daemon = new FakeDaemon({ chat });
     store.dispatch({ type: "chat_state", state: chat.state });
     return { store, chat, daemon, client: daemon.client() };
   }
+
+  it("channel_account a stale channel cannot mute the new person's conversation or discard their reply", async () => {
+    const { store, chat, client } = sender();
+    const refused: ChatPendingDTO = { ...waiting, root: 1, state: "refused" };
+    chat.pending = [refused];
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={1} navigate={vi.fn()} /></StoreContext.Provider>);
+    const panel = within(await screen.findByTestId("thread-panel"));
+    const discard = await panel.findByRole("button", { name: "Discard" });
+    chat.state = as("usr_b");
+    const mute = screen.getByTestId("mute-toggle");
+    await act(async () => {
+      fireEvent.click(mute);
+      fireEvent.click(discard);
+    });
+    expect(chat.state.conversations?.[0].muted).toBeFalsy();
+    expect(chat.pending).toEqual([refused]);
+    expect(within(screen.getByTestId("channel-header")).getByRole("alert")).toBeTruthy();
+    expect(panel.getAllByRole("alert")).toHaveLength(2);
+  });
 
   it("draft_isolation a daemon switch before the UI prevents staging files and posting text", async () => {
     const { store, chat, daemon, client } = sender();

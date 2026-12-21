@@ -14,7 +14,7 @@ import { RailShell } from "../Session/Visuals/ReviewRail";
 import { useReadMarker } from "./ChannelView";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
-import { PendingRow, useChatSend } from "./Pending";
+import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { useChatWindow } from "./useChat";
 
 export interface ThreadPanelProps {
@@ -42,6 +42,7 @@ export function ThreadPanel({ client, conv, root, at, onClose, folded = false, n
   const draftKey = useAppState((s) => chatDraftKey(s.chat, conv, root));
   const [text, setText] = useDraftText(draftKey);
   const send = useChatSend(client, conv, root);
+  const { requireAccount } = useAccountGuard(conv);
   const w = hold.window;
   // The thread's own marker (the root goes with it), kept apart from the channel's.
   const markRead = useReadMarker(client, { conv }, root);
@@ -74,7 +75,8 @@ export function ThreadPanel({ client, conv, root, at, onClose, folded = false, n
         at={at}
         renderRow={(m) => (
           <MessageRow message={m} me={me} client={client} navigate={navigate} compact
-            onEdit={(t) => client.chatEdit(conv, m.seq, t, root)} onDelete={() => client.chatDelete(conv, m.seq, root)} />
+            onEdit={(t) => client.chatEdit(conv, m.seq, t, root, requireAccount())}
+            onDelete={() => client.chatDelete(conv, m.seq, root, requireAccount())} />
         )}
         renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
         empty={w && !w.stale && <p className="px-4 py-3 text-[12.5px] text-ink-3" data-state="empty">No replies yet.</p>}
