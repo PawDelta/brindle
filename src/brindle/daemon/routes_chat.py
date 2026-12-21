@@ -1187,18 +1187,23 @@ def _store_download(db: DB, org: str, conv: str, file: str, found: dict, data: b
         private_file.make_dir(folder)
         path = folder / file
         fd, tmp = private_file.create_temp(folder, f".{file}.")       # written whole, then put in place
+        placed = False
         try:
             with os.fdopen(fd, "wb") as out:
                 out.write(data)
             with db.tx():
                 if chat_cache.file_message(db, org, file) != found:
                     raise ServiceError("not_found", "no message in your conversations carries that file", 404)
-                os.replace(tmp, path)
                 chat_cache.keep_file(db, org, conv, file, str(path), thread=found["thread"], seq=found["seq"],
                                      name=str(entry.get("name") or ""), type=str(entry.get("type") or ""),
                                      size=len(data), sha256=hashlib.sha256(data).hexdigest())
+                os.replace(tmp, path)
+                placed = True
         except BaseException:
-            Path(tmp).unlink(missing_ok=True)
+            if placed:
+                chat_cache.discard_download(db, org, path)
+            else:
+                Path(tmp).unlink(missing_ok=True)
             raise
     return _file_reply(data, str(entry.get("name") or ""))
 

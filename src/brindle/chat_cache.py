@@ -133,6 +133,13 @@ def _clean(c: sqlite3.Connection, org: str, path: str, folder: bool) -> None:
               (org, path))  # spelling-ok: the cleanup row's own primary key
 
 
+def discard_download(db: DB, org: str, path: Path) -> None:
+    """After rollback, remove the download unless another writer has since claimed it."""
+    with db.tx() as c:
+        c.execute("INSERT OR IGNORE INTO chat_file_cleanup(org, path) VALUES (?, ?)", (org, str(path)))
+        _clean(c, org, str(path), False)
+
+
 def pending_files(db: DB) -> bool:
     return db.conn.execute("SELECT 1 FROM chat_file_cleanup LIMIT 1").fetchone() is not None
 

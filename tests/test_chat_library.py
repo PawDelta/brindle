@@ -91,6 +91,30 @@ def test_deleted_reply_evicts_only_its_attachment_at_the_same_seq(db, monkeypatc
     assert not (folder / other).exists()
 
 
+def test_download_rollback_removes_private_bytes(db, monkeypatch):
+    from contextlib import contextmanager
+
+    from brindle.daemon.routes_chat import _store_download
+
+    file = "4" * 32
+    synced(db, CONV, [{"t": "message", "seq": 1, "files": [{"id": file}]}])
+    found = chat_cache.file_message(db, ORG, file)
+    folder = chat_cache.files_dir(ORG, CONV)
+    tx = db.tx
+
+    @contextmanager
+    def fail_commit():
+        with tx() as c:
+            yield c
+            if c.execute("SELECT 1 FROM chat_files WHERE file=?", (file,)).fetchone():
+                raise OSError("commit failed")
+
+    monkeypatch.setattr(db, "tx", fail_commit)
+    with pytest.raises(OSError):
+        _store_download(db, ORG, CONV, file, found, b"private")
+    assert not any(folder.iterdir())
+
+
 def test_deleted_reply_during_download_cannot_repopulate_cache(db, monkeypatch):
     file = "4" * 32
     api = LibraryApi(convs={CONV: [{"t": "message", "seq": 1}]})
