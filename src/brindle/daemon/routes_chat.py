@@ -513,12 +513,14 @@ def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
             raise ServiceError("invalid", "a channel needs a name")
         request = {"type": "channel", "name": want.name, "visibility": want.visibility or "open",
                    "members": [{"kind": w.kind, "id": w.id} for w in want.members], "idempotency_key": uuid.uuid4().hex}
+    read_at = chat_cache.removals(db, org)
     unchanged = link.unchanged_epoch()
     conv = _server(link.api.create_conv, request).get("conversation") or {}
     ident = conv.get("conv") or ""
     with _cache_write(db, sub, link):
         with db.tx():
-            if not unchanged(ident):
+            # A bootstrap can commit the purge before refresh advances the link epoch.
+            if not unchanged(ident) or chat_cache.removed_since(db, org, ident, read_at):
                 raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
             inserted = chat_cache.keep_created(db, org, conv)
         if inserted:

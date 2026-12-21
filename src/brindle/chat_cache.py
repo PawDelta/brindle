@@ -466,6 +466,12 @@ def removals(db: DB, org: str) -> int:
     return int((person(db, org, "removed") or {}).get("gen") or 0)
 
 
+def removed_since(db: DB, org: str, conv: str, read_at: int) -> bool:
+    """Check a pending removal before the link has applied the bootstrap's membership changes."""
+    marks = _removed(db.conn, org)
+    return int((marks.get("convs") or {}).get(conv, 0)) > read_at
+
+
 def _mute_receipts(c: sqlite3.Connection, org: str) -> dict[tuple[str, str], int]:
     """Last mute delivery per person and conversation. The bootstrap will identify the person."""
     prefix = f"{org}/"

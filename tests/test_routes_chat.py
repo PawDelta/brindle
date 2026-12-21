@@ -664,7 +664,9 @@ def test_c1_the_creator_sees_the_new_channels_repo_link_before_the_member_event(
     assert [link["address"] for link in row["links"]] == [address]
 
 
-def test_withdrawn_write_delayed_creation(db, monkeypatch):
+@pytest.mark.variant("Bootstrap commits removal before advancing the link epoch, while drop advances it first")
+@pytest.mark.parametrize("removal", ["drop", "bootstrap"])
+def test_withdrawn_write_delayed_creation(db, monkeypatch, removal):
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
@@ -679,17 +681,30 @@ def test_withdrawn_write_delayed_creation(db, monkeypatch):
         asyncio.run(link.refresh())
         assert chat_cache.conv_row(db, ORG, "c_new")
         api.members["c_new"] = False
-        asyncio.run(link.drop("c_new"))
+        if removal == "drop":
+            asyncio.run(link.drop("c_new"))
+        else:
+            # Stop at refresh's database return, before it processes gone on the event loop.
+            base = chat_cache.bootstrap_base(db, ORG)
+            gone, _ = link._save(db, api.bootstrap(), *base, link._gen)
+            assert "c_new" in gone and "c_new" in link.members
+        assert chat_cache.conv_row(db, ORG, "c_new") is None
         return reply
 
     monkeypatch.setattr(api, "create_conv", delayed)
-    with pytest.raises(ServiceError) as error:
-        routes_chat.chat_create_conv(db, {}, {"type": "dm", "members": [{"kind": "person", "id": "usr_maya"}]})
-    assert error.value.code == "not_a_member"
+    refused = []
+    for route, params, body in [
+        (routes_chat.chat_create_conv, {}, {"type": "dm", "members": [{"kind": "person", "id": "usr_maya"}]}),
+        (routes_chat.chat_send, {"conv": "c_new"}, {"text": "hello", "client_id": K1}),
+    ]:
+        try:
+            route(db, params, body)
+        except ServiceError as error:
+            refused.append(error.code)
+    assert plan_outbox.chat_row(db, api.sub, f"{ORG}/", K1) is None
     assert chat_cache.conv_row(db, ORG, "c_new") is None
-    assert not link.still_member("c_new", cached=True)()
-    with pytest.raises(ServiceError):
-        routes_chat.chat_send(db, {"conv": "c_new"}, {"text": "hello", "client_id": K1})
+    assert "c_new" not in link.created
+    assert refused == ["not_a_member", "not_a_member"]
 
 
 def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_the_member_event(monkeypatch):
