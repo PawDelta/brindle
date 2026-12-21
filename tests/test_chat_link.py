@@ -178,8 +178,8 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
 
 
-@pytest.mark.parametrize("failures", [1, 2])
-def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures):
+@pytest.mark.parametrize("failures, rejoin", [(1, False), (2, False), pytest.param(1, True, id="rejoin")])
+def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoin):
     conv = "c_general"
     log = [message(conv, n, str(n)) for n in range(1, 5)]
     api = FakeApi(convs={conv: log})
@@ -196,6 +196,10 @@ def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures):
             if fn == api.events:
                 self.reads += 1
                 if self.reads <= failures:
+                    if rejoin:
+                        await self.drop(conv)
+                        self.members.add(conv)
+                        chat_cache.apply_events(db, ORG, conv, log[:2], head=2)
                     await notify(3)
                     await notify(4)
                     if failures == 2:

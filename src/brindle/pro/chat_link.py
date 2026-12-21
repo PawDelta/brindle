@@ -1079,6 +1079,7 @@ class ChatLink:
         # one already subscribing finds no member left, so nothing joins after this snapshot.
         self.off = code
         self.members.clear()
+        self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
         self._gen += 1
         detached = [sub for sub, conv in self._subs.items() if conv]
@@ -1274,13 +1275,21 @@ class ChatLink:
 
     async def _catch_up_in_turn(self, conv: str) -> int:
         async with self._turn():
-            try:
-                return await self.catch_up(conv)
-            except ChatError as e:      # a membership refusal was handled, against its epoch, by catch_up
-                log.debug("brindle: catching up %s was refused: %s", conv, e)
-            except Exception:  # noqa: BLE001 - unknown: nothing is deleted, the next connect catches up
-                log.debug("brindle: catching up %s failed", conv, exc_info=True)
-        return 0
+            applied = 0
+            while conv in self.members:
+                epoch = self._epoch_of(conv)
+                try:
+                    applied += await self.catch_up(conv)
+                except ChatError as e:      # catch_up handled membership refusals against their epoch
+                    log.debug("brindle: catching up %s was refused: %s", conv, e)
+                except Exception:  # noqa: BLE001 - unknown: nothing is deleted, the next connect catches up
+                    log.debug("brindle: catching up %s failed", conv, exc_info=True)
+                # Leaving clears old wakes. A wake after rejoining belongs to a fresh catch-up,
+                # still owned by this task so disconnect waits for it too.
+                if self._epoch_of(conv) == epoch or conv not in self._again:
+                    break
+                self._again.discard(conv)
+            return applied
 
     async def _since_joined(self, conv: str) -> None:
         """A conversation joined while connected: the bootstrap that listed it was read before its
