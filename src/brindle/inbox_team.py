@@ -321,18 +321,15 @@ def review_row(sub: str | None, doc_id: str) -> dict | None:
                      if r["kind"] == REVIEW and r["doc_id"] == doc_id), None)
 
 
-RELEASE_SKEW = 300     # seconds between a release's last_release.at and its Inbox row's created_at
-
-
 def _release_reason(db: DB | None, sub: str, row: dict) -> str | None:
     """An admin release's reason, from the plan's ownership block as last synced
     to one of ``sub``'s copies here (plan_shares.review's last_release): the feed
-    row holds only ids. Only the newest release by the notice's admin, made when
-    the notice was, counts: an older copy or an earlier release says nothing."""
+    row holds only ids. Require the same admin and release time. A nearby
+    release can belong to a different assignment of the same plan."""
     by = row["by"].sub if row.get("by") else None
     if db is None or by is None:
         return None
-    found: list[tuple[int, str]] = []
+    found: set[str] = set()
     for share in db.conn.execute("SELECT review FROM plan_shares WHERE doc_id=? AND owner=?", (row["doc_id"], sub)):
         try:
             review = json.loads(share["review"] or "{}")
@@ -344,10 +341,10 @@ def _release_reason(db: DB | None, sub: str, row: dict) -> str | None:
         who = last.get("by")
         who = who.get("id") if isinstance(who, dict) else who
         at, reason = last.get("at"), last.get("reason")
-        if who == by and isinstance(at, (int, float)) and abs(at - row["created_at"]) <= RELEASE_SKEW \
+        if who == by and row["created_at"] > 0 and not isinstance(at, bool) and at == row["created_at"] \
                 and isinstance(reason, str) and reason.strip():
-            found.append((at, reason))
-    return max(found)[1] if found else None
+            found.add(reason)
+    return found.pop() if len(found) == 1 else None
 
 
 def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
