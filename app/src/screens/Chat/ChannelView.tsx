@@ -307,7 +307,8 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
 
   return (seq: number) => {
     const s = state.current;
-    if (seq <= s.want) return;
+    // The same end can still be unread after a failed PUT. flush checks acknowledgements and in-flight work.
+    if (seq < s.want) return;
     s.want = seq;
     if (!s.later) flush();
   };

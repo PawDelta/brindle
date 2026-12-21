@@ -161,6 +161,45 @@ describe("Chat draft_isolation", () => {
     expect(routes).toEqual([]);
   });
 
+  it("failed_marker another look at the same end can mark it read after a failed PUT", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const store = createAppStore();
+      store.dispatch({ type: "chat_state", state: as("usr_a") });
+      const { client } = fakeChat([]);
+      const first = deferred<void>();
+      let attempts = 0;
+      client.chatRead = async (conv, seq) => {
+        const attempt = ++attempts;
+        if (attempt === 1) await first.promise;
+        if (attempt <= 2) throw new Error("offline");
+        return { conv, read_seq: seq, mentions: 0 };
+      };
+      const { result } = renderHook(() => useReadMarker(client, { conv: "c_general" }), {
+        wrapper: ({ children }) => <StoreContext.Provider value={store}>{children}</StoreContext.Provider>,
+      });
+      result.current(2);
+      await vi.advanceTimersByTimeAsync(READ_EVERY_MS);
+      result.current(2);
+      expect(attempts).toBe(1);
+      await act(async () => first.done());
+      await vi.advanceTimersByTimeAsync(READ_EVERY_MS);
+      expect(attempts).toBe(1);
+
+      await act(async () => result.current(2));
+      expect(attempts).toBe(2);
+      result.current(2);
+      await vi.advanceTimersByTimeAsync(READ_EVERY_MS - 1);
+      expect(attempts).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(store.getState().chat.convs.c_general.read_seq).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("stale_channel an outstanding read neither marks the next account nor sends its queued followup", async () => {
     vi.useFakeTimers();
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
