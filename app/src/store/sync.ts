@@ -5,6 +5,7 @@
 
 import type { DaemonClient } from "../api/client";
 import { EventStream, type EventStreamOptions } from "../api/events";
+import type { ChatState } from "./chat";
 import { BusyReads, snapshotTicket, type AppStore } from "./store";
 
 export interface SyncOptions {
@@ -24,15 +25,22 @@ export interface Sync {
   idle(): Promise<void>;
 }
 
+function inboxOwner(chat: ChatState) {
+  return chat.on && chat.org && chat.me?.sub ? { gen: chat.gen, org: chat.org, sub: chat.me.sub } : null;
+}
+
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
+  let awaitingOwner = false;
   const busy = new BusyReads(() => store.getState());
 
   /* True when the reads were answered busy and now wait for their lane to free. */
   const fetchOnce = async (): Promise<boolean> => {
     // `since`: what the bus had said when these reads began (a visual settled after it stays out).
-    const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since } = store.getState();
+    const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since, chat } = store.getState();
+    const chatOwner = inboxOwner(chat);
+    awaitingOwner = !chatOwner;
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
     const lanes = busy.mark();
@@ -55,7 +63,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
         return false;
       }
       busy.clear();
-      store.dispatch({ type: "snapshot", workspaces, inbox, began, since });
+      store.dispatch({ type: "snapshot", workspaces, inbox, began, since, chatOwner });
       return false;
     } catch (e) {
       // Busy: the rows shown stay, with no error, and the store stays stale: read again once the
@@ -104,10 +112,20 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       } else if (!busy.holding && store.getState().stale) void refresh();
     },
   });
+  // The first Inbox read can race chat startup. Read again under the known account,
+  // whether the unowned read has already landed or is still running.
+  const unsubscribe = store.subscribe(() => {
+    if (!awaitingOwner || !inboxOwner(store.getState().chat)) return;
+    awaitingOwner = false;
+    if (!busy.holding) void refresh();
+  });
   stream.start();
 
   return {
-    stop: () => stream.stop(),
+    stop: () => {
+      unsubscribe();
+      stream.stop();
+    },
     refresh,
     idle: async () => {
       while (running) await running;

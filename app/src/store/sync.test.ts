@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAppStore } from "./store";
 import { startSync } from "./sync";
+import { watchInbox } from "../screens/Inbox/notify";
 import { BASE_URL, FakeDaemon, flush, gatedConnect } from "../test/fakeDaemon";
 import { question, waiting, REPO, root, worker } from "../test/fixtures";
 import { DaemonClient, DaemonError } from "../api/client";
@@ -16,6 +17,74 @@ function setup() {
 }
 
 describe("startSync", () => {
+  const original = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" } } as const;
+  const other = { on: true, org: "o_acme", me: { sub: "u_other", notify: "all" } } as const;
+  const signedOut = { on: false, why_off: "signed_out" };
+  const mention = {
+    kind: "chat_mention", reason: "Mention", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
+    excerpt: "private excerpt", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 },
+  } as const;
+
+  it("seeds chat silently on the first owned Inbox read while announcing new non-chat rows", async () => {
+    const daemon = new FakeDaemon({ workspaces: [root, worker], inbox: [mention] });
+    const store = createAppStore();
+    const bodies: string[] = [];
+    let badge = 0;
+    onTestFinished(watchInbox(store, { notify: (_, body) => bodies.push(body), count: (n) => { badge = n; } }));
+    const sync = startSync({ client: daemon.client(), store, connect: daemon.connect });
+    onTestFinished(() => sync.stop());
+    await flush();
+    await sync.idle();
+    expect(store.getState()).toMatchObject({ synced: true, inbox: [] });
+
+    daemon.data.inbox = [mention, waiting];
+    store.dispatch({ type: "chat_state", state: original });
+    await sync.idle();
+    expect(badge).toBe(2);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toContain(mention.excerpt);
+
+    const key = "chat:c_general:5";
+    daemon.data.inbox = [mention, waiting, { ...mention, item_key: key, excerpt: "fresh mention", chat: { ...mention.chat, key, seq: 5 } }];
+    await sync.refresh();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain("fresh mention");
+  });
+
+  it.each([
+    ["sign-out", original, signedOut],
+    ["same-org switch", original, other],
+    ["initial sign-out", null, signedOut],
+    ["connecting to known account", { on: true, org: "o_acme" }, other],
+  ] as const)("keeps only non-chat updates from a read spanning %s", async (_, start, next) => {
+    const { daemon, client, store, sync } = setup();
+    if (start) store.dispatch({ type: "chat_state", state: start });
+    await flush();
+    await sync.idle();
+    const bodies: string[] = [];
+    let badge = 0;
+    onTestFinished(watchInbox(store, { notify: (_, body) => bodies.push(body), count: (n) => { badge = n; } }));
+    let finish!: (items: typeof daemon.data.inbox) => void;
+    vi.spyOn(client, "inbox").mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    vi.spyOn(client, "snapshot").mockResolvedValueOnce([root]);
+    const fresh = { ...mention, excerpt: "current account" };
+    daemon.data.inbox = [fresh];
+    const read = sync.refresh();
+    store.dispatch({ type: "chat_state", state: next });
+    let first: ReturnType<typeof store.getState> | undefined;
+    onTestFinished(store.subscribe(() => { first ??= store.getState(); }));
+    finish([waiting, mention]);
+    await read;
+    expect.soft(bodies.join(" ")).not.toContain("private excerpt");
+    expect.soft(badge).toBe(1);
+    expect.soft(first).toMatchObject({ workspaces: [root], inbox: [waiting] });
+    if (start !== original) {
+      if (!next.on) store.dispatch({ type: "chat_state", state: other });
+      await sync.idle();
+      expect(store.getState().inbox).toEqual([fresh]);
+    }
+  });
+
   it.each(["plan offer", "visual answer", "visual dismiss", "visual read", "plan verdict"])("does not restore a settled %s from an older refresh", async (action) => {
     const { daemon, client, store, sync } = setup();
     await flush();
