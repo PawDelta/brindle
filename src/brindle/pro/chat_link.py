@@ -1659,6 +1659,26 @@ class ChatLink:
         conn = self._conn
         used_wake = False
         while True:
+            try:
+                await self._read_person_pages()
+                return
+            except Exception as e:
+                if isinstance(e, ChatError) and (
+                    e.code == "account_changed" or (e.status < 500 and e.status not in (408, 429))
+                ):
+                    raise
+                # Spend at most one pending wake. With none left, reconnect with backoff
+                # from the last applied cursor even if no further notification arrives.
+                if not used_wake and self._person_again:
+                    used_wake = True
+                    continue
+                if conn is not None and conn is self._conn:
+                    self._dropped = True
+                    await _shut(conn)
+                raise
+
+    async def _read_person_pages(self) -> None:
+        while True:
             self._person_again = False
             if self.off is not None:
                 # Off here: the cache, cursor included, is gone. The bootstrap says whether it came on.
@@ -1673,27 +1693,15 @@ class ChatLink:
             cursor = int(await self._db(chat_cache.person, self.org, "cursor") or 0)
             try:
                 page = await self._server(self.api.person_events, cursor)
-            except Exception as e:
+            except ChatError as e:
                 # A refusal that means off (a server that closes the person log with Team chat) is that
                 # word itself. Read once: a bootstrap that answers all the same waits for the next event.
-                if isinstance(e, ChatError) and e.code in OFF:
-                    await self.settings_changed()
-                    if self._person_again:
-                        continue
-                    return
-                if isinstance(e, ChatError) and (
-                    e.code == "account_changed" or (e.status < 500 and e.status not in (408, 429))
-                ):
+                if e.code not in OFF:
                     raise
-                # Spend one pending wake here. If that read also fails, let reconnect's backoff
-                # take over even when more notifications keep arriving during each fetch.
-                if not used_wake and self._person_again:
-                    used_wake = True
+                await self.settings_changed()
+                if self._person_again:
                     continue
-                if used_wake and conn is not None and conn is self._conn:
-                    self._dropped = True
-                    await _shut(conn)
-                raise
+                return
             events = sorted((e for e in page.get("events") or []
                              if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
                             key=lambda e: e["seq"])

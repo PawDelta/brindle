@@ -1129,6 +1129,46 @@ class SettingsApi(FakeApi):
         return {"v": 1, "org": ORG, "person": "usr_me", "seq": seq, "t": "settings"}
 
 
+@pytest.mark.parametrize("failure", [
+    pytest.param("person_events", marks=pytest.mark.variant(
+        "a failed fetch must reconnect even when no second wake arrives to start another read"
+    )),
+    pytest.param("bootstrap", marks=pytest.mark.variant("a fetched settings event can fail during application")),
+])
+def test_person_single_wake_recovers_lost_access_after_transient_failure(failure):
+    api = SettingsApi(convs={"c_general": []})
+    db = DB()
+    original = FakeConnection([])
+
+    class Link(ChatLink):
+        failed = False
+
+        async def _server(self, fn, *args):
+            if api.person and not self.failed and fn == getattr(api, failure):
+                self.failed = True
+                raise ChatError(503, "unavailable")
+            return await super()._server(fn, *args)
+
+    link = Link(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+
+    async def scenario():
+        await link.refresh()
+        link._conn = original
+        assert "c_general" in link.members
+        api.members["c_general"] = False
+        event = api.change(1, private_channels=False)
+        await link.handle(json.dumps({"type": "data", "event": event}))
+        await link._person
+        assert link.failed and chat_cache.person(db, ORG, "cursor") == 0
+        assert original.closed and link._dropped
+        await link.resume()
+
+    asyncio.run(scenario())
+    assert "c_general" not in link.members
+    assert chat_cache.conv_row(db, ORG, "c_general") is None
+    assert chat_cache.person(db, ORG, "cursor") == 1
+
+
 def test_settings_off_1_2_a_settings_event_reads_the_bootstrap_again_and_follows_the_switch():
     # An admin's change reaches a member as a `settings` person event (server.md, PersonEvent): the
     # member's create form and sidebar follow it. Switched off, the person log itself is refused, and that
