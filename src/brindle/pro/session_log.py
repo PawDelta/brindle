@@ -1044,11 +1044,14 @@ def request_of(db: DB, root_id: str) -> dict[str, Any] | None:
     return got if isinstance(got, dict) and got.get("request") else None
 
 
-def session_for_request(db: DB, request: str) -> str | None:
-    """The session (root agent id) started for ``request`` on this machine, or None."""
+def session_for_request(db: DB, org: str, sub: str, request: str) -> str | None:
+    """The session (root agent id) that ``sub`` of ``org`` started for ``request`` on this machine, or None.
+    The database can be shared by several accounts: only a mark naming all three is that person's, and a
+    mark without an org or owner is nobody's."""
     for row in db.marks_of_kind(REQUEST_MARK):
         try:
-            if json.loads(row["value"]).get("request") == request:
+            made = json.loads(row["value"])
+            if (made.get("org"), made.get("sub"), made.get("request")) == (org, sub, request):
                 return str(row["agent_id"])
         except (ValueError, AttributeError):
             continue
