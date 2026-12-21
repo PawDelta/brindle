@@ -179,17 +179,22 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
 
 
-@pytest.mark.parametrize("failures, rejoin, silent", [
-    pytest.param(1, False, True, id="silent", marks=pytest.mark.variant(
+@pytest.mark.parametrize("failures, wake", [
+    pytest.param(1, "silent", id="silent", marks=pytest.mark.variant(
         "A single wake must catch up even when the live socket sends nothing after the failed GET"
     )),
-    pytest.param(1, False, False, marks=pytest.mark.variant(
-        "Coalesced kicks still recover a failed fetch without a live socket"
+    pytest.param(1, "joined", id="joined", marks=pytest.mark.variant(
+        "A failed confirmation read can miss a post before the client learns its head"
     )),
-    (2, False, False),
-    pytest.param(1, True, False, id="rejoin"),
+    pytest.param(1, "coalesced", marks=pytest.mark.variant(
+        "Coalesced kicks recover a failed fetch without reconnecting"
+    )),
+    pytest.param(2, "coalesced", id="persistent", marks=pytest.mark.variant(
+        "Repeated notifications during an outage must lead to backoff after one coalesced read"
+    )),
+    pytest.param(1, "rejoin", id="rejoin"),
 ])
-def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoin, silent):
+def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, wake):
     conv = "c_general"
     log = [message(conv, n, str(n)) for n in range(1, 5)]
     api = FakeApi(convs={conv: log})
@@ -206,11 +211,11 @@ def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoi
             if fn == api.events:
                 self.reads += 1
                 if self.reads <= failures:
-                    if rejoin:
+                    if wake == "rejoin":
                         await self.drop(conv)
                         self.members.add(conv)
                         chat_cache.apply_events(db, ORG, conv, log[:2], head=2)
-                    if not silent:
+                    if wake in ("coalesced", "rejoin"):
                         await notify(3)
                         await notify(4)
                     if failures == 2:
@@ -218,21 +223,29 @@ def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoi
                     raise OSError("offline")
             return await super()._server(fn, *args)
 
-    link = InterruptedLink(api, FakeTransport(), clock=FakeClock())
+    link = InterruptedLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
     link.members.add(conv)
 
     async def scenario():
-        if silent:
-            link._conn = FakeConnection([])
-        await notify(2)
-        catching = link._catching[conv]
-        await catching
-        assert link._catching[conv] is catching
+        original = link._conn = FakeConnection([])
+        if wake == "joined":
+            await link._since_joined(conv)
+        else:
+            await notify(2)
+            catching = link._catching[conv]
+            await catching
+            assert link._catching[conv] is catching
+        if wake in ("silent", "joined") or failures == 2:
+            assert original.closed and link._dropped
+            assert link.reads == failures and cached(db, conv) == [1]
+            await link.resume()
+        else:
+            assert not original.closed and not link._dropped
         await link.stop()
 
     asyncio.run(scenario())
-    assert cached(db, conv) == ([1, 2, 3, 4] if failures == 1 else [1])
-    assert link.reads == 2
+    assert cached(db, conv) == [1, 2, 3, 4]
+    assert link.reads == failures + 1
 
 
 class JoiningApi(FakeApi):

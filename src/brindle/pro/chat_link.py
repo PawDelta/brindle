@@ -1339,22 +1339,37 @@ class ChatLink:
                 self._again.discard(conv)
             return applied
 
+    @staticmethod
+    def _transient_read(error: Exception) -> bool:
+        return not isinstance(error, ChatError) or (
+            error.code not in ("not_a_member", "account_changed")
+            and (error.status >= 500 or error.status in (408, 429))
+        )
+
+    async def _reconnect(self, conn: live_docs.Connection | None) -> None:
+        """End only the affected connection, keeping the run loop's growing backoff."""
+        if conn is not None and conn is self._conn and not self._dropped:
+            self._dropped = True
+            await _shut(conn)
+
     async def _since_joined(self, conv: str) -> None:
         """A conversation joined while connected: the bootstrap that listed it was read before its
         subscription was confirmed, and a message posted in between reached no socket here. One read
         from ``have`` learns the server's head; the usual catch-up takes any further pages."""
         if conv not in self.members:
             return
-        epoch = self._epoch_of(conv)
+        epoch, conn = self._epoch_of(conv), self._conn
         async with self._serial(conv):
             have = int((await self._db(chat_cache.conv_row, self.org, conv) or {}).get("have") or 0)
             try:
                 page = await self._server(self.api.events, conv, have, PAGE)
-            except Exception as e:  # noqa: BLE001 - the next thin event or connect catches up transient failures
+            except Exception as e:  # noqa: BLE001 - a failed confirmation may be the only read of the head
                 if isinstance(e, ChatError) and (e.code == "not_a_member" or e.status == 404):
                     got = _REMOVED
                 else:
                     log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
+                    if self._transient_read(e) and self._epoch_of(conv) == epoch and conv in self.members:
+                        await self._reconnect(conn)
                     return
             else:
                 self.stats["fetches"] += 1
@@ -1377,7 +1392,7 @@ class ChatLink:
         ``have``. Returns how many events were applied."""
         applied, owed = 0, True
         conn = self._conn
-        used_extra_read = False
+        used_wake = False
         live = self.still_member(conv)
         epoch = self._epoch_of(conv)
         while live():
@@ -1401,18 +1416,14 @@ class ChatLink:
                     try:
                         page = await self._server(self.api.events, conv, have, PAGE)
                     except Exception as e:
-                        if isinstance(e, ChatError) and (
-                            e.code in ("not_a_member", "account_changed")
-                            or (e.status < 500 and e.status not in (408, 429))
-                        ):
+                        if not self._transient_read(e) or not live():
                             raise
-                        # A live socket may never send another wake. Share one extra read with
-                        # any coalesced kicks, leaving a disconnected socket to the next bootstrap.
-                        connected = conn is not None and conn is self._conn
-                        if used_extra_read or not live() or (not connected and conv not in self._again):
+                        # Spend at most one coalesced wake. A silent socket may never send another.
+                        if used_wake or conv not in self._again:
+                            await self._reconnect(conn)
                             raise
                         self._again.discard(conv)
-                        used_extra_read = owed = True
+                        used_wake = owed = True
                         continue
                     self.stats["fetches"] += 1
                     got = await self._take_page(conv, epoch, page, have)
@@ -1724,18 +1735,14 @@ class ChatLink:
                 await self._read_person_pages()
                 return
             except Exception as e:
-                if isinstance(e, ChatError) and (
-                    e.code == "account_changed" or (e.status < 500 and e.status not in (408, 429))
-                ):
+                if not self._transient_read(e):
                     raise
                 # Spend at most one pending wake. With none left, reconnect with backoff
                 # from the last applied cursor even if no further notification arrives.
                 if not used_wake and self._person_again:
                     used_wake = True
                     continue
-                if conn is not None and conn is self._conn:
-                    self._dropped = True
-                    await _shut(conn)
+                await self._reconnect(conn)
                 raise
 
     async def _read_person_pages(self) -> None:
