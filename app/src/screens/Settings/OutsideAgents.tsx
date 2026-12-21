@@ -78,8 +78,7 @@ function AccountAgents({ client, channels, canControl, account }: OutsideAgentsP
   const [name, setName] = useState("");
   const [callback, setCallback] = useState("");
   const [addGrants, setAddGrants] = useState<ChatGrantsDTO>({});
-  const [editGrants, setEditGrants] = useState<ChatGrantsDTO>({});
-  const [editing, setEditing] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ChatAgentDTO | null>(null);
   const [token, setToken] = useState<{ agent: string; token: string } | null>(null);
   const [turn, setTurn] = useState(0);
 
@@ -119,20 +118,22 @@ function AccountAgents({ client, channels, canControl, account }: OutsideAgentsP
         <div key={a.agent} className="border-t border-line px-s2 py-s1" data-testid="outside-agent" data-agent={a.agent}>
           <div className="flex flex-wrap items-baseline justify-between gap-s2">
             <div><h3 className="text-sm font-medium">{a.name || a.agent}</h3><p className="text-xs text-ink-3" data-testid="agent-grants">{grantsLine(a.grants)}</p></div>
-            {canControl && editing !== a.agent && (
+            {canControl && editing?.agent !== a.agent && (
               <div className="flex gap-1">
-                <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => { setEditing(a.agent); setEditGrants(a.grants ?? {}); }}>Change</button>
+                <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => setEditing(a)}>Change</button>
                 <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => run(() => client.chatRotateAgent(a.agent, account))}>New token</button>
                 <button type="button" className={`${danger} text-xs`} disabled={busy} onClick={() => run(() => client.chatRevokeAgent(a.agent, account))}>Revoke</button>
               </div>
             )}
           </div>
-          {editing === a.agent && (
+          {editing && editing.agent === a.agent && (
             <div className="mt-s1 grid gap-s1">
-              <GrantsForm grants={editGrants} channels={channels} onChange={setEditGrants} />
+              <GrantsForm grants={editing.grants ?? {}} channels={channels} onChange={(grants) => setEditing({ ...editing, grants })} />
+              {editing.version !== a.version && <p role="alert">These grants changed. Cancel and reopen to review them.</p>}
               <div className="flex justify-end gap-s1">
                 <button type="button" className={quiet} disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
-                <button type="button" className={main} disabled={busy || !a.version} onClick={() => run(() => client.chatPatchAgent(a.agent, { grants: editGrants, if_version: a.version ?? 0 }, account), () => setEditing(null))}>Save</button>
+                <button type="button" className={main} disabled={busy || !editing.version || editing.version !== a.version}
+                  onClick={() => run(() => client.chatPatchAgent(a.agent, { grants: editing.grants ?? {}, if_version: editing.version! }, account), () => setEditing(null))}>Save</button>
               </div>
             </div>
           )}

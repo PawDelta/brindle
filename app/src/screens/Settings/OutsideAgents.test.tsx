@@ -33,7 +33,9 @@ function setup() {
   </StoreContext.Provider>;
   store.dispatch({ type: "chat_state", state: chat("alice") });
   const { rerender } = render(panel("alice"));
-  return { client, switchActor(sub: string) {
+  return { client, revokeLibrary() {
+    agents = agents.map((a) => a.agent === "a1" ? { ...a, grants: {}, version: 4 } : a);
+  }, switchActor(sub: string) {
     store.dispatch({ type: "chat_state", state: chat(sub) });
     rerender(panel(sub));
   } };
@@ -47,6 +49,23 @@ const rowOf = (agent: string) => waitFor(() => {
 });
 
 describe("OutsideAgents grant_forms", () => {
+  it("requires reopening a grant draft when a refresh reveals a revocation", async () => {
+    const { revokeLibrary } = setup();
+    const row = await rowOf("a1");
+    fireEvent.click(within(row).getByRole("button", { name: "Change" }));
+    expect(select(row, "Library").value).toBe("read");
+    revokeLibrary();
+    fireEvent.click(screen.getByRole("button", { name: "Register an agent" }));
+    const form = screen.getByRole("button", { name: "Register" }).closest("form")!;
+    fireEvent.change(within(form).getByRole("textbox", { name: "Name" }), { target: { value: "Beta" } });
+    fireEvent.submit(form);
+    await rowOf("a2");
+    expect((within(row).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Change" }));
+    expect(select(row, "Library").value).toBe("none");
+  });
+
   it("discards a deferred token and open form when the actor changes", async () => {
     const { client, switchActor } = setup();
     let finish!: (agent: ChatAgentDTO) => void;
