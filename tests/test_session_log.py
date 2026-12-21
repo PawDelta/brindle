@@ -647,6 +647,35 @@ def test_failed_persistence_replays_batch_on_next_tick(tmp_path, monkeypatch):
     assert logged_texts(db) == ["saved", "interrupted", "later"]
 
 
+@pytest.mark.parametrize("unlinked", [
+    pytest.param(False, marks=pytest.mark.variant("A paused session's backlog over one batch is drained before "
+                                                  "its finish")),
+    pytest.param(True, marks=pytest.mark.variant("A session whose channel stopped linking it shares nothing more "
+                                                 "at its finish")),
+])
+def test_final_batch_of_a_paused_native_session_is_uploaded_before_its_finish(tmp_path, monkeypatch, unlinked):
+    from brindle.native.events import EventLog
+
+    db = DB()
+    log_file = EventLog(native_session(db, tmp_path, monkeypatch))
+    running = {"root_1": db.get_agent("root_1")}
+    uploader = session_log.Uploader(lambda: db, live=lambda db: running, holds=object())
+    uploader.org = "org_1"
+    uploader.tick(1)                    # offered: the log is shared from here on
+    texts = [f"e{i}" for i in range(2 * session_log.LOG_BATCH + 1)]
+    for text in texts:                  # written between ticks, the last one just before the pause
+        log_file.record("assistant", text=text)
+    if unlinked:
+        _link(db, "org_1", None)        # the owner left the channel (or it unlinked the repository)
+    running.clear()                     # paused (or done): no longer among the live sessions
+    uploader.tick(2)
+
+    rows = [(tail, json.loads(payload)) for tail, payload in db.conn.execute(
+        "SELECT tail, payload FROM plan_outbox WHERE kind='session' AND tail IN ('/log','/status') ORDER BY seq")]
+    assert logged_texts(db) == ([] if unlinked else texts)
+    assert rows[-1][0] == "/status" and rows[-1][1]["state"] == "finished"      # the finish goes last
+
+
 @pytest.mark.parametrize("restart", [
     pytest.param(False, marks=pytest.mark.variant("The running uploader's cached follower must not read past privacy")),
     pytest.param(True, marks=pytest.mark.variant("A restart reads from the saved log_seq, not the cached follower")),

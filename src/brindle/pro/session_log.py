@@ -856,6 +856,10 @@ class Uploader:
                                           (org,)).fetchall():
             if root_id not in live:        # it ended (or paused): finished, until it is offered again
                 try:
+                    self.drain_log(db, root_id)
+                except Exception:  # noqa: BLE001 - what can't be read now is not shared; the finish still goes
+                    log.debug("brindle: a finishing session's last log events weren't queued", exc_info=True)
+                try:
                     _finish_offer(db, root_id, now)
                 except ValueError:
                     with db.tx() as c:
@@ -887,9 +891,24 @@ class Uploader:
         settle_permissions(db, root_id, holds)
         self.upload_log(db, root_id)
 
-    def upload_log(self, db: DB, root_id: str) -> int:
+    def drain_log(self, db: DB, root_id: str) -> int:
+        """At a session's finish: every event still to share, through the transcript's end as it stands now,
+        in as many batches as that takes, so nothing written since the last tick is left behind. Each batch
+        is checked as a tick's is: once the session is private or no longer offered, nothing more goes."""
+        end = _transcript_end(db, root_id)
+        queued = 0
+        while True:
+            before = int((row(db, root_id) or {}).get("log_seq") or 0)
+            if before >= end:
+                return queued
+            queued += self.upload_log(db, root_id, until=end)
+            if int((row(db, root_id) or {}).get("log_seq") or 0) <= before:     # refused or nothing read
+                return queued
+
+    def upload_log(self, db: DB, root_id: str, *, until: int | None = None) -> int:
         """A native session's new transcript events, queued for its log; a terminal CLI's session has no
-        structured log and uploads status only. How many events were queued."""
+        structured log and uploads status only. ``until``: read no event past this seq. How many events
+        were queued."""
         from brindle.daemon.routes_read import native_events_path
         from brindle.native import events as native_events
         from brindle.service.errors import ServiceError
@@ -912,7 +931,11 @@ class Uploader:
         # after privacy can leave it behind. In either case resume from the committed boundary.
         if follower is None or str(follower.path) != path or follower.seq != since:
             follower = self._followers[root_id] = native_events.Follower(path, since)
-        events = [e for e in follower.events(LOG_BATCH) if e.get("type") != "delta"]
+        # Seqs are consecutive, so a limit of ``until - since`` stops at ``until`` (or before it, at a gap).
+        limit = LOG_BATCH if until is None else min(LOG_BATCH, until - since)
+        if limit <= 0:
+            return 0
+        events = [e for e in follower.events(limit) if e.get("type") != "delta"]
         if not events and follower.seq == int(found.get("log_seq") or 0):
             return 0
         with _lock(root_id), db.tx() as c:
