@@ -585,7 +585,7 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
         link = signed_in(monkeypatch, api)
         asyncio.run(link.drain_outbox())
         asyncio.run(link.drain_outbox())
-        assert launched == [] and session_log.session_for_request(db, "req_1") is None
+        assert launched == [] and session_log.session_for_request(db, ORG, "usr_me", "req_1") is None
         assert api.requests["req_1"]["state"] == "failed"
     elif when != "retired":
         if when == "raced":
@@ -625,7 +625,7 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
             monkeypatch.setattr(sessions.workspaces, "checkout_for", switched_once_placed)
         client.post("/v1/chat/requests/req_1/act", json={"action": "accept", "expect": "submitted", "repo": repo})
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())
-        assert launched == [] and session_log.session_for_request(db, "req_1") is None
+        assert launched == [] and session_log.session_for_request(db, ORG, "usr_me", "req_1") is None
         assert api.requests["req_1"]["state"] == "failed"
         if when == "swapped_at_creation":
             assert db.workspace_by_path(str(mine)) is None      # nothing registered, nor done, in the clone
@@ -649,7 +649,7 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
         asyncio.run(signed_in(monkeypatch, api).drain_outbox())
         root, = launched
         ws = db.get_workspace(db.get_agent(root).workspace_id)
-        assert root != reserved and session_log.session_for_request(db, "req_1") == root
+        assert root != reserved and session_log.session_for_request(db, ORG, "usr_me", "req_1") == root
         assert ws.path != made and ws.branch == f"{branch}-2"       # a new branch and worktree of its own
         assert db.get_agent(reserved).status == "failed"
         assert (mine / "README.md").read_text() == "the person's unsaved work\n"
