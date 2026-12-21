@@ -195,7 +195,81 @@ def _floor(c: sqlite3.Connection, org: str, conv: str, floor: int) -> list[str]:
     c.execute(f"DELETE FROM chat_messages WHERE org=? AND {below}", (org, conv, floor, floor))
     c.execute("UPDATE chat_convs SET floor=?, have=MAX(have, ?), head=MAX(head, ?) WHERE org=? AND conv=?",
               (floor, floor - 1, floor - 1, org, conv))
+    _prune_owed(c, org)
     return paths
+
+
+def _prune_owed(c: sqlite3.Connection, org: str) -> None:
+    """Owed mail goes with its pointer's row: once the floor or retention removed it, nothing is delivered."""
+    c.execute("DELETE FROM chat_owed_mail WHERE org=? AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE "
+              "m.org=chat_owed_mail.org AND m.conv=chat_owed_mail.conv AND m.thread=0 "
+              "AND m.seq=chat_owed_mail.seq AND m.kind='thread')", (org,))
+
+
+def owed_mail(db: DB, org: str, conv: str) -> list[dict]:
+    """The applied ``thread`` pointers whose reply is still owed to an offered session (``chat_owed_mail``),
+    as their events, in sequence order."""
+    rows = db.conn.execute("SELECT m.message FROM chat_owed_mail o JOIN chat_messages m ON m.org=o.org "
+                           "AND m.conv=o.conv AND m.thread=0 AND m.seq=o.seq AND m.kind='thread' "
+                           "WHERE o.org=? AND o.conv=? AND o.settled=0 AND m.message!='' ORDER BY o.seq",
+                           (org, conv)).fetchall()
+    events = []
+    for row in rows:
+        try:
+            event = json.loads(row[0])
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+def owed_state(db: DB, org: str, conv: str, seq: int) -> tuple[bool, set[str]] | None:
+    """``(settled, sessions already given the reply)`` of the pointer at ``seq``; None if none is recorded."""
+    row = db.conn.execute("SELECT settled, done FROM chat_owed_mail WHERE org=? AND conv=? AND seq=?",
+                          (org, conv, int(seq))).fetchone()
+    if row is None:
+        return None
+    try:
+        done = {str(s) for s in json.loads(row[1] or "[]")}
+    except (ValueError, TypeError):
+        done = set()
+    return bool(row[0]), done
+
+
+def owed_delivered(db: DB, org: str, conv: str, seq: int, root_id: str) -> None:
+    """The pointer's reply reached session ``root_id``: a later attempt skips it."""
+    with db.tx() as c:
+        row = c.execute("SELECT done FROM chat_owed_mail WHERE org=? AND conv=? AND seq=?",
+                        (org, conv, int(seq))).fetchone()
+        if row is None:
+            return
+        try:
+            done = [str(s) for s in json.loads(row[0] or "[]")]
+        except (ValueError, TypeError):
+            done = []
+        if root_id not in done:
+            done.append(root_id)
+        c.execute("UPDATE chat_owed_mail SET done=? WHERE org=? AND conv=? AND seq=?",
+                  (json.dumps(done), org, conv, int(seq)))
+
+
+def owed_settled(db: DB, org: str, conv: str, seq: int) -> None:
+    """Nothing more is owed for the pointer at ``seq``."""
+    with db.tx() as c:
+        c.execute("UPDATE chat_owed_mail SET settled=1 WHERE org=? AND conv=? AND seq=?", (org, conv, int(seq)))
+
+
+def reply_gone(db: DB, org: str, conv: str, root: int, seq: int) -> bool:
+    """Whether reply ``seq`` of thread ``root`` is deleted, as the cache has it, or its thread is cut by the
+    floor: nothing of it is ever delivered."""
+    row = db.conn.execute("SELECT floor FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone()
+    if row is None or int(root) < int(row[0]):
+        return True
+    if db.conn.execute("SELECT 1 FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq=? AND deleted=1",
+                       (org, conv, int(root), int(seq))).fetchone():
+        return True
+    return _tombstoned(db.conn, org, conv, root, seq)
 
 
 def _drop_message_files(c: sqlite3.Connection, org: str, conv: str, thread: int, seq: int) -> list[str]:
@@ -242,6 +316,9 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
         if floor:
             paths += _floor(c, org, conv, floor)
         have = int(c.execute("SELECT have FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone()[0])
+        # A pointer's reply is delivered after this commits (session_log.deliver_mail): owed until then.
+        offered = c.execute("SELECT 1 FROM chat_sessions WHERE org=? AND conv=? AND private=0 LIMIT 1",
+                            (org, conv)).fetchone() is not None
         for event in sorted(events, key=lambda e: int(e["seq"])):
             seq = int(event["seq"])
             if seq <= have:
@@ -259,6 +336,9 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
                 paths += _delete(c, org, conv, event["target"], int(event.get("root") or 0))
             elif event.get("t") == "thread" and isinstance(event.get("root"), int):
                 _replied(c, org, conv, event["root"], int(event.get("thread_seq") or 0), int(event.get("at") or 0))
+                if offered:
+                    c.execute("INSERT OR IGNORE INTO chat_owed_mail (org, conv, seq) VALUES (?, ?, ?)",
+                              (org, conv, seq))
             elif event.get("t") == "edit" and isinstance(event.get("target"), int):
                 c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
                           (org, conv, event["root"] if isinstance(event.get("root"), int) else 0, event["target"]))
@@ -842,7 +922,7 @@ def _forget(c: sqlite3.Connection, org: str, conv: str) -> None:
     """A conversation's rows, inside the caller's transaction; its waiting outbox rows become refused."""
     from brindle import plan_outbox
 
-    for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads"):
+    for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_owed_mail"):
         c.execute(f"DELETE FROM {table} WHERE org=? AND conv=?", (org, conv))
     plan_outbox.refuse_chat(c, f"{org}/{conv}")
     _mark_removed(c, org, conv)
@@ -906,6 +986,7 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
                 c.execute("DELETE FROM chat_files WHERE org=? AND file=?", (org, file))
                 paths.append(path)
         gone = c.execute("DELETE FROM chat_messages WHERE org=? AND at>0 AND at<?", (org, before)).rowcount
+        _prune_owed(c, org)
         # Staged copies no message will send (a post never sent, or a discarded one) expire with the rest.
         plan_outbox.sweep_abandoned_files(c, f"{org}/", before)
     _unlink(paths)
@@ -952,7 +1033,7 @@ def forget_org(db: DB, org: str) -> None:
 
     with db.tx() as c:
         _keep_legacy_heads(db, org)
-        for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_person"):
+        for table in ("chat_convs", "chat_messages", "chat_files", "chat_rereads", "chat_owed_mail", "chat_person"):
             c.execute(f"DELETE FROM {table} WHERE org=?", (org,))
         plan_outbox.refuse_chat(c, f"{org}/", prefix=True)
         # The owner rows above are how the next sign-in discovers unfinished

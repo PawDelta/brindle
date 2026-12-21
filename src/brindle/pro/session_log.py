@@ -722,83 +722,132 @@ def _mentions(message: dict, me: str) -> dict[str, str]:
             if isinstance(m, dict) and m.get("sub") == me and isinstance(m.get("session"), str)}
 
 
+_mail_locks = [threading.Lock() for _ in range(64)]
+
+
+def _mail_lock(org: str, conv: str, pointer: int) -> threading.Lock:
+    """Held while one pointer's reply is delivered: the next connection's attempt and the first one still
+    in flight (blocked on a pane) then never both deliver it."""
+    key = f"{org}\0{conv}\0{pointer}".encode()
+    return _mail_locks[int.from_bytes(hashlib.sha256(key).digest()[:4], "big") % len(_mail_locks)]
+
+
 def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None,
-                 fill: Callable[[int, int], Any] | None = None, live: Callable[[], bool] | None = None) -> int:
+                 fill: Callable[[int, int], Any] | None = None, live: Callable[[], bool] | None = None,
+                 *, owed: bool = False) -> int:
     """Newly applied events of a conversation: a message that mentions one of the person's own offered
     sessions is queued for that session's lead, and a reply in a thread answering a question a session
     asked there (its root, or a reply before it) is a notice to it; both through ``gates.tell_remote``, as a
     teammate's information. ``fill(root, through)`` first reads a thread's replies into the cache, through
-    reply ``through``, to resolve mentions and any preceding question. ``live()``
+    reply ``through``, to resolve mentions and any preceding question, and gives False when the server
+    could not be read. ``live()``
     (``ChatLink.still_member`` for the membership the events were applied in) is checked before each
     delivery: once the person left or was removed, nothing more is queued, though the cache may still
-    hold the conversation while it is dropped. How many were queued."""
-    from brindle import gates
-
+    hold the conversation while it is dropped. A pointer recorded as owed (``chat_cache.owed_mail``) stays
+    owed while its thread could not be read, and is settled once the reply was delivered, deleted or cut;
+    each session is given a reply once. With ``owed`` (a later attempt at what is still owed), a pointer
+    that is not owed is skipped. How many were queued."""
     if not me:
         return 0
     still = live or (lambda: True)
     filled: set[int] = set()
+    unread: set[int] = set()        # threads whose read failed (``fill`` gave False)
     try:
         name = json.loads((chat_cache.conv_row(db, org, conv) or {}).get("row") or "{}").get("name") or None
     except (ValueError, AttributeError):
         name = None
     queued = 0
     for e in events:
-        asked = {}
-        thread = 0
         if e.get("t") == "message":
+            if owed:
+                continue
             seq = e.get("seq")
             if not isinstance(seq, int) or seq <= 0:
                 continue
-            message = e
             ref = f"chat:{e.get('id') or conv + ':' + str(seq)}"
-        elif e.get("t") == "thread" and isinstance(e.get("root"), int):
+            got, stopped = _deliver_one(db, org, conv, e, e, {}, 0, seq, ref, me, name, still, set())
+        elif e.get("t") == "thread" and isinstance(e.get("root"), int) and isinstance(e.get("seq"), int):
             seq = int(e.get("thread_seq") or 0)
             if e["root"] <= 0 or seq <= 0:
                 continue
+            if owed and (chat_cache.owed_state(db, org, conv, e["seq"]) or (True, set()))[0]:
+                continue        # not owed, or settled already: the fill is not needed for it
             if fill is not None and e["root"] not in filled:
                 filled.add(e["root"])
                 # Once per thread, through its newest reply among these, so each finds the question before it.
-                fill(e["root"], max(int(t.get("thread_seq") or 0) for t in events
-                                    if t.get("t") == "thread" and t.get("root") == e["root"]))
+                if fill(e["root"], max(int(t.get("thread_seq") or 0) for t in events
+                                       if t.get("t") == "thread" and t.get("root") == e["root"])) is False:
+                    unread.add(e["root"])
             thread = e["root"]
-            message = _cached_message(db, org, conv, seq, thread=thread) or {}
-            asked = _question_before(db, org, conv, e["root"], seq)
-            ref = f"chat:{conv}:{e['root']}:{seq}"
+            with _mail_lock(org, conv, e["seq"]):
+                state = chat_cache.owed_state(db, org, conv, e["seq"])
+                if (state is None and owed) or (state is not None and state[0]):
+                    continue    # delivered meanwhile by another attempt, or not owed to a later one
+                message = _cached_message(db, org, conv, seq, thread=thread) or {}
+                if state is not None and not message:
+                    if chat_cache.reply_gone(db, org, conv, thread, seq):
+                        chat_cache.owed_settled(db, org, conv, e["seq"])
+                        continue
+                    if thread in unread:
+                        continue    # the thread could not be read: still owed, for the next connect
+                asked = _question_before(db, org, conv, thread, seq)
+                ref = f"chat:{conv}:{thread}:{seq}"
+                done = state[1] if state is not None else set()
+                pointer = e["seq"] if state is not None else None
+                got, stopped = _deliver_one(db, org, conv, e, message, asked, thread, seq, ref, me, name, still,
+                                            done, pointer=pointer)
+                if not stopped and pointer is not None:
+                    chat_cache.owed_settled(db, org, conv, pointer)
         else:
             continue
-
-        by = message.get("by") if isinstance(message.get("by"), dict) else e.get("by")
-        by = by if isinstance(by, dict) else {}
-        notices = {}
-        asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
-        if asker.get("sub") == me and isinstance(asker.get("session"), str):
-            _, handle, _ = _who(by)
-            notices[asker["session"]] = f"{handle} answered your question in its thread."
-        # A direct mention gives the asker the reply itself instead of a second notice.
-        mentions = _mentions(message, me)
-        notices.update(mentions)
-        for root_id, text in sorted(notices.items()):
-            if not root_id or offered_channel(db, root_id) != (org, conv):
-                continue
-            sender = by
-            if root_id in mentions:
-                # A previous delivery can block on a pane while the message or reply changes.
-                current = _cached_message(db, org, conv, seq, thread=thread)
-                if not current or (message.get("id") and current.get("id") != message["id"]):
-                    continue
-                text = _mentions(current, me).get(root_id, "")
-                if not text or not isinstance(current.get("by"), dict):
-                    continue
-                sender = current["by"]
-            if sender.get("sub") == me and sender.get("session") == root_id:
-                continue
-            kind, handle, tag = _who(sender)
-            if not still() or _owner(db, org) != me:
-                return queued
-            gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
-            queued += 1
+        queued += got
+        if stopped:
+            return queued
     return queued
+
+
+def _deliver_one(db: DB, org: str, conv: str, e: dict, message: dict, asked: dict, thread: int, seq: int,
+                 ref: str, me: str, name: str | None, still: Callable[[], bool], done: set[str], *,
+                 pointer: int | None = None) -> tuple[int, bool]:
+    """One message's mentions and answer notice (``deliver_mail``), skipping the sessions in ``done``; with
+    ``pointer``, each session given it is recorded on that owed pointer. ``(how many were queued, whether
+    it stopped because the person left or another account signed in)``."""
+    from brindle import gates
+
+    queued = 0
+    by = message.get("by") if isinstance(message.get("by"), dict) else e.get("by")
+    by = by if isinstance(by, dict) else {}
+    notices = {}
+    asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
+    if asker.get("sub") == me and isinstance(asker.get("session"), str):
+        _, handle, _ = _who(by)
+        notices[asker["session"]] = f"{handle} answered your question in its thread."
+    # A direct mention gives the asker the reply itself instead of a second notice.
+    mentions = _mentions(message, me)
+    notices.update(mentions)
+    for root_id, text in sorted(notices.items()):
+        if not root_id or root_id in done or offered_channel(db, root_id) != (org, conv):
+            continue
+        sender = by
+        if root_id in mentions:
+            # A previous delivery can block on a pane while the message or reply changes.
+            current = _cached_message(db, org, conv, seq, thread=thread)
+            if not current or (message.get("id") and current.get("id") != message["id"]):
+                continue
+            text = _mentions(current, me).get(root_id, "")
+            if not text or not isinstance(current.get("by"), dict):
+                continue
+            sender = current["by"]
+        if sender.get("sub") == me and sender.get("session") == root_id:
+            continue
+        kind, handle, tag = _who(sender)
+        if not still() or _owner(db, org) != me:
+            return queued, True
+        gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
+        if pointer is not None:
+            chat_cache.owed_delivered(db, org, conv, pointer, root_id)
+        queued += 1
+    return queued, False
 
 
 # -- the outbox's sender for session rows -----------------------------------------------------------

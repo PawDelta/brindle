@@ -965,6 +965,9 @@ class ChatLink:
             for row in rows:        # the newest event first: the others wait their turn in that order
                 if row["conv"] in self.members and int(row["head"]) > int(row["have"]):
                     self._kick(row["conv"])
+            for row in rows:        # replies whose thread could not be read before (or before a restart)
+                if row["conv"] in self.members:
+                    await self._db(self._mail_owed, row["conv"])
             await self.read_person_log()
             await self.drain_outbox(wait=False)     # a conversation waiting out chat_busy holds up no event
             if self._upload:
@@ -1602,9 +1605,19 @@ class ChatLink:
             self._mail(db, conv, new)
         return got
 
-    def _mail(self, db: DB, conv: str, events: list[dict]) -> None:
+    def _mail_owed(self, db: DB, conv: str) -> None:
+        """s2: the thread pointers whose reply is still owed to a session (its thread could not be read when
+        the pointer was applied, or the daemon stopped first) are delivered again, once each."""
+        from brindle.pro import session_log
+
+        owed = chat_cache.owed_mail(db, self.org, conv)
+        if owed and session_log.has_channel_session(db, self.org, conv):
+            self._mail(db, conv, owed, owed=True)
+
+    def _mail(self, db: DB, conv: str, events: list[dict], *, owed: bool = False) -> None:
         """s2: newly applied messages that mention one of this person's sessions go to its lead (5.11), on a
-        thread of their own: delivering to an agent can wait on its pane, and the cache's thread never waits."""
+        thread of their own: delivering to an agent can wait on its pane, and the cache's thread never waits.
+        With ``owed``, ``events`` are pointers still owed (``_mail_owed``)."""
         from brindle.pro import session_log
 
         me = self.me.get("sub")
@@ -1615,7 +1628,7 @@ class ChatLink:
 
         if not me:
             return
-        if not any(mentions_me(e) for e in events):
+        if not owed and not any(mentions_me(e) for e in events):
             # Pointers omit mentions, even for sessions new to the thread.
             pointers = any(e.get("t") == "thread" and isinstance(e.get("root"), int) for e in events)
             if not pointers or not session_log.has_channel_session(db, self.org, conv):
@@ -1627,7 +1640,7 @@ class ChatLink:
                 return          # left, or removed, since: their messages are not delivered for it
             mail_db = self._db_factory()
 
-            def fill(root: int, through: int) -> None:
+            def fill(root: int, through: int) -> bool:
                 # The channel's log holds only the reply's pointer: the thread is read, through the reply,
                 # for its mentions and the question before it. Offline, use the cached replies.
                 def keep(page: dict, asked: int) -> int | None:
@@ -1644,11 +1657,13 @@ class ChatLink:
                     # page until its target is reached, stopping on lost membership or no progress.
                     fill_thread(mail_db, self.org, conv, root, lambda after, limit: self.api.thread(
                         conv, root, after, limit), keep, live=live, through=through, max_pages=through)
-                except Exception:  # noqa: BLE001 - the server could not be asked
+                except Exception:  # noqa: BLE001 - the server could not be asked: the reply stays owed
                     log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
+                    return False
+                return True
 
             try:
-                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill, live=live)
+                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill, live=live, owed=owed)
             except Exception:  # noqa: BLE001 - a delivery that fails is never retried as the person's word
                 log.debug("brindle: couldn't deliver a teammate's message", exc_info=True)
             finally:
