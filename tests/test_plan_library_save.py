@@ -139,6 +139,24 @@ def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, libr
     assert shared_docs.link(db, pid)["doc_id"] == doc_of(db, pid) == saved
 
 
+def test_late_listing_success_keeps_the_newer_fallback(library):
+    from brindle.service.errors import ServiceError
+
+    def listing(fetch):
+        return library_listings._kept_listing(SimpleNamespace(query_params={}), ("user", ()), fetch)
+
+    def delayed():
+        # B starts and completes while A is still waiting for its response.
+        assert listing(lambda: ["B"]) == ["B"]
+        return ["A"]
+
+    def unavailable():
+        raise ServiceError("unavailable", "offline", 503)
+
+    assert listing(delayed) == ["A"]
+    assert listing(unavailable) == ["B"]
+
+
 def test_the_library_list_shows_a_saved_open_plan_once_as_its_draft(db, session, library):
     from starlette.testclient import TestClient
 
