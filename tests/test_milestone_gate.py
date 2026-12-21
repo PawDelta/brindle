@@ -612,7 +612,9 @@ def test_after_push_handover_inflight_landing(db, landing_ci, monkeypatch):
     assert db.mark(ws.id, "landing_intent") is None
 
 
-def test_after_push_recovery_resumes_local_checks(db, session, monkeypatch):
+@pytest.mark.parametrize("archived_at", [None, pytest.param("before_record", marks=pytest.mark.variant(
+    "The landing witness arrives after the local check's owner is deleted")), "after_record"])
+def test_after_push_recovery_resumes_local_checks(db, session, monkeypatch, archived_at):
     from brindle import milestone_gate
 
     _, part, log = session
@@ -631,13 +633,27 @@ def test_after_push_recovery_resumes_local_checks(db, session, monkeypatch):
         raise InterruptedError()
 
     with monkeypatch.context() as patch:
-        patch.setattr(milestone_gate.LandingIntent, "record", interrupt)
+        if archived_at == "after_record":
+            patch.setattr(milestone_gate, "after_merge", interrupt)
+        else:
+            patch.setattr(milestone_gate.LandingIntent, "record", interrupt)
         with pytest.raises(InterruptedError):
             pipeline.merge(db, boss, ws)
-    pipeline.merge(db, boss, ws)
     landed = git.head(home.path)
-    assert milestone(db, "Local").checked_sha == landed
-    assert [home.id, parent, landed] in json.loads(db.mark(boss.id, autopilot.CHECK_QUEUED))
+    if archived_at:
+        db.delete_agent(boss.id)
+        pipeline.merge(db, None, ws)
+        add(db, home, "restored", "interactive", "supervisor")
+        db.add_autopilot("restored")
+        assert db.restore_goal_archive(boss.id, "restored")
+        queued = json.loads(db.mark("restored", autopilot.CHECK_QUEUED) or "[]")
+        local, other, _ = db.milestones("restored")
+        assert local.position in queued
+        assert other.checked_sha == parent and [home.id, parent, landed] in queued
+    else:
+        pipeline.merge(db, boss, ws)
+        assert milestone(db, "Local").checked_sha == landed
+        assert [home.id, parent, landed] in json.loads(db.mark(boss.id, autopilot.CHECK_QUEUED))
     assert db.mark(ws.id, "landing_intent") is None
 
 

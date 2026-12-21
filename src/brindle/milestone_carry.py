@@ -38,6 +38,7 @@ def transfer_landing_intents(db: DB, old_root: str, new_root: str) -> None:
 
 
 def archive_landing_intents(db: DB, root: str) -> dict:
+    from brindle import session_sync
     from brindle.milestone_gate import LandingIntent, push_milestones
 
     saved = {}
@@ -47,11 +48,19 @@ def archive_landing_intents(db: DB, root: str) -> dict:
         claim = json.loads(value)
         intent = LandingIntent(**claim)
         ws = db.get_workspace(wid)
-        if ws and not intent.recorded and not intent.already_merged:
+        if ws is None:
+            continue
+        entry = saved[wid] = {"intent": claim, "followers": []}
+        if intent.recorded:
+            entry["landed"] = intent.landed_sha
+        elif not intent.already_merged:
             baselines = {(repo, target): base for _, repo, target, base in intent.followers}
-            saved[wid] = {"intent": claim, "followers": [
+            entry["followers"] = [
                 (m.position, target, baselines.get((m.repo, target)))
-                for m, target in push_milestones(db, root, intent.source, ws)]}
+                for m, target in push_milestones(db, root, intent.source, ws)]
+        if checkout := session_sync.session_checkout(db, ws):
+            entry["checkout"] = checkout.id
+            entry["home_checkout"] = checkout.id == db.get_agent(root).workspace_id
     return saved
 
 
@@ -76,6 +85,7 @@ def restore_landing_intents(db: DB, old: str, new: str, saved: dict) -> None:
 
     transfer_landing_intents(db, old, new)
     milestones = {m.position: m for m in db.milestones(new)}
+    queued = json.loads(db.mark(new, autopilot.CHECK_QUEUED) or "[]")
     for wid, entry in saved.items():
         intent = LandingIntent(**entry["intent"])
         live = db.mark(wid, "landing_intent")
@@ -87,10 +97,30 @@ def restore_landing_intents(db: DB, old: str, new: str, saved: dict) -> None:
                             (wid, json.dumps(entry["intent"]), new))
             continue
         landed = entry.get("landed")
+        if "landed" in entry:
+            # The owner could not receive checks while deleted. Append both steps
+            # to its successor's durable queue in the same transaction as restore.
+            source = next((m for m in milestones.values() if m.title == intent.source), None)
+            if (source and source.check_cmd and not autopilot.push_target(db, source)
+                    and (not intent.gate_finished or source.status != "passed") and source.position not in queued):
+                queued.append(source.position)
+            checkout = db.get_agent(new).workspace_id if entry.get("home_checkout") else entry.get("checkout")
+            diff = [checkout, intent.parent, landed or f"refs/heads/{intent.branch}"]
+            # A touched check might still have been in the deleted owner's queue.
+            stale = any(m.status == "passed" and m.check_cmd and m.checked_sha != landed
+                        and not autopilot.push_target(db, m) for m in milestones.values())
+            if checkout and stale and intent.parent != landed and diff not in queued:
+                queued.append(diff)
+            if live and json.loads(live).get("intent_id") == intent.intent_id:
+                db.conn.execute("UPDATE agent_marks SET value=json_set(value, '$.gate_finished', 1, "
+                                "'$.rechecks_finished', 1) WHERE agent_id=? AND kind='landing_intent'", (wid,))
         for position, target, baseline in entry["followers"]:
             autopilot.wait_for_push(db, milestones[position], target, landed or intent.worker, baseline,
                                     parent=intent.parent, source=intent.source, squash=intent.squash,
                                     unresolved_ref=None if landed else intent.branch)
+    if queued:
+        db.conn.execute("INSERT OR REPLACE INTO agent_marks(agent_id, kind, value) VALUES(?,?,?)",
+                        (new, autopilot.CHECK_QUEUED, json.dumps(queued)))
 
 
 def carry_after_push(db: DB, source: str | list[tuple[Milestone, dict[str, str]]], new_root: str) -> None:

@@ -313,6 +313,7 @@ class LandingIntent:
     gate_finished: bool = False
     rechecks_finished: bool = False
     task_id: str = ""
+    landed_sha: str | None = None
 
     @classmethod
     def capture(cls, db: DB, gate: Gate, ws: Workspace, parent: str, worker: str, squash: bool,
@@ -368,6 +369,7 @@ class LandingIntent:
                                         parent=self.parent, source=self.source,
                                         unresolved_ref=None if landed else self.branch, squash=self.squash)
             self.recorded = True
+            self.landed_sha = landed
             c.execute("UPDATE agent_marks SET value=? WHERE agent_id=? AND kind='landing_intent'",
                       (json.dumps(asdict(self)), ws.id))
         return followers
