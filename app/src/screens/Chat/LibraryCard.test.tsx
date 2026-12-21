@@ -16,7 +16,38 @@ const message: ChatPostDTO = {
   library: [{ doc: "doc_plan", title: "Billing plan", kind: "plan" }],
 };
 
+function chatStore(sub = ME) {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: "team", me: { sub }, conversations: [] } });
+  return store;
+}
+
 describe("l2 Library in chat", () => {
+  it("library_actor keeps a stale card from reading the daemon's new account or sharing its lookup", async () => {
+    const other = "usr_other";
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const client = {
+      async chatLibraryLinks(doc, account) {
+        if (account && (account.org !== "team" || account.sub !== other)) {
+          await pending;
+          throw new Error("account_changed");
+        }
+        return { links: [{ doc, stage: "approved" }] };
+      },
+    } satisfies Pick<DaemonClient, "chatLibraryLinks">;
+    const card = (sub: string) => render(
+      <StoreContext.Provider value={chatStore(sub)}>
+        <MessageRow message={message} me={sub} client={client as DaemonClient} navigate={vi.fn()} />
+      </StoreContext.Provider>
+    ).container;
+    const stale = card(ME);
+    const fresh = card(other);
+    await act(async () => release());
+    expect(stale.querySelector("[data-stage]")).toBeNull();
+    expect(fresh.querySelector("[data-stage=approved]")).toBeTruthy();
+  });
+
   it("shares a document read across cards and keeps it when channel messages are rebuilt", async () => {
     const chatLibraryLinks = vi.fn(async () => ({ links: [{ doc: "doc_plan", access: false }] }));
     const client = { chatLibraryLinks } as unknown as DaemonClient;
@@ -25,7 +56,10 @@ describe("l2 Library in chat", () => {
       <MessageRow key={id} message={{ ...message, id, library: message.library!.map((link) => ({ ...link })) }}
         me={ME} client={client} navigate={navigate} />
     ));
-    const { rerender } = render(rows(["first", "second"]));
+    const store = chatStore();
+    const { rerender } = render(rows(["first", "second"]), {
+      wrapper: ({ children }) => <StoreContext.Provider value={store}>{children}</StoreContext.Provider>,
+    });
     await waitFor(() => expect(screen.getAllByTestId("chat-library-card").map((card) => card.dataset.access))
       .toEqual(["closed", "closed"]));
     await act(async () => rerender(rows(["first", "second"])));
@@ -43,7 +77,7 @@ describe("l2 Library in chat", () => {
       .mockImplementation(async (doc) => ({ links: [{ doc, stage: doc === "doc_plan" ? "approved" : "drafting" }] }))
       .mockImplementationOnce(() => old);
     const client = { chatLibraryLinks } as unknown as DaemonClient;
-    const store = createAppStore();
+    const store = chatStore();
     const navigate = vi.fn();
     const rows = () => (
       <StoreContext.Provider value={store}>
@@ -75,7 +109,9 @@ describe("l2 Library in chat", () => {
       chatLibraryLinks: vi.fn(async () => ({ links: [{ doc: "doc_plan", title: "Billing plan", kind: "plan", access: false }] })),
       writeSharedDesign: vi.fn(async () => ({ access_request: { role: "comment" } })),
     } as unknown as DaemonClient;
-    render(<MessageRow message={message} me={ME} client={client} navigate={vi.fn()} />);
+    render(<StoreContext.Provider value={chatStore()}>
+      <MessageRow message={message} me={ME} client={client} navigate={vi.fn()} />
+    </StoreContext.Provider>);
     const card = await screen.findByTestId("chat-library-card");
     await waitFor(() => expect(card.dataset.access).toBe("closed"));
     expect(card.textContent).toContain("Billing plan");

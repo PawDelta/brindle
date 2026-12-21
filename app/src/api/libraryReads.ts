@@ -61,5 +61,5 @@ export const sharedOrder = (client: Pick<DaemonClient, "chatOrder">, conv: strin
 export const sharedChatWork = (client: Pick<DaemonClient, "chatWork">, conv: string, account: ChatAccount): ReturnType<DaemonClient["chatWork"]> =>
   shared(client, JSON.stringify(["chat-work", account, conv]), () => client.chatWork(conv, account));
 
-export const sharedChatLibraryLinks = (client: Pick<DaemonClient, "chatLibraryLinks">, doc: string, generation: number): ReturnType<DaemonClient["chatLibraryLinks"]> =>
-  shared(client, `chat-library-links|${generation}|${doc}`, () => client.chatLibraryLinks(doc));
+export const sharedChatLibraryLinks = (client: Pick<DaemonClient, "chatLibraryLinks">, doc: string, generation: number, account: ChatAccount): ReturnType<DaemonClient["chatLibraryLinks"]> =>
+  shared(client, JSON.stringify(["chat-library-links", account, generation, doc]), () => client.chatLibraryLinks(doc, account));
