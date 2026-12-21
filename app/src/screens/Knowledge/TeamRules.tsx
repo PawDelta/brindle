@@ -104,6 +104,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
+  const pendingAdd = useRef<TeamRuleDTO | undefined>(undefined);
   const asked = useRef(0);
   const refresh = useCallback((got: TeamRulesDTO) => {
     // Keep unrelated drafts, but never reuse a form whose original rule changed or disappeared.
@@ -139,7 +140,8 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
     setUndo(null);
     setError("The team library changed. Review the latest rules before making another change.");
   };
-  const change = async (run: () => Promise<TeamRulesDTO>, then: Inverse | null, undoing?: Undo) => {
+  const change = async (run: () => Promise<TeamRulesDTO>, then: Inverse | null,
+    { undoing, previousAdd }: { undoing?: Undo; previousAdd?: TeamRuleDTO } = {}) => {
     if (!fresh() || busy || load.state !== "loaded") return;
     const before = rules.find(rule => rule.name === then?.name);
     const guard = undoing ?? (before && { name: before.name, expected: before, version: load.got.version });
@@ -147,15 +149,24 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
     setBusy(true);
     setError(null);
     try {
-      if (guard) {
+      let recovered: TeamRulesDTO | undefined;
+      if (previousAdd || guard) {
         const latest = await client.chatRules(account, { fresh: true });
         if (n !== asked.current || !fresh()) return;
-        if (latest.version !== guard.version || !matchesChange(latest, guard)) {
+        // PUT may have succeeded before its readback failed. Only write again if the name is absent.
+        if (previousAdd && latest.rules.some(rule => rule.name === previousAdd.name)) {
+          if (!matchesChange(latest, { name: previousAdd.name, expected: previousAdd }) ||
+              !then || !matchesChange(latest, then)) {
+            refresh(latest);
+            return conflict();
+          }
+          recovered = latest;
+        } else if (guard && (latest.version !== guard.version || !matchesChange(latest, guard))) {
           refresh(latest);
           return conflict();
         }
       }
-      const got = await run();
+      const got = recovered ?? await run();
       if (n !== asked.current || !fresh()) return;
       setLoad({ state: "loaded", got });
       setEditing(null);
@@ -170,12 +181,16 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   };
   const restore = (before: TeamRuleDTO): Undo["run"] => () => client.chatPutRule(before.name, { text: before.text, scope: before.scope }, account);
   const save = (before: TeamRuleDTO | undefined, text: string, scope: TeamRuleScope) => {
-    const name = before?.name ?? ruleName(text);
+    const previousAdd = before ? undefined : pendingAdd.current;
+    const name = before?.name ?? previousAdd?.name ?? ruleName(text);
     const expected = { name, text, scope };
-    void change(() => client.chatPutRule(name, { text, scope }, account), {
+    void change(() => {
+      if (!before) pendingAdd.current = expected;
+      return client.chatPutRule(name, { text, scope }, account);
+    }, {
       name, expected, label: `${before ? "Edited" : "Added"} ${name}`,
       run: before ? restore(before) : () => client.chatDeleteRule(name, account),
-    });
+    }, { previousAdd });
   };
   const remove = (rule: TeamRuleDTO) => void change(() => client.chatDeleteRule(rule.name, account), { name: rule.name, label: `Removed ${rule.name}`, run: restore(rule) });
 
@@ -185,7 +200,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
         <h2 className={h2}>Team rules</h2>
         <span className="text-xs text-ink-3">{load.state === "loaded" ? (rules.length === 1 ? "1 rule" : `${rules.length} rules`) : load.state === "loading" ? "loading…" : ""}</span>
         <span className="flex-1" />
-        {canEdit && editing === null && <button type="button" className={main} disabled={busy || load.state !== "loaded"} onClick={() => setEditing("")}>Add a rule</button>}
+        {canEdit && editing === null && <button type="button" className={main} disabled={busy || load.state !== "loaded"} onClick={() => { pendingAdd.current = undefined; setEditing(""); }}>Add a rule</button>}
       </header>
       <p className="text-xs text-ink-3">Guidance every supervisor on the team follows where it applies. A rule never fails a branch; checks stay in each repository's rule packs.</p>
       {/* The server keeps who changed the org library last, not who wrote each rule. */}
@@ -196,7 +211,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
       {undo && (
         <p role="status" className={`${notice} flex items-center gap-s1`} data-testid="team-rules-undo">
           {undo.label}.
-          <button type="button" className={quiet} disabled={busy || load.state !== "loaded"} onClick={() => void change(undo.run, null, undo)}>Undo</button>
+          <button type="button" className={quiet} disabled={busy || load.state !== "loaded"} onClick={() => void change(undo.run, null, { undoing: undo })}>Undo</button>
         </p>
       )}
       {error && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={read}>Reload</button></div>}
