@@ -1484,6 +1484,46 @@ def _join_mail() -> None:
         running.join()
 
 
+@pytest.mark.parametrize("edited", [
+    pytest.param(False, marks=pytest.mark.variant("A restart can lose a top-level mention even when threads recover")),
+    pytest.param(True, marks=pytest.mark.variant("Recovery can settle a mention before its edit is reread")),
+])
+def test_top_level_recovery_after_page_commit_delivers_once(tmp_path, monkeypatch, edited):
+    from test_chat_link import FakeApi, FakeTransport
+
+    from brindle.pro.chat_link import ChatLink
+
+    db = _offered_session(tmp_path, monkeypatch)
+    event = {"t": "message", "seq": 1, "id": "m1", "by": {"sub": "usr_jon", "handle": "jon"},
+             "mentions": [{"sub": "usr_me", "session": "root_1"}], "text": "Review this"}
+    # The daemon stopped after advancing the cursor, before starting the mail worker.
+    log = [event]
+    if edited:
+        log.append({"t": "edit", "seq": 2, "target": 1})
+    chat_cache.apply_events(db, "org_1", CONV, log, head=len(log))
+    api = FakeApi(org="org_1", convs={CONV: log})
+    link = ChatLink(api, FakeTransport())
+    link.me = {"sub": "usr_me"}
+    link.members.add(CONV)
+    expected = event["text"]
+    if edited:
+        link._mail_owed(db, CONV)
+        _join_mail()
+        assert not db.conn.execute("SELECT 1 FROM inbox").fetchone()
+        expected = "Revised request"
+        api.current[CONV, 1] = {**event, "text": expected, "edited_at": 3}
+        assert asyncio.run(link.reread(CONV, 1))
+        _join_mail()
+        assert chat_cache.owed_state(db, "org_1", CONV, 1) == (True, {"root_1"})
+    for _ in range(2):
+        link._mail_owed(db, CONV)
+        _join_mail()
+    bodies = [r[0] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id='root_1'")]
+    assert len(bodies) == 1 and expected in bodies[0]
+    if edited:
+        assert event["text"] not in bodies[0]
+
+
 @pytest.mark.parametrize("failure", [
     "thread",
     pytest.param("discarded", marks=pytest.mark.variant("a read that ends normally without caching the reply")),

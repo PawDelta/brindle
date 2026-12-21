@@ -2084,11 +2084,9 @@ CREATE TABLE IF NOT EXISTS chat_rereads (
     target INTEGER NOT NULL,
     PRIMARY KEY (org, conv, root, target)
 );
--- A `thread` pointer at seq of a channel where a session is offered: its reply's mentions and answers are
--- delivered once its thread is read (session_log.deliver_mail). Written in the transaction that moves
--- `have`, so a thread read that failed (or a restart before it) is still owed after `have` passed the
--- pointer. done: the sessions already given the reply; settled: nothing more is owed (kept so a delivery
--- still in flight does not repeat a settled one). Goes with its pointer's row (floor, retention, removal).
+-- Top-level session mentions and thread pointers are recorded with the advance of `have`, so a restart
+-- or failed thread read cannot lose mail. done lists sessions already given the message. Settled rows
+-- prevent duplicate delivery by a worker still in flight and expire with the cached event.
 CREATE TABLE IF NOT EXISTS chat_owed_mail (
     org TEXT NOT NULL,
     conv TEXT NOT NULL,
