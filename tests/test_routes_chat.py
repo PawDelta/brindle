@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import sqlite3
@@ -147,6 +148,80 @@ def test_stale_sender_cannot_queue_messages_stage_files_or_grant_consent(monkeyp
         assert not plan_outbox.chat_rows(db, api.sub, f"{api.org}/c_general")
         assert not list(chat_cache.files_dir(api.org, "c_general").glob("*"))
         assert session_log.row(db, "boss") == before
+
+
+@pytest.mark.parametrize("race, raised", [
+    ("sign_out_during_read", "chat_off"),
+    ("conv_dropped_during_read", "not_a_member"),
+    pytest.param("queue_fails", sqlite3.OperationalError, marks=pytest.mark.variant(
+        "the insert raises rather than answering False: catches a cleanup that no longer deletes the copy")),
+    ("row_exists", "conflict"),
+    ("file_exists", FileExistsError),
+    pytest.param("open_fails", OSError, marks=pytest.mark.variant(   # the copy there is not this call's
+        "an open failing before the path is checked: catches a copy owned before create returns it")),
+    ("chmod_fails", OSError),       # after the open: the file this call made is removed
+])
+def test_staging_cleanup_leaves_no_private_copy_or_row(db, monkeypatch, race, raised):
+    """An upload whose account or conversation is cleaned up while the file is read, or whose outbox row
+    is not written, refuses and leaves neither a private copy, a recreated folder nor a new queued row;
+    a copy already at its path is someone else's and is kept."""
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api = ThreadApi(convs={"c_general": []})
+    signed_in(monkeypatch, api)
+    read = routes_chat._attachment
+    doc, folder = f"{api.org}/c_general", chat_cache.files_dir(api.org, "c_general")
+    monkeypatch.setattr(routes_chat, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=K1)))
+    taken = folder / f"{K1}-note.txt"
+
+    def cleaned_up_while_read(body):
+        got = read(body)
+        if race == "sign_out_during_read":      # credentials changed; the monitor has not yet cleaned up
+            monkeypatch.setattr(chat_link, "signed_in_account", lambda: None)
+        elif race == "conv_dropped_during_read":
+            chat_cache.forget_conv(db, api.org, "c_general")
+        return got
+
+    def queue_fails(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(routes_chat, "_attachment", cleaned_up_while_read)
+    if race == "queue_fails":
+        monkeypatch.setattr(plan_outbox, "queue_chat", queue_fails)
+    elif race == "row_exists":
+        plan_outbox.queue_chat(db, api.sub, doc, (K1, "/files", {"name": "earlier.txt"}), kind="file")
+    elif race in ("file_exists", "open_fails"):
+        folder.mkdir(parents=True)
+        taken.write_bytes(b"kept")
+    if race == "open_fails":
+        def too_many_open(path):
+            raise OSError(errno.EMFILE, "Too many open files")
+        monkeypatch.setattr(routes_chat.private_file, "create", too_many_open)
+    elif race == "chmod_fails":     # the step after the open that makes it private: fchmod, or Windows' handle
+        def refused(*args):
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        if routes_chat.private_file.WINDOWS:
+            import msvcrt
+            monkeypatch.setattr(msvcrt, "open_osfhandle", refused)
+        else:
+            monkeypatch.setattr(os, "fchmod", refused)
+    before = plan_outbox.chat_rows(db, api.sub, doc)
+    with pytest.raises((ServiceError, sqlite3.OperationalError, OSError)) as got:
+        routes_chat.chat_upload(db, {"conv": "c_general"}, {"name": "note.txt", "data_base64": "aGk="})
+    if isinstance(raised, str):
+        assert got.value.code == raised
+    else:
+        assert isinstance(got.value, raised)
+    if race in ("file_exists", "open_fails"):
+        assert taken.read_bytes() == b"kept"
+    else:
+        assert not folder.exists() or not list(folder.iterdir())
+    if race in ("sign_out_during_read", "conv_dropped_during_read"):
+        assert not folder.exists()      # no folder a cleanup removed (or never made) is made again
+    assert plan_outbox.chat_rows(db, api.sub, doc) == before
 
 
 def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatch):
