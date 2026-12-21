@@ -70,7 +70,7 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     session_log.note_offered(db, "root_1", "org_1", CONV)     # the uploader found it offered in #search
     assert session_log.queue_status(db, "root_1", "start")
     hold = {"id": "req_1", "kind": "bash", "detail": "git push origin main", "waits_on": "usr_me"}
-    session_log.publish_permission(db, "root_1", hold)
+    session_log.publish_permission(db, "root_1", hold, session_log.permission_offer(db, "root_1"))
     session_log.publish_permission_state(db, "root_1", "req_1", "answered")
     queued = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'session' ORDER BY seq").fetchall()
     assert [row[0].count('"permission_') for row in queued] == [0, 1, 1]
@@ -90,12 +90,107 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     assert server.got[0][1]["milestone"] == milestone[:200]
     assert [body["first"] for _, body in server.got[1:]] == [1, 2]      # each batch after the server's head
 
-    session_log.publish_permission(db, "root_1", {**hold, "id": "req_2"})   # still waiting when made private
+    session_log.publish_permission(db, "root_1", {**hold, "id": "req_2"},   # still waiting when made private
+                                   session_log.permission_offer(db, "root_1"))
     session_log.set_private(db, "root_1", True)                         # a private session publishes none of this
-    session_log.publish_permission(db, "root_1", {**hold, "id": "req_3"})
+    session_log.publish_permission(db, "root_1", {**hold, "id": "req_3"}, session_log.permission_offer(db, "root_1"))
     waiting = db.conn.execute("SELECT payload FROM plan_outbox WHERE kind = 'session' AND state = 'waiting'"
                               " AND tail != '/log/delete'").fetchall()
     assert [json.loads(row[0]).get("event") for row in waiting] == ["finish"]   # what still waited is dropped
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param("none", marks=pytest.mark.variant(
+        "catches suppression of a valid public hold through the real deferred callback")),
+    pytest.param("shared", marks=pytest.mark.variant("made while private, offered before the publish runs")),
+    pytest.param("moved", marks=pytest.mark.variant("the offer moved to another channel before the publish runs")),
+    pytest.param("reoffered", marks=pytest.mark.variant("private and offered in the same channel again since")),
+    pytest.param("owner_back", marks=pytest.mark.variant("another account signed in and the first back since")),
+    pytest.param("owner_at_enqueue", marks=pytest.mark.variant("another process signs another account in at enqueue")),
+    pytest.param("unreadable", marks=pytest.mark.variant("the offer lookup can't open the database")),
+])
+def test_private_hold_is_published_only_to_the_offer_it_was_made_under(tmp_path, monkeypatch, change):
+    """The hold route publishes off the loop, later: a switch or a new audience in between drops the request."""
+    from starlette.requests import Request
+
+    from brindle.daemon import events, holds, peer
+
+    other = "d" * 32
+    db = DB()
+    chat_cache.save_bootstrap(db, "org_1", {"me": {"sub": "usr_me"}, "conversations": [
+        {"conv": CONV, "type": "channel", "links": ["github.com/acme/search"]},
+        {"conv": other, "type": "channel", "links": ["github.com/acme/search"]}]})
+    ws = Workspace("ws", str(tmp_path), "search", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("root_1", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
+    monkeypatch.setattr(chat_cache, "repo_address", lambda repo_root: "github.com/acme/search")
+    session_log.note_offered(db, "root_1", "org_1", CONV)
+    if change == "shared":
+        session_log.set_private(db, "root_1", True)         # private when the hold is made
+    monkeypatch.setattr(events, "connected", 1)
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: {"root_1"})
+    monkeypatch.setattr(holds.HOLDS, "_holds", {})
+    monkeypatch.setattr(holds.HOLDS, "_outcomes", {})
+    deferred: list[tuple] = []
+
+    async def register():
+        loop = asyncio.get_running_loop()
+        real = loop.run_in_executor
+
+        def defer(executor, fn, *args):
+            if fn is holds._publish_hold:       # the publish runs only when the test says
+                deferred.append(args)
+                done = loop.create_future()
+                done.set_result(None)
+                return done
+            return real(executor, fn, *args)
+        monkeypatch.setattr(loop, "run_in_executor", defer)
+        raw = json.dumps({"agent_id": "root_1", "request_id": "req_1", "digest": "dg", "nonce": "n" * 16,
+                          "hold_until": 4e9, "about": {"tool": "Bash", "question": "git push"}}).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": raw, "more_body": False}
+        return await holds.register(Request({"type": "http", "method": "POST", "path": holds.PREFIX,
+                                             "headers": [], peer.PEER_PID: 101}, receive))
+
+    with monkeypatch.context() as m:
+        if change == "unreadable":      # the chat lookup can't open the database: the hold is made all the same
+            m.setattr("brindle.db.DB", lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+        assert asyncio.run(register()).status_code == 200
+    assert holds.HOLDS.held("root_1", "req_1") is not None
+    boot = {"conversations": [{"conv": c, "type": "channel", "links": ["github.com/acme/search"]}
+                              for c in (CONV, other)]}
+    if change == "owner_back":          # another process signs another account in, then the first again
+        with monkeypatch.context() as m:
+            m.setattr(session_log, "_switches", dict(session_log._switches))     # that process's own memory
+            chat_cache.save_bootstrap(db, "org_1", {**boot, "me": {"sub": "usr_other"}})
+            chat_cache.save_bootstrap(db, "org_1", {**boot, "me": {"sub": "usr_me"}})
+    elif change == "owner_at_enqueue":  # another process signs another account in as the publish begins to queue
+        real_tx, armed = DB.tx, [True]
+
+        def tx(self):
+            if self is not db and armed:
+                armed.clear()
+                db.conn.execute("UPDATE chat_person SET value=? WHERE org='org_1' AND name='me'",
+                                (json.dumps({"sub": "usr_other"}),))
+            return real_tx(self)
+        monkeypatch.setattr(DB, "tx", tx)
+    elif change == "shared":
+        session_log.set_private(db, "root_1", False, org="org_1")
+        session_log.note_offered(db, "root_1", "org_1", CONV)
+    elif change == "moved":
+        session_log.note_offered(db, "root_1", "org_1", other)
+    elif change == "reoffered":
+        session_log.set_private(db, "root_1", True)
+        session_log.set_private(db, "root_1", False, org="org_1")
+        session_log.note_offered(db, "root_1", "org_1", CONV)
+    assert session_log.offered(db, "root_1")
+    for args in deferred:
+        holds._publish_hold(*args)
+    published = [e for (payload,) in db.conn.execute(
+        "SELECT payload FROM plan_outbox WHERE kind='session' AND tail='/log'").fetchall()
+        for e in json.loads(payload)["events"] if e["kind"] == "permission_request"]
+    assert [e["id"] for e in published] == (["req_1"] if change == "none" else [])
 
 
 def _offered_session(tmp_path, monkeypatch) -> DB:
@@ -123,7 +218,8 @@ def test_refused_payload_is_scrubbed_for_automatic_session_updates(tmp_path, mon
     where = session_log.doc("org_1", "root_1")
     plan_outbox.queue_chat(db, "usr_me", "org_1/" + CONV, ("draft", "/messages", {"text": "my draft"}))
     assert session_log.queue_status(db, "root_1", "start")
-    session_log.publish_permission(db, "root_1", {"id": "req_1", "kind": "bash", "detail": "git status"})
+    session_log.publish_permission(db, "root_1", {"id": "req_1", "kind": "bash", "detail": "git status"},
+                                   session_log.permission_offer(db, "root_1"))
 
     def payloads():
         return [json.loads(r[0]) for r in db.conn.execute(

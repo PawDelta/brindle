@@ -19,6 +19,7 @@ import re
 import shutil
 import sqlite3
 import time
+import uuid
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -779,6 +780,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
             current = person(db, org, "me") or {}
             if owner and current.get("sub") == owner:
                 me = {**me, **{k: v for k, v in current.items() if k != "head"}}
+        _owner_changes(c, db, org, me)
         for name, value in (("me", me), ("settings", settings), ("delivery", boot.get("delivery")),
                             ("retention_days", settings.get("retention_days"))):
             _set(c, org, name, value)
@@ -978,8 +980,37 @@ def repo_linked_here(org: str | None, address: str | None) -> bool:
         conn.close()
 
 
+OWNER_TOKEN = "owner_token"     # a new random value each time another account signs in to the organization
+
+
+def _owner_changes(c: sqlite3.Connection, db: DB, org: str, me: Any) -> None:
+    """Before ``me`` is written, in its transaction: another account signed in gets a new ``OWNER_TOKEN``, in
+    the database every process shares, so what was made for the account before (a hold's request,
+    session_log.publish_permission) is known stale even once that account is back with the same channels.
+    Random rather than counted: ``forget_org`` drops it, and a count started again could repeat."""
+    try:
+        before = person(db, org, "me")
+    except ValueError:
+        before = None
+    old = before.get("sub") if isinstance(before, dict) else None
+    new = me.get("sub") if isinstance(me, dict) else None
+    if old != new:
+        _set(c, org, OWNER_TOKEN, uuid.uuid4().hex)
+
+
+def owner_token(db: DB, org: str) -> str | None:
+    """``org``'s ``OWNER_TOKEN``: None until another account first signs in after this was kept."""
+    try:
+        token = person(db, org, OWNER_TOKEN)
+    except ValueError:
+        return None
+    return token if isinstance(token, str) else None
+
+
 def set_person(db: DB, org: str, name: str, value: Any) -> None:
     with db.tx() as c:
+        if name == "me":
+            _owner_changes(c, db, org, value)
         _set(c, org, name, value)
         if name == "me":
             _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)

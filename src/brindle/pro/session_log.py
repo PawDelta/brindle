@@ -278,6 +278,8 @@ def note_offered(db: DB, root_id: str, org: str, conv: str, *, address: str | No
                     fields["log_seq"] = max(int((before["log_seq"] if before else 0) or 0), end)
             if failed is None:
                 _save(c, root_id, **fields)
+                if start:   # a new audience: what was made for an earlier offer is stale, even the same channel's
+                    _switches[root_id] = _switches.get(root_id, 0) + 1
                 return start
             old_org = before["org"] if standing else None
             finish = _finish_body(db, root_id, old_org) if standing else None
@@ -647,21 +649,53 @@ def _pending(found: dict | None) -> list[dict]:
     return [p for p in got if isinstance(p, dict) and isinstance(p.get("id"), str)] if isinstance(got, list) else []
 
 
-def publish_permission(db: DB, root_id: str, hold: dict[str, Any]) -> None:
-    """A ``permission_request`` event for a hold of an offered session (section 5.13, item 1)."""
-    if not offered(db, root_id) or not isinstance(hold.get("id"), str):
+# (org, channel, owner, switch generation, owner token) a hold was made under.
+HoldOffer = tuple[str, str, str, int, "str | None"]
+
+
+def permission_offer(db: DB, root_id: str) -> HoldOffer | None:
+    """The offer a hold made now may be published to, read before the hold is made: its organization,
+    channel, owner, the session's switch generation and the organization's owner token
+    (``chat_cache.owner_token``). None when the session is not offered then: a hold made while private, or
+    with no audience, is never published, whatever the session becomes later."""
+    switches = _switches.get(root_id, 0)    # read first: a switch from here on changes it
+    try:
+        with db.snapshot():     # the offer and the token of one moment
+            current = _offer(db, root_id)
+            if current is None:
+                return None
+            found, owner = current
+            return found["org"], found["conv"], owner, switches, chat_cache.owner_token(db, found["org"])
+    except (sqlite3.Error, ValueError, TypeError):
+        return None
+
+
+def publish_permission(db: DB, root_id: str, hold: dict[str, Any], offer: HoldOffer | None) -> None:
+    """A ``permission_request`` event for a hold of an offered session (section 5.13, item 1), published
+    only to ``offer``, the one the hold was made under (``permission_offer``), and only while it has stood
+    since without a break: the same organization, channel and owner, and no switch or new offer between
+    (the generation), and no other account signed in between, even one gone since (the owner token, kept in
+    the database every process shares). Checked under
+    ``privacy_locks``, so no switch in any process lands between, and in the transaction that queues, so no
+    cache write in any process (another account signed in, the channel lost) lands between either."""
+    if offer is None or not isinstance(hold.get("id"), str):
         return
-    found = row(db, root_id) or {}
-    waits_on = hold.get("waits_on") or _owner(db, found["org"])
+    org, conv, owner, switches, token = offer
     event = {"kind": "permission_request", "id": hold["id"],
              "question": str(hold.get("question") or hold.get("detail") or "")[:2000],
              "tool": str(hold.get("tool") or hold.get("kind") or "")[:200],
-             "state": "pending", "waits_on": waits_on}
-    with _lock(root_id):
-        pending = _pending(row(db, root_id))
-        if any(p["id"] == hold["id"] for p in pending):
-            return
+             "state": "pending", "waits_on": hold.get("waits_on") or owner}
+    queued = 0
+    with privacy_locks(db, [root_id]):
         with db.tx() as c:
+            current = _offer(db, root_id)
+            if current is None or _switches.get(root_id, 0) != switches or (
+                    current[0]["org"], current[0]["conv"], current[1]) != (org, conv, owner) or (
+                    chat_cache.owner_token(db, org) != token):
+                return
+            pending = _pending(current[0])
+            if any(p["id"] == hold["id"] for p in pending):
+                return
             queued = _queue_events(db, root_id, [event])
             if queued:
                 _save(c, root_id, pending=json.dumps([*pending, {"id": hold["id"], "agent": hold.get("agent")}]))
