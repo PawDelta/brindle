@@ -309,6 +309,8 @@ class ChatApi:
     def send_file(self, conv: str, body: dict) -> dict:
         """A ``file`` row's upload: ``{"id": the server's file id}``, which the row keeps and the message
         that names it is sent with. The bytes stay in the folder, kept under that id for downloads."""
+        import hashlib
+
         from brindle import plan_outbox
         from brindle.daemon.routes_chat import conversation_write
         from brindle.service.errors import ServiceError
@@ -322,6 +324,8 @@ class ChatApi:
             data = path.read_bytes()
         except OSError:     # the copy is gone: the row is refused (and so the message that names it)
             raise ChatError(400, "file_missing", "the file's copy is no longer on this machine", {}) from None
+        if len(data) != body.get("size") or hashlib.sha256(data).hexdigest() != body.get("sha256"):
+            raise ChatError(400, "file_changed", "the staged copy changed, attach the file again", {})
         made = self.upload_file(conv, str(body.get("name") or path.name), data,
                                 str(body.get("type") or "application/octet-stream"), key).get("file") or {}
         file = made.get("id")
