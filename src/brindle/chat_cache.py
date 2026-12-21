@@ -566,8 +566,8 @@ def _mute_receipts(c: sqlite3.Connection, org: str) -> dict[tuple[str, str], int
 
 
 def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int | None], dict[tuple[str, str], int],
-                                              dict[str, int]]:
-    """Removal count, conversation versions, mute receipts and read state before requesting a bootstrap."""
+                                              dict[str, int], int]:
+    """Removal count, conversation versions, mute receipts, read state and local profile revision."""
     read_at = removals(db, org)
     rows = db.conn.execute("SELECT conv, json_extract(row, '$.version'), read_revision "
                            "FROM chat_convs WHERE org=?", (org,))
@@ -575,7 +575,7 @@ def bootstrap_base(db: DB, org: str) -> tuple[int, dict[str, int | None], dict[t
     for conv, version, revision in rows:
         versions[conv] = version
         reads[conv] = revision
-    return read_at, versions, _mute_receipts(db.conn, org), reads
+    return read_at, versions, _mute_receipts(db.conn, org), reads, person(db, org, "me_revision") or 0
 
 
 def _removed(c: sqlite3.Connection, org: str) -> dict[str, Any]:
@@ -608,7 +608,7 @@ def _pending_mutes(c: sqlite3.Connection, org: str, owner: str | None) -> dict[s
 def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                    versions: dict[str, int | None] | None = None,
                    receipts: dict[tuple[str, str], int] | None = None,
-                   reads: dict[str, int] | None = None) -> tuple[list[str], set[str]]:
+                   reads: dict[str, int] | None = None, me_revision: int | None = None) -> tuple[list[str], set[str]]:
     """The bootstrap's settings, person, delivery and every ``ConvRow``, in one transaction that first
     drops ended conversations and omissions present at the start of the read. Returns the
     conversations to unsubscribe from and the resulting membership in the same transaction.
@@ -685,7 +685,12 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
                        int(r.get("read_seq") or 0), int(r.get("mentions") or 0), 1 if r.get("muted") else 0))
             paths += _floor(c, org, conv, int(r.get("floor") or 0))
         settings = boot.get("settings") if isinstance(boot.get("settings"), dict) else {}
-        for name, value in (("me", boot.get("me")), ("settings", settings), ("delivery", boot.get("delivery")),
+        # A PUT confirmed after this read began owns the profile. Keep the bootstrap's person-log head.
+        if me_revision is not None and me_revision != (person(db, org, "me_revision") or 0):
+            current = person(db, org, "me") or {}
+            if owner and current.get("sub") == owner:
+                me = {**me, **{k: v for k, v in current.items() if k != "head"}}
+        for name, value in (("me", me), ("settings", settings), ("delivery", boot.get("delivery")),
                             ("retention_days", settings.get("retention_days"))):
             _set(c, org, name, value)
         retired = _retire_offers(c, org, addresses)
@@ -888,6 +893,8 @@ def repo_linked_here(org: str | None, address: str | None) -> bool:
 def set_person(db: DB, org: str, name: str, value: Any) -> None:
     with db.tx() as c:
         _set(c, org, name, value)
+        if name == "me":
+            _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
 
 
 def advance_local_read(db: DB, org: str, conv: str, seq: int) -> int | None:

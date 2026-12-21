@@ -891,6 +891,27 @@ def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_whi
     assert client.get("/v1/chat").json()["me"]["handle"] == "dave"
 
 
+def test_bootstrap_me_preserves_a_preference_confirmed_during_the_read(monkeypatch):
+    api = MarksApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    boot = api.bootstrap()
+    boot["me"].update(notify="all", pause_until=None)
+
+    def bootstrap():
+        changed = client.put("/v1/chat/me", json={"notify": "nothing", "pause_until": 2000})
+        assert changed.status_code == 200
+        return boot
+
+    monkeypatch.setattr(api, "bootstrap", bootstrap)
+    asyncio.run(link.refresh())
+    me = client.get("/v1/chat").json()["me"]
+    assert (me["notify"], me["pause_until"]) == ("nothing", 2000)
+    monkeypatch.setattr(api, "bootstrap", lambda: boot)
+    asyncio.run(link.refresh())
+    assert client.get("/v1/chat").json()["me"]["notify"] == "all"
+
+
 class PassApi(FakeApi):
     """The server's pass-on route, reached through the real outbox dispatch and path."""
 

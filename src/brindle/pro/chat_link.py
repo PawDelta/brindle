@@ -1005,7 +1005,7 @@ class ChatLink:
         gen = self._gen
         self._bootstrap_started += 1
         request = self._bootstrap_started
-        read_at, versions, receipts, reads = await self._db(chat_cache.bootstrap_base, self.org)
+        base = await self._db(chat_cache.bootstrap_base, self.org)
         epochs = dict(self._epoch)
         try:
             boot = await self._server(self.api.bootstrap)
@@ -1029,7 +1029,7 @@ class ChatLink:
             self.off = None
             self.me = me
             self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
-            got = await self._db(self._save, boot, read_at, versions, receipts, reads, gen)
+            got = await self._db(self._save, boot, *base, gen)
             if got is None or self._gen != gen:
                 return
             gone, saved = got
@@ -1061,13 +1061,13 @@ class ChatLink:
 
     def _save(self, db: DB, boot: dict, read_at: int, versions: dict[str, int | None],
               receipts: dict[tuple[str, str], int], reads: dict[str, int],
-              gen: int) -> tuple[list[str], set[str]] | None:
+              me_revision: int, gen: int) -> tuple[list[str], set[str]] | None:
         if self._gen != gen:
             # Switched off after it was read: ``switched_off`` moves the generation before it queues the
             # deletion on this thread, so a save that sees it unmoved is deleted by that deletion after it.
             return None
         gone, saved = chat_cache.save_bootstrap(db, self.org, boot, read_at=read_at, versions=versions,
-                                               receipts=receipts, reads=reads)
+                                               receipts=receipts, reads=reads, me_revision=me_revision)
         signin = signin_key(getattr(self.api, "pinned_signin", None))
         if signin is not None:
             # The sign-in this cache was read under: AccountLink reuses it (after a restart, or a switch that
