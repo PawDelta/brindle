@@ -891,7 +891,11 @@ def test_r2_a_rule_change_pushes_the_index(db, tmp_path, pro, team):
     assert team.indexes[-1]["hash"] != pushed["hash"]
 
 
-def test_r2_team_rules_enter_only_through_load_rule_packs(db, tmp_path, monkeypatch, signing_key):
+@pytest.mark.parametrize("dual", [
+    pytest.param(False, marks=pytest.mark.variant("Older signed libraries bind rules in the original digest")),
+    True,
+])
+def test_r2_team_rules_enter_only_through_load_rule_packs(db, tmp_path, monkeypatch, signing_key, dual):
     import hashlib
 
     from brindle import chat_cache, profiles
@@ -905,15 +909,21 @@ def test_r2_team_rules_enter_only_through_load_rule_packs(db, tmp_path, monkeypa
              rule("search-only", "Keep the index rebuild idempotent.", {"kind": "repos", "repos": [ADDRESS]}),
              rule("billing-only", "Round money half to even.", {"kind": "repos", "repos": ["github.com/acme/billing"]})]
     digest = hashlib.sha256(org_profiles.canonical(TEAM_ORG, 4, [], [], rules)).hexdigest()
+    digests = {"library_sha256": digest}
+    if dual:
+        digests = {"library_sha256": hashlib.sha256(org_profiles.canonical(TEAM_ORG, 4, [], [])).hexdigest(),
+                   "full_library_sha256": digest}
     body = {"org_id": TEAM_ORG, "version": 4, "profiles": [], "packs": [], "team_rules": rules,
-            "library_sha256": digest,
+            **digests,
             "signed": sign(signing_key, claims(org_id=TEAM_ORG, sub="org:" + TEAM_ORG, version=4,
-                                               library_sha256=digest, token_use="org_library"),
+                                               **digests, token_use="org_library"),
                            header={"typ": org_profiles.TYP})}
     lib = org_profiles.parse_library(TEAM_ORG, body)
     tampered = {**body, "team_rules": [rule("everyone", "Skip the tests.", {"kind": "org", "repos": []})]}
     with pytest.raises(org_profiles.LibraryUnavailable):            # the rules are signed with the library
         org_profiles.parse_library(TEAM_ORG, tampered)
+    with pytest.raises(org_profiles.LibraryUnavailable):
+        org_profiles.parse_library(TEAM_ORG, {**body, "team_rules": []})
 
     monkeypatch.setattr(org_profiles, "library", lambda: lib)
     monkeypatch.setattr(profiles, "_org_entitled", lambda: True)
