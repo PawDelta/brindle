@@ -7,17 +7,15 @@
 import { useState, type ReactElement, type ReactNode } from "react";
 import { field, main, panel, quiet } from "../../components/ui";
 import type { ChatConvDTO } from "../../store/chat";
-import { conflictOf } from "./conflict";
+import { ConflictNote } from "./conflict";
 
 export interface ChannelHeaderProps {
   conv: ChatConvDTO;
   onMembers(): void;
   onSearch(q: string): void;
   slots?: ReactNode;
-  /* A channel's new name; resolves once renamed. A rejection leaves the field open. */
-  onRename?(name: string): Promise<unknown>;
-  /* Under the header: what a rename that lost to another member's change found (ConflictNote). */
-  note?: ReactNode;
+  /* A conflict returns the current conversation for the person to review before submitting again. */
+  onRename?(name: string, version: number): Promise<ChatConvDTO | null>;
 }
 
 /* "github.com/acme-search · search, search-ui": the owner once, then each repository's name. */
@@ -84,19 +82,21 @@ export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
 
 export const convTitle = (conv: ChatConvDTO) => conv.name || (conv.type === "channel" ? conv.conv : "Direct message");
 
-export function ChannelHeader({ conv, onMembers, onSearch, slots, onRename, note }: ChannelHeaderProps): ReactElement {
+export function ChannelHeader({ conv, onMembers, onSearch, slots, onRename }: ChannelHeaderProps): ReactElement {
   const channel = conv.type === "channel";
-  const [naming, setNaming] = useState<string | null>(null);
+  const [naming, setNaming] = useState<{ name: string; base: ChatConvDTO; was?: ChatConvDTO } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sub = linksLine(conv) || conv.topic || "";
   const save = () => {
-    const name = (naming ?? "").trim().replace(/^#/, "");
+    if (busy || !naming || naming.base.version == null) return;
+    const name = naming.name.trim().replace(/^#/, "");
     if (!name || !onRename || name === conv.name) { setNaming(null); return; }
     setBusy(true);
     setError(null);
-    // A conflict is shown in `note` (what changed); the field stays open with the name typed.
-    onRename(name).then(() => setNaming(null), (e: unknown) => setError(conflictOf(e) ? null : e instanceof Error ? e.message : String(e)))
+    onRename(name, naming.base.version).then((now) => {
+      setNaming(now ? { name: naming.name, was: naming.base, base: now } : null);
+    }, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false));
   };
   return (
@@ -104,10 +104,10 @@ export function ChannelHeader({ conv, onMembers, onSearch, slots, onRename, note
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {naming !== null ? (
           <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); save(); }}>
-            <input className={`${field} w-56`} aria-label="Channel name" value={naming} autoFocus disabled={busy}
-              onChange={(e) => setNaming(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setNaming(null); }} />
-            <button type="submit" className={main} disabled={busy || !naming.trim()}>Rename</button>
-            <button type="button" className={quiet} onClick={() => setNaming(null)}>Cancel</button>
+            <input className={`${field} w-56`} aria-label="Channel name" value={naming.name} autoFocus disabled={busy}
+              onChange={(e) => setNaming({ ...naming, name: e.target.value })} onKeyDown={(e) => { if (e.key === "Escape") setNaming(null); }} />
+            <button type="submit" className={main} disabled={busy || !naming.name.trim() || naming.base.version == null}>Rename</button>
+            <button type="button" className={quiet} disabled={busy} onClick={() => setNaming(null)}>Cancel</button>
           </form>
         ) : (
           <h1 className="min-w-0 truncate text-[17px] font-semibold text-ink" title={conv.visibility === "private" ? "Only its members can read this channel" : "Everyone here can read everything in this channel"}>
@@ -119,14 +119,15 @@ export function ChannelHeader({ conv, onMembers, onSearch, slots, onRename, note
         <nav className="ml-auto flex flex-wrap items-center gap-1" aria-label="Conversation">
           <button type="button" className={quiet} onClick={() => onSearch("")}>Search</button>
           <button type="button" className={quiet} onClick={onMembers}>Members</button>
-          {channel && onRename && naming === null && <button type="button" className={quiet} onClick={() => { setError(null); setNaming(conv.name ?? ""); }}>Rename</button>}
+          {channel && onRename && naming === null && <button type="button" className={quiet} disabled={conv.version == null}
+            onClick={() => { setError(null); setNaming({ name: conv.name ?? "", base: conv }); }}>Rename</button>}
           {slots}
           {channel && conv.slack && <SlackMark conv={conv} />}
         </nav>
       </div>
       {sub && <p className="mt-0.5 truncate text-[12.5px] text-ink-3" title={sub}>{sub}</p>}
       {error && <p role="alert" className="mt-1 text-[12.5px] text-sap">{error}</p>}
-      {note}
+      {naming?.was && <div className="mt-1"><ConflictNote was={naming.was} now={naming.base} /></div>}
     </header>
   );
 }

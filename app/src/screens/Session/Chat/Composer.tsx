@@ -11,6 +11,7 @@
 
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { fileAttachment } from "../../../api/attachments";
+import type { AnalysisDoc } from "../../../api/client";
 import type { ChatAttachmentDTO } from "../../../api/schema";
 import { CloseIcon, FileIcon, PaperclipIcon, TextLinesIcon } from "../../../components/icons";
 import { main } from "../../../components/ui";
@@ -102,22 +103,35 @@ export const removeClass = "inline-flex size-5 shrink-0 items-center justify-cen
 /* The drafts, by key. The store is the one truth, and every mounted box subscribes to it, so a send that ends
    while another box for the same key is showing updates that one too. `token` is the request out for the
    key, if any: it outlives the component, so a remounted box can't send the same draft again. */
-interface Slot { text: string; files: Attached[]; pastes: Pasted[]; token: number | null }
-const EMPTY: Slot = { text: "", files: [], pastes: [], token: null };
+interface Slot { text: string; files: Attached[]; pastes: Pasted[]; linked: AnalysisDoc | null; token: number | null }
+const EMPTY: Slot = { text: "", files: [], pastes: [], linked: null, token: null };
 const slots = new Map<string, Slot>();
+// A send can outlive its box. Keep its identity across remounts and busy transitions, until the draft changes.
+const identities = new Map<string, object>();
+export function draftIdentity(key: string): object {
+  const identity = identities.get(key) ?? {};
+  identities.set(key, identity);
+  return identity;
+}
 const watchers = new Set<() => void>();
 const watch = (tell: () => void) => {
   watchers.add(tell);
   return () => void watchers.delete(tell);
 };
 const change = (key: string, update: (now: Slot) => Slot) => {
-  slots.set(key, update(slots.get(key) ?? EMPTY));
+  const before = slots.get(key) ?? EMPTY;
+  const after = update(before);
+  if (before.text !== after.text || before.files !== after.files || before.pastes !== after.pastes || before.linked !== after.linked) {
+    identities.delete(key);
+  }
+  slots.set(key, after);
   watchers.forEach((tell) => tell());
 };
 let nextChipId = 0;
 let nextRequest = 0;
 export const clearChatDrafts = () => {
   slots.clear();
+  identities.clear();
   watchers.forEach((tell) => tell());
 };
 type Next<T> = T | ((now: T) => T);
@@ -127,6 +141,11 @@ const resolve = <T,>(next: Next<T>, now: T): T => (typeof next === "function" ? 
 export function useDraftText(key: string): [string, (next: Next<string>) => void] {
   const { text } = useSyncExternalStore(watch, () => slots.get(key) ?? EMPTY);
   return [text, (next) => change(key, (s) => ({ ...s, text: resolve(next, s.text) }))];
+}
+
+export function useDraftLink(key: string): [AnalysisDoc | null, (doc: AnalysisDoc | null) => void] {
+  const linked = useSyncExternalStore(watch, () => slots.get(key)?.linked ?? null);
+  return [linked, (doc) => change(key, (s) => ({ ...s, linked: doc }))];
 }
 
 /* The people a text names with @handle, among those the box offers; `@here` is not one of them. */
@@ -147,7 +166,7 @@ function mentionsIn(text: string, people?: MentionScope): ChatMention[] {
 }
 
 export function Composer({ value: text, onText, onSend, busy = false, placeholder, people, draftKey, addSlot, dropping = false, droppedFiles, onFilesConsumed, label, above, notice, actions, error: heldError, onError, typing, native = false, testId = "composer", attach = true }: ComposerProps): ReactElement {
-  const { files, pastes, token: pending } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
+  const { files, pastes, linked, token: pending } = useSyncExternalStore(watch, () => slots.get(draftKey) ?? EMPTY);
   const setFiles = (next: Next<Attached[]>) => change(draftKey, (s) => ({ ...s, files: resolve(next, s.files) }));
   const setPastes = (next: Next<Pasted[]>) => change(draftKey, (s) => ({ ...s, pastes: resolve(next, s.pastes) }));
   const [ownError, setOwnError] = useState<string | null>(null);
@@ -213,7 +232,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
   const submit = async () => {
     if ((slots.get(draftKey) ?? EMPTY).token !== null || !canSend) return;
     const token = ++nextRequest;
-    const started = { key: draftKey, text, files, pastes };
+    const started = { key: draftKey, text, files, pastes, linked };
     const release = () => change(started.key, (s) => (s.token === token ? { ...s, token: null } : s));
     change(draftKey, (s) => ({ ...s, token }));
     // What was typed, then every paste in full, in the order pasted.
@@ -227,6 +246,7 @@ export function Composer({ value: text, onText, onSend, busy = false, placeholde
         text: s.text === started.text ? "" : s.text,
         files: s.files.filter((f) => !started.files.includes(f)),
         pastes: s.pastes.filter((p) => !started.pastes.includes(p)),
+        linked: s.linked === started.linked ? null : s.linked,
         token: s.token === token ? null : s.token,
       }));
       if (still(started.key)) setPreview(null);
