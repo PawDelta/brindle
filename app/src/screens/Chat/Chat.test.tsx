@@ -493,22 +493,50 @@ describe("Chat draft_isolation", () => {
 /* A log whose newest events are not messages (an edit): the daemon's `have` and `head` count events, the
    rows it returns are only the messages. The read marker has to follow the events, not the rows. */
 describe("Chat event_reads", () => {
-  const open = (opts: { head: number; have: number; thread?: number }) => {
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);       // the app's window is in front
+  const open = (opts: { head: number; have: number; thread?: number; at?: number; threadPage?: ChatPageDTO }) => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
       conversations: [{ conv: "c_general", type: "channel", name: "general", head: opts.head, read_seq: 0, unread: true }] } });
     const reads: { seq: number; root?: number }[] = [];
     const client = {
       chatMessages: async (): Promise<ChatPageDTO> => ({ messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0 }),
-      chatThread: async (): Promise<ChatPageDTO> => ({ messages: [message(1, "its reply", { root: 1 })], pending: [], more: false, have: 2, head: 2 }),
+      chatThread: async (): Promise<ChatPageDTO> => opts.threadPage ?? { messages: [message(1, "its reply", { root: 1 })], pending: [], more: false, have: 2, head: 2 },
       chatRead: async (conv: string, seq: number, root?: number) => { reads.push({ seq, root }); return { conv, read_seq: seq, mentions: 0 }; },
       onBus: () => () => {},
     } as unknown as DaemonClient;
-    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={opts.thread} navigate={vi.fn()} /></StoreContext.Provider>);
-    return { store, reads };
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={opts.thread} at={opts.at} navigate={vi.fn()} /></StoreContext.Provider>);
+    return { store, reads, focus };
   };
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([undefined, 1])("missing target releases scrolling and reads in log with root %s", async (root) => {
+    // The channel has exhausted history. The thread claims more but repeats the same page.
+    const { store, reads, focus } = open({ head: 2, have: 2, thread: root, at: root ? 1 : 2,
+      threadPage: { messages: [message(2, "its reply", { root: 1 })], more: true, have: 2, head: 2 } });
+    focus.mockReturnValue(false);
+    await act(async () => {});   // Flush the older page and the completion of the history walk.
+    const row = screen.getByText(root ? "its reply" : "first");
+    const list = row.closest<HTMLElement>('[role="log"]')!;
+    Object.defineProperty(list, "scrollHeight", { value: 300, configurable: true });
+    fireEvent.scroll(list);
+    const chat = store.getState().chat;
+    const w = root ? chat.threads[threadKey("c_general", root)] : chat.open.c_general;
+    const arrive = (seq: number) => act(() => {
+      store.dispatch({ type: "chat_page", conv: "c_general", root, gen: chat.gen, opened: w.opened, asked: seq,
+        page: { messages: [message(seq, `next ${seq}`, { root })], have: seq, head: seq, more: false } });
+    });
+    focus.mockReturnValue(true);
+    arrive(3);
+    expect(list.scrollTop).toBe(0);
+    expect(reads).toEqual([]);
+    list.scrollTop = 300;
+    await act(async () => { fireEvent.scroll(list); });
+    expect(reads).toContainEqual({ seq: 3, root });
+    Object.defineProperty(list, "scrollHeight", { value: 400 });
+    arrive(4);
+    expect(list.scrollTop).toBe(400);
+  });
 
   it("event_reads message 1 then an edit at 2: opening the channel reads through 2 and clears unread", async () => {
     const { store, reads } = open({ head: 2, have: 2 });

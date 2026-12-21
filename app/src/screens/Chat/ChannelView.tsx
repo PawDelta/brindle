@@ -25,7 +25,7 @@ import { ChatPeopleProvider, useDirectoryAccount } from "./people";
 import { ReplyBox } from "./ReplyBox";
 import { SearchBar } from "./SearchBar";
 import { ThreadPanel } from "./ThreadPanel";
-import { ChatScope, useChatWindow } from "./useChat";
+import { ChatScope, useChatWindow, useScrollTarget } from "./useChat";
 
 export interface ChannelViewProps {
   client: DaemonClient;
@@ -107,10 +107,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
   // A message older than the window's rows is read in before it is scrolled to.
   const loaded = !!w?.loaded;
   const through = hold.through;
-  useEffect(() => {
-    if (target && loaded) void through(target.seq);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target, loaded, conv]);
+  const scrollTarget = useScrollTarget(hold, target);
   // The panel reads its parent from the channel, without moving the channel's scroll target.
   useEffect(() => {
     if (root !== undefined && loaded) void through(root);
@@ -207,7 +204,7 @@ function Open({ client, row, thread, at, work, navigate, folded }: { client: Dae
           readSeq={row.read_seq ?? 0}
           onEnd={markRead}
           watermark={w?.watermark}
-          at={target}
+          at={scrollTarget}
           renderRow={(m) => (
             <MessageRow message={m} me={me} client={client} navigate={navigate} onNotice={addFromNotice(m.seq)}
               onReply={() => openThread(m.seq)}

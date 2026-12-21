@@ -3,7 +3,7 @@
    opens; when the server could not be asked, it says the replies may be out of date. There is no Threads
    page. */
 
-import { useEffect, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { CloseIcon } from "../../components/icons";
 import type { Route } from "../../routes";
@@ -15,7 +15,7 @@ import { useReadMarker } from "./ChannelView";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
-import { useChatWindow } from "./useChat";
+import { useChatWindow, useScrollTarget } from "./useChat";
 
 export interface ThreadPanelProps {
   client: DaemonClient;
@@ -30,13 +30,7 @@ export interface ThreadPanelProps {
 
 export function ThreadPanel({ client, conv, root, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
   const hold = useChatWindow(client, conv, root);
-  // A reply older than the replies read so far is read in before it is scrolled to.
-  const loaded = !!hold.window?.loaded;
-  const through = hold.through;
-  useEffect(() => {
-    if (at && loaded) void through(at.seq);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [at, loaded, conv, root]);
+  const scrollTarget = useScrollTarget(hold, at);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
   const me = useAppState((s) => s.chat.me?.sub ?? "");
   const draftKey = useAppState((s) => chatDraftKey(s.chat, conv, root));
@@ -72,7 +66,7 @@ export function ThreadPanel({ client, conv, root, at, onClose, folded = false, n
         readSeq={0}
         onEnd={markRead}
         watermark={w?.watermark}
-        at={at}
+        at={scrollTarget}
         renderRow={(m) => (
           <MessageRow message={m} me={me} client={client} navigate={navigate} compact
             onEdit={(t) => client.chatEdit(conv, m.seq, t, root, requireAccount())}
