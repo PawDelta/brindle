@@ -37,7 +37,11 @@ def test_after_push_outside_push_invalidates(db, session_pr_forge, monkeypatch):
     assert (observed.status, observed.checked_sha) == ("passed", "newer")
 
 
-@pytest.mark.parametrize("terminal", ["CLOSED", "MERGED"])
+@pytest.mark.parametrize("terminal", [
+    "CLOSED",
+    pytest.param("MERGED", marks=pytest.mark.variant(
+        "The merge poll can retire the PR before any refresh sees its changed head, leaving the old pass publishable")),
+])
 def test_after_push_terminal_head_invalidates(db, session_pr_forge, monkeypatch, terminal):
     forge = session_pr_forge
     db.add_autopilot("lead")
