@@ -2252,8 +2252,8 @@ export class DaemonClient {
   }
 
   /* POST /inbox/read (routes_actions.inbox_read): team rows read by their item_keys, for this person on every machine. */
-  markInboxRead(keys: string[]) {
-    return this.postInbox<{ read: string[] }>("/inbox/read", { item_keys: keys });
+  markInboxRead(keys: string[], expectedSub?: string) {
+    return this.postInbox<{ read: string[] }>("/inbox/read", { item_keys: keys, expected_sub: expectedSub });
   }
 
   agent(id: string) {

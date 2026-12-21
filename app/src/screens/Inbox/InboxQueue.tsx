@@ -36,8 +36,9 @@ import {
 import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
 import { chatPrefs } from "../../store/appUpdates";
+import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
-import { useAppState } from "../../store/useStore";
+import { useAppState, useStore } from "../../store/useStore";
 import { ChatRows } from "./ChatRows";
 import { WorkRequestRow } from "./WorkRequestRow";
 
@@ -310,7 +311,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const settledRows = useMemo(() => new Map(lines.filter((l) => l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
   const prefs = useAppState(chatPrefs);
   // UC-83: the filter last chosen, the signed-in person's own; another person on this device starts from theirs.
-  const person = useAppState((s) => s.chat.me?.sub ?? null);
+  const store = useStore();
+  const chat = useAppState((s) => s.chat);
+  const person = chat.me?.sub ?? null;
+  const account = verifiedChatAccount(chat);
   const [picked, setPicked] = useState(() => ({ person, from: inboxFilter(person) }));
   const from = picked.person === person ? picked.from : inboxFilter(person);
   const [hint, setHint] = useState(() => !chatHintDismissed());
@@ -339,11 +343,20 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const markRowsRead = (rows: Row[]): Promise<boolean> => {
     const keys = rows.flatMap(teamKeys);
     if (keys.length === 0) return Promise.resolve(true);
+    // Unfollow can finish before the UI learns of a daemon account switch. Keep the
+    // verified person from this render on the read, including Show, Open and bulk reads.
+    const chatItems = rows.flatMap((row) => row.items).filter((item) => item.chat);
+    const actor = chatItems.length ? account : null;
+    if (chatItems.length && (!actor || chatItems.some((item) => item.chat?.org !== actor.org))) return Promise.resolve(false);
+    const fresh = () => !actor || chatAccountFresh(store.getState().chat, actor);
+    if (!fresh()) return Promise.resolve(false);
     for (const row of rows) for (const item of row.items) actions.dismiss(itemKey(item));
-    return client.markInboxRead(keys).then(() => {
+    return client.markInboxRead(keys, actor?.sub).then(() => {
+      if (!fresh()) return false;
       void refresh();
       return true;
     }, (e: unknown) => {
+      if (!fresh()) return false;
       actions.report(rows[0].items[0], e instanceof Error ? e.message : String(e));
       return false;
     });
