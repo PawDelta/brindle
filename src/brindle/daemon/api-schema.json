@@ -6336,6 +6336,18 @@
       },
       "description": "``GET /v1/chat/proposals?conv=``: the open Library proposals, newest first.",
       "properties": {
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Cursor"
+        },
         "proposals": {
           "default": [],
           "items": {

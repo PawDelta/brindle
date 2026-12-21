@@ -2379,8 +2379,10 @@ export class DaemonClient {
   }
 
   /* The outside agents' Library proposals waiting on a person, in one conversation or all of the person's. */
-  chatProposals(conv?: string, account?: ChatAccount, proposal?: string) {
-    return this.get<{ proposals: ChatProposalDTO[] }>("/chat/proposals", { conv, proposal, ...expectedAccount(account) });
+  chatProposals(conv?: string, account?: ChatAccount, proposal?: string, cursor?: string) {
+    return this.get<{ proposals: ChatProposalDTO[]; next_cursor?: string | null }>("/chat/proposals", {
+      conv, proposal, cursor, ...expectedAccount(account),
+    });
   }
 
   chatRules(account?: ChatAccount, { fresh = false } = {}) {

@@ -1489,7 +1489,7 @@ def _apply_intent(db: DB, org: str, sub: str, link: Any, request: str, intent: d
     return committed, library
 
 
-PROPOSALS_SHOWN = 50       # the newest Library proposal cards whose state the board asks the server for
+PROPOSALS_SHOWN = 50       # maximum server state checks per board page
 
 
 def chat_proposals(db: DB, params: Params, body: Body) -> dict:
@@ -1497,17 +1497,36 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
     conv = params.get("conv") or None
     target = params.get("proposal") or None
+    before = ""
+    boundary = ()
+    if not target and (cursor := params.get("cursor")):
+        try:
+            at, seq, channel, thread = json.loads(cursor)
+            if not isinstance(channel, str) or not all(
+                    type(n) is int and 0 <= n < 2**63 for n in (at, seq, thread)):
+                raise ValueError
+        except (ValueError, TypeError):
+            raise ServiceError("invalid", "Invalid proposal cursor", 400) from None
+        before = "AND (at, seq, conv, thread) < (?, ?, ?, ?) "
+        boundary = (at, seq, channel, thread)
     with _cache_read(db, sub, link):
         if conv:
             _conv(db, org, {"conv": conv})
         rows = db.conn.execute(
-            "SELECT conv, seq, at, message FROM chat_messages WHERE org=? AND (? IS NULL OR conv=?) AND "
+            "SELECT conv, seq, at, thread, message FROM chat_messages WHERE org=? AND (? IS NULL OR conv=?) AND "
             f"(? IS NULL OR {_rule_field('proposal')}=?) AND "
             f"{_rule_field('proposal')} IS NOT NULL AND {_rule_field('area')}='library' "
-            "ORDER BY at DESC, seq DESC LIMIT ?", (org, conv, conv, target, target, PROPOSALS_SHOWN)).fetchall()
+            f"{before}ORDER BY at DESC, seq DESC, conv DESC, thread DESC LIMIT ?",
+            (org, conv, conv, target, target, *boundary, 1 if target else PROPOSALS_SHOWN + 1)).fetchall()
     from brindle.pro.chat_link import ChatError
 
     found: list[ChatProposalDTO] = []
+    # Advance over checked candidates even when none of them belong on the board.
+    next_cursor = None
+    if len(rows) > PROPOSALS_SHOWN:
+        rows.pop()
+        last = rows[-1]
+        next_cursor = json.dumps([last["at"], last["seq"], last["conv"], last["thread"]])
     for row in rows:
         rule = (json.loads(row["message"]) or {}).get("rule") or {}
         try:
@@ -1535,7 +1554,7 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
                                      publication=publication, code=code,
                                      area="library", what=rule.get("what"), title=str(rule.get("title") or ""),
                                      text=str(rule.get("text") or ""), proposed_by=rule.get("proposed_by")))
-    return ChatProposalsDTO(proposals=found).to_json()
+    return ChatProposalsDTO(proposals=found, next_cursor=next_cursor).to_json()
 
 
 def chat_decide(db: DB, params: Params, body: Body) -> dict:

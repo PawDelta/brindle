@@ -1157,6 +1157,7 @@ export interface ChatProposalDTO {
  * via the `definition` "ChatProposalsDTO".
  */
 export interface ChatProposalsDTO {
+  next_cursor?: string | null;
   proposals?: ChatProposalDTO[];
 }
 /**

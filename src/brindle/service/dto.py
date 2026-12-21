@@ -2305,6 +2305,7 @@ class ChatProposalDTO(_DTO):
 class ChatProposalsDTO(_DTO):
     """``GET /v1/chat/proposals?conv=``: the open Library proposals, newest first."""
     proposals: list[ChatProposalDTO] = []
+    next_cursor: str | None = None
 
 
 class ChatTeamRuleDTO(_DTO):

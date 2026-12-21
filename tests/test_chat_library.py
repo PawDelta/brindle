@@ -632,6 +632,38 @@ def test_proposal_recovery_a_rule_the_server_accepted_is_written_once_on_the_nex
     assert db.chat_intent(ORG, api.sub, key) is None                # nothing is left owed
 
 
+def test_proposal_board_reaches_an_older_card_after_a_page_of_settled_requests(db, recovering):
+    from test_work_requests import _proposal_card
+
+    from brindle.daemon import routes_chat
+
+    api, _ = recovering
+    newer = {f"wr_{seq}": seq for seq in range(4, 54)}
+    api.states.update(dict.fromkeys(newer, "rejected"))
+    chat_cache.apply_events(db, ORG, CONV, [
+        _proposal_card(seq, request, "library") for request, seq in newer.items()])
+
+    def older():
+        first = routes_chat.chat_proposals(db, {"conv": CONV}, {})
+        assert not first["proposals"] and first.get("next_cursor")
+        last = routes_chat.chat_proposals(db, {"conv": CONV, "cursor": first["next_cursor"]}, {})
+        assert not last.get("next_cursor")
+        card, = last["proposals"]
+        return card
+
+    assert older()["proposal"] == "wr_doc"
+    routes_chat.chat_decide(db, {"suggestion": "wr_doc"}, {"action": "add", "conv": CONV})
+
+    def refuse(tail, body):
+        raise chat_link.ChatError(403, "forbidden", "cannot create")
+
+    plan_outbox.deliver_chat(db, api.sub, f"{ORG}/library", refuse)
+    refused = older()
+    assert refused["publication"] == "refused"
+    scoped = routes_chat.chat_proposals(db, {"conv": CONV, "proposal": "wr_doc"}, {})
+    assert scoped["proposals"] == [refused] and not scoped.get("next_cursor")
+
+
 def test_proposal_recovery_an_accepted_library_proposal_stays_on_the_board_until_published(
         db, recovering, monkeypatch):
     from brindle.daemon import routes_chat
