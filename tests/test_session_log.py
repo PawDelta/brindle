@@ -694,6 +694,7 @@ def test_final_batch_of_a_paused_native_session_is_uploaded_before_its_finish(tm
     assert rows[-1][0] == "/status" and rows[-1][1]["state"] == "finished"      # the finish goes last
 
 
+@pytest.mark.variant("A seq gap must not let a count-limited read take an event appended after the captured end")
 def test_final_batch_stops_at_the_captured_end_across_a_seq_gap(tmp_path, monkeypatch):
     transcript = native_session(db := DB(), tmp_path, monkeypatch)
 
