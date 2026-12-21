@@ -195,12 +195,31 @@ describe("Chat draft_isolation", () => {
 
   function sender() {
     const store = createAppStore();
-    const chat = { state: as("usr_a"), messages: { c_general: [] }, threads: {}, pending: [] as ChatPendingDTO[], members: {}, people: [],
+    const chat = { state: as("usr_a"), messages: { c_general: [] as ChatPostDTO[] }, threads: {}, pending: [] as ChatPendingDTO[], members: {}, people: [],
       work: { c_general: { people: [{ sub: "usr_maya", handle: "maya", sessions: [{ session: "s_cache", tag: "cache" }] }], finished: [] } } };
     const daemon = new FakeDaemon({ chat });
     store.dispatch({ type: "chat_state", state: chat.state });
     return { store, chat, daemon, client: daemon.client() };
   }
+
+  it("decision_actor a daemon switch blocks both a rule addition and an outside proposal rejection", async () => {
+    const { store, chat, daemon, client } = sender();
+    chat.messages.c_general.push(
+      message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }),
+      message(2, "Pin dependencies", { id: "c_general:2", kind: "suggestion", rule: { proposal: "wr_2", area: "learnings" } }),
+    );
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    const cards = await screen.findAllByTestId("rule-suggestion");
+    const ordinary = cards.find((card) => !card.dataset.proposal)!;
+    const outside = cards.find((card) => card.dataset.proposal)!;
+    chat.state = as("usr_b");
+    await act(async () => {
+      fireEvent.click(within(ordinary).getByRole("button", { name: "Add as a team rule" }));
+      fireEvent.click(within(outside).getByRole("button", { name: "Not now" }));
+    });
+    expect(daemon.chatDecisions).toEqual([]);
+    expect(cards.map((card) => card.dataset.state)).toEqual(["failed", "failed"]);
+  });
 
   it("channel_account a stale channel cannot mute the new person's conversation or discard their reply", async () => {
     const { store, chat, client } = sender();
