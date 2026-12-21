@@ -65,6 +65,45 @@ it("adds without overwriting a colliding name missing from the list and undoes o
   expect([...rules.values()].map(r => r.text)).toEqual(["Original"]);
 });
 
+it.each(["unchanged", "replaced", "absent"])("reconciles an uncertain Add when the rule is %s", async scenario => {
+  const { client, rules, snapshot } = library();
+  const cached = snapshot();
+  openRules({
+    ...client,
+    chatRules: async (_, options) => options?.fresh ? snapshot() : cached,
+    chatPutRule: async (name, rule) => {
+      const got = await client.chatPutRule(name, rule);
+      if (got.version === 1) throw new Error("Readback failed");
+      return got;
+    },
+  });
+  await waitFor(() => expect(screen.getByTestId("team-rules").dataset.state).toBe("loaded"));
+  fireEvent.click(screen.getByRole("button", { name: "Add a rule" }));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Check tests" } });
+  const save = screen.getByRole("button", { name: "Save rule" });
+  fireEvent.click(save);
+  await screen.findByRole("alert");
+  const [name] = rules.keys();
+  if (scenario === "replaced") {
+    await client.chatPutRule(name, { text: "Replacement", scope: { kind: "org" } });
+  } else if (scenario === "absent") {
+    await client.chatDeleteRule(name);
+  }
+  const committed = snapshot();
+  await act(async () => { fireEvent.click(save); });
+  if (scenario === "absent") expect([...rules.keys()]).toEqual([name]);
+  else expect(snapshot()).toEqual(committed);
+  if (scenario === "replaced") {
+    expect(screen.getByText("Replacement")).toBeTruthy();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.queryByTestId("team-rules-undo")).toBeNull();
+  } else {
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(rules.size).toBe(0));
+  }
+});
+
 it("keeps Add usable when Undo refreshes away the rule being edited", async () => {
   const { client, rules } = library();
   openRules(client);
