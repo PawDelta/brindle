@@ -41,7 +41,7 @@ def read(repo=None, *, expected=None):
     if expected is not None:
         _require_identity(ent, *expected)
     request = provider_updates.start_policy_request()
-    policy = docs_org_api("GET", "policy", repo=repo, admin=True, org_id=ent.org_id)
+    policy = docs_org_api("GET", "policy", repo=repo, admin=True, org_id=ent.org_id, actor_sub=ent.sub)
     analysis_policy.save_cached(ent.org_id, policy)
     provider_updates.record_org_policy(ent, request, policy)
     chat = _chat_settings(ent)
@@ -110,7 +110,7 @@ def _save_row(ent, repo, org, actor, name, value, group, previous):
         policy = _changed_policy(current, ent, name, value, group, previous)
         request = provider_updates.start_policy_request()
         try:
-            saved = docs_org_api("PUT", "policy", policy, repo=repo, admin=True, org_id=org)
+            saved = docs_org_api("PUT", "policy", policy, repo=repo, admin=True, org_id=org, actor_sub=actor)
         except ServiceError as error:
             if error.code == "version_conflict" and attempt == 0:
                 continue
