@@ -1090,6 +1090,10 @@ def apply_delete(db: DB, org: str, conv: str, seq: int, thread: int = 0) -> None
         sweep_files(db, org)
 
 
+def retention_cutoff(days: int | None, now: float) -> int | None:
+    return int(now - days * DAY) if isinstance(days, (int, float)) and days > 0 else None
+
+
 def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     """Everything older than the organization's retention, with no server call, so an offline machine
     still honours it. How many messages were deleted."""
@@ -1099,10 +1103,10 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
         # Delivered receipts nothing reads again hold no content: they go a day after sending, whatever
         # the policy (an organization with none would otherwise keep every automatic update for good).
         plan_outbox.prune_sent(c, f"{org}/", now - DAY)
-    if not isinstance(days, (int, float)) or days <= 0:
+    before = retention_cutoff(days, now)
+    if before is None:
         sweep_files(db, org)
         return 0
-    before = int(now - float(days) * DAY)
     with db.tx() as c:
         _drop_files(c, org, "at>0 AND at<?", (before,))
         # A file the message JSON never names (a sent upload whose thread was not fetched) expires by its own stamp.

@@ -1165,6 +1165,13 @@ class ChatLink:
             return
 
         def sweep(db: DB) -> None:
+            from brindle import inbox_team
+
+            before = chat_cache.retention_cutoff(days, now)
+            if before is not None:
+                sub = self.expected_sub or self.me.get("sub") or (chat_cache.person(db, self.org, "me") or {}).get("sub")
+                if sub:
+                    inbox_team.expire_messages(db, sub, self.org, before)
             if chat_cache.apply_retention(db, self.org, days, now):
                 self._publish(db, "message")
 
