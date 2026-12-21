@@ -22,6 +22,7 @@ import type {
   ChatMemberDTO,
   ChatPageDTO,
   ChatPendingDTO,
+  ChatPostResult,
   ChatPrincipalDTO,
   ChatRepoDTO,
   ChatRequestDTO,
@@ -2324,7 +2325,7 @@ export class DaemonClient {
   }
 
   chatPost(conv: string, send: ChatSendDTO, account?: ChatAccount) {
-    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/messages`, send, expectedAccount(account));
+    return this.post<ChatPostResult>(`${chatConvPath(conv)}/messages`, send, expectedAccount(account));
   }
 
   /* Team chat l2: a file's bytes ({name, data_base64}, never a path) into the outbox; a message names it by the

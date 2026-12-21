@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useChatSync, useChatWindow } from "../screens/Chat/useChat";
 import { FakeDaemon } from "../test/fakeDaemon";
 import type { ChatPostDTO, ChatStateDTO } from "./chat";
-import { chatWindow } from "./chat";
+import { chatWindow, sendChatPending } from "./chat";
 import { type Action, type AppState, createAppStore, initialState, reduce } from "./store";
 import { StoreContext } from "./useStore";
 
@@ -28,6 +28,16 @@ describe("chat_pages", () => {
   afterEach(cleanup);
 
   const conv = "c_general";
+
+  it("keeps a delivered replay out of pending before the message syncs", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: await daemonWithChat().client().chatState() });
+    store.dispatch({ type: "chat_open", conv });
+    const target = { conv, client_id: K1 };
+    await sendChatPending(store, target, async () => ({ ...target, state: "sent" as const }), () => true);
+    expect(chatWindow(store.getState().chat, conv)?.pending).toEqual([]);
+  });
+
   function pendingRead() {
     let finish!: (state: ChatStateDTO) => void;
     const promise = new Promise<ChatStateDTO>((resolve) => { finish = resolve; });
