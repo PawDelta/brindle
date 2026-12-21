@@ -2,6 +2,7 @@
 phase fails while anything of its cards is left to build (docs/design/team-chat/spec.md, section 8)."""
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -148,6 +149,32 @@ def test_a_vitest_entry_whose_title_has_spaces_is_checked_as_a_test(tmp_path, mo
     code = check.main(["--phase", "2"], root=tmp_path, runner=_vitest_runner)
     lines = capsys.readouterr().out.splitlines()[:-1]
     assert (code, lines) == ((0, []) if failure is None else (1, [failure]))
+
+
+def test_passing_output_cannot_hide_a_failed_phase_runner(tmp_path, monkeypatch):
+    def run(cmd, cwd, env):
+        if "pytest" in cmd:
+            return subprocess.CompletedProcess(cmd, 2, "PASSED tests/test_x.py::test_one")
+        if "list" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, json.dumps([{"name": TITLE}]))
+        if "playwright" in cmd:
+            Path(env["PLAYWRIGHT_JSON_OUTPUT_NAME"]).write_text(json.dumps({"stats": {"expected": 1}, **extra}))
+        else:
+            out = next(a.split("=", 1)[1] for a in cmd if a.startswith("--outputFile="))
+            assertions = [{"title": TITLE, "status": "passed"}]
+            Path(out).write_text(json.dumps({"testResults": [{"assertionResults": assertions}], **extra}))
+        return subprocess.CompletedProcess(cmd, code)
+
+    monkeypatch.setattr(check, "CARDS", {"c1": {"test": ENTRY}})
+    assert check.vitest_collected(tmp_path, run)
+    assert check.run_test(tmp_path, "tests/test_x.py::test_one", run)
+    for entry in (ENTRY, "app/chat.e2e.ts"):
+        code, extra = -9, {}
+        assert check.run_test(tmp_path, entry, run)
+        code = 0
+        assert check.run_test(tmp_path, entry, run) is None
+        extra = {"errors": [{"message": "teardown failed"}]} if entry != ENTRY else {"success": False}
+        assert check.run_test(tmp_path, entry, run)
 
 
 def test_an_entry_with_arguments_and_no_test_name_is_still_a_command():

@@ -108,12 +108,8 @@ NOTES = [
 ]
 
 
-def _steps(report_file: Path) -> list[dict]:
+def _steps(report: dict) -> list[dict]:
     """Every test of Playwright's JSON report: its title, engine, status and first error."""
-    try:
-        suites = json.loads(report_file.read_text()).get("suites", [])
-    except (OSError, ValueError):
-        return []
     found: list[dict] = []
 
     def walk(suite: dict) -> None:
@@ -129,7 +125,7 @@ def _steps(report_file: Path) -> list[dict]:
         for inner in suite.get("suites", []):
             walk(inner)
 
-    for suite in suites:
+    for suite in report.get("suites", []):
         walk(suite)
     return found
 
@@ -156,9 +152,9 @@ def _tails(work: Path) -> str:
     return "\n".join(out)
 
 
-def _part(engine: str, spec: Path, part: str, keep: bool, script: str | None = None) -> list[dict]:
+def _part(engine: str, spec: Path, part: str, keep: bool, script: str | None = None) -> tuple[list[dict], int, dict]:
     """One part of ``spec`` (its E2E_PART; "" for a spec that runs whole) in ``engine``, against a run of its
-    own: its steps as the Playwright report gives them. A step that failed with no finding mark keeps the
+    own: its steps, runner exit code and Playwright report. A step that failed with no finding mark keeps the
     run's folder, and carries the folder and its logs' last lines for its draft finding. ``script``: the
     owner's Claude Code script (journeys.json's ``scripted_claude``), for a spec that starts a session."""
     env = {**SERVER_ENV.get(spec.name, {}), **SERVER_ENV.get(f"{spec.name}#{part}", {})}
@@ -175,16 +171,21 @@ def _part(engine: str, spec: Path, part: str, keep: bool, script: str | None = N
                 for name, d in run.daemons.items():
                     env[f"E2E_{name.upper()}_DAEMON"] = f"http://{tc.LOCAL}:{d.port}"
                     env[f"E2E_{name.upper()}_TOKEN"] = d.token
-                subprocess.run([shutil.which("npx") or "npx", "playwright", "test", "-c", CONFIG, spec.relative_to(APP).as_posix(),
-                                f"--project={engine}", "--reporter=list,json"], cwd=str(APP), env=env, check=False)
-                steps = _steps(report_file)
+                cmd = [shutil.which("npx") or "npx", "playwright", "test", "-c", CONFIG,
+                       spec.relative_to(APP).as_posix(), f"--project={engine}", "--reporter=list,json"]
+                child = subprocess.run(cmd, cwd=str(APP), env=env, check=False)
+                try:
+                    report = json.loads(report_file.read_text())
+                except (OSError, ValueError) as e:
+                    raise tc.Failed(f"no Playwright report (exit {child.returncode}): {e}") from e
+                steps = _steps(report)
             failed = [s for s in steps if s["status"] == "unexpected" and not MARK.search(s["title"])]
             if failed:
                 run.keep = True
                 logs = _tails(run.work)
                 for s in failed:
                     s.update(run=str(run.work), logs=logs)
-            return steps
+            return steps, child.returncode, report
         finally:
             httpd.shutdown()
 
@@ -434,6 +435,18 @@ def draft_rows(journeys: set[str]) -> list[tuple[str, str, str]]:
             for journey in sorted(journeys) for fid, f in findings(journey).items() if f.get("state") == "draft"]
 
 
+def _runner_failed(code: int, data: dict, rows: list[tuple[str, str, str]]) -> bool:
+    """Only this part's open findings can explain an ordinary test-failure exit."""
+    stats = data.get("stats", {})
+    if data.get("errors") or stats.get("skipped") or stats.get("flaky"):
+        return True
+    known = sum(outcome == "KNOWN" for outcome, _, _ in rows)
+    passed = sum(outcome == "PASS" for outcome, _, _ in rows)
+    if stats.get("unexpected", 0) != known or stats.get("expected", passed) != passed:
+        return True
+    return code != 0 and not (code == 1 and known > 0 and passed + known == len(rows))
+
+
 def journey(engine: str, spec: Path, keep: bool, allow_known: bool, plan: dict,
             only: str | None = None) -> list[tuple[str, str, str]]:
     """One engine's run of ``spec``, each of its parts (journeys.json's ``parts``; one if none) against a
@@ -452,13 +465,22 @@ def journey(engine: str, spec: Path, keep: bool, allow_known: bool, plan: dict,
     if only:
         parts, expected = [only], part_size(spec, only)
     results: list[tuple[str, str, str]] = []
-    steps: list[dict] = []
+    ran = 0
     for part in parts:
         try:
-            steps += _part(engine, spec, part, keep, plan.get("scripted_claude", {}).get(_rel(spec)))
+            steps, code, data = _part(engine, spec, part, keep, plan.get("scripted_claude", {}).get(_rel(spec)))
         except tc.Failed as e:
             results.append(("FAIL", f"{engine}: {_rel(spec)} part {part or 'whole'} setup", str(e)))
-    return results + judge(engine, spec, steps, expected, allow_known, plan)
+            continue
+        ran += len(steps)
+        rows = judge(engine, spec, steps, part_size(spec, part) if part else expected, allow_known, plan)
+        results.extend(rows)
+        if _runner_failed(code, data, rows):
+            results.append(("FAIL", f"{engine}: {_rel(spec)} part {part or 'whole'}",
+                            f"Playwright exit {code}, stats {data.get('stats', {})}, report errors: {bool(data.get('errors'))}"))
+    if ran < expected and not any(outcome == "FAIL" for outcome, _, _ in results):
+        results.append(("FAIL", f"{engine}: {_rel(spec)}", f"{ran} of its {expected} steps ran"))
+    return results
 
 
 def listing(plan: dict, specs: list[Path], allow_known: bool) -> int:
