@@ -82,6 +82,56 @@ def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
         assert got.value.code == code
 
 
+@pytest.mark.variant("A stale member can change the current profile, read marker or refused outbox row")
+def test_member_account_rejects_stale_actions_and_reads(db, monkeypatch, tmp_path):
+    from brindle.db import Agent, Workspace
+    from brindle.pro import session_log
+
+    message = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
+    api = MarksApi(convs={"c_general": [message]})
+    signed_in(monkeypatch, api)
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    session_log.set_tag(db, "boss", "original")
+    doc = f"{ORG}/c_general"
+    plan_outbox.queue_chat(db, api.sub, doc, (K1, "/messages", {"text": "pending"}))
+    plan_outbox.refuse_chat(db.conn, doc)
+    pending = plan_outbox.chat_rows(db, api.sub, doc)
+    before = chat_cache.conv_row(db, ORG, "c_general")
+    profile = chat_cache.person(db, ORG, "me")
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    stale = {"expected_org": ORG, "expected_sub": "usr_previous"}
+    channel = "/conversations/c_general"
+    for method, path, body in (
+        ("PUT", f"{channel}/read", {"seq": 1}),
+        ("PUT", f"{channel}/prefs", {"muted": True}),
+        ("PUT", "/me", {"handle": "dave"}),
+        ("PATCH", channel, {"name": "renamed"}),
+        ("POST", f"{channel}/members", {"add": [{"kind": "person", "id": "usr_jon"}]}),
+        ("DELETE", f"{channel}/members/usr_jon", None),
+        ("PATCH", f"{channel}/messages/1", {"text": "changed"}),
+        ("DELETE", f"{channel}/messages/1", None),
+        ("PATCH", "/sessions/boss/tag", {"tag": "changed"}),
+        ("DELETE", "/sessions/boss/log", None),
+        ("POST", "/requests/r1/act", {"action": "reject"}),
+        ("POST", f"/outbox/{K1}/send", {}),
+        ("DELETE", f"/outbox/{K1}", None),
+    ):
+        reply = client.request(method, f"/v1/chat{path}", params=stale, json=body)
+        assert reply.status_code == 409 and reply.json()["error"]["code"] == "account_changed", path
+    assert chat_cache.conv_row(db, ORG, "c_general") == before
+    assert chat_cache.person(db, ORG, "me") == profile
+    assert session_log.row(db, "boss")["tag"] == "original"
+    assert plan_outbox.chat_rows(db, api.sub, doc) == pending
+
+    for path in (f"{channel}/members", f"{channel}/messages", f"{channel}/threads/1", "/people",
+                 "/repos", "/search", "/sessions/boss", "/sessions/usr_jon/d1/s1/log", "/files/f1",
+                 "/library/doc1/links", "/requests", "/requests/r1"):
+        reply = client.get(f"/v1/chat{path}", params=stale)
+        assert reply.status_code == 409 and reply.json()["error"]["code"] == "account_changed", path
+
+
 @pytest.mark.variant("A Team Rules route can bypass the expected-account check even when the helper passes")
 def test_rule_account_rejects_stale_reads_and_writes(monkeypatch):
     from brindle.daemon import routes_chat
