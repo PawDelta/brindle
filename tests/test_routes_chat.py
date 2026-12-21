@@ -99,6 +99,33 @@ def test_rule_account_rejects_stale_reads_and_writes(monkeypatch):
         assert raised.value.code == "account_changed"
 
 
+@pytest.mark.variant("Outside agent administration can reach another org after an account switch")
+def test_agent_account_blocks_foreign_reads_and_actions(monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api = FakeApi(org="org_other")
+    signed_in(monkeypatch, api)
+    db = DB()
+    params = {"expected_org": ORG, "expected_sub": api.sub, "agent": "agt_planner"}
+
+    def foreign_action(*args):
+        pytest.fail(f"Agent administration reached {api.org}")
+
+    for method in ("agents", "create_agent", "patch_agent", "rotate_agent", "revoke_agent"):
+        monkeypatch.setattr(api, method, foreign_action, raising=False)
+    for route, body in (
+        (routes_chat.chat_create_agent, {"name": "planner"}),
+        (routes_chat.chat_agents, {}),
+        (routes_chat.chat_patch_agent, {"if_version": 1, "grants": {}}),
+        (routes_chat.chat_rotate_agent, {}),
+        (routes_chat.chat_revoke_agent, {}),
+    ):
+        with pytest.raises(ServiceError) as raised:
+            route(db, params, body)
+        assert raised.value.code == "account_changed"
+
+
 @pytest.mark.variant("Board routes can bypass the expected-account check even when the helper passes")
 def test_board_account_rejects_stale_reads_and_writes(monkeypatch):
     from brindle.daemon import routes_chat
