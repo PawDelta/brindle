@@ -213,7 +213,8 @@ def test_l2_a_decision_queued_while_linked_is_refused_at_delivery_once_the_link_
 @pytest.mark.parametrize("when", [
     pytest.param("queued", marks=pytest.mark.variant(
         "the switch itself must cancel the row: a switch back to public before delivery must not revive it")),
-    "mid-batch",
+    pytest.param("mid-batch", marks=pytest.mark.variant(
+        "A decision already selected for delivery must be withdrawn during an earlier send")),
 ])
 def test_private_decision_queued_before_the_switch_never_leaves(db, monkeypatch, when):
     """A decision queued while the session was public is withdrawn by the switch to private: the waiting row

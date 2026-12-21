@@ -320,6 +320,7 @@ def test_status_privacy_a_body_built_before_the_switch_is_not_queued_after_it(tm
     assert _waiting_status_events(db) == ["finish"]         # the finish stays; the old body is not queued after it
 
 
+@pytest.mark.variant("Privacy cancels selected status updates while preserving the finish for an existing offer")
 def test_status_privacy_a_row_purged_by_the_switch_is_not_sent_but_the_finish_is(tmp_path, monkeypatch):
     db = _offered_session(tmp_path, monkeypatch)
     assert session_log.queue_status(db, "root_1", "start")
@@ -730,6 +731,7 @@ def test_private_delete_delivery_survives_sign_out_and_waits_for_the_next_sign_i
     assert server.deleted == ["root_1", "root_1"] and waiting_deletes(db) == 0
 
 
+@pytest.mark.variant("The same owner can repeat a refused deletion after sign-out removed the session organization")
 def test_private_delete_signout_same_owner_returns_after_refusal_and_can_switch_again(monkeypatch):
     db = DB()
     uploaded(db)
