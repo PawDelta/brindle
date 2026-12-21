@@ -67,6 +67,8 @@ export interface AppState {
   stale: boolean;
   /* A snapshot has arrived: the inbox is the daemon's, not the empty start. */
   synced: boolean;
+  /* The Inbox can sync before an account is known. Even an empty owned read seeds chat notifications. */
+  chatInboxSynced: boolean;
   /* Advances only when a successful snapshot is applied, not when a refresh settles. */
   snapshotVersion: number;
   /* When the read whose rows are applied began (snapshotTicket): a read begun before it,
@@ -101,7 +103,8 @@ export type Action =
   | { type: "inbox_action"; key: string; entry: InboxActionState | null }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
-  | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number }
+  | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number;
+      chatOwner?: { gen: number; org: string; sub: string } | null }
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
@@ -132,6 +135,7 @@ export const initialState: AppState = {
   org: { bar: null, notices: [] },
   stale: false,
   synced: false,
+  chatInboxSynced: false,
   snapshotVersion: 0,
   snapshotBegan: 0,
   sessionViews: {},
@@ -158,6 +162,8 @@ export function snapshotTicket(): number {
 export function reduce(state: AppState, action: Action): AppState {
   const next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
+  // Drop the previous account's rows immediately, including their badge contribution.
+  if (chat.gen !== next.chat.gen) return { ...next, chat, chatInboxSynced: false, inbox: next.inbox.filter((item) => !item.chat) };
   return chat === next.chat ? next : { ...next, chat };
 }
 
@@ -208,11 +214,19 @@ function reduceApp(state: AppState, action: Action): AppState {
       // The pane gate can apply ready rows before inbox answers. Keep the
       // inbox's contents and initial-sync status until that read arrives.
       let { inbox = state.inbox } = action;
+      let { chatInboxSynced } = state;
       let settledVisuals = state.settledVisuals;
       if (action.inbox !== undefined) {
         // A visual settled after these reads began stays out; one settled before is the engine's to say.
         const since = action.since ?? state.lastEventId;
-        inbox = inbox.filter((i) => !i.visual_id || !((state.settledVisuals[i.visual_id] ?? 0) > since));
+        // Sync sends null for a read begun without an identity. Only locally supplied
+        // snapshots omit the owner. An unowned read still updates the rest of the Inbox.
+        const owner = action.chatOwner;
+        const { chat } = state;
+        const currentChat = owner && chat.on && owner.gen === chat.gen && owner.org === chat.org && owner.sub === chat.me?.sub;
+        if (owner === undefined || currentChat) chatInboxSynced = true;
+        inbox = inbox.filter((i) => (!i.chat || owner === undefined || (currentChat && i.chat.org === owner.org))
+          && (!i.visual_id || !((state.settledVisuals[i.visual_id] ?? 0) > since)));
         settledVisuals = Object.fromEntries(Object.entries(state.settledVisuals).filter(([, id]) => id > since));
       }
       // A chat read alone after this read began is newer than its row here (sessionViews).
@@ -225,7 +239,7 @@ function reduceApp(state: AppState, action: Action): AppState {
         Object.values(sessionViews).reduce((rows, v) => withChat(rows, v.workspace), action.workspaces), panes);
       const live = liveSnapshot(workspaces, inbox, state.pastWorkers);
       return { ...state, ...live, stale: false,
-        synced: state.synced || action.inbox !== undefined, error: null,
+        synced: state.synced || action.inbox !== undefined, chatInboxSynced, error: null,
         snapshotVersion: state.snapshotVersion + 1, snapshotBegan: Math.max(state.snapshotBegan, action.began ?? 0),
         inboxActions: action.inbox === undefined ? state.inboxActions : reconcileInboxActions(state.inboxActions, live.inbox, action.began),
         settledVisuals, sessionViews, panes };
