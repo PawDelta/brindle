@@ -737,7 +737,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
           defer: bool = False, model: str | None = None, profile: str | None = None,
           preset: str | None = None, write_files: bool = False,
           before_launch: Callable[[], None] | None = None,
-          on_row: Callable[[Agent], None] | None = None) -> Started | Opened | Conflict:
+          on_row: Callable[[Agent], None] | None = None,
+          on_place: Callable[[Workspace], None] | None = None) -> Started | Opened | Conflict:
     """A fresh supervisor session in ``repo_root``'s checkout, or (with
     ``branch``/``worktree``) in that worktree. With a session already running
     in the repo, a Conflict until ``choice`` and ``session_id`` say what to do
@@ -756,7 +757,9 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     docs/design/team-chat/spec.md 5.12). ``on_row``: called with the new session's
     agent once its row exists and before its CLI starts (a caller records the
     root there, so a stop after the launch can resume on it); if it raises, the
-    session is marked failed and nothing launches."""
+    session is marked failed and nothing launches. ``on_place``: called with the
+    ``branch``/``worktree`` checkout as soon as it is placed, before anything
+    else (a caller records a worktree it made there); if it raises, nothing launches."""
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
@@ -772,6 +775,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
             deferred: list[Callable[[], Any]] = []
             with create_step("place_s"):
                 ws = workspaces.checkout_for(db, repo_root, branch=branch, worktree=worktree, deferred=deferred)
+            if on_place is not None:
+                on_place(ws)
             finish = deferred[0] if deferred else None
         else:
             with create_step("place_s"):

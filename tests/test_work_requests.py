@@ -521,6 +521,71 @@ def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer
     assert api.requests["req_1"]["state"] == "failed"
 
 
+@pytest.mark.parametrize("when", [
+    "accept",
+    pytest.param("queued", marks=pytest.mark.variant(
+        "A checkout made on the branch while an accept waits offline must be refused at the reservation")),
+    pytest.param("own", marks=pytest.mark.variant(
+        "The worktree a retired reservation of this request made is its own, and the fresh start recovers it")),
+])
+def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_reserve(
+        accepting, monkeypatch, tmp_path, when):
+    """The request's generated branch gets a worktree of its own, made at the reservation: a checkout already
+    on that branch (here the person's, with unsaved work) is refused before the server accepts anything, or,
+    for an accept queued offline, before the session is reserved. Only this request's own reservation is
+    recovered."""
+    api, launched, client, repo = accepting
+    db, branch = DB(), "agent/planner-bot/req_1"
+    mine = tmp_path / "mine"
+
+    def dirty_checkout():
+        git.add_worktree(repo, mine, branch, "HEAD")
+        (mine / "README.md").write_text("the person's unsaved work\n")
+
+    if when == "accept":
+        dirty_checkout()
+        refused = client.post("/v1/chat/requests/req_1/act",
+                              json={"action": "accept", "expect": "submitted", "repo": repo})
+        assert refused.status_code == 409, refused.text
+        assert api.acts == [] and launched == [] and api.requests["req_1"]["state"] == "submitted"
+        assert not db.conn.execute("SELECT 1 FROM plan_outbox WHERE kind='request'").fetchone()
+    elif when == "queued":
+        def offline(*args):
+            raise chat_link.ChatError(503, "unavailable", "offline")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(api, "act", offline)
+            assert client.post("/v1/chat/requests/req_1/act",
+                               json={"action": "accept", "expect": "submitted", "repo": repo}).status_code == 202
+        dirty_checkout()
+        link = signed_in(monkeypatch, api)
+        asyncio.run(link.drain_outbox())
+        asyncio.run(link.drain_outbox())
+        assert launched == [] and session_log.session_for_request(db, "req_1") is None
+        assert api.requests["req_1"]["state"] == "failed"
+    else:
+        monkeypatch.setattr(tmux, "agent_panes", lambda: [])
+        _queue_accept(db, api, repo)
+
+        def cut_before_cli(*args, **kwargs):
+            raise Cut
+
+        with monkeypatch.context() as patch:
+            patch.setattr(agents, "_launch", cut_before_cli)
+            with pytest.raises(Cut):
+                asyncio.run(chat_link.active().drain_outbox())
+        reserved = json.loads(db.conn.execute(
+            "SELECT launch FROM plan_outbox WHERE client_id='act-accept-req_1'").fetchone()["launch"])["root"]
+        made = db.get_workspace(db.get_agent(reserved).workspace_id).path
+        asyncio.run(signed_in(monkeypatch, api).drain_outbox())
+        root, = launched
+        assert root != reserved and session_log.session_for_request(db, "req_1") == root
+        assert db.get_workspace(db.get_agent(root).workspace_id).path == made
+        return
+    assert (mine / "README.md").read_text() == "the person's unsaved work\n"
+    assert not db.conn.execute("SELECT 1 FROM agents").fetchone()
+
+
 @pytest.mark.variant("A repeated online Accept must return the original session without another server action")
 def test_a3_a_second_accept_starts_nothing(accepting):
     api, launched, client, repo = accepting

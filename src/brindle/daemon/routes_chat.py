@@ -1671,6 +1671,22 @@ def _branch_for(view: dict) -> str:
     return f"agent/{name}/{str(view.get('request'))[:8]}"
 
 
+def _check_branch_free(repo: str, branch: str, own: str | None = None) -> None:
+    """Refuse a request branch that is already a branch here or on origin: the session gets a fresh worktree
+    of its own, never a checkout someone else made (maybe with unsaved work) or history it didn't start.
+    ``own``: the worktree this request's own retired reservation made, which it may take up again."""
+    from brindle import git, paths
+
+    taken = git.worktree_for_branch(repo, branch)
+    if taken and own and paths.same(taken, own):
+        return
+    if taken or git.ok(["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], repo) \
+            or git.remote_branch_exists(repo, branch):
+        where = f", checked out at {taken}" if taken else ""
+        raise ServiceError("branch_taken", f"the request's branch {branch} already exists{where}; "
+                           "it starts only on a new branch of its own", 409, branch=branch)
+
+
 def _about_repo(view: dict) -> str | None:
     """The repository address the request is about, or None for a request about no repository."""
     address = (view.get("about") or {}).get("repo")
@@ -1788,6 +1804,14 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
     # A mismatch fails the request and leaves a reserved session's panes as they are, neither released
     # nor closed.
     _check_repo(launch["repo"], _about_repo(view))
+    def keep(**fields: Any) -> None:
+        # Into the pending intent; if it is no longer there to hold them, another attempt consumed it:
+        # this spawn is abandoned, and the request (now that attempt's) is neither cleared nor failed here.
+        launch.update(fields)
+        if not db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
+                               "AND state='sent' AND launch IS NOT NULL", (json.dumps(launch), *where)).rowcount:
+            raise _LeaveForRetry("request_settled", "the accepted launch is no longer pending", 409)
+
     if root and _never_started(db, root):
         # A stop landed between the reservation and the CLI's start: that session never ran, so it
         # is retired (failed, its panes closed) and a fresh one takes its place. A started session is
@@ -1798,21 +1822,24 @@ def _start_for_request(db: DB, sub: str, org: str, link: Any, view: dict, launch
                         "AND state='sent' AND launch IS NOT NULL", (json.dumps(launch), *where))
         root = None
     if not root:
+        def placed(ws: Any) -> None:
+            # The worktree this start just made on the request's branch, kept before anything can stop
+            # it: the one checkout on that branch a later attempt may take up again.
+            if ws.kind == "worktree" and ws.branch == branch:
+                keep(worktree=ws.path)
+
         def reserve(agent: Any) -> None:
             # The session's row exists and its CLI has not started: keep its id before anything runs,
             # so a stop at any later point resumes on this root and never starts a second CLI. The
             # same keeps it for only the original account when the sign-in switches mid-start. If the
             # intent is no longer there to hold it, nothing launches (spawn fails the session).
-            launch.update(root=agent.id, workspace=db.get_workspace(agent.workspace_id).repo_root)
-            if not db.conn.execute("UPDATE plan_outbox SET launch=? WHERE owner=? AND doc=? AND client_id=? "
-                                   "AND state='sent' AND launch IS NOT NULL",
-                                   (json.dumps(launch), *where)).rowcount:
-                # Another attempt consumed the intent: this spawn is abandoned, and the request
-                # (now that attempt's) is neither cleared nor failed here.
-                raise _LeaveForRetry("request_settled", "the accepted launch is no longer pending", 409)
+            keep(root=agent.id, workspace=db.get_workspace(agent.workspace_id).repo_root)
 
+        # Checked again at the reservation: an accept that waited offline may find the branch taken since,
+        # and only a worktree an earlier attempt of this request recorded as its own is taken up again.
+        _check_branch_free(launch["repo"], branch, launch.get("worktree"))
         started = sessions.start(db, launch["repo"], provider=launch["provider"], prompt=None, branch=branch,
-                                 preset=preset, before_launch=check_account, on_row=reserve,
+                                 preset=preset, before_launch=check_account, on_row=reserve, on_place=placed,
                                  write_files=bool((view.get("allow") or {}).get("write_files")))
         root = started.agent.id
     with cache_lock:
@@ -1977,6 +2004,7 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
             after = None
         else:
             repo = _repo_for(db, view, act.repo)
+            _check_branch_free(repo, _branch_for(view))     # before the server accepts anything
             after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect},
                               launch={"request": request, "repo": repo, "provider": _provider_for(repo)})
         if after is None:
