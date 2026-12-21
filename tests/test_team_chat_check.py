@@ -66,6 +66,8 @@ def _collected(env: dict) -> str:
 
 @pytest.mark.slow("two pytest collections in child processes")
 def test_d2c_every_one_test_is_collected_under_team_chat_check_and_only_then():
+    from scripts import team_chat_e2e
+
     # d2c runs this entire file, so the gate checks its source for markers too.
     assert check.marker_problems(ROOT, check.CARDS["d2c"]["test"]) == []
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TEAM_CHAT_CHECK"))}
@@ -81,6 +83,13 @@ def test_d2c_every_one_test_is_collected_under_team_chat_check_and_only_then():
             text = (ROOT / file).read_text()
             # Marked until its card is built, which turns it back into a plain describe (as pytest above).
             assert f'"{title}"' in text, card
+
+    # The journey resolves its extra app checks by file and exact Vitest title.
+    for entries in team_chat_e2e.ELSEWHERE.values():
+        for entry in entries:
+            if team_chat_e2e._kind(entry) == "vitest":
+                file, title = entry.split("::", 1)
+                assert f'"{title}"' in (ROOT / file).read_text(encoding="utf-8"), entry
 
 
 def _fake_runner(report: str):
