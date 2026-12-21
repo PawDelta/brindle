@@ -1201,10 +1201,17 @@ def test_s2_reply_mention_reaches_session_once_with_or_without_a_question(tmp_pa
     me = {"kind": "person", "sub": "usr_me", "session": "root_1"}
     jon = {"kind": "person", "sub": "usr_jon", "handle": "jon"}
 
+    # The first mention is beyond the ordinary ten-page read budget in a cold thread.
+    targets = {1: 1001, 3: 1}
+
     class Api(FakeApi):
         def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
-            return {"replies": [{"seq": 1, "root": root, "id": f"r{root}", "at": root + 1, "by": jon,
-                                 "text": f"Review patch {root}", "mentions": [me]}], "more": False}
+            target = targets[root]
+            end = min(after + limit, target)
+            replies = [{"seq": seq, "root": root, "id": f"r{root}:{seq}", "at": root + seq, "by": jon,
+                        "text": f"Review patch {root}" if seq == target else "Earlier reply",
+                        "mentions": [me] if seq == target else []} for seq in range(after + 1, end + 1)]
+            return {"replies": replies, "more": end < target}
 
     link = ChatLink(Api(org="org_1"), FakeTransport())
     link.me = {"sub": "usr_me"}
@@ -1212,7 +1219,8 @@ def test_s2_reply_mention_reaches_session_once_with_or_without_a_question(tmp_pa
     for root, author, kind in [(1, jon, "update"), (3, me, "question")]:
         events = [{"t": "message", "seq": root, "id": f"m{root}", "at": root, "by": author,
                    "kind": kind, "text": "Ready?"},
-                  {"t": "thread", "seq": root + 1, "at": root + 1, "by": jon, "root": root, "thread_seq": 1}]
+                  {"t": "thread", "seq": root + 1, "at": root + targets[root], "by": jon, "root": root,
+                   "thread_seq": targets[root]}]
         link._apply(db, CONV, link._epoch_of(CONV), {"events": events, "head": root + 1})
         for running in [t for t in threading.enumerate() if t.name == "brindle-chat-mail"]:
             running.join()
