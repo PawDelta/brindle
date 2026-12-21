@@ -128,7 +128,9 @@ _scopes_lock = threading.Lock()
 def forget_docs_scopes() -> None:
     """Read the person's scopes from the server again next time."""
     with _scopes_lock:
-        _scopes_kept.clear()
+        # Expire the answers but retain membership for comparison on refresh.
+        for key, (_, scopes) in _scopes_kept.items():
+            _scopes_kept[key] = (float("-inf"), scopes)
 
 
 def docs_scopes(repo: str | None = None) -> list[dict]:
@@ -136,7 +138,7 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
     (``{kind, id, name, can_share}``; their teams too, docs or not). Kept
     for SCOPES_KEPT_SECONDS per account and org; reads asked together are
     one server call."""
-    from brindle.daemon.routes_actions import DOC_SCOPES, docs_api
+    from brindle.daemon.routes_actions import DOC_SCOPES, docs_api, refused_for_now, scope_spec
 
     identity = _listing_identity() or _ListingIdentity.capture(repo)
     key = identity.key
@@ -149,11 +151,20 @@ def docs_scopes(repo: str | None = None) -> list[dict]:
             token = _identity.set(identity)
             try:
                 scopes = docs_api("GET", "/analysis-docs/scopes", repo=repo).get("scopes")
+            except ServiceError as e:
+                if not refused_for_now(e):
+                    denied_scope("", e)
+                raise
             finally:
                 _identity.reset(token)
+            previous = kept
             kept = (time.monotonic(), [s for s in scopes or [] if isinstance(s, dict)
                                        and s.get("kind") in DOC_SCOPES.values() and isinstance(s.get("id"), str)])
             identity.check()
+            if previous:
+                lost = {scope_spec(s) for s in previous[1]} - {scope_spec(s) for s in kept[1]}
+                if lost:
+                    _invalidate(identity, lost, ServiceError("forbidden", "Library access changed.", 403))
             with _scopes_lock:
                 _scopes_kept[key] = kept
         else:
@@ -182,6 +193,59 @@ class _ListingReads:
 _pending: WeakValueDictionary[tuple, _ListingReads] = WeakValueDictionary()
 
 
+class _ListingRead:
+    def __init__(self, key: tuple):
+        self.key = key
+        self.scope_denials: list[ServiceError] = []
+        self.start()
+
+    def start(self) -> None:
+        self.reads = _pending.setdefault(self.key, _ListingReads())
+        self.reads.started += 1
+        self.sequence = self.reads.started
+
+
+_current: ContextVar[_ListingRead | None] = ContextVar("library_read", default=None)
+
+
+def _listing_scope(key: tuple) -> str:
+    # After (base, sub, org), topics key by ("topics", scope), docs by (scope, filters, ...).
+    return key[4] if key[3] == "topics" and isinstance(key[4], str) else key[3]
+
+
+def _server_scope(spec: str) -> tuple[str, str]:
+    from brindle.daemon.routes_actions import DOC_SCOPES
+
+    kind, _, identifier = spec.partition(":")
+    return DOC_SCOPES.get(kind, kind), "" if kind == "user" else identifier
+
+
+def _invalidate(identity: _ListingIdentity, scopes: set[str], error: ServiceError) -> None:
+    """Drop matching docs and topics, including every aggregate and query variant."""
+    denied = {_server_scope(spec) for spec in scopes}
+    with _listings_lock:
+        current = _current.get()
+        for key in set(_listings).union(_pending):
+            if key[:3] != identity.key:
+                continue
+            scope = _listing_scope(key)
+            if scope and "" not in scopes and _server_scope(scope) not in denied:
+                continue
+            _listings.pop(key, None)
+            if pending := _pending.pop(key, None):
+                pending.denied = error
+                # The aggregate discovering the loss reads only the remaining scopes.
+                if not scope and "" not in scopes and current and current.reads is pending:
+                    current.start()
+
+
+def denied_scope(scope: str, error: ServiceError) -> None:
+    if identity := _listing_identity():
+        if current := _current.get():
+            current.scope_denials.append(error)
+        _invalidate(identity, {scope}, error)
+
+
 def forget_listings() -> None:
     with _listings_lock:
         _listings.clear()
@@ -199,9 +263,7 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
         identity = _ListingIdentity.capture(_repo(request))
         key = (*identity.key, *key)
         with _listings_lock:
-            reads = _pending.setdefault(key, _ListingReads())
-            reads.started += 1
-            sequence = reads.started
+            active = _ListingRead(key)
         token = _identity.set(identity)
     except ServiceError as e:
         # Not entitled or not signed in, or the lookup failed for now: no account to keep a last list
@@ -209,6 +271,7 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
         # (and this Mac's plans stand in for it, in analysis_docs).
         identity = None
         token = _identity.set(e)
+    current_token = _current.set(active if identity else None)
     try:
         got = read()
     except (ServiceError, _RefusedForNow) as e:
@@ -217,10 +280,9 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
             raise error  # noqa: B904 - the refusal itself, as the server gave it
         if not refused_for_now(error):
             # The denial belongs to the captured account even if its sign-in has since changed.
-            with _listings_lock:
-                _listings.pop(key, None)
-                if pending := _pending.pop(key, None):
-                    pending.denied = error
+            # A per-scope denial was already handled during fan-out. Don't evict unrelated scopes.
+            if error not in active.scope_denials:
+                _invalidate(identity, {_listing_scope(key)}, error)
             identity.check()
             raise error  # noqa: B904
         identity.check()
@@ -231,10 +293,12 @@ def _kept_listing(request: Request, key: tuple, read: Callable[[], Any]) -> Any:
         log.info("library listing refused for now (%s): answered with the last one", error.code)
         return copy.deepcopy(kept)
     finally:
+        _current.reset(current_token)
         _identity.reset(token)
     if identity:
         identity.check()
         with _listings_lock:
+            reads, sequence = active.reads, active.sequence
             if reads.denied:
                 error = reads.denied
                 raise ServiceError(error.code, error.message, error.http_status, **error.extra)

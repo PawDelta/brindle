@@ -2958,9 +2958,13 @@ def docs_everywhere(path: str, repo: str | None, query: dict[str, str]) -> list[
     from contextvars import copy_context
 
     def ask(spec: str) -> tuple[Any, ServiceError | None]:
+        from brindle.daemon.library_listings import denied_scope
+
         try:
             return docs_api("GET", path, repo=repo, query=query, scope=spec), None
         except ServiceError as e:
+            if not refused_for_now(e):
+                denied_scope(spec, e)
             return None, e
 
     specs = list(dict.fromkeys(scope_spec(s) for s in docs_scopes(repo)))
