@@ -582,6 +582,38 @@ describe("the Inbox queue", () => {
     expect(row(review.kind)).toBeNull();
   });
 
+  async function mountThread(sub: string) {
+    const key = "chat-thread:c_general:2";
+    const state = { on: true, org: "o_acme", me: { sub }, conversations: [{ conv: "c_general" }] };
+    const { daemon, store } = mount([{
+      kind: "chat_thread_reply", reason: "reply", inbox_group: "from_team", item_key: key, read: false,
+      chat: { key, org: state.org, conv: "c_general", root: 2 },
+    }], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "u_me" } } }));
+    const unfollow = await screen.findByTestId("row-unfollow");
+    return { daemon, store, state, unfollow };
+  }
+
+  it("notification_account prevents unfollowing a thread for another person", async () => {
+    const { daemon, unfollow } = await mountThread("u_other");
+    await act(async () => { fireEvent.click(unfollow); });
+    expect(daemon.chatFollows).toEqual([]);
+    expect(screen.getByTestId("row-unfollow").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("notification_account ignores an unfollow completion for a matching thread after a switch", async () => {
+    const { daemon, store, state, unfollow } = await mountThread("u_me");
+    const inbox = store.getState().inbox;
+    await act(async () => {
+      fireEvent.click(unfollow);
+      store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "u_other" } } });
+      store.dispatch({ type: "snapshot", workspaces: [], inbox });
+    });
+    expect(daemon.chatFollows).toHaveLength(1);
+    expect(screen.getByTestId("row-unfollow").hasAttribute("disabled")).toBe(false);
+    expect(daemon.data.inbox[0].read).toBe(false);
+  });
+
   function mountPassOn() {
     const told: InboxItemDTO = { kind: "chat_told", reason: "Told your session", inbox_group: "from_team", item_key: "chat:c_general:7", read: false,
       excerpt: "keep the old doc ids", chat: { key: "chat:c_general:7", org: "o_acme", conv: "c_general", conv_name: "general", seq: 7,
