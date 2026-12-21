@@ -822,7 +822,7 @@ def pr_problem(db: DB, root_id: str, url: str) -> tuple[str, str | None] | None:
     return None
 
 
-def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent) -> None:
+def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent, cwd: str) -> None:
     """Tell the session's supervisor that the PR's CI failed, so it fixes it
     instead of the failure only showing in the sidebar: at the first failure on
     a head, and again on that head only when a check it was told about failed
@@ -830,7 +830,10 @@ def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent) -> None:
     between two reads). Further checks of the same CI run failing later are
     recorded without a message. A supervisor that can't take messages now
     (paused, not running) is told on a later sweep: nothing is claimed until
-    the message is queued."""
+    the message is queued. The cached read can be up to ``PR_STATE_TTL`` old,
+    so GitHub is asked once more just before telling: a failure on a commit
+    the PR no longer carries (or when GitHub can't say) is left to the next
+    sweep, which reads the new head's checks."""
     with _pr_lock:
         cached = _pr_cache.get(url)
     state = cached[1] if cached else None
@@ -859,12 +862,15 @@ def _notify_pr_ci_failure(db: DB, root_id: str, url: str, root: Agent) -> None:
         return
     if not agents.is_alive(root):
         return
+    now = workspaces.pull_request_checks(url, cwd)
+    if not now or now.get("headRefOid") != head:
+        return
     failed = ", ".join(state.get("failed_checks") or []) or "one or more checks"
     body = (f"CI failed on your PR {url} (commit {head[:12]}): {failed}. Find the cause"
             f" (`gh pr checks {url}`, then `gh run view <run id> --log-failed`), fix it on this"
             " session's branch (delegate it if it's more than a small fix), and push the fix to the PR."
             " If the failure isn't caused by this change (a flaky or broken runner), re-run the"
-            " failed job and tell the person.")
+            " failed job and tell the person. If the PR has moved past this commit since, skip this.")
 
     try:
         agents.send_system_message_once(db, root_id, body, lambda: record() > 0)
@@ -897,7 +903,7 @@ def _notify_head_pr_ci_failures(db: DB) -> None:
         found = _available_head_pr(db, root.id, cached[1] if cached else None)
         if found:
             _ask_pr_state(found["url"], ws.repo_root)
-            _notify_pr_ci_failure(db, root.id, found["url"], root)
+            _notify_pr_ci_failure(db, root.id, found["url"], root, ws.repo_root)
 
 
 @sweep_timing.timed("refresh_pr_states")
@@ -937,7 +943,7 @@ def refresh_pr_states(db: DB) -> None:
                     bus.publish_agent(db, "session.pr_checks", row["root_id"], url=row["url"], closed=True)
                 continue
             _auto_merge_session_pr(db, row, ws)
-            _notify_pr_ci_failure(db, row["root_id"], row["url"], root)
+            _notify_pr_ci_failure(db, row["root_id"], row["url"], root, ws.repo_root)
     _notify_head_pr_ci_failures(db)
     with _pr_lock:
         found = {_head_roots[k] for k in _head_changed if k in _head_roots}
