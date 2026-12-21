@@ -1892,10 +1892,13 @@ class ChatPageDTO(_DTO):
     stale: bool = False
 
 
+CHAT_TEXT_MAX = 16384
+
+
 class ChatSendDTO(_DTO):
     """``POST /v1/chat/conversations/{conv}/messages``. ``client_id``: the idempotency key, 32 hex
     made by the app, so a double click is one row. ``library``: one Library doc id."""
-    text: Annotated[str, Field(min_length=1, max_length=16384)]
+    text: Annotated[str, Field(min_length=1, max_length=CHAT_TEXT_MAX)]
     client_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")]
     root: int | None = None
     mentions: list[ChatMentionDTO] = []
@@ -1909,7 +1912,7 @@ class ChatSendDTO(_DTO):
 
 class ChatEditDTO(_DTO):
     """``PATCH …/messages/{seq}``: the new text; ``root`` for a reply in a thread."""
-    text: Annotated[str, Field(min_length=1, max_length=16384)]
+    text: Annotated[str, Field(min_length=1, max_length=CHAT_TEXT_MAX)]
     root: int | None = None
 
 
