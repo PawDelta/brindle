@@ -644,6 +644,70 @@ def _uncached_thread(conv: str) -> tuple[FakeApi, DB, ChatLink, dict, dict]:
     return api, db, link, stale, {"t": "edit", "seq": 3, "at": 3, "by": stale["by"], "target": 1, "root": 1}
 
 
+def _long_thread(monkeypatch, conv: str) -> tuple[FakeApi, DB, ChatLink, list[dict]]:
+    """A conversation the route's link is in, and 500 replies to its root the cache never read."""
+    api = FakeApi(convs={conv: [message(conv, 1, "the reader")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    asyncio.run(link.refresh())
+    asyncio.run(link.catch_up(conv))
+    monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
+    return api, db, link, [{**message(conv, s, f"reply {s}"), "root": 1} for s in range(1, 501)]
+
+
+@pytest.mark.parametrize("leave", [
+    "removed",
+    pytest.param("dropping", marks=pytest.mark.variant(
+        "drop() moves the epoch before it deletes the row: the row alone does not show the person left")),
+    pytest.param("rejoined", marks=pytest.mark.variant(
+        "left and joined again while the page was read: being a member now is not the membership it was read for")),
+])
+def test_opening_a_long_thread_reads_no_more_pages_once_the_person_left_the_conversation(monkeypatch, leave):
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    api, db, link, replies = _long_thread(monkeypatch, conv)
+    reads = []
+
+    def thread(conv_: str, root: int, after: int = 0, limit: int = 50) -> dict:
+        reads.append(after)
+        if leave == "removed":
+            chat_cache.forget_conv(db, ORG, conv)   # removed while the first page was read (section 5.15)
+        else:
+            link._moved_on(conv)                    # drop() has begun: its row is deleted after the unsubscribe
+            if leave == "rejoined":
+                link.members.add(conv)
+        later = [r for r in replies if r["seq"] > after]
+        return {"replies": later[:limit], "more": len(later) > limit}
+
+    api.thread = thread
+    routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+
+    assert reads == [0]
+    assert chat_cache.thread_head(db, ORG, conv, 1) == 0
+
+
+def test_opening_a_long_thread_announces_the_pages_it_cached_before_a_later_one_failed(monkeypatch):
+    from brindle import bus
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    api, db, link, replies = _long_thread(monkeypatch, conv)
+
+    def thread(conv_: str, root: int, after: int = 0, limit: int = 50) -> dict:
+        if after:
+            raise ChatError(503, "unavailable")
+        return {"replies": replies[:limit], "more": True}
+
+    api.thread = thread
+    page = routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+
+    assert page["stale"] and chat_cache.thread_head(db, ORG, conv, 1) == 100
+    changed = [e["payload"] for e in bus.tail(db, kinds=("chat.changed",))]
+    assert {"what": "message", "conv": conv, "root": 1}.items() <= changed[-1].items()
+
+
 def test_an_edit_applied_while_the_first_thread_page_is_read_is_not_lost_to_that_page(monkeypatch):
     from brindle.daemon import routes_chat
 
