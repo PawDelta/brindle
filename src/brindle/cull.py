@@ -1125,7 +1125,7 @@ def note_reported_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]
             # Its check run died (#186, #190): start it again before asking anyone.
             restarted = pipeline.restart_review(db, a, ws, since)
             if restarted is None:
-                continue  # still in progress or no longer this report
+                continue
             if restarted:
                 done.append(f"restarted the review of `{ws.branch}`, which nothing was working on")
                 continue
