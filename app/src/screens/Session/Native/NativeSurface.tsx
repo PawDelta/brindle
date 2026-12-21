@@ -101,7 +101,6 @@ export function useSessionLog({ client, owner, device, session, via }: Omit<Read
   const [events, setEvents] = useState<NativeEvent[]>([]);
   const [state, setState] = useState<LogState>("loading");
   const [error, setError] = useState<string | null>(null);
-  const head = useRef(0);
   const reading = useRef(0);
   const read = useCallback(async () => {
     // The newest read wins: an older one still running stops at its next page and adds nothing.
@@ -115,34 +114,36 @@ export function useSessionLog({ client, owner, device, session, via }: Omit<Read
     if (!fresh()) return;
     setState("loading");
     setError(null);
+    // A new log can reuse the session ID and every sequence number. Each refresh starts at page one.
+    let head = 0;
+    const turns: NativeEvent[] = [];
     try {
       for (;;) {
-        const query = { via, ...(head.current ? { after: head.current } : {}) };
+        const query = { via, ...(head ? { after: head } : {}) };
         const page = account
           ? await client.chatSessionLog(owner, device, session, query, account)
           : await client.chatSessionLog(owner, device, session, query);
         if (!fresh()) return;
-        // A delete and recreation between reads can succeed with a smaller head.
-        // Discard the old turns before reading the replacement from the beginning.
-        if (page.head != null && page.head < head.current) {
-          head.current = 0;
-          setEvents([]);
+        // Once a replacement page arrives a later page failure must not restore the previous log.
+        if (!head && page.more) setEvents([]);
+        if (page.head != null && page.head < head) {
+          head = 0;
+          turns.length = 0;
           if (page.head > 0) continue;
           break;
         }
         const got = (page.events ?? []) as unknown as NativeEvent[];
-        if (got.length) setEvents((was) => [...was, ...got.filter((e) => typeof e.seq !== "number" || e.seq > (was[was.length - 1]?.seq ?? 0))]);
-        const next = page.head ?? head.current;
-        const moved = next > head.current;
-        head.current = Math.max(head.current, next);
-        if (!page.more || !moved) break;
+        const last = turns.at(-1)?.seq ?? 0;
+        turns.push(...got.filter((e) => typeof e.seq !== "number" || e.seq > last));
+        if (!page.more || !page.head || page.head <= head) break;
+        head = page.head;
       }
+      setEvents(turns);
       setState("loaded");
     } catch (e) {
       if (!fresh()) return;
       if (e instanceof DaemonError && DENIED.has(e.status)) {
         // The daemon no longer lets this reader read it: what was read before goes with the access.
-        head.current = 0;
         setEvents([]);
         setError(null);
         setState("withdrawn");
@@ -153,13 +154,12 @@ export function useSessionLog({ client, owner, device, session, via }: Omit<Read
     }
   }, [client, owner, device, session, via, store, account]);
   useEffect(() => {
-    head.current = 0;
     setEvents([]);
     void read();
     // Leaving (access lost, another reader) abandons a read still on its way.
     return () => { reading.current++; };
   }, [read]);
-  return { events, state, error, refresh: () => void read() };
+  return { events: state === "loading" ? [] : events, state, error, refresh: () => void read() };
 }
 
 function ReadOnlyTranscript({ title, ...at }: ReadOnlyProps) {
