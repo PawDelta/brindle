@@ -178,7 +178,13 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
 
 
-@pytest.mark.parametrize("failures, rejoin", [(1, False), (2, False), pytest.param(1, True, id="rejoin")])
+@pytest.mark.parametrize("failures, rejoin", [
+    pytest.param(1, False, marks=pytest.mark.variant(
+        "Only this case proves a single transport failure recovers without a membership change"
+    )),
+    (2, False),
+    pytest.param(1, True, id="rejoin"),
+])
 def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoin):
     conv = "c_general"
     log = [message(conv, n, str(n)) for n in range(1, 5)]
