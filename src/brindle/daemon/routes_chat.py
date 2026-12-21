@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -137,12 +137,13 @@ def _expected_account(db: DB, params: Params) -> tuple[str, str, Any]:
 
 
 @contextmanager
-def _cache_write(db: DB, sub: str, link: Any):
+def _cache_write(db: DB, sub: str, link: Any, *, transaction: bool = False):
     """Commit a route result only while its original link still owns the cache."""
     from brindle.pro.chat_link import cache_lock
 
-    with cache_lock:
-        if _account(db) != (link.org, sub, link):
+    with cache_lock, db.tx() if transaction else nullcontext():
+        org, owner, active = _account(db)
+        if active is not link or (org, owner) != (link.org, sub):
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
         yield
 
@@ -307,12 +308,29 @@ def _page(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 
                        more=more, have=have, head=head, floor=int(conv["floor"]), stale=stale).to_json()
 
 
-def _queue(db: DB, org: str, sub: str, link: Any, conv: str, client_id: str, tail: str, payload: dict) -> JSONResponse:
+def _write_target(db: DB, org: str, link: Any, params: Params) -> tuple[str, Callable[[], bool]]:
+    live = link.still_member(params.get("conv", ""), cached=True)
+    return _conv(db, org, params)["conv"], live
+
+
+@contextmanager
+def conversation_write(db: DB, sub: str, link: Any, conv: str, live: Callable[[], bool]):
+    """Serialize insertion with sign-out and removal, including a leave followed by a rejoin."""
+    with _cache_write(db, sub, link, transaction=True):
+        _conv(db, link.org, {"conv": conv})
+        if not live():
+            raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
+        yield
+
+
+def _queue(db: DB, org: str, sub: str, link: Any, conv: str, live: Callable[[], bool],
+           client_id: str, tail: str, payload: dict) -> JSONResponse:
     """A write the outbox carries: the row first, then the link wakes to send it; 202 at once."""
     doc = f"{org}/{conv}"
-    plan_outbox.queue_chat(db, sub, doc, (client_id, tail, payload))
-    row = plan_outbox.chat_row(db, sub, f"{org}/", client_id) or {"client_id": client_id, "state": "waiting",
-                                                                    "body": payload}
+    with conversation_write(db, sub, link, conv, live):
+        plan_outbox.queue_chat(db, sub, doc, (client_id, tail, payload))
+        row = plan_outbox.chat_row(db, sub, f"{org}/", client_id) or {
+            "client_id": client_id, "state": "waiting", "body": payload}
     _publish(db, org, "pending", conv=conv, client_id=client_id)
     link.wake(conv)
     return JSONResponse(_pending_dto(conv, row), 202)
@@ -419,29 +437,29 @@ def masked_note(text: str, names: list[str]) -> str:
 
 def chat_send(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, params)["conv"]
+    conv, live = _write_target(db, org, link, params)
     send = ChatSendDTO.model_validate(body)
     payload = _send_payload(send)
     staged = [plan_outbox.chat_row(db, sub, f"{org}/", key) for key in send.files]
     payload["text"] = masked_note(send.text, [r["body"]["name"] for r in staged if r and r["body"].get("masked")])
-    return _queue(db, org, sub, link, conv, send.client_id, "/messages", payload)
+    return _queue(db, org, sub, link, conv, live, send.client_id, "/messages", payload)
 
 
 def chat_edit(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, params)["conv"]
+    conv, live = _write_target(db, org, link, params)
     seq = _message_seq(params, "seq")
     edit = ChatEditDTO.model_validate(body)
     payload = {"text": edit.text, **({"root": edit.root} if edit.root else {})}
-    return _queue(db, org, sub, link, conv, uuid.uuid4().hex, f"/messages/{seq}", payload)
+    return _queue(db, org, sub, link, conv, live, uuid.uuid4().hex, f"/messages/{seq}", payload)
 
 
 def chat_delete(db: DB, params: Params, body: Body) -> Any:
     org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, params)["conv"]
+    conv, live = _write_target(db, org, link, params)
     seq, root = _message_seq(params, "seq"), _int(params, "root")
     payload = {"delete": True, **({"root": root} if root else {})}
-    return _queue(db, org, sub, link, conv, uuid.uuid4().hex, f"/messages/{seq}", payload)
+    return _queue(db, org, sub, link, conv, live, uuid.uuid4().hex, f"/messages/{seq}", payload)
 
 
 def _keep_version(db: DB, org: str, conv: dict) -> None:
@@ -655,39 +673,43 @@ def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
 # before it is shown.
 
 
-def _queue_quiet(db: DB, org: str, sub: str, link: Any, conv: str, tail: str, payload: dict,
+def _queue_quiet(db: DB, org: str, sub: str, conv: str, tail: str, payload: dict,
                  client_id: str | None = None) -> None:
     """``client_id``: the write's own idempotency key, so queuing it again is the one row; else a fresh one."""
     plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (client_id or uuid.uuid4().hex, tail, payload))
-    link.wake(conv)
 
 
 def chat_read(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, params)["conv"]
+    conv, live = _write_target(db, org, link, params)
     read = ChatReadDTO.model_validate(body)
-    with _cache_write(db, sub, link):
-        if read.root:
-            _queue_quiet(db, org, sub, link, conv, "/read", {"read_seq": read.seq, "root": read.root})
-        else:
-            seq = chat_cache.advance_local_read(db, org, conv, read.seq)
-            if seq is not None:
-                _queue_quiet(db, org, sub, link, conv, "/read", {"read_seq": seq})
-                _publish(db, org, "read", conv=conv)
-        return _conv_dto(chat_cache.conv_row(db, org, conv))
+    with conversation_write(db, sub, link, conv, live):
+        seq = read.seq if read.root else chat_cache.advance_local_read(db, org, conv, read.seq)
+        if seq is not None:
+            _queue_quiet(db, org, sub, conv, "/read", {"read_seq": seq, **({"root": read.root} if read.root else {})})
+        result = _conv_dto(chat_cache.conv_row(db, org, conv))
+    if seq is not None:
+        link.wake(conv)
+        if not read.root:
+            _publish(db, org, "read", conv=conv)
+    return result
 
 
 def chat_prefs(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, params)["conv"]
+    conv, live = _write_target(db, org, link, params)
     prefs = ChatPrefsDTO.model_validate(body)
     change = prefs.model_dump(exclude_none=True)
-    with _cache_write(db, sub, link):
+    with conversation_write(db, sub, link, conv, live):
+        changed = prefs.muted is not None and chat_cache.set_muted(db, org, conv, prefs.muted)
         if change:
-            if prefs.muted is not None and chat_cache.set_muted(db, org, conv, prefs.muted):
-                _publish(db, org, "conv", conv=conv)
-            _queue_quiet(db, org, sub, link, conv, "/prefs", change)
-        return _conv_dto(chat_cache.conv_row(db, org, conv))
+            _queue_quiet(db, org, sub, conv, "/prefs", change)
+        result = _conv_dto(chat_cache.conv_row(db, org, conv))
+    if changed:
+        _publish(db, org, "conv", conv=conv)
+    if change:
+        link.wake(conv)
+    return result
 
 
 def chat_me(db: DB, params: Params, body: Body) -> dict:
@@ -921,6 +943,7 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
 
     destination()
     tell = ChatTellDTO.model_validate(body)
+    live = link.still_member(tell.conv, cached=True)
     with _cache_read(db, sub, link):
         cached = _conv(db, org, {"conv": tell.conv})
         found, _ = chat_cache.window(db, org, cached["conv"], thread=tell.root or 0, after=tell.seq - 1, limit=1)
@@ -944,9 +967,11 @@ def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
         ident = f"chat:{cached['conv']}:{tell.root}:{tell.seq}" if tell.root else f"chat:{cached['conv']}:{tell.seq}"
         gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
     # The channel sees where it went and how (UC-23): recorded on the server, in order with the messages.
-    _queue_quiet(db, org, sub, link, cached["conv"], f"/messages/{tell.seq}/passed",
-                 {"session": root_id, "tag": session.get("tag"), "as": tell.as_,
-                  **({"root": tell.root} if tell.root else {})}, client_id=key)
+    with conversation_write(db, sub, link, cached["conv"], live):
+        _queue_quiet(db, org, sub, cached["conv"], f"/messages/{tell.seq}/passed",
+                     {"session": root_id, "tag": session.get("tag"), "as": tell.as_,
+                      **({"root": tell.root} if tell.root else {})}, client_id=key)
+    link.wake(cached["conv"])
     return {"queued": True}
 
 
@@ -1016,7 +1041,8 @@ def _attachment(body: Body) -> tuple[str, bytes]:
     return name, data
 
 
-def stage_file(db: DB, org: str, sub: str, link: Any, conv: str, name: str, data: bytes) -> dict:
+def stage_file(db: DB, org: str, sub: str, link: Any, conv: str, name: str, data: bytes,
+               *, live: Callable[[], bool] | None = None) -> dict:
     """``data`` masked, kept in the conversation's folder and queued as a ``file`` row: its
     ``ChatFileDTO``, whose ``file`` (the row's key) a message names in ``files``. Refused over the
     server's size limit, before anything is written.
@@ -1030,6 +1056,8 @@ def stage_file(db: DB, org: str, sub: str, link: Any, conv: str, name: str, data
 
     from brindle import redact
 
+    if live is None:
+        live = link.still_member(conv, cached=True)
     if len(data) > FILE_MAX:
         raise ServiceError("too_large", f"{name} is {len(data):,} bytes; Team chat takes files of at most "
                            f"{FILE_MAX:,} bytes", 413)
@@ -1043,31 +1071,29 @@ def stage_file(db: DB, org: str, sub: str, link: Any, conv: str, name: str, data
     path = folder / f"{key}-{name}"
     type_ = mimetypes.guess_type(name)[0] or "application/octet-stream"
     made = False        # only a copy this call created is deleted on failure, never one already there
-    with _cache_write(db, sub, link):
-        try:
-            with db.tx():
-                _conv(db, org, {"conv": conv})
-                private_file.make_dir(folder)
-                fd = private_file.create(path)      # ours only once it returns: it cleans up its own failures
-                made = True
-                with os.fdopen(fd, "wb") as out:      # a teammate's file: private to this user
-                    out.write(data)
-                if not plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
-                        "name": name, "type": type_, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                        "path": str(path), "masked": masked}), kind="file"):
-                    raise ServiceError("conflict", f"{name} was not queued: its key is taken; attach it again", 409)
-        except BaseException:
-            if made:
-                path.unlink(missing_ok=True)
-            raise
+    try:
+        with conversation_write(db, sub, link, conv, live):
+            private_file.make_dir(folder)
+            fd = private_file.create(path)      # ours only once it returns: it cleans up its own failures
+            made = True
+            with os.fdopen(fd, "wb") as out:      # a teammate's file: private to this user
+                out.write(data)
+            if not plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
+                    "name": name, "type": type_, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                    "path": str(path), "masked": masked}), kind="file"):
+                raise ServiceError("conflict", f"{name} was not queued: its key is taken; attach it again", 409)
+    except BaseException:
+        if made:
+            path.unlink(missing_ok=True)
+        raise
     return ChatFileDTO(file=key, name=name, type=type_, size=len(data), state="queued", masked=masked).to_json()
 
 
 def chat_upload(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, params)["conv"]
+    conv, live = _write_target(db, org, link, params)
     name, data = _attachment(body)
-    staged = stage_file(db, org, sub, link, conv, name, data)
+    staged = stage_file(db, org, sub, link, conv, name, data, live=live)
     _publish(db, org, "pending", conv=conv, client_id=staged["file"])
     link.wake(conv)
     return staged
@@ -1078,7 +1104,7 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     (server.md's ``CreateRequest``, ``about.plan``). Only the message: the plan's owner does not change; their
     Accept, or Reject with a reason, comes back on the request's card."""
     org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, params)["conv"]
+    conv, live = _write_target(db, org, link, params)
     to, doc = str(body.get("to") or ""), str(body.get("doc") or "")
     title = str(body.get("title") or "").strip()[:200]
     client_id = str(body.get("client_id") or "")
@@ -1087,7 +1113,8 @@ def chat_ask_teammate(db: DB, params: Params, body: Body) -> Any:
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", client_id):
         raise ServiceError("invalid", "client_id is 8 to 64 letters, digits, _ or -")
     payload = {"to": {"sub": to}, "title": title, "text": str(body.get("text") or "")[:16384], "about": {"plan": doc}}
-    plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (client_id, "/requests", payload), kind="request")
+    with conversation_write(db, sub, link, conv, live):
+        plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (client_id, "/requests", payload), kind="request")
     _publish(db, org, "pending", conv=conv, client_id=client_id)
     link.wake(conv)
     return JSONResponse({"client_id": client_id, "conv": conv, "state": "waiting"}, 202)

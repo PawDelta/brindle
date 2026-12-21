@@ -82,6 +82,41 @@ def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
         assert got.value.code == code
 
 
+@pytest.mark.variant("Sign-out, a replacement link, a missing row and a rejoined membership invalidate different checks")
+@pytest.mark.parametrize("withdraw", ["signout", "replace", "remove", "rejoin"])
+def test_withdrawn_write(db, monkeypatch, withdraw):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    conv = "c_general"
+    api = ThreadApi(convs={conv: []})
+    link = signed_in(monkeypatch, api)
+    staged = routes_chat.stage_file(db, ORG, api.sub, link, conv, "note.txt", b"hello")
+    note = routes_chat.masked_note
+
+    def withdraw_before_queue(text, names):
+        if withdraw == "signout":
+            monkeypatch.setattr(chat_link, "_active", None)
+            chat_cache.forget_org(db, ORG)
+        elif withdraw == "replace":
+            signed_in(monkeypatch, api)
+        elif withdraw == "remove":
+            chat_cache.forget_conv(db, ORG, conv)
+        else:
+            asyncio.run(link.drop(conv))
+            asyncio.run(link.refresh())
+            assert chat_cache.conv_row(db, ORG, conv)
+        return note(text, names)
+
+    monkeypatch.setattr(routes_chat, "masked_note", withdraw_before_queue)
+    try:
+        with pytest.raises(ServiceError) as error:
+            routes_chat.chat_send(db, {"conv": conv}, {"text": "hello", "client_id": K1, "files": [staged["file"]]})
+        assert error.value.code in {"chat_off", "chat_connecting", "not_a_member"}
+    finally:
+        assert plan_outbox.chat_row(db, api.sub, f"{ORG}/", K1) is None
+
+
 @pytest.mark.variant("A stale member can change the current profile, read marker or refused outbox row")
 def test_member_account_rejects_stale_actions_and_reads(db, monkeypatch, tmp_path):
     from brindle.db import Agent, Workspace

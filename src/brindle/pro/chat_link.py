@@ -1252,12 +1252,15 @@ class ChatLink:
     def _epoch_of(self, conv: str) -> tuple[int, int]:
         return self._gen, self._epoch.get(conv, 0)
 
-    def still_member(self, conv: str) -> Callable[[], bool]:
+    def still_member(self, conv: str, *, cached: bool = False) -> Callable[[], bool]:
         """A check that the person is still in ``conv`` as they are now: false once they left or were
         removed (``drop`` moves the epoch before the cache row goes), even after joining it again, whose
         membership a page read for this one is not."""
         epoch = self._epoch_of(conv)
-        return lambda: self._epoch_of(conv) == epoch and conv in self.members
+        # Writes also check the cache row in their transaction. A creator can write
+        # before the first member event puts the conversation in the live set.
+        created = cached and conv not in self.members
+        return lambda: self._epoch_of(conv) == epoch and (created or conv in self.members)
 
     def _kick(self, conv: str) -> None:
         running = self._catching.get(conv)
