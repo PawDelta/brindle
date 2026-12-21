@@ -8,10 +8,13 @@ import type { DaemonClient } from "../../api/client";
 import { plain } from "../../api/wording";
 import { alert, danger, field, h2, label, main, mono, notice, quiet } from "../../components/ui";
 import type { ChatAgentDTO, ChatConvDTO, ChatGrantLevel, ChatGrantsDTO } from "../../store/chat";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
+import { useAppState, useStore } from "../../store/useStore";
 
 export interface OutsideAgentsProps {
   client: DaemonClient;
-  channels: ChatConvDTO[];
+  org: string;
+  actor: string;
   canControl: boolean;
 }
 
@@ -58,9 +61,17 @@ function GrantsForm({ grants, channels, onChange }: { grants: ChatGrantsDTO; cha
   );
 }
 
-export function OutsideAgents({ client, channels, canControl }: OutsideAgentsProps): ReactElement {
+export function OutsideAgents(props: OutsideAgentsProps): ReactElement | null {
+  const chat = useAppState((s) => s.chat);
+  const account = verifiedChatAccount(chat);
+  if (!account || account.org !== props.org || account.sub !== props.actor) return null;
+  return <AccountAgents key={JSON.stringify(account)} {...props} account={account} channels={Object.values(chat.convs)} />;
+}
+
+function AccountAgents({ client, channels, canControl, account }: OutsideAgentsProps & { account: ChatAccount; channels: ChatConvDTO[] }) {
+  const store = useStore();
+  const fresh = () => chatAccountFresh(store.getState().chat, account);
   const [agents, setAgents] = useState<ChatAgentDTO[] | null>(null);
-  const [known, setKnown] = useState<ChatConvDTO[]>(channels);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -74,25 +85,23 @@ export function OutsideAgents({ client, channels, canControl }: OutsideAgentsPro
 
   useEffect(() => {
     let live = true;
-    client.chatAgents().then((got) => { if (live) setAgents(got.agents); }, (e: unknown) => { if (live) setError(plain(String(e))); });
+    if (!fresh()) return;
+    client.chatAgents(account).then((got) => { if (live && fresh()) setAgents(got.agents); },
+      (e: unknown) => { if (live && fresh()) setError(plain(String(e))); });
     return () => { live = false; };
   }, [client, turn]);
-  useEffect(() => {
-    if (channels.length) { setKnown(channels); return; }
-    let live = true;
-    client.chatState().then((s) => { if (live) setKnown(s.conversations ?? []); }, () => undefined);
-    return () => { live = false; };
-  }, [client, channels]);
 
   const run = (work: () => Promise<ChatAgentDTO | unknown>, done?: () => void) => {
+    if (busy || !fresh()) return;
     setBusy(true);
     setError(null);
     work().then((got) => {
+      if (!fresh()) return;
       const made = got as ChatAgentDTO | undefined;
       if (made?.token) setToken({ agent: made.name || made.agent, token: made.token });
       done?.();
       setTurn((t) => t + 1);
-    }, (e: unknown) => setError(plain(String(e)))).finally(() => setBusy(false));
+    }, (e: unknown) => { if (fresh()) setError(plain(String(e))); }).finally(() => { if (fresh()) setBusy(false); });
   };
 
   return (
@@ -113,17 +122,17 @@ export function OutsideAgents({ client, channels, canControl }: OutsideAgentsPro
             {canControl && editing !== a.agent && (
               <div className="flex gap-1">
                 <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => { setEditing(a.agent); setEditGrants(a.grants ?? {}); }}>Change</button>
-                <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => run(() => client.chatRotateAgent(a.agent))}>New token</button>
-                <button type="button" className={`${danger} text-xs`} disabled={busy} onClick={() => run(() => client.chatRevokeAgent(a.agent))}>Revoke</button>
+                <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={() => run(() => client.chatRotateAgent(a.agent, account))}>New token</button>
+                <button type="button" className={`${danger} text-xs`} disabled={busy} onClick={() => run(() => client.chatRevokeAgent(a.agent, account))}>Revoke</button>
               </div>
             )}
           </div>
           {editing === a.agent && (
             <div className="mt-s1 grid gap-s1">
-              <GrantsForm grants={editGrants} channels={known} onChange={setEditGrants} />
+              <GrantsForm grants={editGrants} channels={channels} onChange={setEditGrants} />
               <div className="flex justify-end gap-s1">
                 <button type="button" className={quiet} disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
-                <button type="button" className={main} disabled={busy || !a.version} onClick={() => run(() => client.chatPatchAgent(a.agent, { grants: editGrants, if_version: a.version ?? 0 }), () => setEditing(null))}>Save</button>
+                <button type="button" className={main} disabled={busy || !a.version} onClick={() => run(() => client.chatPatchAgent(a.agent, { grants: editGrants, if_version: a.version ?? 0 }, account), () => setEditing(null))}>Save</button>
               </div>
             </div>
           )}
@@ -134,13 +143,13 @@ export function OutsideAgents({ client, channels, canControl }: OutsideAgentsPro
         <form className="grid gap-s1 border-t border-line px-s2 py-s1" onSubmit={(e) => {
           e.preventDefault();
           if (!name.trim()) return;
-          run(() => client.chatCreateAgent({ name: name.trim(), grants: addGrants, ...(callback.trim() ? { callback_url: callback.trim() } : {}) }),
+          run(() => client.chatCreateAgent({ name: name.trim(), grants: addGrants, ...(callback.trim() ? { callback_url: callback.trim() } : {}) }, account),
             () => { setAdding(false); setName(""); setCallback(""); });
         }}>
           <label className="grid gap-1"><span className={label}>Name</span><input className={field} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} /></label>
           <label className="grid gap-1"><span className={label}>Callback address (optional)</span><input className={field} value={callback} placeholder="https://" onChange={(e) => setCallback(e.target.value)} /></label>
           <p className="text-xs text-ink-3">Without one, the agent asks for what's new when it next runs.</p>
-          <GrantsForm grants={addGrants} channels={known} onChange={setAddGrants} />
+          <GrantsForm grants={addGrants} channels={channels} onChange={setAddGrants} />
           <div className="flex justify-end gap-s1">
             <button type="button" className={quiet} disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
             <button type="submit" className={main} disabled={busy || !name.trim()}>Register</button>
