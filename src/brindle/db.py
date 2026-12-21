@@ -4541,7 +4541,7 @@ class DB:
 
     def add_mark(self, agent_id: str, kind: str, value: str) -> bool:
         """Create the mark unless one exists already. Returns whether it did."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             return bool(c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
                                   "ON CONFLICT(agent_id, kind) DO NOTHING", (agent_id, kind, value)).rowcount)
 

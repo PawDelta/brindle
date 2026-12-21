@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -4038,7 +4038,8 @@ def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool)
 def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                  person: bool = False, fold_visuals: bool = True,
                  reported_at: float | None = None,
-                 receipt: Callable[[str], None] | None = None) -> str:
+                 receipt: Callable[[str], None] | None = None,
+                 dispatch: Callable[[], AbstractContextManager] | None = None) -> str:
     """Deliver now if the agent is idle; otherwise queue until it is.
     Returns ``"delivered"`` or ``"queued"``. ``person`` marks a message from
     the person running brindle, which is always pushed. ``reported_at``: the
@@ -4048,7 +4049,8 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     inbox row that queues or records the message, ``"pasting"`` just before a
     paste's first pane write is authorized, and ``"unwritten"`` when that
     authorization then refuses it; so an exception raised before ``"sent"`` or
-    an unrevoked ``"pasting"`` means the message reached nobody."""
+    an unrevoked ``"pasting"`` means the message reached nobody. ``dispatch``
+    supplies the authorized queue transaction or checks each direct pane write."""
     from brindle import identity_lock
 
     agent = get(db, to_id)
@@ -4083,7 +4085,8 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     return _send_message(db, agent, body, sender_id,
                          condensed=agent.mode == "interactive" and not person
                          and agent.provider != "shell", person=person, fold_visuals=fold_visuals,
-                         reported_at=reported_at, receipt=receipt if person or remote else None)
+                         reported_at=reported_at, receipt=receipt if person or remote else None,
+                         **({"dispatch": dispatch} if dispatch is not None else {}))
 
 
 def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:
@@ -4194,14 +4197,16 @@ def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], 
 
 
 @contextmanager
-def _receipted(db: DB, receipt: Callable[[str], None] | None):
+def _receipted(db: DB, receipt: Callable[[str], None] | None,
+               dispatch: Callable[[], AbstractContextManager] | None = None):
     """The inbox writes inside and ``receipt("sent")`` as one transaction (send_message's ``receipt``)."""
-    if receipt is None:
+    if receipt is None and dispatch is None:
         yield
         return
-    with db.tx():
+    with dispatch() if dispatch else db.tx():
         yield
-        receipt("sent")
+        if receipt is not None:
+            receipt("sent")
 
 
 class RemoteShellDelivery(AgentError):
@@ -4217,7 +4222,8 @@ def _remote_to_shell(agent: Agent, sender_id: str | None) -> bool:
 def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
                   condensed: bool = False, notice: bool = False, person: bool = False,
                   fold_visuals: bool = True, reported_at: float | None = None,
-                  receipt: Callable[[str], None] | None = None) -> str:
+                  receipt: Callable[[str], None] | None = None,
+                  dispatch: Callable[[], AbstractContextManager] | None = None) -> str:
     if _remote_to_shell(agent, sender_id):
         raise RemoteShellDelivery("Team chat cannot deliver messages to a shell.")
     _ensure_message_recipient(agent)
@@ -4233,7 +4239,7 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             from brindle.native.supervisor import PERSON_SENDER
 
             sender_id = PERSON_SENDER
-        with _receipted(db, receipt):
+        with _receipted(db, receipt, dispatch):
             db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
                        fold_visuals=fold_visuals or not person)
         return "delivered" if agent.status == "idle" else "queued"
@@ -4245,6 +4251,7 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             return lambda: receipt("unwritten")
 
         _paste_message(db, agent, text, message_lead(db, agent, sender_id),
+                       **({"dispatch": dispatch} if dispatch is not None else {}),
                        **({"before_write": pasting} if receipt is not None else {}))
         if not (condensed or notice):
             # Direct deliveries need the same durable history as queued ones,
@@ -4255,7 +4262,7 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
         elif receipt is not None:
             receipt("sent")
         return "delivered"
-    with _receipted(db, receipt):
+    with _receipted(db, receipt, dispatch):
         message_id = db.enqueue(agent.id, text, sender_id, notice=notice)
     try:
         return _hand_over(db, agent, message_id, text, sender_id)
@@ -4554,6 +4561,7 @@ def _sync_hooks_off(db: DB, agent: Agent, why: str | None) -> None:
 def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                    message_id: int | None = None, resume: str | None = None, *,
                    recheck: Callable[[], bool] | None = None,
+                   dispatch: Callable[[], AbstractContextManager] | None = None,
                    before_write: Callable[[], Callable[[], None] | None] | None = None) -> None:
     """Authorize at the transport boundary, after capture/formatting/preparation.
 
@@ -4608,6 +4616,10 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
             current()  # the composer capture can itself block across an identity or pane change
         if recheck is not None and not recheck():
             raise _PasteBlocked
+        if dispatch is not None:
+            # The pane or sign-in can change while the chat transaction waits for its locks.
+            with dispatch():
+                current()
 
     def record(**fields):
         # Merged into the mark as hooks left it (db.record_pane_delivery), and
