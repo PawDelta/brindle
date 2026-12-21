@@ -116,9 +116,12 @@ describe("startSync", () => {
     const read = sync.refresh();
     await flush();
     store.dispatch({ type: "account", account: { signed_in: true, subject: "u_other", org_id: original.org } });
+    let first: ReturnType<typeof store.getState> | undefined;
+    onTestFinished(store.subscribe(() => { first ??= store.getState(); }));
     finish([root]);
     await read;
-    expect(store.getState()).toMatchObject({ workspaces: [root], inbox: [local] });
+    expect(first).toMatchObject({ workspaces: [root], inbox: [local] });
+    expect(store.getState().inbox).toEqual([question]);
   });
 
   it.each(["removal", "inbox_reset"])("drops revoked excerpts from stale Inbox data after %s", async (mode) => {

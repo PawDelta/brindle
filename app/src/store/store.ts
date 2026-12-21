@@ -187,7 +187,9 @@ export function reduce(state: AppState, action: Action): AppState {
   const next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
   // Either reducer can change the account. Compare once against the state before dispatch.
-  if (chat.gen !== state.chat.gen || (chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
+  // The daemon also reports signed_out while the chat link is absent,
+  // even when the app has confirmed a signed-in Library account.
+  if (chat.gen !== state.chat.gen || (!next.account?.signed_in && chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
     return { ...next, chat, chatInboxSynced: false, inbox: next.inbox.filter(localInboxItem) };
   }
   if (chat.removed !== state.chat.removed && next.inbox.some((item) => !visibleInChat(item, chat))) {
@@ -257,7 +259,8 @@ function reduceApp(state: AppState, action: Action): AppState {
         // Library and org activity also work with chat disabled. An unowned
         // read must still be in the same generation and still unowned.
         const currentAccount = currentChat || (owner === null
-          && action.inboxGen === chat.gen && !verifiedChatAccount(chat) && chat.whyOff !== "signed_out");
+          && action.inboxGen === chat.gen && !verifiedChatAccount(chat)
+          && (state.account?.signed_in || chat.whyOff !== "signed_out"));
         inbox = inbox.filter((i) => {
           if (i.visual_id && (state.settledVisuals[i.visual_id] ?? 0) > since) return false;
           if (i.chat) return currentChat && visibleInChat(i, chat);

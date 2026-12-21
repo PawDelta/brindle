@@ -29,6 +29,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   let running: Promise<void> | null = null;
   let again = false;
   let lastOwner: ChatAccount | null | undefined;
+  let lastAccountGeneration = store.getState().chatAccount.generation;
   let lastRejoins = store.getState().chat.rejoins;
   const busy = new BusyReads(() => store.getState());
 
@@ -120,11 +121,15 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   // Queue a fresh read for the new owner or membership even during an older read.
   const unsubscribe = store.subscribe(() => {
     if (lastOwner === undefined) return;
-    const { chat } = store.getState();
+    const { chat, chatAccount, account } = store.getState();
+    // The org switch may refresh before the account read finishes. Replace
+    // the discarded feed even when Team Chat is unavailable.
+    const switched = lastAccountGeneration !== chatAccount.generation;
+    lastAccountGeneration = chatAccount.generation;
     if (lastOwner && chatAccountFresh(chat, lastOwner) && lastRejoins === chat.rejoins) return;
     lastOwner = verifiedChatAccount(chat);
     lastRejoins = chat.rejoins;
-    if (lastOwner && !busy.holding) void refresh();
+    if ((lastOwner || (switched && account?.signed_in)) && !busy.holding) void refresh();
   });
   stream.start();
 
