@@ -33,18 +33,23 @@ export function grantsLine(g: ChatGrantsDTO | undefined): string {
 
 function GrantsForm({ grants, channels, onChange }: { grants: ChatGrantsDTO; channels: ChatConvDTO[]; onChange(g: ChatGrantsDTO): void }) {
   const picked = new Set(grants.channels ?? []);
+  const choices = new Map(channels.filter((c) => (c.type ?? "channel") === "channel")
+    .map((c) => [c.conv, `#${c.name ?? c.conv}`]));
+  for (const id of picked) {
+    if (!choices.has(id)) choices.set(id, `Unavailable channel (${id})`);
+  }
   return (
     <div className="grid gap-2">
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!grants.chat} onChange={(e) => onChange({ ...grants, chat: e.target.checked })} />Chat in the channels below</label>
       {grants.chat && (
         <div className="flex flex-wrap gap-x-3 gap-y-1 pl-6" aria-label="Channels">
-          {channels.filter((c) => (c.type ?? "channel") === "channel").map((c) => (
-            <label key={c.conv} className="flex items-center gap-1.5 text-sm">
-              <input type="checkbox" checked={picked.has(c.conv)} onChange={(e) => {
+          {Array.from(choices, ([id, name]) => (
+            <label key={id} className="flex items-center gap-1.5 text-sm">
+              <input type="checkbox" checked={picked.has(id)} onChange={(e) => {
                 const next = new Set(picked);
-                if (e.target.checked) next.add(c.conv); else next.delete(c.conv);
+                if (e.target.checked) next.add(id); else next.delete(id);
                 onChange({ ...grants, channels: [...next] });
-              }} />#{c.name ?? c.conv}
+              }} />{name}
             </label>
           ))}
         </div>
