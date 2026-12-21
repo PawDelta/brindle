@@ -2584,6 +2584,7 @@ def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes
     assert reused.read_bytes() == b"new"
 
 
+@pytest.mark.variant("Rejoining before cleanup leaves only the outbox to distinguish reclaimed uploads from stale ones")
 def test_attachment_cleanup_rejoined_org_reaps_only_unclaimed_staged_files(db, monkeypatch):
     from brindle import plan_outbox
 
