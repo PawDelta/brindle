@@ -39,7 +39,7 @@ type Load = { state: "loading" } | { state: "loaded"; got: TeamRulesDTO } | { st
 type Inverse = { label: string; name: string; expected?: TeamRuleDTO; run(): Promise<TeamRulesDTO> };
 type Undo = Inverse & { version: number };
 
-function matchesChange(got: TeamRulesDTO, { name, expected }: Inverse): boolean {
+function matchesChange(got: TeamRulesDTO, { name, expected }: Pick<Inverse, "name" | "expected">): boolean {
   const current = got.rules.find(r => r.name === name);
   if (!expected) return !current;
   return current?.text === expected.text && current.scope.kind === expected.scope.kind &&
@@ -105,13 +105,26 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   const [error, setError] = useState<string | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
   const asked = useRef(0);
+  const refresh = useCallback((got: TeamRulesDTO) => {
+    // Keep unrelated drafts, but never reuse a form whose original rule changed or disappeared.
+    setEditing(name => {
+      if (!name || load.state !== "loaded") return name;
+      const expected = load.got.rules.find(rule => rule.name === name);
+      return expected && matchesChange(got, { name, expected }) ? name : null;
+    });
+    setLoad({ state: "loaded", got });
+  }, [load]);
   const read = useCallback(() => {
     if (!fresh()) return;
     setError(null);
     const n = ++asked.current;
-    client.chatRules(account).then((got) => n === asked.current && fresh() && setLoad({ state: "loaded", got }),
-      (e: unknown) => n === asked.current && fresh() && setLoad({ state: "failed", error: plain(String(e)) }));
-  }, [client, account, fresh]);
+    client.chatRules(account).then((got) => n === asked.current && fresh() && refresh(got),
+      (e: unknown) => {
+        if (n !== asked.current || !fresh()) return;
+        setEditing(null);
+        setLoad({ state: "failed", error: plain(String(e)) });
+      });
+  }, [client, account, fresh, refresh]);
   // One read per open: Strict Mode (the development build) replays this effect, and two reads at once
   // were one more than the screen keeps.
   const readFor = useRef<TeamRulesProps["client"] | null>(null);
@@ -136,7 +149,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
         const latest = await client.chatRules(account, { fresh: true });
         if (n !== asked.current || !fresh()) return;
         if (latest.version !== guard.version || !matchesChange(latest, guard)) {
-          setLoad({ state: "loaded", got: latest });
+          refresh(latest);
           return conflict();
         }
       }

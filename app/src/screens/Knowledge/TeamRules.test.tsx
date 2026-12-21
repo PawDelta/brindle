@@ -65,6 +65,24 @@ it("adds without overwriting a colliding name missing from the list and undoes o
   expect([...rules.values()].map(r => r.text)).toEqual(["Original"]);
 });
 
+it("keeps Add usable when Undo refreshes away the rule being edited", async () => {
+  const { client, rules } = library();
+  openRules(client);
+  await waitFor(() => expect(screen.getByTestId("team-rules").dataset.state).toBe("loaded"));
+  fireEvent.click(screen.getByRole("button", { name: "Add a rule" }));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Check tests" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  const [name] = rules.keys();
+  fireEvent.click(screen.getByRole("button", { name: `Edit ${name}` }));
+  expect(screen.getByRole("textbox")).toBeTruthy();
+  await client.chatDeleteRule(name);
+  fireEvent.click(undo);
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByRole("button", { name: "Add a rule" }));
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
+});
+
 it.each(["replacement before the write response", "later revision with the rule absent"])("refuses Undo after a teammate change — %s", async (scenario) => {
   const { client, rules } = library();
   await client.chatPutRule("first", { text: "Original", scope: { kind: "org" } });
