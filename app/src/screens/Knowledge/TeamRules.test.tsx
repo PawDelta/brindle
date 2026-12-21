@@ -1,43 +1,118 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, it } from "vitest";
-import { DaemonClient } from "../../api/client";
+import { DaemonClient, type TeamRuleDTO } from "../../api/client";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { BASE_URL, TOKEN } from "../../test/fakeDaemon";
-import { TeamRules } from "./TeamRules";
+import { TeamRules, type TeamRulesProps } from "./TeamRules";
 
 afterEach(cleanup);
 
 const signedIn = (sub: string) => ({ on: true, org: "org_a", link: "live" as const, me: { sub }, conversations: [] });
 
-function openRules(client: DaemonClient) {
+function openRules(client: TeamRulesProps["client"]) {
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state: signedIn("usr_a") });
   render(<StrictMode><StoreContext.Provider value={store}><TeamRules client={client} repos={[]} canEdit /></StoreContext.Provider></StrictMode>);
   return store;
 }
 
-it("drops rules, the editor and Undo across account changes, including a late Undo response", async () => {
+function library() {
+  const rules = new Map<string, TeamRuleDTO>();
+  let version = 0;
+  const snapshot = () => ({ rules: [...rules.values()], version });
+  const client: TeamRulesProps["client"] = {
+    chatRules: async () => snapshot(),
+    chatPutRule: async (name, rule) => {
+      rules.set(name, { name, ...rule });
+      version++;
+      return snapshot();
+    },
+    chatDeleteRule: async (name) => {
+      rules.delete(name);
+      version++;
+      return snapshot();
+    },
+  };
+  return { client, rules, snapshot };
+}
+
+it("keeps Add unavailable during a delayed read and after failure", async () => {
+  const { client, snapshot } = library();
+  let fail!: () => void;
+  const pending = new Promise<ReturnType<typeof snapshot>>((_, reject) => { fail = reject; });
+  openRules({ ...client, chatRules: () => pending });
+  const add = screen.getByRole<HTMLButtonElement>("button", { name: "Add a rule" });
+  expect(add.disabled).toBe(true);
+  await act(async () => fail());
+  expect(screen.getByTestId("team-rules").getAttribute("data-state")).toBe("failed");
+  expect(add.disabled).toBe(true);
+});
+
+it("adds without overwriting a colliding name missing from the list and undoes only the new rule", async () => {
+  const { client, rules } = library();
+  openRules(client);
+  await waitFor(() => expect(screen.getByTestId("team-rules").dataset.state).toBe("loaded"));
+  await client.chatPutRule("check-tests", { text: "Original", scope: { kind: "org" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add a rule" }));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Check tests" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save rule" }));
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  expect([...rules.values()].map(r => r.text)).toEqual(["Original", "Check tests"]);
+  fireEvent.click(undo);
+  await waitFor(() => expect(screen.queryByTestId("team-rules-undo")).toBeNull());
+  expect([...rules.values()].map(r => r.text)).toEqual(["Original"]);
+});
+
+it.each(["replacement before the write response", "later revision with the rule absent"])("refuses Undo after a teammate change — %s", async (scenario) => {
+  const { client, rules } = library();
+  await client.chatPutRule("first", { text: "Original", scope: { kind: "org" } });
+  openRules({ ...client, chatDeleteRule: async name => {
+    const removed = await client.chatDeleteRule(name);
+    // The daemon reads the library again after pushing the deletion.
+    return scenario === "replacement before the write response"
+      ? client.chatPutRule(name, { text: "Replacement", scope: { kind: "org" } })
+      : removed;
+  } });
+  fireEvent.click(await screen.findByRole("button", { name: "Remove first" }));
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  if (!rules.has("first")) await client.chatPutRule("other", { text: "Other", scope: { kind: "org" } });
+  const before = [...rules.values()];
+  await act(async () => { fireEvent.click(undo); });
+  expect([...rules.values()]).toEqual(before);
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.queryByTestId("team-rules-undo")).toBeNull();
+});
+
+it.each(["read", "write"])("drops rules, the editor and Undo across account changes during the Undo %s", async (stage) => {
   const rule = (name: string) => ({ name, text: name, scope: { kind: "org" } });
   let finish!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => { finish = resolve; });
+  let removed = false;
+  let writes = 0;
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input, init) => {
-    if (init?.method === "PUT") return pending;
+    if (init?.method === "PUT") {
+      writes++;
+      return pending;
+    }
     const second = new URL(String(input)).searchParams.get("expected_sub") === "usr_b";
-    const rules = second ? [rule("second")] : init?.method === "DELETE" ? [rule("first")] : [rule("first"), rule("removed")];
+    if (!second && removed && stage === "read") return pending;
+    if (init?.method === "DELETE") removed = true;
+    const rules = second ? [rule("second")] : removed ? [rule("first")] : [rule("first"), rule("removed")];
     return Response.json({ rules, version: 1 });
   } });
   const store = openRules(client);
   fireEvent.click(await screen.findByRole("button", { name: "Remove removed" }));
   const undo = await screen.findByTestId("team-rules-undo");
   fireEvent.click(screen.getByRole("button", { name: "Edit first" }));
-  fireEvent.click(undo.querySelector("button")!);
+  await act(async () => { fireEvent.click(undo.querySelector("button")!); });
   act(() => store.dispatch({ type: "chat_state", state: signedIn("usr_b") }));
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByTestId("team-rules-undo")).toBeNull();
   await screen.findByRole("button", { name: "Edit second" });
-  await act(async () => finish(Response.json({ rules: [rule("first")], version: 2 })));
+  await act(async () => finish(Response.json({ rules: [rule("first")], version: 1 })));
+  expect(writes).toBe(stage === "read" ? 0 : 1);
   expect(screen.getByRole("button", { name: "Edit second" })).toBeTruthy();
   act(() => store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", link: "connecting" } }));
   expect(screen.queryByRole("listitem")).toBeNull();

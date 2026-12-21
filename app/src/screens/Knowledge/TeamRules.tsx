@@ -36,14 +36,26 @@ export function useTeamRulesScope(): { repos: string[]; canEdit: boolean } {
 }
 
 type Load = { state: "loading" } | { state: "loaded"; got: TeamRulesDTO } | { state: "failed"; error: string };
-type Undo = { label: string; run(): Promise<TeamRulesDTO> };
+type Inverse = { label: string; name: string; expected?: TeamRuleDTO; run(): Promise<TeamRulesDTO> };
+type Undo = Inverse & { version: number };
+
+function matchesChange(got: TeamRulesDTO, { version, name, expected }: Undo): boolean {
+  if (got.version !== version) return false;
+  const current = got.rules.find(r => r.name === name);
+  if (!expected) return !current;
+  return current?.text === expected.text && current.scope.kind === expected.scope.kind &&
+    JSON.stringify(current.scope.repos ?? []) === JSON.stringify(expected.scope.repos ?? []);
+}
 
 export const scopeWords = (scope: TeamRuleScope): string[] =>
   scope.kind === "org" ? ["every repository the team works in"] : scope.repos;
 
-/* A rule's name from its text: lowercase words joined by dashes, as the org library names items. */
-export const ruleName = (text: string): string =>
-  text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "") || "rule";
+/* PUT replaces by name. Even a loaded list can be stale. Keep the segment within 64 characters. */
+export const ruleName = (text: string): string => {
+  const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 39).replace(/-+$/, "") || "rule";
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("");
+  return `${slug}-${id}`;
+};
 
 function RuleForm({ rule, repos, busy, onSave, onCancel }: { rule?: TeamRuleDTO; repos: string[]; busy: boolean; onSave(text: string, scope: TeamRuleScope): void; onCancel(): void }) {
   const [text, setText] = useState(rule?.text ?? "");
@@ -96,6 +108,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   const asked = useRef(0);
   const read = useCallback(() => {
     if (!fresh()) return;
+    setError(null);
     const n = ++asked.current;
     client.chatRules(account).then((got) => n === asked.current && fresh() && setLoad({ state: "loaded", got }),
       (e: unknown) => n === asked.current && fresh() && setLoad({ state: "failed", error: plain(String(e)) }));
@@ -110,17 +123,28 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   }, [client, read]);
 
   const rules = load.state === "loaded" ? load.got.rules : [];
-  const change = async (run: () => Promise<TeamRulesDTO>, then: Undo | null) => {
-    if (!fresh()) return;
+  const change = async (run: () => Promise<TeamRulesDTO>, then: Inverse | null, guard?: Undo) => {
+    if (!fresh() || busy || load.state !== "loaded") return;
     const n = ++asked.current;
     setBusy(true);
     setError(null);
     try {
+      if (guard) {
+        // The daemon fetches again after writing, so check the intended result as well as the revision.
+        const latest = await client.chatRules(account);
+        if (n !== asked.current || !fresh()) return;
+        if (!matchesChange(latest, guard)) {
+          setLoad({ state: "loaded", got: latest });
+          setUndo(null);
+          setError("The team library changed. Review the latest rules before making another change.");
+          return;
+        }
+      }
       const got = await run();
       if (n !== asked.current || !fresh()) return;
       setLoad({ state: "loaded", got });
       setEditing(null);
-      setUndo(then);
+      setUndo(then && { ...then, version: got.version });
     } catch (e) {
       if (n === asked.current && fresh()) setError(plain(e instanceof Error ? e.message : String(e)));
     } finally {
@@ -129,12 +153,14 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   };
   const restore = (before: TeamRuleDTO): Undo["run"] => () => client.chatPutRule(before.name, { text: before.text, scope: before.scope }, account);
   const save = (before: TeamRuleDTO | undefined, text: string, scope: TeamRuleScope) => {
-    let name = before?.name ?? ruleName(text);
-    while (!before && rules.some((r) => r.name === name)) name = `${name.slice(0, 44)}-${Math.floor(Math.random() * 900 + 100)}`;
-    void change(() => client.chatPutRule(name, { text, scope }, account),
-      before ? { label: `Edited ${name}`, run: restore(before) } : { label: `Added ${name}`, run: () => client.chatDeleteRule(name, account) });
+    const name = before?.name ?? ruleName(text);
+    const expected = { name, text, scope };
+    void change(() => client.chatPutRule(name, { text, scope }, account), {
+      name, expected, label: `${before ? "Edited" : "Added"} ${name}`,
+      run: before ? restore(before) : () => client.chatDeleteRule(name, account),
+    });
   };
-  const remove = (rule: TeamRuleDTO) => void change(() => client.chatDeleteRule(rule.name, account), { label: `Removed ${rule.name}`, run: restore(rule) });
+  const remove = (rule: TeamRuleDTO) => void change(() => client.chatDeleteRule(rule.name, account), { name: rule.name, label: `Removed ${rule.name}`, run: restore(rule) });
 
   return (
     <section className="flex flex-col gap-s1" aria-label="Team rules" data-testid="team-rules" data-state={load.state}>
@@ -142,7 +168,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
         <h2 className={h2}>Team rules</h2>
         <span className="text-xs text-ink-3">{load.state === "loaded" ? (rules.length === 1 ? "1 rule" : `${rules.length} rules`) : load.state === "loading" ? "loading…" : ""}</span>
         <span className="flex-1" />
-        {canEdit && editing === null && <button type="button" className={main} onClick={() => setEditing("")}>Add a rule</button>}
+        {canEdit && editing === null && <button type="button" className={main} disabled={busy || load.state !== "loaded"} onClick={() => setEditing("")}>Add a rule</button>}
       </header>
       <p className="text-xs text-ink-3">Guidance every supervisor on the team follows where it applies. A rule never fails a branch; checks stay in each repository's rule packs.</p>
       {/* The server keeps who changed the org library last, not who wrote each rule. */}
@@ -153,7 +179,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
       {undo && (
         <p role="status" className={`${notice} flex items-center gap-s1`} data-testid="team-rules-undo">
           {undo.label}.
-          <button type="button" className={quiet} disabled={busy} onClick={() => void change(undo.run, null)}>Undo</button>
+          <button type="button" className={quiet} disabled={busy || load.state !== "loaded"} onClick={() => void change(undo.run, null, undo)}>Undo</button>
         </p>
       )}
       {error && <div role="alert" className={alert}>{error} <button type="button" className={quiet} disabled={busy} onClick={read}>Reload</button></div>}
