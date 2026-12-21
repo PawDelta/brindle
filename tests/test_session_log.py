@@ -602,6 +602,40 @@ def test_private_delete_delivery_goes_before_a_new_upload_of_the_reopened_sessio
     assert [kind for kind, _ in server.got] == ["delete", "status"]
 
 
+def test_ordered_delete_withdraws_selected_log_only_after_success(tmp_path, monkeypatch):
+    from test_chat_link import FakeApi
+    from test_routes_chat import signed_in
+
+    from brindle.daemon.routes_chat import chat_session_log_delete
+    from brindle.service.errors import ServiceError
+
+    server = Deleting()
+    api = FakeApi(org=server.org, convs={CONV: []})
+    monkeypatch.setattr(api, "log_delete", server.log_delete, raising=False)
+    signed_in(monkeypatch, api)
+    db = _offered_session(tmp_path, monkeypatch)
+    uploaded(db)
+    doc = session_log.doc(api.org, "root_1")
+    plan_outbox.queue_chat(db, api.sub, doc, ("old", "/log", {"events": [{"text": "old"}]}), kind="session")
+    with pytest.raises(ServiceError) as error:
+        chat_session_log_delete(db, {"root": "root_1"}, {})
+    assert error.value.http_status == 503
+    assert session_log.row(db, "root_1")["uploaded_seq"] == 3
+
+    def delete_before_send(tail, body):
+        # The outbox has selected the batch but the sender has yet to take the session lock.
+        server.up = True
+        chat_session_log_delete(db, {"root": "root_1"}, {})
+        return session_log.send_row(db, server, "root_1", tail, body, account=(api.org, api.sub))
+
+    plan_outbox.deliver_chat(db, api.sub, doc, delete_before_send, kind="session")
+    plan_outbox.queue_chat(db, api.sub, doc, ("new", "/log", {"events": [{"text": "new"}]}), kind="session")
+    deliver_as(server)
+    assert [kind for kind, _ in server.got] == ["delete", "log"]
+    assert server.got[-1][1]["first"] == 1
+    assert server.got[-1][1]["events"] == [{"text": "new"}]
+
+
 def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queuing_one(monkeypatch):
     db = DB()
     uploaded(db)
