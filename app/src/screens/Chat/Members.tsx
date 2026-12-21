@@ -46,58 +46,71 @@ function useSourceRow(client: DaemonClient, conv: string) {
 export function Members({ client, conv, onClose, onGroup }: MembersProps): ReactElement {
   const store = useStore();
   const channel = conv.type === "channel";
-  const generation = useAppState((s) => s.chat.gen);
+  const chat = useAppState((s) => s.chat);
+  const generation = chat.gen;
+  // The list and the selection belong to the person who opened the sheet.
+  const [account] = useState(() => verifiedChatAccount(chat));
+  const active = account && chatAccountFresh(chat, account);
   const captureSource = useSourceRow(client, conv.conv);
   const [members, setMembers] = useState<ChatMemberDTO[] | null>(null);
   const [adding, setAdding] = useState<Who[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const asked = useRef(conv.conv);
-
   useEffect(() => {
-    asked.current = conv.conv;
-    client.chatMembers(conv.conv).then(
-      (got) => { if (asked.current === conv.conv) setMembers(got.members); },
-      (e: unknown) => { if (asked.current === conv.conv) setError(said(e)); },
+    if (!account || !chatAccountFresh(store.getState().chat, account)) return;
+    let live = true;
+    const current = () => live && chatAccountFresh(store.getState().chat, account);
+    client.chatMembers(conv.conv, account).then(
+      (got) => { if (current()) setMembers(got.members); },
+      (e: unknown) => { if (current()) setError(said(e)); },
     );
-  }, [client, conv.conv]);
+    return () => { live = false; };
+  }, [account, client, conv.conv, store]);
 
-  const load = useCallback((q: string) => client.chatPeople(q, conv.conv).then((got) => got.people), [client, conv.conv]);
-  const change = (work: () => Promise<{ members: ChatMemberDTO[] }>, done?: () => void) => {
+  const load = useCallback(async (q: string) => {
+    if (!account || !chatAccountFresh(store.getState().chat, account)) return [];
+    const got = await client.chatPeople(q, conv.conv, account);
+    return chatAccountFresh(store.getState().chat, account) ? got.people : [];
+  }, [account, client, conv.conv, store]);
+  const change = <T,>(work: (actor: ChatAccount) => Promise<T>, done: (got: T) => void) => {
+    const row = captureSource();
+    if (!account) return;
+    const current = () => row() && chatAccountFresh(store.getState().chat, account);
+    if (!current()) return;
     setBusy(true);
     setError(null);
-    work().then((got) => { setMembers(got.members); done?.(); }, (e: unknown) => setError(said(e))).finally(() => setBusy(false));
+    work(account).then(
+      (got) => { if (current()) done(got); },
+      (e: unknown) => { if (current()) setError(said(e)); },
+    ).finally(() => { if (current()) setBusy(false); });
   };
 
   const current = (members ?? []).filter((m) => m.member !== false);
   // A group from a direct conversation: everyone in it and the people added, as one new conversation (the
   // server answers the one that exists for that set of people).
   const group = () => {
-    const currentRow = captureSource();
-    if (!currentRow()) return;
     const people = [...current.filter((m) => (m.kind ?? "person") === "person" && m.sub).map((m) => ({ kind: "person" as const, id: m.sub! })), ...adding];
-    setBusy(true);
-    setError(null);
     const before = store.getState().chat.convs;
-    client.chatCreate({ type: "dm", members: people }).then(
-      (made) => {
-        if (!currentRow()) return;
-        // A previously known group may have disappeared while the server looked it up.
-        if (before[made.conv] && !store.getState().chat.convs[made.conv]) return;
-        setAdding([]);
-        onGroup?.(made);
-      },
-      (e: unknown) => { if (currentRow()) setError(said(e)); },
-    ).finally(() => setBusy(false));
+    change((actor) => client.chatCreate({ type: "dm", members: people }, actor), (made) => {
+      // A previously known group may have disappeared while the server looked it up.
+      if (before[made.conv] && !store.getState().chat.convs[made.conv]) return;
+      setAdding([]);
+      onGroup?.(made);
+    });
   };
+  const add = () => change((actor) => client.chatAddMembers(conv.conv, adding, undefined, actor), (got) => {
+    setMembers(got.members);
+    setAdding([]);
+  });
+  const remove = (sub: string) => change((actor) => client.chatRemoveMember(conv.conv, sub, actor), (got) => setMembers(got.members));
   return (
     <Sheet label="Members" title="Members" subtitle={channel ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
       <div className="grid gap-5">
-        <section className="grid gap-2">
+        {active && <section className="grid gap-2">
           <PrincipalPicker label={channel ? "Add people or teams" : "Add people"} value={adding} onChange={setAdding} load={load} kinds={channel ? ["person", "team"] : ["person"]} />
           {adding.length > 0 && (
             <div>{channel ? (
-              <button type="button" className={button} disabled={busy} onClick={() => change(() => client.chatAddMembers(conv.conv, adding), () => setAdding([]))}>
+              <button type="button" className={button} disabled={busy} onClick={add}>
                 Add {adding.length === 1 ? "1" : adding.length} to the channel
               </button>
             ) : (
@@ -106,10 +119,10 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
               </button>
             )}</div>
           )}
-        </section>
-        {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
-        {members === null && !error && <p role="status" data-state="loading" className="text-[12.5px] text-ink-3">Loading members…</p>}
-        {members !== null && (
+        </section>}
+        {active && error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+        {active && members === null && !error && <p role="status" data-state="loading" className="text-[12.5px] text-ink-3">Loading members…</p>}
+        {active && members !== null && (
           <ul className="grid gap-1" aria-label="Members">
             {current.map((m) => {
               const name = principalName(m);
@@ -122,7 +135,7 @@ export function Members({ client, conv, onClose, onGroup }: MembersProps): React
                   {kind === "team" && <span className="text-xs text-ink-3">team</span>}
                   {m.sub && KNOWN.has(kind) && kind !== "session" && (
                     <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} aria-label={`Remove ${name}`}
-                      onClick={() => change(() => client.chatRemoveMember(conv.conv, m.sub!))}>Remove</button>
+                      onClick={() => remove(m.sub!)}>Remove</button>
                   )}
                 </li>
               );

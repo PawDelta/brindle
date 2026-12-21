@@ -6,8 +6,59 @@ import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { Members } from "./Members";
+import { PersonCard } from "./PersonCard";
 
 afterEach(cleanup);
+
+describe("member_account", () => {
+  it.each(["add", "remove", "group", "message"] as const)("refuses %s after the daemon switches people", async (action) => {
+    const row = { conv: "c", type: action === "group" ? "dm" : "channel" };
+    const state = { on: true, org: "org", me: { sub: "one", handle: "one" }, conversations: [row] };
+    const members = { c: [{ sub: "maya", name: "Maya" }] };
+    const daemon = new FakeDaemon({ chat: { state, members, messages: { c: [] }, threads: {}, pending: [],
+      people: [{ kind: "person", sub: "jon", name: "Jon" }] } });
+    const client = daemon.client();
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: structuredClone(state) });
+    render(<StoreContext.Provider value={store}>
+      {action === "message"
+        ? <PersonCard client={client} sub="maya" name="Maya" anchor={document.body} onClose={vi.fn()} navigate={vi.fn()} />
+        : <Members client={client} conv={row} onClose={vi.fn()} />}
+    </StoreContext.Provider>);
+    if (action === "add" || action === "group") {
+      await screen.findByRole("option", { name: "Jon" });
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "person:jon" } });
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    }
+    const name = { add: /Add 1 to/, remove: /Remove Maya/, group: /Start a group/, message: /Message/ }[action];
+    const control = await screen.findByRole("button", { name });
+    state.me = { sub: "two", handle: "two" };
+    await act(async () => { fireEvent.click(control); });
+    expect(members.c.map((m) => m.sub)).toEqual(["maya"]);
+    expect(state.conversations).toHaveLength(1);
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+
+  it("drops a DM reply after the store switches people", async () => {
+    const store = createAppStore();
+    const signIn = (sub: string) => store.dispatch({ type: "chat_state", state: {
+      on: true, org: "org", me: { sub, handle: sub }, conversations: [],
+    } });
+    signIn("one");
+    let resolve!: (value: ChatConvDTO) => void;
+    const pending = new Promise<ChatConvDTO>((done) => { resolve = done; });
+    const client = { chatCreate: () => pending } as unknown as DaemonClient;
+    const navigate = vi.fn();
+    render(<StoreContext.Provider value={store}>
+      <PersonCard client={client} sub="maya" name="Maya" anchor={document.body} onClose={vi.fn()} navigate={navigate} />
+    </StoreContext.Provider>);
+    fireEvent.click(screen.getByRole("button"));
+    act(() => signIn("two"));
+    await act(async () => { resolve({ conv: "private", type: "dm" }); });
+    expect(store.getState().chat.convs.private).toBeUndefined();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+});
 
 describe("link_version", () => {
   const link = (name: string) => ({ address: name, repo_root: "/" + name });
