@@ -1459,8 +1459,11 @@ def test_deleted_mention_is_not_delivered_from_deferred_events(tmp_path, monkeyp
     assert len(bodies) == 1 and "Updated" in bodies[0], bodies
 
 
-@pytest.mark.variant("A thread reply can be deleted while its first recipient is being notified")
-def test_deleted_mention_in_thread_skips_second_recipient(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change", [
+    pytest.param("delete", marks=pytest.mark.variant("Deletion during delivery must suppress the second copy")),
+    pytest.param("edit", marks=pytest.mark.variant("A reread must resume delivery without repeating the first copy")),
+])
+def test_thread_mention_rechecks_second_recipient(tmp_path, monkeypatch, change):
     from brindle import gates
 
     db = _offered_session(tmp_path, monkeypatch)
@@ -1475,15 +1478,28 @@ def test_deleted_mention_in_thread_skips_second_recipient(tmp_path, monkeypatch)
         {"seq": 1, "root": 1, "id": "reply", "by": jon, "mentions": mentions, "text": "Review this"}]})
     tell = gates.tell_remote
 
-    def deliver_then_delete(db, root_id, text, **kwargs):
+    def deliver_then_change(db, root_id, text, **kwargs):
         result = tell(db, root_id, text, **kwargs)
         if root_id == "root_1":
-            chat_cache.apply_delete(db, "org_1", CONV, 1, thread=1)
+            if change == "delete":
+                chat_cache.apply_delete(db, "org_1", CONV, 1, thread=1)
+            else:
+                chat_cache.apply_events(db, "org_1", CONV, [{"t": "edit", "seq": 3, "root": 1, "target": 1}], head=3)
         return result
 
-    monkeypatch.setattr(gates, "tell_remote", deliver_then_delete)
+    monkeypatch.setattr(gates, "tell_remote", deliver_then_change)
     session_log.deliver_mail(db, "org_1", CONV, [pointer], "usr_me")
     assert [r[0] for r in db.conn.execute("SELECT agent_id FROM inbox")] == ["root_1"]
+    if change == "edit":
+        chat_cache.apply_thread(db, "org_1", CONV, 1, {"replies": [
+            {"seq": 1, "root": 1, "id": "reply", "by": jon, "mentions": mentions, "text": "Edited", "edited_at": 4}]})
+        chat_cache.settle_reread(db, "org_1", CONV, 1, 1)
+        for _ in range(2):
+            owed = chat_cache.owed_mail(db, "org_1", CONV)
+            session_log.deliver_mail(db, "org_1", CONV, owed, "usr_me", owed=True)
+        rows = db.conn.execute("SELECT agent_id, body FROM inbox ORDER BY id").fetchall()
+        assert [r[0] for r in rows] == ["root_1", "root_2"]
+        assert "Edited" in rows[1][1]
 
 
 def _join_mail() -> None:

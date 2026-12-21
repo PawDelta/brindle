@@ -862,9 +862,11 @@ def _deliver_one(db: DB, org: str, conv: str, e: dict, message: dict, asked: dic
         if root_id in mentions:
             # A previous delivery can block on a pane while the message or reply changes.
             current = _cached_message(db, org, conv, seq, thread=thread)
-            if current is None and not thread and pointer is not None:
+            if current is None and pointer is not None:
                 # An edit hides the text until its reread. Leave this event owed, including when
-                # earlier sessions already received it. Deleted rows are excluded by owed_mail.
+                # earlier sessions already received it. A confirmed deletion needs no further read.
+                if thread and chat_cache.reply_gone(db, org, conv, thread, seq):
+                    break
                 return queued, False
             if not current or (message.get("id") and current.get("id") != message["id"]):
                 continue
