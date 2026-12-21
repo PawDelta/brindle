@@ -29,6 +29,7 @@ def test_viewer_receives_shared_item(db, monkeypatch):
         inbox_team.clear()
 
 
+@pytest.mark.variant("A reader without document access can still request it through the legacy unscoped route")
 def test_asking_for_a_design_you_may_not_read_succeeds(db, lib, app):
     """UC-36: the Library tells someone who may not read the design only that they asked."""
     asked = {"role": "comment", "status": "pending"}
