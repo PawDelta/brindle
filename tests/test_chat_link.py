@@ -2532,7 +2532,11 @@ def test_quick_return_seen_after_a_failed_cleanup_still_retires_the_old_cache(mo
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("removal", [False, True])
+@pytest.mark.parametrize("removal", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "A failed unlink must still return the committed retention count and leave work for a sweep without a policy")),
+    True,
+])
 def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes(db, monkeypatch, removal):
     from brindle.daemon.routes_chat import _store_download
 
