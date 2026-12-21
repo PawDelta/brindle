@@ -709,15 +709,11 @@ describe("the Inbox queue", () => {
     };
     const request = { request: "wr_1", kind: "work" as const, state: "submitted", from: { kind: "agent" as const, agent: "ag_1" }, to: { sub: "u_me" },
       title: "Add a changelog entry", text: "Please add an entry for 0.7.", mine: "assignee" as const, actions: ["accept", "reject"] };
-    const acted = vi.fn(async () => ({ request: { ...request, state: "rejected", actions: [] }, pending: false }));
-    const signed = mount([item], {}, (_daemon, client) => {
-      vi.spyOn(client, "chatRequest").mockResolvedValue(request);
-      vi.spyOn(client, "chatAct").mockImplementation(acted);
-      return client;
-    });
+    const state = { on: true, link: "live" as const, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
+    const signed = mount([item], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [request] } });
     // The request is read for the person signed in to Team chat.
     const { store, onNavigate } = signed;
-    act(() => { store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] } }); });
+    act(() => { store.dispatch({ type: "chat_state", state }); });
     const line = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-testid="chat-row"][data-kind="chat_work_request"]');
       expect(found?.dataset.state).toBe("waiting");
@@ -730,7 +726,7 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
     fireEvent.change(within(card).getByRole("textbox"), { target: { value: "Not this sprint" } });
     fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
-    await waitFor(() => expect(acted).toHaveBeenCalledWith("wr_1", { action: "reject", reason: "Not this sprint" }));
+    await waitFor(() => expect(request).toMatchObject({ state: "rejected", exchange: [{ type: "rejected", text: "Not this sprint" }] }));
     fireEvent.click(within(line).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "chat-request", request: "wr_1" });
   });
