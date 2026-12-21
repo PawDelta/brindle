@@ -11,6 +11,7 @@ import type { DaemonClient } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
 import { h2, quiet } from "../../components/ui";
 import { chatConvs, type ChatMeDTO, type ChatState } from "../../store/chat";
+import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
 import { convTitle } from "../Chat/ChannelHeader";
 
@@ -56,14 +57,15 @@ function Part({ id, title, blurb, children }: { id: string; title: string; blurb
 
 export function Notifications({ client }: NotificationsProps): ReactElement {
   const chat = useAppState((s) => s.chat);
-  if (!chat.on) {
+  const account = verifiedChatAccount(chat);
+  if (!account) {
     return <p className="text-sm text-ink-3" data-testid="notifications" data-state="off">Notifications are for Team chat, which needs your organization's brindle Pro account signed in.</p>;
   }
   // Busy, errors and hidden threads belong to this account only.
-  return <AccountNotifications key={JSON.stringify([chat.gen, chat.org, chat.me?.sub])} chat={chat} client={client} />;
+  return <AccountNotifications key={JSON.stringify(account)} account={account} chat={chat} client={client} />;
 }
 
-function AccountNotifications({ client, chat }: NotificationsProps & { chat: ChatState }): ReactElement {
+function AccountNotifications({ client, chat, account }: NotificationsProps & { chat: ChatState; account: ChatAccount }): ReactElement {
   const store = useStore();
   const { me } = chat;
   const inbox = useAppState((s) => s.inbox);
@@ -80,10 +82,10 @@ function AccountNotifications({ client, chat }: NotificationsProps & { chat: Cha
 
   const currentAccount = () => {
     const current = store.getState().chat;
-    return mounted.current && current.on && current.gen === chat.gen && current.org === chat.org
-      && current.me?.sub === me?.sub ? current : null;
+    return mounted.current && chatAccountFresh(current, account) ? current : null;
   };
   const act = async <T,>(what: string, work: () => Promise<T>, apply: (next: T, current: ChatState) => void) => {
+    if (!currentAccount()) return;
     setBusy(what);
     setError(null);
     try {
@@ -96,7 +98,7 @@ function AccountNotifications({ client, chat }: NotificationsProps & { chat: Cha
       if (currentAccount()) setBusy(null);
     }
   };
-  const setMe = (what: string, change: Parameters<DaemonClient["chatMe"]>[0]) => act(what, () => client.chatMe(change), (next, current) => {
+  const setMe = (what: string, change: Parameters<DaemonClient["chatMe"]>[0]) => act(what, () => client.chatMe(change, account), (next, current) => {
     if (next.sub != null && next.sub !== me?.sub) return;
     // Each control edits one preference, but the server returns the whole profile.
     for (const key of ["notify", "pause_until", "told_notify"] as const) {
@@ -106,14 +108,14 @@ function AccountNotifications({ client, chat }: NotificationsProps & { chat: Cha
       }
     }
   });
-  const mute = (conv: string, muted: boolean) => act(`mute:${conv}`, () => client.chatPrefs(conv, { muted }), (next, current) => {
+  const mute = (conv: string, muted: boolean) => act(`mute:${conv}`, () => client.chatPrefs(conv, { muted }, account), (next, current) => {
     const row = current.convs[conv];
     if (!row || next.conv !== conv || next.muted == null || row.muted !== chat.convs[conv]?.muted) return;
     store.dispatch({ type: "chat_conv", conv, row: { ...row, muted: next.muted } });
   });
   const unfollow = (item: InboxItemDTO) => {
     const c = item.chat!;
-    return act(`follow:${item.item_key}`, () => client.chatPrefs(c.conv, { follow: { root: c.root!, on: false } }), () => {
+    return act(`follow:${item.item_key}`, () => client.chatPrefs(c.conv, { follow: { root: c.root!, on: false } }, account), () => {
       setUnfollowed((now) => [...now, item.item_key ?? ""]);
     });
   };
@@ -121,7 +123,7 @@ function AccountNotifications({ client, chat }: NotificationsProps & { chat: Cha
   const level: Level = me?.notify ?? "all";
   const pausedUntil = me?.pause_until && me.pause_until * 1000 > Date.now() ? me.pause_until : null;
   const convs = chatConvs(chat).filter((c) => c.type !== "session");
-  const threads = inbox.filter((i) => i.kind === "chat_thread_reply" && i.chat?.root && !unfollowed.includes(i.item_key ?? ""));
+  const threads = inbox.filter((i) => i.kind === "chat_thread_reply" && i.chat?.org === account.org && i.chat.root && !unfollowed.includes(i.item_key ?? ""));
 
   return (
     <div className="flex flex-col gap-s3" data-testid="notifications" data-state="on">
