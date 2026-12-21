@@ -2593,6 +2593,49 @@ def test_attachment_cleanup_revisits_failed_downloads_but_keeps_reacquired_bytes
     assert reused.read_bytes() == b"new"
 
 
+def test_late_upload_cannot_reclaim_a_removed_conversations_file(db, monkeypatch):
+    from brindle import plan_outbox
+
+    conv = "c_general"
+    server = FakeApi(convs={conv: []})
+    api = chat_link.ChatApi(ORG)
+    link = ChatLink(api, FakeTransport())
+    link.expected_sub = server.sub
+    monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (ORG, server.sub))
+
+    def join():
+        chat_cache.save_bootstrap(db, ORG, server.bootstrap())
+        link.members.add(conv)
+
+    join()
+    path = chat_cache.files_dir(ORG, conv) / "staged.txt"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"staged")
+    doc = f"{ORG}/{conv}"
+    plan_outbox.queue_chat(db, server.sub, doc, ("draft", "/files", {"path": str(path)}), kind="file")
+    plan_outbox.queue_chat(db, server.sub, doc, ("post", "/messages", {"files": ["draft"]}))
+
+    def locked(path, **kw):
+        raise PermissionError
+
+    def upload(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_cache.shutil, "rmtree", lambda *a, **kw: None)
+            patch.setattr(Path, "unlink", locked)
+            asyncio.run(link.drop(conv))
+        assert path.exists() and chat_cache.pending_files(db)
+        join()
+        return {"file": {"id": "a" * 32}}
+
+    monkeypatch.setattr(api, "upload_file", upload)
+    plan_outbox.deliver_chat(db, server.sub, doc, lambda tail, body: api.outbox_send(conv, tail, body))
+    assert plan_outbox.chat_row_in_doc(db, server.sub, doc, "draft")["state"] == "refused"
+    chat_cache.sweep_files(db)
+    assert not path.exists()
+    assert chat_cache.cached_file(db, ORG, "a" * 32) is None
+
+
 @pytest.mark.variant("Rejoining before cleanup leaves only the outbox to distinguish reclaimed uploads from stale ones")
 def test_attachment_cleanup_rejoined_org_reaps_only_unclaimed_staged_files(db, monkeypatch):
     from brindle import plan_outbox
