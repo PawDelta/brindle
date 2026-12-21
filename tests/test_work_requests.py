@@ -542,6 +542,8 @@ def test_request_repo_queued_accept_does_not_launch_in_a_checkout_that_no_longer
         "A clone put at the path once git made the worktree must get nothing done in it, nor be registered")),
     pytest.param("switched_after_placement", marks=pytest.mark.variant(
         "The placed worktree switched to another branch before launch must not run the request")),
+    pytest.param("relative_links", marks=pytest.mark.variant(
+        "A worktree git links back by relative paths (worktree.useRelativePaths) is still the one it made")),
 ])
 def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_reserve(
         accepting, monkeypatch, tmp_path, when):
@@ -557,6 +559,13 @@ def test_request_branch_checkout_collision_never_adopts_a_checkout_it_did_not_re
         git.add_worktree(repo, mine, branch, "HEAD")
         (mine / "README.md").write_text("the person's unsaved work\n")
 
+    if when == "relative_links":
+        git.run(["config", "worktree.useRelativePaths", "true"], repo)
+        accepted = client.post("/v1/chat/requests/req_1/act",
+                               json={"action": "accept", "expect": "submitted", "repo": repo})
+        assert accepted.status_code == 200, accepted.text
+        assert launched == [accepted.json()["session"]]
+        return
     if when == "accept":
         dirty_checkout()
         refused = client.post("/v1/chat/requests/req_1/act",

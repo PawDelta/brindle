@@ -1267,14 +1267,16 @@ def check_live_worktree(root: str | Path, path: str | Path, branch: str) -> None
                                          "--git-common-dir", "--absolute-git-dir",
                                          "--symbolic-full-name", "HEAD"], path).splitlines()
         own_common = out(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)
-        points_at = (Path(gitdir) / "gitdir").read_text().strip()
+        # Absolute, or (worktree.useRelativePaths) relative to the per-worktree directory itself.
+        points_at = (Path(gitdir) / (Path(gitdir) / "gitdir").read_text().strip()).resolve()
+        expected_link = (Path(path) / ".git").resolve()
     except (GitError, OSError, ValueError) as e:
         raise GitError(f"{path} is not the worktree made for {branch!r}: {e}") from e
     registered = any(_paths.same(wt["worktree"], path) and wt.get("branch") == wanted
                      for wt in list_worktrees(root))
     if not (registered and _paths.same(top, path) and head == wanted and _paths.same(common, own_common)
             and _paths.same(Path(gitdir).parent, Path(own_common) / "worktrees")
-            and _paths.same(points_at, Path(path) / ".git")):
+            and points_at == expected_link):
         raise GitError(f"{path} is not the worktree made for {branch!r}")
 
 
