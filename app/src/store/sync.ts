@@ -45,7 +45,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
     const began = snapshotTicket();
     const lanes = busy.mark();
     try {
-      const [workspaces, inbox] = await Promise.all([client.snapshot(repo), client.inbox(repo)]);
+      // The daemon may have switched accounts before its event reaches this store.
+      const [workspaces, inbox] = await Promise.all([client.snapshot(repo), client.inbox(repo, chatOwner ?? undefined)]);
       // Only action completions invalidate reads: ordinary queued refreshes
       // must still apply, even when stream traffic never becomes quiet.
       if (acknowledged !== client.inboxGeneration) {

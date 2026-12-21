@@ -3336,8 +3336,14 @@ export class FakeDaemon {
         const forRoot = !query.root || (d.goal !== null && query.root === d.goal.root_id);
         return needRepo() ?? json(forRoot ? d.goal : null);
       }
-      case "/inbox":
+      case "/inbox": {
+        const state = d.chat?.state;
+        if (state && (query.expected_org !== undefined || query.expected_sub !== undefined)
+          && (!state.on || query.expected_org !== state.org || query.expected_sub !== state.me?.sub)) {
+          return json(d.inbox.filter((item) => !item.chat));
+        }
         return json(d.inbox);
+      }
       case "/decisions":
         return needRepo() ?? json(d.decisions);
       case "/analysis-docs/scopes":

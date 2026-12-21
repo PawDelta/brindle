@@ -51,6 +51,22 @@ describe("startSync", () => {
     expect(bodies[1]).toContain("fresh mention");
   });
 
+  it("inbox_actor keeps local rows without showing another user's feed before the switch event", async () => {
+    const { daemon, store, sync } = setup();
+    store.dispatch({ type: "chat_state", state: original });
+    await flush();
+    await sync.idle();
+
+    daemon.data.chat = { state: other, messages: {}, threads: {}, pending: [], members: {}, people: [] };
+    daemon.data.inbox = [waiting, mention];
+    await sync.refresh();
+    expect(store.getState().inbox).toEqual([waiting]);
+
+    store.dispatch({ type: "chat_state", state: other });
+    await sync.refresh();
+    expect(store.getState().inbox).toEqual([waiting, mention]);
+  });
+
   it.each([
     ["sign-out", original, signedOut],
     ["same-org switch", original, other],
