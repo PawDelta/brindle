@@ -986,7 +986,7 @@ def _attach(ctx: _Ctx, row: dict, key: str, payload: dict, found: list[tuple[Any
     """Allowed: each file masked and queued as a ``file`` row, then the message naming them."""
     from brindle.daemon.routes_chat import masked_note, stage_file
 
-    staged = [stage_file(ctx.db, ctx.org, ctx.sub, row["conv"], p.name, data) for p, data in found]
+    staged = [stage_file(ctx.db, ctx.org, ctx.sub, ctx.link, row["conv"], p.name, data) for p, data in found]
     masked = [s["name"] for s in staged if s["masked"]]
     text = masked_note(payload["text"], masked)
     _queue(ctx, row["conv"], key, "/messages", {**payload, "text": text, "files": [s["file"] for s in staged]}, "chat")
