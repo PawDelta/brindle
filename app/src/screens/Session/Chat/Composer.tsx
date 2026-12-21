@@ -105,19 +105,30 @@ export const removeClass = "inline-flex size-5 shrink-0 items-center justify-cen
 interface Slot { text: string; files: Attached[]; pastes: Pasted[]; token: number | null }
 const EMPTY: Slot = { text: "", files: [], pastes: [], token: null };
 const slots = new Map<string, Slot>();
+// A send can outlive its box. Keep its identity across remounts and busy transitions, until the draft changes.
+const identities = new Map<string, object>();
+export function draftIdentity(key: string): object {
+  const identity = identities.get(key) ?? {};
+  identities.set(key, identity);
+  return identity;
+}
 const watchers = new Set<() => void>();
 const watch = (tell: () => void) => {
   watchers.add(tell);
   return () => void watchers.delete(tell);
 };
 const change = (key: string, update: (now: Slot) => Slot) => {
-  slots.set(key, update(slots.get(key) ?? EMPTY));
+  const before = slots.get(key) ?? EMPTY;
+  const after = update(before);
+  if (before.text !== after.text || before.files !== after.files || before.pastes !== after.pastes) identities.delete(key);
+  slots.set(key, after);
   watchers.forEach((tell) => tell());
 };
 let nextChipId = 0;
 let nextRequest = 0;
 export const clearChatDrafts = () => {
   slots.clear();
+  identities.clear();
   watchers.forEach((tell) => tell());
 };
 type Next<T> = T | ((now: T) => T);

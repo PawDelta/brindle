@@ -743,6 +743,32 @@ async function choose(picker: HTMLElement, sub: string, kind: "person" | "team" 
 }
 
 describe("Chat screens", () => {
+  it("a lost response after the daemon commits a post leaves one upload and one message", async () => {
+    const conv = "c_lost";
+    const { client, daemon } = chatApp([channelRow(conv), channelRow("c_elsewhere")]);
+    fireEvent.click(await sidebarRow(conv));
+    const box = (await screen.findByTestId("composer")).querySelector("textarea")!;
+    const post = client.chatPost.bind(client);
+    vi.spyOn(client, "chatPost").mockImplementationOnce(async (...args) => {
+      await post(...args);
+      throw new TypeError("connection lost");
+    });
+    fireEvent.change(box, { target: { value: "see attached" } });
+    fireEvent.paste(box, { clipboardData: { getData: () => "", files: [new File(["a"], "a.txt")] } });
+    await screen.findByTestId("attachment-chip");
+    await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
+    expect(box.value).toBe("see attached");
+    expect(daemon.data.chat!.pending).toHaveLength(1);
+    fireEvent.click(await sidebarRow("c_elsewhere"));
+    fireEvent.click(await sidebarRow(conv));
+    const restored = (await screen.findByTestId("composer")).querySelector("textarea")!;
+    await act(async () => { fireEvent.keyDown(restored, { key: "Enter" }); });
+    expect(restored.value).toBe("");
+    expect(daemon.data.chat!.pending).toHaveLength(1);
+    expect(daemon.chatStaged.size).toBe(1);
+    expect(screen.getAllByTestId("pending-row")).toHaveLength(1);
+  });
+
   it("rename keeps the displayed version across a chat_state refresh until confirmed", async () => {
     const conv = "c_search";
     const { daemon, store } = chatApp([channelRow(conv)]);

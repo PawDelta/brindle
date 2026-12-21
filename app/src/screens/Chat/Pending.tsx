@@ -5,10 +5,10 @@
 import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { button, quiet } from "../../components/ui";
-import { chatWindow, sendChatPending, type ChatPendingDTO } from "../../store/chat";
+import { chatDraftKey, chatWindow, sendChatPending, type ChatPendingDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
-import type { ComposerSend } from "../Session/Chat/Composer";
+import { draftIdentity, type ComposerSend } from "../Session/Chat/Composer";
 
 /* A send's idempotency key: the daemon's outbox sends it once, and its message carries it back. */
 export function newClientId(): string {
@@ -38,13 +38,17 @@ export function useAccountGuard(conv?: string) {
   return { fresh, requireAccount };
 }
 
+// The daemon may have queued a post even when its reply never reached the composer.
+// Keep its key and staged files with the draft until acknowledgement or an edit.
+const attempts = new WeakMap<object, { body: string; files: ComposerSend["files"]; keys: string[]; client_id: string }>();
+
 /* A composer's send, posted to `conv` (or, with `root`, its thread); its pending row goes in the window. */
 /* l2: each file goes into the outbox first (its key names it in the message), and `library` (a Library doc id)
    rides with the message; the daemon uploads the files before the message that names them. */
 export function useChatSend(client: DaemonClient, conv: string, root?: number, library?: () => string | null) {
   const store = useStore();
   const account = verifiedChatAccount(useAppState((s) => s.chat));
-  return async ({ text, mentions, here, files }: ComposerSend) => {
+  return async ({ text, mentions, here, files = [] }: ComposerSend) => {
     // ChatSendDTO counts Unicode code points in the full body, including expanded pastes.
     // Validate before staging any files, since a rejected post would leave them in the outbox.
     if (!text.trim()) throw new Error("Add a message before sending.");
@@ -58,17 +62,26 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
     const changed = () => new Error("The account changed before this was sent.");
     if (!account) throw changed();
     const stale = () => !chatAccountFresh(store.getState().chat, account);
-    const keys: string[] = [];
-    for (const f of files ?? []) {
+    if (stale()) throw changed();
+    const identity = draftIdentity(chatDraftKey(store.getState().chat, conv, root));
+    const doc = library?.() ?? null;
+    const body = JSON.stringify({ text, mentions, here, doc });
+    let attempt = attempts.get(identity);
+    if (!attempt || attempt.body !== body || attempt.files.length !== files.length ||
+        attempt.files.some((f, i) => f.name !== files[i].name || f.data_base64 !== files[i].data_base64)) {
+      attempt = { body, files, keys: [], client_id: newClientId() };
+      attempts.set(identity, attempt);
+    }
+    const { keys, client_id } = attempt;
+    for (const f of files.slice(keys.length)) {
       if (stale()) throw changed();
       keys.push((await client.chatUpload(conv, f, account)).file);
     }
     if (stale()) throw changed();
-    const doc = library?.() ?? null;
-    const client_id = newClientId();
     await sendChatPending(store, { conv, root, client_id }, () => client.chatPost(conv, { text, client_id, ...(root ? { root } : {}),
       ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}),
       ...(keys.length ? { files: keys } : {}), ...(doc ? { library: doc } : {}) }, account), () => !stale());
+    if (attempts.get(identity) === attempt) attempts.delete(identity);
   };
 }
 
