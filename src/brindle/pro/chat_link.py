@@ -1256,12 +1256,16 @@ class ChatLink:
     def _epoch_of(self, conv: str) -> tuple[int, int]:
         return self._gen, self._epoch.get(conv, 0)
 
+    def unchanged_epoch(self) -> Callable[[str], bool]:
+        """Pin removals before the server identifies a conversation, including a new one."""
+        gen, epochs = self._gen, self._epoch.copy()
+        return lambda conv: self._epoch_of(conv) == (gen, epochs.get(conv, 0))
+
     def write_memberships(self) -> Callable[[str], bool]:
         """Pin memberships before a channel name or request lookup identifies the conversation."""
-        gen, epochs = self._gen, self._epoch.copy()
+        unchanged = self.unchanged_epoch()
         known = self.members | self.created
-        return lambda conv: (conv in known and self._epoch_of(conv) == (gen, epochs.get(conv, 0))
-                             and (conv in self.members or conv in self.created))
+        return lambda conv: conv in known and unchanged(conv) and (conv in self.members or conv in self.created)
 
     def still_member(self, conv: str, *, cached: bool = False) -> Callable[[], bool]:
         """A check that the person is still in ``conv`` as they are now: false once they left or were
@@ -1270,7 +1274,12 @@ class ChatLink:
         epoch = self._epoch_of(conv)
         # Writes also check the cache row in their transaction. A creator can write
         # before the first member event puts the conversation in the live set.
-        return lambda: self._epoch_of(conv) == epoch and (conv in self.members or (cached and conv in self.created))
+        def eligible() -> bool:
+            return conv in self.members or (cached and conv in self.created)
+
+        # A purge may already have advanced the epoch while its old row is still visible.
+        known = eligible()
+        return lambda: known and self._epoch_of(conv) == epoch and eligible()
 
     def _kick(self, conv: str) -> None:
         running = self._catching.get(conv)

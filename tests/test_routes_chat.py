@@ -83,7 +83,7 @@ def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
 
 
 @pytest.mark.variant("Sign-out, a replacement link, a missing row and a rejoined membership invalidate different checks")
-@pytest.mark.parametrize("withdraw", ["signout", "replace", "remove", "rejoin"])
+@pytest.mark.parametrize("withdraw", ["signout", "replace", "remove", "rejoin", "purge_pending"])
 def test_withdrawn_write(db, monkeypatch, withdraw):
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
@@ -93,6 +93,8 @@ def test_withdrawn_write(db, monkeypatch, withdraw):
     link = signed_in(monkeypatch, api)
     staged = routes_chat.stage_file(db, ORG, api.sub, link, conv, "note.txt", b"hello")
     note = routes_chat.masked_note
+    if withdraw == "purge_pending":
+        link._moved_on(conv)  # the send starts between drop's epoch change and database purge
 
     def withdraw_before_queue(text, names):
         if withdraw == "signout":
@@ -103,7 +105,10 @@ def test_withdrawn_write(db, monkeypatch, withdraw):
         elif withdraw == "remove":
             chat_cache.forget_conv(db, ORG, conv)
         else:
-            asyncio.run(link.drop(conv))
+            if withdraw == "purge_pending":
+                chat_cache.forget_conv(db, ORG, conv)
+            else:
+                asyncio.run(link.drop(conv))
             asyncio.run(link.refresh())
             assert chat_cache.conv_row(db, ORG, conv)
         return note(text, names)
@@ -657,6 +662,34 @@ def test_c1_the_creator_sees_the_new_channels_repo_link_before_the_member_event(
     assert linked.status_code == 200
     row = next(row for row in client.get("/v1/chat").json()["conversations"] if row["conv"] == conv)
     assert [link["address"] for link in row["links"]] == [address]
+
+
+def test_withdrawn_write_delayed_creation(db, monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api = CreateApi(convs={"c_general": []})
+    link = signed_in(monkeypatch, api)
+    create = api.create_conv
+
+    def delayed(body):
+        reply = create(body)
+        api.log["c_new"] = []
+        api.members["c_new"] = True
+        asyncio.run(link.refresh())
+        assert chat_cache.conv_row(db, ORG, "c_new")
+        api.members["c_new"] = False
+        asyncio.run(link.drop("c_new"))
+        return reply
+
+    monkeypatch.setattr(api, "create_conv", delayed)
+    with pytest.raises(ServiceError) as error:
+        routes_chat.chat_create_conv(db, {}, {"type": "dm", "members": [{"kind": "person", "id": "usr_maya"}]})
+    assert error.value.code == "not_a_member"
+    assert chat_cache.conv_row(db, ORG, "c_new") is None
+    assert not link.still_member("c_new", cached=True)()
+    with pytest.raises(ServiceError):
+        routes_chat.chat_send(db, {"conv": "c_new"}, {"text": "hello", "client_id": K1})
 
 
 def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_the_member_event(monkeypatch):

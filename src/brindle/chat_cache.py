@@ -695,10 +695,9 @@ def keep_created(db: DB, org: str, conv: dict) -> bool:
     there (the event came first) is left as the bootstrap wrote it; the event's refresh then replaces this one."""
     if not isinstance(conv.get("conv"), str):
         return False
-    with db.tx() as c:
-        return c.execute("INSERT INTO chat_convs (org, conv, type, row) VALUES (?, ?, ?, ?) "
-                         "ON CONFLICT (org, conv) DO NOTHING",
-                         (org, conv["conv"], str(conv.get("type") or ""), json.dumps(conv))).rowcount > 0
+    return db.conn.execute("INSERT INTO chat_convs (org, conv, type, row) VALUES (?, ?, ?, ?) "
+                           "ON CONFLICT (org, conv) DO NOTHING",
+                           (org, conv["conv"], str(conv.get("type") or ""), json.dumps(conv))).rowcount > 0
 
 
 def _set(c: sqlite3.Connection, org: str, name: str, value: Any) -> None:

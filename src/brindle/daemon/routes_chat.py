@@ -513,12 +513,22 @@ def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
             raise ServiceError("invalid", "a channel needs a name")
         request = {"type": "channel", "name": want.name, "visibility": want.visibility or "open",
                    "members": [{"kind": w.kind, "id": w.id} for w in want.members], "idempotency_key": uuid.uuid4().hex}
+    unchanged = link.unchanged_epoch()
     conv = _server(link.api.create_conv, request).get("conversation") or {}
+    ident = conv.get("conv") or ""
     with _cache_write(db, sub, link):
-        if chat_cache.keep_created(db, org, conv):
-            link.created.add(conv["conv"])
+        with db.tx():
+            if not unchanged(ident):
+                raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
+            inserted = chat_cache.keep_created(db, org, conv)
+        if inserted:
+            link.created.add(ident)
+            # A drop can advance the epoch while the insert commits, before its purge runs.
+            if not unchanged(ident):
+                link.created.discard(ident)
+                raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
         _keep_version(db, org, conv)
-        return _conv_dto(chat_cache.conv_row(db, org, conv.get("conv") or ""), conv)
+        return _conv_dto(chat_cache.conv_row(db, org, ident), conv)
 
 
 def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
