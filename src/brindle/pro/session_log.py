@@ -652,6 +652,15 @@ def _pending(found: dict | None) -> list[dict]:
 HoldOffer = tuple[str, str, str, int]     # (org, channel, owner, switch generation) a hold was made under
 
 
+def owner_changed(c: sqlite3.Connection, org: str) -> None:
+    """Inside the transaction that records another account signed in to ``org`` (``chat_cache``): what was
+    made for its sessions' offers under the account before is stale, even once that account is back (a hold's
+    request, ``publish_permission``). Takes no session lock: a publish holds one while it waits for this
+    transaction, and reads the generation only once inside its own."""
+    for (root_id,) in c.execute("SELECT root_id FROM chat_sessions WHERE org=?", (org,)).fetchall():
+        _switches[root_id] = _switches.get(root_id, 0) + 1
+
+
 def permission_offer(db: DB, root_id: str) -> HoldOffer | None:
     """The offer a hold made now may be published to, read before the hold is made: its organization,
     channel, owner and the session's switch generation. None when the session is not offered then: a hold
@@ -671,7 +680,9 @@ def publish_permission(db: DB, root_id: str, hold: dict[str, Any], offer: HoldOf
     """A ``permission_request`` event for a hold of an offered session (section 5.13, item 1), published
     only to ``offer``, the one the hold was made under (``permission_offer``), and only while it has stood
     since without a break: the same organization, channel and owner, and no switch or new offer between
-    (the generation). Checked and queued under ``privacy_locks``, so no switch in any process lands between."""
+    (the generation, which a new account signed in bumps too: ``owner_changed``). Checked under
+    ``privacy_locks``, so no switch in any process lands between, and in the transaction that queues, so no
+    cache write in any process (another account signed in, the channel lost) lands between either."""
     if offer is None or not isinstance(hold.get("id"), str):
         return
     org, conv, owner, switches = offer
@@ -681,14 +692,14 @@ def publish_permission(db: DB, root_id: str, hold: dict[str, Any], offer: HoldOf
              "state": "pending", "waits_on": hold.get("waits_on") or owner}
     queued = 0
     with privacy_locks(db, [root_id]):
-        current = _offer(db, root_id)
-        if current is None or _switches.get(root_id, 0) != switches or (
-                current[0]["org"], current[0]["conv"], current[1]) != (org, conv, owner):
-            return
-        pending = _pending(current[0])
-        if any(p["id"] == hold["id"] for p in pending):
-            return
         with db.tx() as c:
+            current = _offer(db, root_id)
+            if current is None or _switches.get(root_id, 0) != switches or (
+                    current[0]["org"], current[0]["conv"], current[1]) != (org, conv, owner):
+                return
+            pending = _pending(current[0])
+            if any(p["id"] == hold["id"] for p in pending):
+                return
             queued = _queue_events(db, root_id, [event])
             if queued:
                 _save(c, root_id, pending=json.dumps([*pending, {"id": hold["id"], "agent": hold.get("agent")}]))

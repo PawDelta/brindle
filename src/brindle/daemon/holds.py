@@ -444,13 +444,14 @@ async def register(request: Request) -> JSONResponse:
 
 def _hold_offer(agent_id: str) -> tuple[str, tuple] | None:
     """(the agent's session, the offer a hold made now may be published to: session_log.permission_offer),
-    or None when nothing it holds would be published."""
-    from brindle import autopilot
-    from brindle.db import DB
-    from brindle.pro import session_log
-
-    db = DB()
+    or None when nothing it holds would be published. Never raises: the hold is made whatever happens here."""
+    db = None
     try:
+        from brindle import autopilot
+        from brindle.db import DB
+        from brindle.pro import session_log
+
+        db = DB()
         root_id = autopilot.root_of(db, agent_id)
         offer = session_log.permission_offer(db, root_id)
         return (root_id, offer) if offer is not None else None
@@ -458,7 +459,11 @@ def _hold_offer(agent_id: str) -> tuple[str, tuple] | None:
         log.debug("brindle: couldn't read a session's Team chat offer", exc_info=True)
         return None
     finally:
-        db.conn.close()
+        if db is not None:
+            try:
+                db.conn.close()
+            except Exception:  # noqa: BLE001 - nothing more to read through it
+                log.debug("brindle: couldn't close the offer's database", exc_info=True)
 
 
 def _publish_hold(agent_id: str, request_id: str, about: dict, offer: tuple[str, tuple]) -> None:

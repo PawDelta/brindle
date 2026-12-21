@@ -104,6 +104,9 @@ def test_s2_permission_request_is_published_and_the_answer_path_is_reserved(tmp_
     pytest.param("shared", marks=pytest.mark.variant("made while private, offered before the publish runs")),
     pytest.param("moved", marks=pytest.mark.variant("the offer moved to another channel before the publish runs")),
     pytest.param("reoffered", marks=pytest.mark.variant("private and offered in the same channel again since")),
+    pytest.param("owner_back", marks=pytest.mark.variant("another account signed in and the first back since")),
+    pytest.param("owner_at_enqueue", marks=pytest.mark.variant("another process signs another account in at enqueue")),
+    pytest.param("unreadable", marks=pytest.mark.variant("the offer lookup can't open the database")),
 ])
 def test_private_hold_is_published_only_to_the_offer_it_was_made_under(tmp_path, monkeypatch, change):
     """The hold route publishes off the loop, later: a switch or a new audience in between drops the request."""
@@ -149,8 +152,27 @@ def test_private_hold_is_published_only_to_the_offer_it_was_made_under(tmp_path,
         return await holds.register(Request({"type": "http", "method": "POST", "path": holds.PREFIX,
                                              "headers": [], peer.PEER_PID: 101}, receive))
 
-    assert asyncio.run(register()).status_code == 200
-    if change == "shared":
+    with monkeypatch.context() as m:
+        if change == "unreadable":      # the chat lookup can't open the database: the hold is made all the same
+            m.setattr("brindle.db.DB", lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+        assert asyncio.run(register()).status_code == 200
+    assert holds.HOLDS.held("root_1", "req_1") is not None
+    boot = {"conversations": [{"conv": c, "type": "channel", "links": ["github.com/acme/search"]}
+                              for c in (CONV, other)]}
+    if change == "owner_back":          # another account, then the first again, while the publish waits
+        chat_cache.save_bootstrap(db, "org_1", {**boot, "me": {"sub": "usr_other"}})
+        chat_cache.save_bootstrap(db, "org_1", {**boot, "me": {"sub": "usr_me"}})
+    elif change == "owner_at_enqueue":  # another process signs another account in as the publish begins to queue
+        real_tx, armed = DB.tx, [True]
+
+        def tx(self):
+            if self is not db and armed:
+                armed.clear()
+                db.conn.execute("UPDATE chat_person SET value=? WHERE org='org_1' AND name='me'",
+                                (json.dumps({"sub": "usr_other"}),))
+            return real_tx(self)
+        monkeypatch.setattr(DB, "tx", tx)
+    elif change == "shared":
         session_log.set_private(db, "root_1", False, org="org_1")
         session_log.note_offered(db, "root_1", "org_1", CONV)
     elif change == "moved":

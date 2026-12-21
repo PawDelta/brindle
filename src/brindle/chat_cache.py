@@ -779,6 +779,7 @@ def save_bootstrap(db: DB, org: str, boot: dict, *, read_at: int | None = None,
             current = person(db, org, "me") or {}
             if owner and current.get("sub") == owner:
                 me = {**me, **{k: v for k, v in current.items() if k != "head"}}
+        _owner_changes(c, db, org, me)
         for name, value in (("me", me), ("settings", settings), ("delivery", boot.get("delivery")),
                             ("retention_days", settings.get("retention_days"))):
             _set(c, org, name, value)
@@ -978,8 +979,25 @@ def repo_linked_here(org: str | None, address: str | None) -> bool:
         conn.close()
 
 
+def _owner_changes(c: sqlite3.Connection, db: DB, org: str, me: Any) -> None:
+    """Before ``me`` is written, in its transaction: another account signed in makes what its sessions made
+    for the account before stale (session_log.owner_changed), even when the channels stay the same."""
+    try:
+        before = person(db, org, "me")
+    except ValueError:
+        before = None
+    old = before.get("sub") if isinstance(before, dict) else None
+    new = me.get("sub") if isinstance(me, dict) else None
+    if old != new:
+        from brindle.pro import session_log
+
+        session_log.owner_changed(c, org)
+
+
 def set_person(db: DB, org: str, name: str, value: Any) -> None:
     with db.tx() as c:
+        if name == "me":
+            _owner_changes(c, db, org, value)
         _set(c, org, name, value)
         if name == "me":
             _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
