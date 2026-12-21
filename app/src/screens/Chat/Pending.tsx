@@ -2,7 +2,7 @@
    and answers with the pending row, and that row as it shows until its message arrives, with Send again
    and Discard once the server refused it (Team chat card c1; docs/design/team-chat/spec.md, section 5.6). */
 
-import { useState, type ReactElement } from "react";
+import { useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { button, quiet } from "../../components/ui";
 import { chatWindow, sendChatPending, type ChatPendingDTO } from "../../store/chat";
@@ -17,15 +17,25 @@ export function newClientId(): string {
   return `k${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/* The account a request was begun under (the slice's `gen`, bumped on sign-out, another organization and
-   another person): `stale()` is true once it has changed, so an answer that comes late is not applied to the
-   next account's windows, and no further call is made for the old one. */
-export function useAccountGuard(): () => () => boolean {
+/* Capture the rendered account. The store may change before cleanup, or the daemon may switch
+   before the store, so check locally and send the same identity with each action. */
+export function useAccountGuard(conv?: string) {
   const store = useStore();
-  return () => {
-    const gen = store.getState().chat.gen;
-    return () => store.getState().chat.gen !== gen;
+  const account = verifiedChatAccount(useAppState((s) => s.chat));
+  const live = useRef(true);
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+  const fresh = () => {
+    const chat = store.getState().chat;
+    return live.current && !!account && chatAccountFresh(chat, account) && (conv === undefined || !!chat.convs[conv]);
   };
+  const requireAccount = () => {
+    if (!account || !fresh()) throw new Error("The Team chat account changed.");
+    return account;
+  };
+  return { fresh, requireAccount };
 }
 
 /* A composer's send, posted to `conv` (or, with `root`, its thread); its pending row goes in the window. */
@@ -65,7 +75,7 @@ export function useChatSend(client: DaemonClient, conv: string, root?: number, l
 /* One message on its way: dimmed while it waits; refused, the reason, Send again and Discard. */
 export function PendingRow({ client, pending, me }: { client: DaemonClient; pending: ChatPendingDTO; me: string }): ReactElement {
   const store = useStore();
-  const begin = useAccountGuard();
+  const { fresh, requireAccount } = useAccountGuard(pending.conv);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refused = pending.state === "refused";
@@ -95,13 +105,11 @@ export function PendingRow({ client, pending, me }: { client: DaemonClient; pend
           <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-sap">
             <span>Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
             <button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
-              const stale = begin();
-              await sendChatPending(store, pending, () => client.chatSendAgain(pending.client_id), () => !stale(), "resend");
+              await sendChatPending(store, pending, () => client.chatSendAgain(pending.client_id, requireAccount()), fresh, "resend");
             })}>Send again</button>
             <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
-              const stale = begin();
-              await client.chatDiscard(pending.client_id);
-              if (stale()) return;
+              await client.chatDiscard(pending.client_id, requireAccount());
+              if (!fresh()) return;
               store.dispatch({ type: "chat_pending", mode: "discard", pending });
             })}>Discard</button>
           </div>
