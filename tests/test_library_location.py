@@ -153,6 +153,14 @@ def test_listing_mixed_denial_evicts_cached_team_docs(remote):
     assert _get(path, AUTH)[0] == 403
     assert _get(path, AUTH)[0] >= 500  # Going offline cannot restore the denied list.
 
+    # Even when the aggregate succeeds, its denied scope loses its own fallback.
+    remote.routes[MINE] = [(200, {"docs": []}), unavailable]
+    remote.routes[team] = [shared, (403, {"error": "forbidden"}), unavailable, unavailable]
+    assert _get(path, AUTH, "scope=team:team_1")[1]["docs"] == body["docs"]
+    assert _get(path, AUTH)[1]["docs"] == []
+    assert _get(path, AUTH, "scope=team:team_1")[0] >= 500
+    assert _get(path, AUTH)[1]["docs"] == []
+
 
 @pytest.mark.variant("A 503 must still show documents stored on this Mac when the local Library is selected")
 def test_library_on_this_mac_lists_its_kept_docs_while_the_server_is_refused(remote):
@@ -500,6 +508,47 @@ def test_listing_identity_switch_during_scope_fetch_cannot_fill_the_old_cache(re
 
     with pytest.raises(ServiceError):
         routes_read._kept_listing(request, ("all",), offline)
+
+
+@pytest.mark.parametrize("cause", [
+    "denial",
+    pytest.param("scope", marks=pytest.mark.variant("Scope discovery can remove a team without a listing denial")),
+])
+def test_listing_revocation_blocks_aggregate_fallback(remote, cause):
+    from contextvars import Context
+    from types import SimpleNamespace
+
+    from brindle.daemon import routes_actions, routes_read
+    from brindle.service.errors import ServiceError
+
+    scopes = "GET /analysis-docs/scopes"
+    remote.routes[scopes] = [(200, {"scopes": SHARED}), (200, {"scopes": SHARED[:1]})]
+    assert routes_actions.docs_scopes() == SHARED
+
+    def aggregate(fetch):
+        return routes_read._kept_listing(SimpleNamespace(query_params={}), ("", (), False), fetch)
+
+    def offline():
+        raise ServiceError("unavailable", "offline", 503)
+
+    def pending():
+        if cause == "scope":
+            routes_actions.forget_docs_scopes()
+            assert Context().run(routes_actions.docs_scopes) == SHARED[:1]
+        else:
+            remote.routes["GET /analysis-docs?scope_kind=group&scope_id=team_1"] = [(403, {"error": "forbidden"})]
+            assert _get("/v1/analysis-docs", AUTH, "scope=team:team_1")[0] == 403
+        with pytest.raises(ServiceError) as refused:
+            aggregate(offline)
+        assert refused.value.http_status == 503
+        return ["old"]
+
+    assert aggregate(lambda: ["saved"]) == ["saved"]
+    with pytest.raises(ServiceError) as stale:
+        aggregate(pending)
+    assert stale.value.http_status == 403
+    with pytest.raises(ServiceError):
+        aggregate(offline)
 
 
 def test_listing_revocation_invalidates_pending_and_cached_team_results(remote):
