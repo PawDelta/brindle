@@ -402,6 +402,7 @@ export interface ChatState {
   settings: Record<string, unknown> | null;
   convs: Record<string, ChatConvDTO>;        // by conv id
   removed: ReadonlyMap<string, ReadonlySet<string>>; // confirmed losses by org, even before the first GET
+  rejoins: ReadonlyMap<string, number>; // membership generation per conversation within this account
   order: string[];                           // sidebar order: channels by name, then DMs by newest
   open: Record<string, ChatWindow>;          // conversations with a loaded window, by conv id
   threads: Record<string, ChatWindow>;       // by `${conv}:${root}`
@@ -437,7 +438,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  convs: {}, removed: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
+  convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0, libraryDelivery: 0,
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -658,6 +659,13 @@ function withPending(w: ChatWindow, { pending, mode = "insert" }: Extract<ChatAc
 export const chatDraftKey = (chat: Pick<ChatState, "org" | "me">, conv: string, root?: number): string =>
   `chat:${encodeURIComponent(chat.org ?? "")}:${encodeURIComponent(chat.me?.sub ?? "")}:${conv}${root === undefined ? "" : `:${root}`}`;
 
+// Clearing a confirmed loss starts a new membership. A request made before the loss
+// must stay stale even if the person has already rejoined when its answer arrives.
+function rejoined(previous: ReadonlyMap<string, number>, lost: Set<string>, conv: string) {
+  if (!lost.delete(conv)) return previous;
+  return new Map(previous).set(conv, (previous.get(conv) ?? 0) + 1);
+}
+
 export function reduceChat(state: ChatState, action: ChatAction | { type: string }): ChatState {
   if (action.type === "stream") return applyStream(state, (action as { type: "stream"; message: StreamMessage }).message);
   if (!isChatAction(action)) return state;
@@ -677,19 +685,20 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const convs = Object.fromEntries(rows.map((r) => [r.conv, r]));
       // Only a complete list can establish that a previously joined conversation disappeared.
       const lost = new Set(!reset && org ? state.removed.get(org) : undefined);
+      let rejoins = reset ? initialChat.rejoins : state.rejoins;
       if (!reset && s.conversations) {
         for (const id of state.order) if (!Object.hasOwn(convs, id)) lost.add(id);
       }
       for (const row of s.conversations ?? []) {
         if (row.ended_at) lost.add(row.conv);
-        else lost.delete(row.conv);
+        else rejoins = rejoined(rejoins, lost, row.conv);
       }
       // A connecting response may still have no org. Once known, keep only its losses.
       const removed = org ? new Map([[org, lost]]) : reset ? initialChat.removed : state.removed;
       const keep = (table: Record<string, ChatWindow>) => reset ? {}
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return replaceWindows({ ...state, on: s.on, whyOff: s.on ? null : s.why_off ?? null, link: s.link ?? "offline", org,
-        me: s.me ?? null, settings: s.settings ?? null, convs, removed, order: sidebarOrder(rows),
+        me: s.me ?? null, settings: s.settings ?? null, convs, removed, rejoins, order: sidebarOrder(rows),
         open: keep(state.open), threads: keep(state.threads), gen: state.gen + Number(reset) }, state.convs);
     }
     case "chat_conv": {
@@ -702,9 +711,9 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
         delete convs[action.conv];
         return { ...state, convs, removed, order: state.order.filter((c) => c !== action.conv), ...withoutConv(state, action.conv) };
       }
-      lost.delete(action.conv);
+      const rejoins = rejoined(state.rejoins, lost, action.conv);
       const convs = { ...state.convs, [action.conv]: action.row };
-      return replaceWindows({ ...state, convs, removed, order: sidebarOrder(Object.values(convs)) }, state.convs);
+      return replaceWindows({ ...state, convs, removed, rejoins, order: sidebarOrder(Object.values(convs)) }, state.convs);
     }
     case "chat_open": {
       if (!state.convs[action.conv] || chatWindow(state, action.conv, action.root)) return state;
