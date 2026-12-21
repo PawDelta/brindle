@@ -223,9 +223,10 @@ function ChatTag({ client, root, account }: { client: DaemonClient; root: string
   useEffect(() => {
     let current = true;
     const read = () => {
+      if (!current || !fresh()) return;
       const mine = ++reads.current;
-      client.chatSession(root).then((got) => {
-        if (!current || mine !== reads.current) return;
+      client.chatSession(root, account).then((got) => {
+        if (!current || mine !== reads.current || !fresh()) return;
         if (got.tag) setTag(got.tag);
         const held = heldShare(got);
         if (held) setShare(held);
@@ -284,7 +285,7 @@ function ChatTag({ client, root, account }: { client: DaemonClient; root: string
       if (!fresh()) return;
       // A partial delete can leave the switch applied. Never read another account's switch after a mismatch.
       const held = e instanceof DaemonError && e.code === "account_changed" ? null
-        : await client.chatSession(root).then(heldShare, () => null);
+        : await client.chatSession(root, account).then(heldShare, () => null);
       if (!fresh()) return;
       reads.current++;
       if (held) setShare(held);
