@@ -45,6 +45,20 @@ const sessionRow = (id: string) => document.querySelector<HTMLButtonElement>(`bu
 const list = () => screen.getByRole("navigation", { name: "Sessions" });
 
 describe("Sidebar", () => {
+  it("library_actor hides checkout suggestions until the sidebar matches the daemon account", async () => {
+    const state = { on: true, org: "team", me: { sub: "new" }, conversations: [] };
+    const address = "github.com/team/proj";
+    const { store } = mount({ chat: {
+      state, addresses: { [REPO]: address }, messages: {}, threads: {}, pending: [], members: {}, people: [],
+    } });
+    await act(async () => store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "old" } } }));
+    expect(screen.getByTestId("chat-groups")).toBeTruthy();
+    expect(screen.queryByTestId("suggested-channel")).toBeNull();
+
+    await act(async () => store.dispatch({ type: "chat_state", state }));
+    expect(screen.getByTestId("suggested-channel").dataset.address).toBe(address);
+  });
+
   it("uses the open session supervisor's provider even before its model is known", async () => {
     const { sync } = mount({
       workspaces: [{ ...root, agents: [{ ...root.agents![0], provider: "codex", model: null }] }, worker],
