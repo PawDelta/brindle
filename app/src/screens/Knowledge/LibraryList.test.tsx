@@ -118,6 +118,9 @@ it.each(["approval", "team share", "team share with panel dismissed"])("shows a 
     </>;
   }
   const store = createAppStore();
+  if (sharing) store.dispatch({ type: "chat_state", state: {
+    on: true, org: "org_1", me: { sub: owner.id }, conversations: [{ conv: "general", type: "channel" }],
+  } });
   render(inTestStore(<AppRoot><Library /></AppRoot>, store));
 
   const folderButton = () => within(screen.getByTestId(`folders-${repo}`)).getByRole("button", { name: /Designs/ });
