@@ -1640,7 +1640,7 @@ class ChatLink:
                 return          # left, or removed, since: their messages are not delivered for it
             mail_db = self._db_factory()
 
-            def fill(root: int, through: int) -> bool:
+            def fill(root: int, through: int) -> None:
                 # The channel's log holds only the reply's pointer: the thread is read, through the reply,
                 # for its mentions and the question before it. Offline, use the cached replies.
                 def keep(page: dict, asked: int) -> int | None:
@@ -1659,8 +1659,6 @@ class ChatLink:
                         conv, root, after, limit), keep, live=live, through=through, max_pages=through)
                 except Exception:  # noqa: BLE001 - the server could not be asked: the reply stays owed
                     log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
-                    return False
-                return True
 
             try:
                 session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill, live=live, owed=owed)

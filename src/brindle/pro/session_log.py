@@ -739,19 +739,18 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
     sessions is queued for that session's lead, and a reply in a thread answering a question a session
     asked there (its root, or a reply before it) is a notice to it; both through ``gates.tell_remote``, as a
     teammate's information. ``fill(root, through)`` first reads a thread's replies into the cache, through
-    reply ``through``, to resolve mentions and any preceding question, and gives False when the server
-    could not be read. ``live()``
+    reply ``through``, to resolve mentions and any preceding question. ``live()``
     (``ChatLink.still_member`` for the membership the events were applied in) is checked before each
     delivery: once the person left or was removed, nothing more is queued, though the cache may still
     hold the conversation while it is dropped. A pointer recorded as owed (``chat_cache.owed_mail``) stays
-    owed while its thread could not be read, and is settled once the reply was delivered, deleted or cut;
-    each session is given a reply once. With ``owed`` (a later attempt at what is still owed), a pointer
-    that is not owed is skipped. How many were queued."""
+    owed until its reply is cached and delivered, or known deleted or cut (a read that failed or was
+    discarded proves neither); each session is given a reply once, its delivery recorded with the inbox
+    row that queues it. With ``owed`` (a later attempt at what is still owed), a pointer that is not owed
+    is skipped. How many were queued."""
     if not me:
         return 0
     still = live or (lambda: True)
     filled: set[int] = set()
-    unread: set[int] = set()        # threads whose read failed (``fill`` gave False)
     try:
         name = json.loads((chat_cache.conv_row(db, org, conv) or {}).get("row") or "{}").get("name") or None
     except (ValueError, AttributeError):
@@ -775,28 +774,26 @@ def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None
             if fill is not None and e["root"] not in filled:
                 filled.add(e["root"])
                 # Once per thread, through its newest reply among these, so each finds the question before it.
-                if fill(e["root"], max(int(t.get("thread_seq") or 0) for t in events
-                                       if t.get("t") == "thread" and t.get("root") == e["root"])) is False:
-                    unread.add(e["root"])
+                fill(e["root"], max(int(t.get("thread_seq") or 0) for t in events
+                                    if t.get("t") == "thread" and t.get("root") == e["root"]))
             thread = e["root"]
             with _mail_lock(org, conv, e["seq"]):
                 state = chat_cache.owed_state(db, org, conv, e["seq"])
                 if (state is None and owed) or (state is not None and state[0]):
                     continue    # delivered meanwhile by another attempt, or not owed to a later one
                 message = _cached_message(db, org, conv, seq, thread=thread) or {}
-                if state is not None and not message:
-                    if chat_cache.reply_gone(db, org, conv, thread, seq):
-                        chat_cache.owed_settled(db, org, conv, e["seq"])
-                        continue
-                    if thread in unread:
-                        continue    # the thread could not be read: still owed, for the next connect
+                if state is not None and not message and chat_cache.reply_gone(db, org, conv, thread, seq):
+                    chat_cache.owed_settled(db, org, conv, e["seq"])
+                    continue
                 asked = _question_before(db, org, conv, thread, seq)
                 ref = f"chat:{conv}:{thread}:{seq}"
                 done = state[1] if state is not None else set()
                 pointer = e["seq"] if state is not None else None
+                # Without the reply only an answer's notice can go (the pointer names its author); its
+                # mentions stay owed until the reply is read (a failed, discarded or held read).
                 got, stopped = _deliver_one(db, org, conv, e, message, asked, thread, seq, ref, me, name, still,
                                             done, pointer=pointer)
-                if not stopped and pointer is not None:
+                if not stopped and pointer is not None and message:
                     chat_cache.owed_settled(db, org, conv, pointer)
         else:
             continue
@@ -810,7 +807,8 @@ def _deliver_one(db: DB, org: str, conv: str, e: dict, message: dict, asked: dic
                  ref: str, me: str, name: str | None, still: Callable[[], bool], done: set[str], *,
                  pointer: int | None = None) -> tuple[int, bool]:
     """One message's mentions and answer notice (``deliver_mail``), skipping the sessions in ``done``; with
-    ``pointer``, each session given it is recorded on that owed pointer. ``(how many were queued, whether
+    ``pointer``, each session given it is recorded on that owed pointer, in the transaction that queues it
+    (``agents.send_message``'s receipt). ``(how many were queued, whether
     it stopped because the person left or another account signed in)``."""
     from brindle import gates
 
@@ -843,9 +841,14 @@ def _deliver_one(db: DB, org: str, conv: str, e: dict, message: dict, asked: dic
         kind, handle, tag = _who(sender)
         if not still() or _owner(db, org) != me:
             return queued, True
-        gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
+        receipt = None
         if pointer is not None:
-            chat_cache.owed_delivered(db, org, conv, pointer, root_id)
+            def receipt(step: str, root_id: str = root_id) -> None:
+                # "sent" commits with the inbox row that queues it; from a paste's first pane write on
+                # ("pasting") the pane may hold it, unless the pane then refused it ("unwritten").
+                chat_cache.owed_delivered(db, org, conv, pointer, root_id, given=step != "unwritten")
+        gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ref,
+                          receipt=receipt)
         queued += 1
     return queued, False
 

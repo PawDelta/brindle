@@ -4044,7 +4044,7 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     the person running brindle, which is always pushed. ``reported_at``: the
     message is worker ``sender_id``'s report, or carries it, made then; a
     drawn lead credits its answer to that worker (db.enqueue). ``receipt``
-    (a person's message only): told ``"sent"`` in the same transaction as the
+    (a person's or a remote teammate's message only): told ``"sent"`` in the same transaction as the
     inbox row that queues or records the message, ``"pasting"`` just before a
     paste's first pane write is authorized, and ``"unwritten"`` when that
     authorization then refuses it; so an exception raised before ``"sent"`` or
@@ -4083,7 +4083,7 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     return _send_message(db, agent, body, sender_id,
                          condensed=agent.mode == "interactive" and not person
                          and agent.provider != "shell", person=person, fold_visuals=fold_visuals,
-                         reported_at=reported_at, receipt=receipt if person else None)
+                         reported_at=reported_at, receipt=receipt if person or remote else None)
 
 
 def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:

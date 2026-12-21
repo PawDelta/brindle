@@ -1415,15 +1415,15 @@ def _join_mail() -> None:
 
 @pytest.mark.parametrize("failure", [
     "thread",
-    pytest.param("second", marks=pytest.mark.variant("the first session was given the reply before the second failed")),
+    pytest.param("discarded", marks=pytest.mark.variant("a read that ends normally without caching the reply")),
+    pytest.param("recorded", marks=pytest.mark.variant("the second session's copy was queued, its record failed")),
 ])
 def test_mention_recovery_a_failed_thread_fill_is_delivered_once_after_reconnect(tmp_path, monkeypatch, failure):
-    # The channel cursor passes a reply's pointer before its thread is read: a read that fails then (or a
-    # delivery to the second session it mentions) must leave the mention owed, delivered by the next
-    # connection, to each session once, and by no later one.
+    # The channel cursor passes a reply's pointer before its thread is read: a read that fails then, or a
+    # page the link discards as it stops, or a failure as the second session's copy is recorded, must leave
+    # the mention owed, delivered by the next connection, to each session once, and by no later one.
     from test_chat_link import FakeApi, FakeConnection, FakeTransport
 
-    from brindle import gates
     from brindle.pro.chat_link import ChatError, ChatLink
 
     db = _offered_session(tmp_path, monkeypatch)
@@ -1435,19 +1435,19 @@ def test_mention_recovery_a_failed_thread_fill_is_delivered_once_after_reconnect
     log = [{"t": "message", "seq": 1, "id": "m1", "at": 1, "by": jon, "text": "Patch"},
            {"t": "thread", "seq": 2, "at": 2, "by": jon, "root": 1, "thread_seq": 1}]
     reply = {"seq": 1, "root": 1, "id": "r1", "at": 2, "by": jon, "mentions": mentions, "text": "Review this"}
-    tell = gates.tell_remote
-    refused = ["root_2"] if failure == "second" else []
+    record = chat_cache.owed_delivered
+    refused = ["root_2"] if failure == "recorded" else []
 
-    def tell_unless_refused(db, root_id, text, **kwargs):
+    def record_unless_refused(db, org, conv, seq, root_id, **kwargs):
         if root_id in refused:
             refused.remove(root_id)
             raise sqlite3.OperationalError("database is locked")
-        return tell(db, root_id, text, **kwargs)
+        return record(db, org, conv, seq, root_id, **kwargs)
 
-    monkeypatch.setattr(gates, "tell_remote", tell_unless_refused)
+    monkeypatch.setattr(chat_cache, "owed_delivered", record_unless_refused)
 
     class Api(FakeApi):
-        down = failure == "thread"
+        down = failure in ("thread", "discarded")
 
         def bootstrap(self) -> dict:
             boot = super().bootstrap()
@@ -1456,8 +1456,10 @@ def test_mention_recovery_a_failed_thread_fill_is_delivered_once_after_reconnect
             return boot
 
         def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
-            if self.down:
+            if self.down and failure == "thread":
                 raise ChatError(503, "unavailable")
+            if self.down:
+                link._stopping = True       # the link stops while the page is read: it keeps nothing of it
             return {"replies": [reply] if after < 1 else [], "more": False}
 
     api = Api(org="org_1", convs={CONV: log})
@@ -1469,7 +1471,7 @@ def test_mention_recovery_a_failed_thread_fill_is_delivered_once_after_reconnect
     assert chat_cache.conv_row(db, "org_1", CONV)["have"] == 2
     assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id='root_2'").fetchone()[0] == 0
 
-    api.down = False
+    api.down, link._stopping = False, False
     for _ in range(2):
         asyncio.run(link.resume())
         _join_mail()

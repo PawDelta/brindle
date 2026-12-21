@@ -19,6 +19,7 @@ import re
 import shutil
 import sqlite3
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -237,9 +238,10 @@ def owed_state(db: DB, org: str, conv: str, seq: int) -> tuple[bool, set[str]] |
     return bool(row[0]), done
 
 
-def owed_delivered(db: DB, org: str, conv: str, seq: int, root_id: str) -> None:
-    """The pointer's reply reached session ``root_id``: a later attempt skips it."""
-    with db.tx() as c:
+def owed_delivered(db: DB, org: str, conv: str, seq: int, root_id: str, *, given: bool = True) -> None:
+    """The pointer's reply reached session ``root_id`` (with ``given=False``: it did not after all): a later
+    attempt skips it. Inside the caller's transaction when there is one, so it commits with the inbox row."""
+    with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         row = c.execute("SELECT done FROM chat_owed_mail WHERE org=? AND conv=? AND seq=?",
                         (org, conv, int(seq))).fetchone()
         if row is None:
@@ -248,8 +250,10 @@ def owed_delivered(db: DB, org: str, conv: str, seq: int, root_id: str) -> None:
             done = [str(s) for s in json.loads(row[0] or "[]")]
         except (ValueError, TypeError):
             done = []
-        if root_id not in done:
+        if given and root_id not in done:
             done.append(root_id)
+        elif not given and root_id in done:
+            done.remove(root_id)
         c.execute("UPDATE chat_owed_mail SET done=? WHERE org=? AND conv=? AND seq=?",
                   (json.dumps(done), org, conv, int(seq)))
 
