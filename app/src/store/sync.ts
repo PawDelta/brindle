@@ -29,6 +29,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   let running: Promise<void> | null = null;
   let again = false;
   let lastOwner: ChatAccount | null | undefined;
+  let lastInboxGen = store.getState().chat.gen;
   let lastRejoins = store.getState().chat.rejoins;
   const busy = new BusyReads(() => store.getState());
 
@@ -38,6 +39,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
     const { lifecycleVersion: version, snapshotVersion: applied, lastEventId: since, chat } = store.getState();
     const chatOwner = verifiedChatAccount(chat);
     lastOwner = chatOwner;
+    lastInboxGen = chat.gen;
     lastRejoins = chat.rejoins;
     const acknowledged = client.inboxGeneration;
     const began = snapshotTicket();
@@ -68,7 +70,7 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
       const currentInbox = rejoins === chat.rejoins ? inbox : inbox.filter((item) =>
         !item.chat || item.kind === "chat_work_request" || item.kind === "permission"
         || rejoins.get(item.chat.conv) === chat.rejoins.get(item.chat.conv));
-      store.dispatch({ type: "snapshot", workspaces, inbox: currentInbox, began, since, chatOwner });
+      store.dispatch({ type: "snapshot", workspaces, inbox: currentInbox, began, since, chatOwner, inboxGen: chat.gen });
       return false;
     } catch (e) {
       // Busy: the rows shown stay, with no error, and the store stays stale: read again once the
@@ -120,11 +122,15 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   // Queue a fresh read for the new owner or membership even during an older read.
   const unsubscribe = store.subscribe(() => {
     if (lastOwner === undefined) return;
-    const { chat } = store.getState();
+    const { chat, account } = store.getState();
+    // The org switch may refresh before the account read finishes. Replace
+    // the discarded feed on account switches and when chat turns off.
+    const reloadLibrary = lastInboxGen !== chat.gen && !chat.on && chat.whyOff !== "signed_out" && account?.signed_in;
+    lastInboxGen = chat.gen;
     if (lastOwner && chatAccountFresh(chat, lastOwner) && lastRejoins === chat.rejoins) return;
     lastOwner = verifiedChatAccount(chat);
     lastRejoins = chat.rejoins;
-    if (lastOwner && !busy.holding) void refresh();
+    if ((lastOwner || reloadLibrary) && !busy.holding) void refresh();
   });
   stream.start();
 

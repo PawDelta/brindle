@@ -180,7 +180,13 @@ def parse_library(org_id: str, body: dict, *, now: float | None = None,
         raise LibraryUnavailable("library is for another org")
     if claims.get("version") != version:
         raise LibraryUnavailable("org library version doesn't match its signature")
+    # The dual format signs a rule-free view for older clients alongside the full library.
+    # Select the format from the signed claims even when the response has no rules left.
     digest = hashlib.sha256(canonical(org_id, version, profiles, packs, team_rules)).hexdigest()
+    if "full_library_sha256" in claims or "full_library_sha256" in body:
+        if claims.get("full_library_sha256") != digest or body.get("full_library_sha256") != digest:
+            raise LibraryUnavailable("org library doesn't match its signature")
+        digest = hashlib.sha256(canonical(org_id, version, profiles, packs)).hexdigest()
     if claims.get("library_sha256") != digest or body.get("library_sha256") != digest:
         raise LibraryUnavailable("org library doesn't match its signature")
     if iat > now + license.LEEWAY:

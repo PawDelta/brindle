@@ -151,6 +151,22 @@ def test_a_vitest_entry_whose_title_has_spaces_is_checked_as_a_test(tmp_path, mo
     assert (code, lines) == ((0, []) if failure is None else (1, [failure]))
 
 
+def test_npx_launcher_found_outside_the_bare_command_search(tmp_path, monkeypatch):
+    # Model Windows finding npx.cmd through PATHEXT while a bare process launch cannot.
+    app = tmp_path / "app"
+    app.mkdir()
+    assertions = [{"title": TITLE, "status": "passed"}]
+    report = json.dumps({"testResults": [{"assertionResults": assertions}]})
+    (app / "vitest").write_text(
+        "import pathlib, sys\n"
+        "out = next(arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--outputFile='))\n"
+        f"pathlib.Path(out).write_text({report!r})\n"
+    )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(check.shutil, "which", lambda name: sys.executable if name == "npx" else None)
+    assert check.run_test(tmp_path, ENTRY, check.run_child) is None
+
+
 def test_passing_output_cannot_hide_a_failed_phase_runner(tmp_path, monkeypatch):
     def run(cmd, cwd, env):
         if "pytest" in cmd:

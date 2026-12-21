@@ -175,11 +175,16 @@ describe("the Inbox queue", () => {
   });
 
   it("shows the review's decision count and the notice's sender", async () => {
-    mount([{ ...review, decision_count: 3 } as InboxItemDTO,
+    const { store } = mount([asked, comment(11, "u_chen", "c:11"), { ...review, decision_count: 3 } as InboxItemDTO,
       { kind: "org_notice", reason: "Policy updated", notice_id: "n1", from_name: "Priya Nair" } as InboxItemDTO]);
+    const state = { on: true, org: "o_acme", me: { sub: "u_me" } };
+    act(() => store.dispatch({ type: "chat_state", state }));
     await opened("review_requested");
     expect(row("review_requested").querySelector<HTMLElement>("[data-decision-count]")?.dataset.decisionCount).toBe("3");
     expect(row("org_notice").querySelector("[data-notice-sender]")?.textContent).toBe("Priya Nair");
+    expect(row("shared_doc_comment")).toBeTruthy();
+    act(() => store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "u_other" } } }));
+    expect(screen.getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question"]);
   });
 
   it("puts each row in its part, threads on one design in one row, sign-off progress as dots", async () => {
