@@ -511,7 +511,8 @@ def test_listing_identity_switch_during_scope_fetch_cannot_fill_the_old_cache(re
 
 
 @pytest.mark.parametrize("cause", [
-    "denial",
+    pytest.param("denial", marks=pytest.mark.variant(
+        "A direct team denial must invalidate a separate aggregate's cached and in-flight results")),
     pytest.param("scope", marks=pytest.mark.variant("Scope discovery can remove a team without a listing denial")),
 ])
 def test_listing_revocation_blocks_aggregate_fallback(remote, cause):
