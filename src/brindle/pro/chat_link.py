@@ -1656,6 +1656,8 @@ class ChatLink:
     async def read_person_log(self) -> None:
         """The person log from the stored cursor, each event applied in order and the cursor moved past
         it; what arrived meanwhile is read before it returns."""
+        conn = self._conn
+        used_wake = False
         while True:
             self._person_again = False
             if self.off is not None:
@@ -1671,15 +1673,27 @@ class ChatLink:
             cursor = int(await self._db(chat_cache.person, self.org, "cursor") or 0)
             try:
                 page = await self._server(self.api.person_events, cursor)
-            except ChatError as e:
+            except Exception as e:
                 # A refusal that means off (a server that closes the person log with Team chat) is that
                 # word itself. Read once: a bootstrap that answers all the same waits for the next event.
-                if e.code not in OFF:
+                if isinstance(e, ChatError) and e.code in OFF:
+                    await self.settings_changed()
+                    if self._person_again:
+                        continue
+                    return
+                if isinstance(e, ChatError) and (
+                    e.code == "account_changed" or (e.status < 500 and e.status not in (408, 429))
+                ):
                     raise
-                await self.settings_changed()
-                if self._person_again:
+                # Spend one pending wake here. If that read also fails, let reconnect's backoff
+                # take over even when more notifications keep arriving during each fetch.
+                if not used_wake and self._person_again:
+                    used_wake = True
                     continue
-                return
+                if used_wake and conn is not None and conn is self._conn:
+                    self._dropped = True
+                    await _shut(conn)
+                raise
             events = sorted((e for e in page.get("events") or []
                              if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
                             key=lambda e: e["seq"])
