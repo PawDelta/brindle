@@ -516,6 +516,33 @@ def test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted():
     assert cached(db, "c_refused") == []
 
 
+def test_f3_join_refusal_drops_only_conversations_that_are_no_longer_accessible():
+    failures = {"c_left": ChatError(403, "not_a_member"), "c_gone": ChatError(404, "http_404"),
+                "c_busy": ChatError(503, "unavailable")}
+
+    def refused(conv, after, limit):
+        raise failures[conv]
+
+    api = FakeApi()
+    api.events = refused
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    db = DB()
+
+    async def scenario():
+        for conv in failures:
+            link.members.add(conv)
+            chat_cache.apply_events(db, ORG, conv, [message(conv, 1, "before")], head=1)
+            await link._since_joined(conv)
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert link.members == {"c_busy"}
+    for conv in ("c_left", "c_gone"):
+        assert chat_cache.conv_row(db, ORG, conv) is None
+        assert cached(db, conv) == []
+    assert cached(db, "c_busy") == [1]
+
+
 class HeldBootstrapApi(FakeApi):
     """The bootstrap is read, then held inside the server call until the test lets it answer."""
 
@@ -644,6 +671,70 @@ def _uncached_thread(conv: str) -> tuple[FakeApi, DB, ChatLink, dict, dict]:
     return api, db, link, stale, {"t": "edit", "seq": 3, "at": 3, "by": stale["by"], "target": 1, "root": 1}
 
 
+def _long_thread(monkeypatch, conv: str) -> tuple[FakeApi, DB, ChatLink, list[dict]]:
+    """A conversation the route's link is in, and 500 replies to its root the cache never read."""
+    api = FakeApi(convs={conv: [message(conv, 1, "the reader")]})
+    db = DB()
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+    asyncio.run(link.refresh())
+    asyncio.run(link.catch_up(conv))
+    monkeypatch.setattr(chat_link, "_active", link)
+    monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
+    return api, db, link, [{**message(conv, s, f"reply {s}"), "root": 1} for s in range(1, 501)]
+
+
+@pytest.mark.parametrize("leave", [
+    "removed",
+    pytest.param("dropping", marks=pytest.mark.variant(
+        "drop() moves the epoch before it deletes the row: the row alone does not show the person left")),
+    pytest.param("rejoined", marks=pytest.mark.variant(
+        "left and joined again while the page was read: being a member now is not the membership it was read for")),
+])
+def test_opening_a_long_thread_reads_no_more_pages_once_the_person_left_the_conversation(monkeypatch, leave):
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    api, db, link, replies = _long_thread(monkeypatch, conv)
+    reads = []
+
+    def thread(conv_: str, root: int, after: int = 0, limit: int = 50) -> dict:
+        reads.append(after)
+        if leave == "removed":
+            chat_cache.forget_conv(db, ORG, conv)   # removed while the first page was read (section 5.15)
+        else:
+            link._moved_on(conv)                    # drop() has begun: its row is deleted after the unsubscribe
+            if leave == "rejoined":
+                link.members.add(conv)
+        later = [r for r in replies if r["seq"] > after]
+        return {"replies": later[:limit], "more": len(later) > limit}
+
+    api.thread = thread
+    routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+
+    assert reads == [0]
+    assert chat_cache.thread_head(db, ORG, conv, 1) == 0
+
+
+def test_opening_a_long_thread_announces_the_pages_it_cached_before_a_later_one_failed(monkeypatch):
+    from brindle import bus
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    api, db, link, replies = _long_thread(monkeypatch, conv)
+
+    def thread(conv_: str, root: int, after: int = 0, limit: int = 50) -> dict:
+        if after:
+            raise ChatError(503, "unavailable")
+        return {"replies": replies[:limit], "more": True}
+
+    api.thread = thread
+    page = routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+
+    assert page["stale"] and chat_cache.thread_head(db, ORG, conv, 1) == 100
+    changed = [e["payload"] for e in bus.tail(db, kinds=("chat.changed",))]
+    assert {"what": "message", "conv": conv, "root": 1}.items() <= changed[-1].items()
+
+
 def test_an_edit_applied_while_the_first_thread_page_is_read_is_not_lost_to_that_page(monkeypatch):
     from brindle.daemon import routes_chat
 
@@ -750,6 +841,70 @@ def test_b2_a_conv_event_reads_the_conversation_again_and_the_cache_takes_its_sl
     row = json.loads(chat_cache.conv_row(db, ORG, "c_general")["row"])
     assert row["slack"] is True and row["slack_channel"] == {"id": "C0123ABCD", "name": "eng"}
     assert [c for c in api.calls if c[0] == "conversation"] == [("conversation", "c_general")]
+
+
+class LinksApi(FakeApi):
+    """A server whose bootstrap rows carry each channel's links, and whose conversation read can be down."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.down = False
+        self.answers: list[dict] = []           # answers given before the conversation as it stands
+
+    def bootstrap(self) -> dict:
+        boot = super().bootstrap()
+        boot["conversations"] = [{**row, **self.convs.get(row["conv"], {})} for row in boot["conversations"]]
+        return boot
+
+    def conversation(self, conv: str) -> dict:
+        if self.down:
+            raise OSError("unreachable")
+        if self.answers:
+            return {"conversation": {"conv": conv, "type": "channel", **self.answers.pop(0)}}
+        return super().conversation(conv)
+
+
+def test_failed_link_refresh_after_an_unlink_stops_sharing_across_a_restart_until_the_conversation_is_read():
+    """A conv event moves ``have`` past it before the conversation is read again: a read that failed left
+    the unlinked repository's link in the cache, and the repository went on sharing with the org."""
+    repo = "github.com/acme/app"
+    api = LinksApi(convs={"c_general": [message("c_general", 1, "hello")]})
+    api.convs["c_general"] = {"name": "general", "links": [repo], "version": 1}
+    db = DB()
+    asyncio.run(ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock()).resume())
+    assert chat_cache.repo_linked(db, ORG, repo)
+
+    # The repository is unlinked on the server; the conv event arrives while the conversation can't be read.
+    api.convs["c_general"] = {"name": "general", "links": [], "version": 2}
+    api.log["c_general"].append({"t": "conv", "seq": 2, "at": 1765238402,
+                                 "by": {"kind": "person", "sub": "usr_admin"}, "changed": ["links"]})
+    api.down = True
+    chat_cache.apply_events(db, ORG, "c_general", [], head=2)
+    first = ChatLink(api, FakeTransport(), clock=FakeClock())
+    first.members.add("c_general")
+    asyncio.run(first.catch_up("c_general"))
+    assert chat_cache.conv_row(db, ORG, "c_general")["have"] == 2
+    assert not chat_cache.repo_linked(db, ORG, repo)            # the cached link is unknown now
+
+    again = ChatLink(api, FakeTransport(), clock=FakeClock())    # a restart, the server still unreachable
+    again.members.add("c_general")
+    asyncio.run(again.catch_up("c_general"))
+    assert not chat_cache.repo_linked(DB(), ORG, repo)
+
+    # Answers that leave the cached links as they were reconcile nothing: one without links, one older.
+    api.down = False
+    for answer in ({"name": "general", "version": 2}, {"name": "general", "links": [repo], "version": 0}):
+        api.answers = [answer]
+        partial = ChatLink(api, FakeTransport(), clock=FakeClock())
+        partial.members.add("c_general")
+        asyncio.run(partial.catch_up("c_general"))
+        assert not chat_cache.repo_linked(db, ORG, repo)
+
+    last = ChatLink(api, FakeTransport(), clock=FakeClock())
+    last.members.add("c_general")
+    asyncio.run(last.catch_up("c_general"))
+    assert json.loads(chat_cache.conv_row(db, ORG, "c_general")["row"])["links"] == []
+    assert chat_cache.pending_rereads(db, ORG, "c_general") == []
 
 
 def test_uc41_a_request_event_in_the_conversation_tells_an_open_card_of_a_request_this_person_is_no_party_to():

@@ -31,9 +31,39 @@ from brindle.db import DB
 from brindle.pro import live_docs
 
 PAGE = 100          # events per catch-up page (section 5.3)
+THREAD_PAGES = 10   # pages of a thread read from the server at once, at most
 DIRECTORY_KEPT_SECONDS = 30
 
 log = logging.getLogger(__name__)
+
+
+def fill_thread(db: DB, org: str, conv: str, root: int, fetch: Callable[[int, int], dict],
+                keep: Callable[[dict, int], int | None], *, live: Callable[[], bool],
+                through: int | None = None) -> int:
+    """Read thread ``root``'s replies from the server into the cache, a page at a time past the newest
+    reply the cache holds, until reply ``through`` is cached (with none, until the server has no more),
+    and at most ``THREAD_PAGES`` pages. ``fetch(after, limit)`` reads a page; ``keep(page, asked)``
+    applies it under the caller's own lock, ``asked`` being the log's ``have`` from before the read, and
+    gives how many replies were new, or None to stop: it checks ``live()`` (``ChatLink.still_member``,
+    taken when the reading began) under that lock first. Each page is read only while ``live()`` holds
+    and the cache still has the conversation, and the reading stops once a page moves the cache no
+    further. How many were new."""
+    new = 0
+    for _ in range(THREAD_PAGES):
+        row = chat_cache.conv_row(db, org, conv)
+        if row is None or row.get("ended_at") or not live():
+            break           # left, or removed, since the reading began: nothing more is read for it
+        head = chat_cache.thread_head(db, org, conv, root)
+        # An edit applied while the page is read can be newer than its text: what the log had first.
+        page = fetch(head, PAGE) or {}
+        got = keep(page, int(row.get("have") or 0))
+        if got is None:
+            break
+        new += got
+        moved = chat_cache.thread_head(db, org, conv, root)
+        if not page.get("more") or moved <= head or (through is not None and moved >= through):
+            break
+    return new
 
 
 class ChatError(RuntimeError):
@@ -1172,6 +1202,13 @@ class ChatLink:
     def _epoch_of(self, conv: str) -> tuple[int, int]:
         return self._gen, self._epoch.get(conv, 0)
 
+    def still_member(self, conv: str) -> Callable[[], bool]:
+        """A check that the person is still in ``conv`` as they are now: false once they left or were
+        removed (``drop`` moves the epoch before the cache row goes), even after joining it again, whose
+        membership a page read for this one is not."""
+        epoch = self._epoch_of(conv)
+        return lambda: self._epoch_of(conv) == epoch and conv in self.members
+
     def _kick(self, conv: str) -> None:
         running = self._catching.get(conv)
         if running is not None and not running.done():
@@ -1216,17 +1253,21 @@ class ChatLink:
             have = int((await self._db(chat_cache.conv_row, self.org, conv) or {}).get("have") or 0)
             try:
                 page = await self._server(self.api.events, conv, have, PAGE)
-            except Exception:  # noqa: BLE001 - its next thin event, or the next connect, catches up
-                log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
-                return
-            self.stats["fetches"] += 1
-            try:
-                await self.reread_pending(conv, epoch)      # owed from before a restart or a failed read
-                got = await self._take_page(conv, epoch, page, have)
-            except ChatError as e:
-                if e.code != "not_a_member" and e.status != 404:
-                    raise
-                got = _REMOVED
+            except Exception as e:  # noqa: BLE001 - the next thin event or connect catches up transient failures
+                if isinstance(e, ChatError) and (e.code == "not_a_member" or e.status == 404):
+                    got = _REMOVED
+                else:
+                    log.debug("brindle: reading a newly joined conversation %s failed", conv, exc_info=True)
+                    return
+            else:
+                self.stats["fetches"] += 1
+                try:
+                    await self.reread_pending(conv, epoch)      # owed from before a restart or a failed read
+                    got = await self._take_page(conv, epoch, page, have)
+                except ChatError as e:
+                    if e.code != "not_a_member" and e.status != 404:
+                        raise
+                    got = _REMOVED
         if got is _REMOVED:
             # Removed, and maybe added back while this was pending: only the membership it read is dropped.
             if self._epoch_of(conv) == epoch and conv in self.members:
@@ -1302,30 +1343,38 @@ class ChatLink:
         if not got:
             return got
         self.stats["applied"] += got
+        # A conv event says what changed (a name, a Slack link: b2) and never the new value: the page
+        # left the conversation owed a read, made here with the edits'.
         await self.reread_pending(conv, epoch)
-        # A conv event says what changed (a name, a Slack link: b2) and never the new value: the
-        # conversation is read again.
-        if any(isinstance(e, dict) and e.get("t") == "conv" and isinstance(e.get("seq"), int) and e["seq"] > have
-               for e in page.get("events") or []):
-            await self.reread_conv(conv, epoch)
         return got
 
     async def reread_pending(self, conv: str, epoch: tuple[int, int]) -> None:
         """Every applied edit whose message is not read again yet (c1). An edit event names its message and
         carries no text; ``have`` moves past it when the page is applied, so the read still owed is kept
         in the cache with it and dropped once it succeeded: one that failed (or a restart before it) is
-        read at the next catch-up or connect instead of leaving the old text for good."""
-        for root, target in await self._db(chat_cache.pending_rereads, self.org, conv):
+        read at the next catch-up or connect instead of leaving the old text for good. A ``conv`` event's
+        read of the conversation itself is owed the same way, once for all of them."""
+        owed = await self._db(chat_cache.pending_rereads, self.org, conv)
+        for root, target in owed:
+            if root == chat_cache.CONV_REREAD:
+                continue
             if root:
                 await self.reread_reply(conv, root, target, epoch)
             else:
                 await self.reread(conv, target, epoch)
+        if any(root == chat_cache.CONV_REREAD for root, _ in owed):
+            await self.reread_conv(conv, epoch)
 
     async def reread_conv(self, conv: str, epoch: tuple[int, int] | None = None) -> bool:
         """The conversation read again from the server (after a ``conv`` event) and kept on the cached
         row, unless it was removed meanwhile. As ``reread``: a refusal that says the person is no
-        longer a member goes to the caller, any other failure leaves the cached row as it was."""
+        longer a member goes to the caller, any other failure leaves the cached row as it was, and
+        the read still owed (its links unknown, ``chat_cache.linked_channels``). An answer whose links were
+        kept settles the reads owed by the conv events applied before it was asked for; one without
+        links, or older than the cached row, settles nothing."""
         epoch = self._epoch_of(conv) if epoch is None else epoch
+        settles = [target for root, target in await self._db(chat_cache.pending_rereads, self.org, conv)
+                   if root == chat_cache.CONV_REREAD]
         try:
             got = (await self._server(self.api.conversation, conv)).get("conversation") or {}
         except ChatError as e:
@@ -1341,7 +1390,11 @@ class ChatLink:
             if self._epoch_of(conv) != epoch or conv not in self.members:
                 return False
             if not chat_cache.keep_conv(db, self.org, conv, got):
-                return False
+                return False        # an older answer than the cached row's: still owed
+            # Settled only once the answer's links were kept: one without them leaves the cached links unknown.
+            if "links" in got:
+                with db.tx() as c:
+                    chat_cache.settle_conv_rereads(c, self.org, conv, settles)
             self._publish(db, "conv", conv=conv)
             return True
 
@@ -1462,26 +1515,33 @@ class ChatLink:
 
         if not me or not any(for_me(e) for e in events):
             return
+        live = self.still_member(conv)      # the membership these events were applied for
 
         def deliver() -> None:
+            if not live():
+                return          # left, or removed, since: their messages are not delivered for it
             mail_db = self._db_factory()
 
-            def fill(root: int) -> None:
-                # The channel's log holds only the reply's pointer: the thread is read for the question it
-                # answers. Unread (offline), the cached replies are all there is to go by.
-                try:
-                    asked = int((chat_cache.conv_row(mail_db, self.org, conv) or {}).get("have") or 0)
-                    page = self.api.thread(conv, root, chat_cache.thread_head(mail_db, self.org, conv, root), PAGE)
+            def fill(root: int, through: int) -> None:
+                # The channel's log holds only the reply's pointer: the thread is read, through the reply,
+                # for the question before it. Unread (offline), the cached replies are all there is to go by.
+                def keep(page: dict, asked: int) -> int | None:
                     with cache_lock:
-                        if not self._stopping and not self.off:
-                            chat_cache.apply_thread(mail_db, self.org, conv, root, page, asked=asked)
-                            if any(r == root for r, _ in chat_cache.pending_rereads(mail_db, self.org, conv)):
-                                self.reread_soon(conv)
+                        if self._stopping or self.off or not live():
+                            return None
+                        got = chat_cache.apply_thread(mail_db, self.org, conv, root, page, asked=asked)
+                        if any(r == root for r, _ in chat_cache.pending_rereads(mail_db, self.org, conv)):
+                            self.reread_soon(conv)
+                        return got
+
+                try:
+                    fill_thread(mail_db, self.org, conv, root, lambda after, limit: self.api.thread(
+                        conv, root, after, limit), keep, live=live, through=through)
                 except Exception:  # noqa: BLE001 - the server could not be asked
                     log.debug("brindle: couldn't read a thread for a teammate's answer", exc_info=True)
 
             try:
-                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill)
+                session_log.deliver_mail(mail_db, self.org, conv, events, str(me), fill=fill, live=live)
             except Exception:  # noqa: BLE001 - a delivery that fails is never retried as the person's word
                 log.debug("brindle: couldn't deliver a teammate's message", exc_info=True)
             finally:

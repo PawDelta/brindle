@@ -83,7 +83,6 @@ Params = dict[str, str]
 
 PAGE = 50           # messages in a window when the app names no limit
 PAGE_MAX = 200
-THREAD_PAGES = 10   # pages of a thread read from the server when it is opened, at most
 
 
 def _link(db: DB) -> tuple[Any, dict | None]:
@@ -353,27 +352,30 @@ def chat_thread(db: DB, params: Params, body: Body) -> dict:
     """A thread, filled on open: what the server has past the newest reply the cache holds is read,
     cached, and the window answered from the cache. When the server cannot be asked, the cached
     replies are answered and marked ``stale``."""
-    from brindle.pro.chat_link import PAGE as SERVER_PAGE
-    from brindle.pro.chat_link import ChatError
+    from brindle.pro.chat_link import ChatError, fill_thread
 
     org, sub, link = _account(db)
     conv = _conv(db, org, params)
     root = _message_seq(params, "root")
     stale, new = False, 0
+    live = link.still_member(conv["conv"])
+
+    def keep(page: dict, asked: int) -> int | None:
+        nonlocal new
+        with _cache_write(db, sub, link):
+            if not live():
+                return None     # left since the thread was opened: the page is not this membership's
+            got = chat_cache.apply_thread(db, org, conv["conv"], root, page, asked=asked)
+            owed = any(r == root for r, _ in chat_cache.pending_rereads(db, org, conv["conv"]))
+        new += got              # counted as applied: a later page that fails still announces these
+        if owed:
+            link.reread_soon(conv["conv"])
+        return got
+
     try:
-        for _ in range(THREAD_PAGES):
-            # An edit applied while the page is read can be newer than its text: what the log had first.
-            asked = int((chat_cache.conv_row(db, org, conv["conv"]) or {}).get("have") or 0)
-            # A page of the server's size: it refuses a larger limit (PAGE_MAX is the app's, from the cache).
-            page = link.api.thread(conv["conv"], root, chat_cache.thread_head(db, org, conv["conv"], root),
-                                   SERVER_PAGE)
-            with _cache_write(db, sub, link):
-                new += chat_cache.apply_thread(db, org, conv["conv"], root, page, asked=asked)
-                owed = any(r == root for r, _ in chat_cache.pending_rereads(db, org, conv["conv"]))
-            if owed:
-                link.reread_soon(conv["conv"])
-            if not page.get("more") or not page.get("replies"):
-                break
+        # Pages of the server's size: it refuses a larger limit (PAGE_MAX is the app's, from the cache).
+        fill_thread(db, org, conv["conv"], root, lambda after, limit: link.api.thread(
+            conv["conv"], root, after, limit), keep, live=live)
     except ChatError as e:
         if e.status < 500:
             raise ServiceError(e.code, str(e), e.status) from None
@@ -1005,10 +1007,15 @@ def _attachment(body: Body) -> tuple[str, bytes]:
     return name, data
 
 
-def stage_file(db: DB, org: str, sub: str, conv: str, name: str, data: bytes) -> dict:
+def stage_file(db: DB, org: str, sub: str, link: Any, conv: str, name: str, data: bytes) -> dict:
     """``data`` masked, kept in the conversation's folder and queued as a ``file`` row: its
     ``ChatFileDTO``, whose ``file`` (the row's key) a message names in ``files``. Refused over the
-    server's size limit, before anything is written."""
+    server's size limit, before anything is written.
+
+    The account, the conversation, the copy and the row are checked and written together: under the
+    cache lock (sign-out cleanup takes it) and in one transaction with the conversation's check (leaving
+    it deletes the row first). A cleanup that ran while the file was read refuses it, so no folder it
+    removed is made again; a copy whose row is not written is deleted."""
     import hashlib
     import mimetypes
 
@@ -1024,14 +1031,26 @@ def stage_file(db: DB, org: str, sub: str, conv: str, name: str, data: bytes) ->
         raise ServiceError("invalid", "that conversation id can't hold files")
     data, masked = redact.mask_file(data)
     key = uuid.uuid4().hex
-    private_file.make_dir(folder)
     path = folder / f"{key}-{name}"
-    with os.fdopen(private_file.create(path), "wb") as out:      # a teammate's file: private to this user
-        out.write(data)
     type_ = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
-        "name": name, "type": type_, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-        "path": str(path), "masked": masked}), kind="file")
+    made = False        # only a copy this call created is deleted on failure, never one already there
+    with _cache_write(db, sub, link):
+        try:
+            with db.tx():
+                _conv(db, org, {"conv": conv})
+                private_file.make_dir(folder)
+                fd = private_file.create(path)      # ours only once it returns: it cleans up its own failures
+                made = True
+                with os.fdopen(fd, "wb") as out:      # a teammate's file: private to this user
+                    out.write(data)
+                if not plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
+                        "name": name, "type": type_, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                        "path": str(path), "masked": masked}), kind="file"):
+                    raise ServiceError("conflict", f"{name} was not queued: its key is taken; attach it again", 409)
+        except BaseException:
+            if made:
+                path.unlink(missing_ok=True)
+            raise
     return ChatFileDTO(file=key, name=name, type=type_, size=len(data), state="queued", masked=masked).to_json()
 
 
@@ -1039,7 +1058,7 @@ def chat_upload(db: DB, params: Params, body: Body) -> dict:
     org, sub, link = _expected_account(db, params)
     conv = _conv(db, org, params)["conv"]
     name, data = _attachment(body)
-    staged = stage_file(db, org, sub, conv, name, data)
+    staged = stage_file(db, org, sub, link, conv, name, data)
     _publish(db, org, "pending", conv=conv, client_id=staged["file"])
     link.wake(conv)
     return staged
