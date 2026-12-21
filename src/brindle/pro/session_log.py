@@ -761,8 +761,16 @@ def confirm_log_delete(db: DB, root_id: str, org: str, owner: str) -> None:
     with db.tx() as c:
         c.execute("DELETE FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' "
                   "AND tail='/log' AND state IN ('waiting','refused')", (doc(org, root_id), owner))
+        # A direct confirmation satisfies the current refusal. Leave any newer
+        # waiting delete in place so it still precedes subsequent publications.
+        cleared = c.execute(
+            "UPDATE plan_outbox SET state='sent', code=NULL, sent_at=? WHERE state='refused' AND seq=("
+            "SELECT MAX(seq) FROM plan_outbox WHERE doc=? AND owner=? AND kind='session' AND tail=?)",
+            (time.time(), doc(org, root_id), owner, LOG_DELETE)).rowcount
         if _owner(db, org) == owner:
             c.execute("UPDATE chat_sessions SET uploaded_seq=0 WHERE root_id=? AND org=?", (root_id, org))
+    if cleared:
+        tell_session_changed(db, org, root_id)
 
 
 def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict, *,

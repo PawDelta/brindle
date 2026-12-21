@@ -472,6 +472,7 @@ class Deleting(Server):
         if not self.up:
             raise ChatError(503, "offline", "offline")
         self.deleted.append(session)
+        self.head = 0
         self.got.append(("delete", {}))
         return {"deleted": True}
 
@@ -670,6 +671,22 @@ def test_ordered_delete_withdraws_selected_log_only_after_success(tmp_path, monk
     assert [kind for kind, _ in server.got] == ["delete", "log"]
     assert server.got[-1][1]["first"] == 1
     assert server.got[-1][1]["events"] == [{"text": "new"}]
+
+    # A direct deletion can also satisfy a refused private switch after reopening.
+    session_log.set_private(db, "root_1", True)
+    server.refuse = True
+    deliver_as(server)
+    session_log.set_private(db, "root_1", False)
+    assert session_log.log_delete_state(db, "root_1") == "unconfirmed"
+    server.refuse = False
+    chat_session_log_delete(db, {"root": "root_1"}, {})
+    assert session_log.log_delete_state(db, "root_1") is None
+    assert session_log.note_offered(db, "root_1", api.org, CONV)
+    with db.tx():
+        assert session_log._queue_events(db, "root_1", [{"text": "resumed"}]) == 1
+    deliver_as(server)
+    assert [kind for kind, _ in server.got[-2:]] == ["delete", "log"]
+    assert server.got[-1][1]["first"] == 1
 
 
 def test_private_delete_delivery_is_not_sent_unless_the_live_account_is_the_queuing_one(monkeypatch):
