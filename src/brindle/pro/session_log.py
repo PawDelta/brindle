@@ -16,17 +16,20 @@ row and the cache, and answers "not offered" whenever it cannot tell.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from typing import Any
 
-from brindle import bus, chat_cache, knowledge, plan_outbox
+from brindle import bus, chat_cache, filelock, knowledge, plan_outbox
 from brindle.db import DB, Agent
 from brindle.redact import mask_data
 
@@ -43,8 +46,47 @@ on_queued: Callable[[str], None] | None = None
 _locks = [threading.Lock() for _ in range(16)]
 
 
+def _stripe(root_id: str) -> int:
+    """The session's lock stripe: the same in every process (``hash`` of a string is salted per process)."""
+    return int.from_bytes(hashlib.sha256(root_id.encode()).digest()[:4], "big") % len(_locks)
+
+
 def _lock(root_id: str) -> threading.Lock:
-    return _locks[hash(root_id) % len(_locks)]
+    return _locks[_stripe(root_id)]
+
+
+def _switch_file(db: DB, stripe: int) -> str | None:
+    """The lock file of a stripe's privacy switches, beside the database every process of this machine
+    shares; None for a database in memory, which no other process can open."""
+    if not db.path or db.path == ":memory:":
+        return None
+    return f"{os.path.realpath(db.path)}.privacy-{stripe}.lock"
+
+
+@contextmanager
+def privacy_locks(db: DB, root_ids: set[str] | list[str]) -> Iterator[None]:
+    """Hold the privacy switch of every session in ``root_ids``, in this process and every other one on
+    the machine (the detached ``brindle _learn-rules`` helper, the CLI, the daemon): ``set_private`` commits
+    only while it holds the same locks, so a caller that reads privacy under them and dispatches before
+    letting go never sends what a switch made private in between. The locks are taken in one order
+    (stripe, then the thread locks before the stripe's file lock), the order ``set_private`` takes its one
+    stripe in, so two holders cannot wait on each other. Hold no database transaction under them while
+    waiting: ``set_private`` opens one after taking them."""
+    by_stripe: dict[int, list[str]] = {}
+    for root_id in root_ids:
+        by_stripe.setdefault(_stripe(root_id), []).append(root_id)
+    with ExitStack() as stack:
+        for stripe in sorted(by_stripe):
+            taken: set[int] = set()
+            for root_id in sorted(by_stripe[stripe]):
+                lock = _lock(root_id)
+                if id(lock) not in taken:
+                    taken.add(id(lock))
+                    stack.enter_context(lock)
+            path = _switch_file(db, stripe)
+            if path is not None:
+                stack.enter_context(filelock.locked(path))
+        yield
 
 
 # How many times each session's privacy was switched, either way (bumped under the session's lock). A status
@@ -451,8 +493,9 @@ def set_private(db: DB, root_id: str, private: bool, org: str | None = None) -> 
     to have gone is queued again too. Returns
     ``{"private", "delete_log", "org", "delete_id"}`` (``delete_id``: the key of this person's delete row,
     or None). Not private, made in ``org``: that is the person's consent to share a session older than chat,
-    for that organization and its current activation only."""
-    with _lock(root_id):
+    for that organization and its current activation only. Committed under ``privacy_locks``, so it waits
+    for a dispatch in any process that read this session's privacy under them."""
+    with privacy_locks(db, [root_id]):
         _switches[root_id] = _switches.get(root_id, 0) + 1
         before = row(db, root_id)
         if private:

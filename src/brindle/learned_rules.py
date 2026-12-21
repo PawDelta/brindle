@@ -806,12 +806,11 @@ def _shareable(db: DB, ids: set[int], org: str) -> Iterator[set[int]]:
             if nodes:
                 owners[row["id"]] = nodes
 
-    # The switch uses striped locks. Take each once in a consistent order and
-    # hold them from the privacy read through this batch's dispatch.
+    # Hold the switches from the privacy read through this batch's dispatch. This runs in the detached
+    # ``brindle _learn-rules`` helper, so they are held across processes: a thread lock alone would let
+    # the daemon's or the CLI's switch commit between the read and the upload.
     nodes = {node for path in owners.values() for node in path}
-    with ExitStack() as stack:
-        for lock in sorted({session_log._lock(node) for node in nodes}, key=id):
-            stack.enter_context(lock)
+    with session_log.privacy_locks(db, nodes):
         on_since = chat_cache.person(db, org, "on_since")
         private = set()
         for node in nodes:

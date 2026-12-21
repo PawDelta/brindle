@@ -666,6 +666,71 @@ def test_r2_private_batch_rechecks_findings_and_shared_wording(db, tmp_path, pro
     assert [(r["branch"], r["summary"]) for r in second] == [("public", "issue on public")]
 
 
+def _switch_private_elsewhere(db_path, root_id, barrier, conn):
+    """Another process (the daemon or the CLI, as against the detached ``_learn-rules`` helper): once the
+    barrier lets it go, it makes ``root_id`` private, telling ``conn`` "blocked" if the switch has to wait on
+    a lock another process holds, then "committed" once it is."""
+    from brindle import filelock
+    from brindle.db import DB
+    from brindle.pro import session_log
+
+    db = DB(db_path)
+    acquire = filelock.acquire
+
+    def reporting(file, *, shared=False, blocking=True):
+        try:
+            acquire(file, shared=shared, blocking=False)
+        except BlockingIOError:
+            if not blocking:
+                raise
+            conn.send("blocked")
+            acquire(file, shared=shared)
+
+    barrier.wait(30)
+    filelock.acquire = reporting
+    session_log.set_private(db, root_id, True)
+    conn.send("committed")
+
+
+@pytest.mark.slow("spawns a second Python process that imports brindle, as the daemon and the helper are")
+def test_r2_detached_privacy_switch_in_another_process_waits_for_the_dispatch(db, tmp_path, pro, team,
+                                                                               monkeypatch):
+    """The grouping runs in a detached process. A switch to private made by another process while a batch
+    is being dispatched waits for that dispatch, so nothing leaves after the session went private (the base
+    held only a thread lock of its own process, and the switch committed between the read and the upload)."""
+    import multiprocessing
+
+    from brindle.pro import session_log
+
+    root = str(tmp_path)
+    _public_reviews(db, root)
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(2)
+    here, there = ctx.Pipe()
+    other = ctx.Process(target=_switch_private_elsewhere, args=(str(db.path), "lead-public", barrier, there))
+    other.start()
+    seen = []
+    upload = team.upload_findings
+
+    def dispatch(repo, batch):
+        barrier.wait(30)                  # the eligibility was read: let the other process switch now
+        said = here.recv() if here.poll(30) else None     # refresh swallows a failure raised in here
+        seen.append((said, bool((session_log.row(db, "lead-public") or {}).get("private"))))
+        return upload(repo, batch)
+
+    monkeypatch.setattr(team, "upload_findings", dispatch)
+    try:
+        learned_rules.refresh(db, root, FakeModel(bare_except))
+        assert seen == [("blocked", False)]    # the switch waited: the batch went while still public
+        assert here.poll(30) and here.recv() == "committed"
+        other.join(30)
+    finally:
+        other.kill()
+        other.join()
+    assert [r["branch"] for _, rows in team.uploads for r in rows] == ["feat/a", "feat/b", "feat/c"]
+    assert session_log.row(db, "lead-public")["private"] and other.exitcode == 0
+
+
 def _private_session(db, root, branch):
     """A private session working on ``branch``: its lead in the main checkout, a worker and its reviewer in
     the branch's workspace."""
