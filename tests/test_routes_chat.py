@@ -998,22 +998,79 @@ def test_uc84_a_channel_with_a_deleted_message_still_lists_its_library_proposals
         assert [p["proposal"] for p in got.json()["proposals"]] == ["req_fuzz"]
 
 
-def test_uc17_a_plan_title_read_for_one_account_is_not_shown_to_the_next_one_signed_in(db, monkeypatch):
+def _title_reader(monkeypatch, sub):
+    api = FakeApi(convs={"c_general": []})
+    api.sub = sub
+    monkeypatch.setattr(api, "library_pin", lambda: {"store": sub})
+    monkeypatch.setattr(api, "work", lambda conv: {"finished": [{"session": "s", "plan": "doc_secret"}]},
+                        raising=False)
+    signed_in(monkeypatch, api)
+    return api
+
+
+def test_title_identity_foreign_local_share_needs_library_access(db, tmp_path, monkeypatch):
     from brindle.daemon import routes_chat
+    from brindle.db import Agent, Workspace
     from brindle.pro import analysis_docs
 
     monkeypatch.setattr(routes_chat, "_plan_titles", {})
-    readers = iter(["first", "second"])
 
-    def library(method: str, path: str, *a, **kw) -> dict:
-        # The Library answers the first account; the second may not read the plan.
-        if next(readers) == "first":
+    def library(method, path, *, store=None):
+        if store in (None, "usr_a"):
             return {"title": "Acquire Initech"}
         raise analysis_docs.Refused("not found", 404)
 
     monkeypatch.setattr(analysis_docs, "api", library)
-    assert routes_chat._plan_title(db, "doc_secret", ("org_a", "usr_a")) == "Acquire Initech"
-    assert routes_chat._plan_title(db, "doc_secret", ("org_b", "usr_b")) is None
+    _title_reader(monkeypatch, "usr_a")
+    params = {"conv": "c_general"}
+    assert routes_chat.chat_work(db, params, {})["finished"][0]["plan_title"] == "Acquire Initech"
+    ws = Workspace("ws", str(tmp_path), "work", "main", "main", None, str(tmp_path), None, "", 0)
+    db.add_workspace(ws)
+    db.add_agent(Agent("boss", ws.id, "supervisor", "native", None, "interactive", "idle", "", None, 0))
+    db.conn.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at)"
+                    " VALUES ('p', 'boss', 1, '# Private draft', '[]', '[]', 'open', 1, 1)")
+    db.conn.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, org_id) VALUES ('p', 'doc_secret', 'usr_a', ?)",
+                    (ORG,))
+    _title_reader(monkeypatch, "usr_b")
+    assert routes_chat.chat_work(db, params, {})["finished"][0].get("plan_title") is None
+
+
+def test_title_identity_switch_during_library_read_discards_result(db, monkeypatch):
+    from brindle.daemon import routes_chat
+    from brindle.pro import analysis_docs
+    from brindle.service.errors import ServiceError
+
+    monkeypatch.setattr(routes_chat, "_plan_titles", {})
+    _title_reader(monkeypatch, "usr_a")
+
+    def library(method, path, **kw):
+        _title_reader(monkeypatch, "usr_b")
+        return {"title": "Private draft"}
+
+    monkeypatch.setattr(analysis_docs, "api", library)
+    with pytest.raises(ServiceError):
+        routes_chat.chat_work(db, {"conv": "c_general"}, {})
+    assert not routes_chat._plan_titles
+
+
+@pytest.mark.variant("A cached title skips the Library read and its cache-write ownership check")
+def test_title_identity_switch_before_cache_hit_discards_work(db, monkeypatch):
+    import time
+
+    from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
+
+    api = _title_reader(monkeypatch, "usr_a")
+    monkeypatch.setattr(routes_chat, "_plan_titles", {(ORG, api.sub, "doc_secret"): ("Private draft", time.monotonic())})
+    work = api.work
+
+    def switch(conv):
+        _title_reader(monkeypatch, "usr_b")
+        return work(conv)
+
+    monkeypatch.setattr(api, "work", switch)
+    with pytest.raises(ServiceError):
+        routes_chat.chat_work(db, {"conv": "c_general"}, {})
 
 
 def test_safe_proposals_preserve_branch_edits_on_slug_collision_and_replay(db, tmp_path, monkeypatch):
