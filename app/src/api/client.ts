@@ -2394,12 +2394,12 @@ export class DaemonClient {
     return this.request<TeamRulesDTO>(this.url(path, expectedAccount(account)), { method: "DELETE" });
   }
 
-  chatEdit(conv: string, seq: number, text: string, root?: number) {
-    return this.patch<ChatPendingDTO>(`${chatConvPath(conv)}/messages/${seq}`, { text, ...(root ? { root } : {}) });
+  chatEdit(conv: string, seq: number, text: string, root?: number, account?: ChatAccount) {
+    return this.patch<ChatPendingDTO>(`${chatConvPath(conv)}/messages/${seq}`, { text, ...(root ? { root } : {}) }, expectedAccount(account));
   }
 
-  chatDelete(conv: string, seq: number, root?: number) {
-    return this.request<ChatPendingDTO>(this.url(`${chatConvPath(conv)}/messages/${seq}`, { root }), { method: "DELETE" });
+  chatDelete(conv: string, seq: number, root?: number, account?: ChatAccount) {
+    return this.request<ChatPendingDTO>(this.url(`${chatConvPath(conv)}/messages/${seq}`, { root, ...expectedAccount(account) }), { method: "DELETE" });
   }
 
   chatCreate(body: { type: "channel" | "dm"; name?: string; visibility?: "open" | "private"; members?: Who[] }, account?: ChatAccount) {
@@ -2408,34 +2408,34 @@ export class DaemonClient {
 
   /* `if_version`: the version the app was showing (ChatConvDTO.version); a 409 conflict carries the
      conversation as it is now (`conversation`). */
-  chatPatch(conv: string, change: { name?: string; topic?: string; state?: "active" | "archived"; if_version?: number }) {
-    return this.patch<ChatConvDTO>(chatConvPath(conv), change);
+  chatPatch(conv: string, change: { name?: string; topic?: string; state?: "active" | "archived"; if_version?: number }, account?: ChatAccount) {
+    return this.patch<ChatConvDTO>(chatConvPath(conv), change, expectedAccount(account));
   }
 
-  chatMembers(conv: string) {
-    return this.get<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`);
+  chatMembers(conv: string, account?: ChatAccount) {
+    return this.get<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`, expectedAccount(account));
   }
 
-  chatAddMembers(conv: string, add: Who[], notifySeq?: number) {
+  chatAddMembers(conv: string, add: Who[], notifySeq?: number, account?: ChatAccount) {
     return this.post<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`,
-      { add, ...(notifySeq ? { notify_seq: notifySeq } : {}) });
+      { add, ...(notifySeq ? { notify_seq: notifySeq } : {}) }, expectedAccount(account));
   }
 
-  chatRemoveMember(conv: string, sub: string) {
-    return this.delete<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members/${encodeURIComponent(sub)}`, {});
+  chatRemoveMember(conv: string, sub: string, account?: ChatAccount) {
+    return this.delete<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members/${encodeURIComponent(sub)}`, {}, expectedAccount(account));
   }
 
   chatLinks(conv: string, repos: string[], ifVersion?: number, account?: ChatAccount) {
     return this.put<ChatConvDTO>(`${chatConvPath(conv)}/links`, { repos, ...(ifVersion ? { if_version: ifVersion } : {}) }, expectedAccount(account));
   }
 
-  chatPeople(q: string, conv?: string) {
-    return this.get<{ people: ChatPrincipalDTO[] }>("/chat/people", { q, conv });
+  chatPeople(q: string, conv?: string, account?: ChatAccount) {
+    return this.get<{ people: ChatPrincipalDTO[] }>("/chat/people", { q, conv, ...expectedAccount(account) });
   }
 
   /* This machine's checkouts with a chat address (UC-70: one suggested channel per address). */
-  chatRepos() {
-    return this.get<{ repos: ChatRepoDTO[] }>("/chat/repos");
+  chatRepos(account?: ChatAccount) {
+    return this.get<{ repos: ChatRepoDTO[] }>("/chat/repos", expectedAccount(account));
   }
 
   /* Search on this device's cache alone (`source: "device"`). */
@@ -2443,27 +2443,27 @@ export class DaemonClient {
     return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query });
   }
 
-  chatDiscard(clientId: string) {
-    return this.delete<{ removed: boolean }>(`/chat/outbox/${encodeURIComponent(clientId)}`, {});
+  chatDiscard(clientId: string, account?: ChatAccount) {
+    return this.delete<{ removed: boolean }>(`/chat/outbox/${encodeURIComponent(clientId)}`, {}, expectedAccount(account));
   }
 
-  chatSendAgain(clientId: string) {
-    return this.post<ChatPendingDTO>(`/chat/outbox/${encodeURIComponent(clientId)}/send`, {});
+  chatSendAgain(clientId: string, account?: ChatAccount) {
+    return this.post<ChatPendingDTO>(`/chat/outbox/${encodeURIComponent(clientId)}/send`, {}, expectedAccount(account));
   }
 
   /* c2: the read marker (never moves back; `root`: a followed thread's) and the conversation's preferences
      show at once and leave through the outbox; the profile waits on the server (a taken handle is refused
      with `handle_taken` and a `suggest`). */
-  chatRead(conv: string, seq: number, root?: number) {
-    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/read`, { seq, ...(root ? { root } : {}) });
+  chatRead(conv: string, seq: number, root?: number, account?: ChatAccount) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/read`, { seq, ...(root ? { root } : {}) }, expectedAccount(account));
   }
 
-  chatPrefs(conv: string, prefs: { muted?: boolean; follow?: { root: number; on: boolean } }) {
-    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/prefs`, prefs);
+  chatPrefs(conv: string, prefs: { muted?: boolean; follow?: { root: number; on: boolean } }, account?: ChatAccount) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/prefs`, prefs, expectedAccount(account));
   }
 
-  chatMe(change: { handle?: string; notify?: "all" | "mentions" | "nothing"; pause_until?: number | null; told_notify?: "always" | "asked" }) {
-    return this.put<ChatMeDTO>("/chat/me", change);
+  chatMe(change: { handle?: string; notify?: "all" | "mentions" | "nothing"; pause_until?: number | null; told_notify?: "always" | "asked" }, account?: ChatAccount) {
+    return this.put<ChatMeDTO>("/chat/me", change, expectedAccount(account));
   }
 
   /* a3: work requests and outside agents. Each waits on the server. Accepting starts a session under
@@ -2478,8 +2478,8 @@ export class DaemonClient {
     return this.get<ChatRequestDTO>(`/chat/requests/${encodeURIComponent(request)}`);
   }
 
-  chatAct(request: string, act: { action: "accept" | "reject" | "delete"; expect?: "submitted"; reason?: string; repo?: string }) {
-    return this.post<ChatActedDTO>(`/chat/requests/${encodeURIComponent(request)}/act`, { expect: "submitted", ...act });
+  chatAct(request: string, act: { action: "accept" | "reject" | "delete"; expect?: "submitted"; reason?: string; repo?: string }, account?: ChatAccount) {
+    return this.post<ChatActedDTO>(`/chat/requests/${encodeURIComponent(request)}/act`, { expect: "submitted", ...act }, expectedAccount(account));
   }
 
   chatAgents(account?: ChatAccount) {
@@ -2519,8 +2519,8 @@ export class DaemonClient {
     return this.get<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}`);
   }
 
-  chatSessionTag(root: string, tag: string) {
-    return this.patch<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/tag`, { tag });
+  chatSessionTag(root: string, tag: string, account?: ChatAccount) {
+    return this.patch<ChatSessionDTO>(`/chat/sessions/${encodeURIComponent(root)}/tag`, { tag }, expectedAccount(account));
   }
 
   chatSessionPrivate(root: string, isPrivate: boolean, account?: ChatAccount) {
