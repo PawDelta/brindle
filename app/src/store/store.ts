@@ -186,10 +186,15 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState): boolean {
 export function reduce(state: AppState, action: Action): AppState {
   const next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
+  // Connecting chat has no subject to compare, so verification can reveal a
+  // different owner without bumping gen. Only keep a known matching feed.
+  const verified = chat !== state.chat && !verifiedChatAccount(state.chat) && verifiedChatAccount(chat);
+  const changedOwner = verified && (verified.sub !== state.chatAccount.sub || verified.org !== state.chatAccount.org);
   // Either reducer can change the account. Compare once against the state before dispatch.
   // The daemon also reports signed_out while the chat link is absent,
   // even when the app has confirmed a signed-in Library account.
-  if (chat.gen !== state.chat.gen || (!next.account?.signed_in && chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
+  if (chat.gen !== state.chat.gen || changedOwner
+    || (!next.account?.signed_in && chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
     return { ...next, chat, chatInboxSynced: false, inbox: next.inbox.filter(localInboxItem) };
   }
   if (chat.removed !== state.chat.removed && next.inbox.some((item) => !visibleInChat(item, chat))) {

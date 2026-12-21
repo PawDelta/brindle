@@ -21,6 +21,8 @@ describe("startSync", () => {
   const original = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" }, conversations } as const;
   const other = { ...original, me: { sub: "u_other", notify: "all" } } as const;
   const signedOut = { on: false, why_off: "signed_out" };
+  const account = { signed_in: true, subject: original.me.sub, org_id: original.org };
+  const remote = { kind: "shared_doc_comment", doc: "ad_7", reason: "Comment", excerpt: "private excerpt" };
   const mention = {
     kind: "chat_mention", reason: "Mention", inbox_group: "from_team", read: false, item_key: "chat:c_general:4",
     excerpt: "private excerpt", chat: { key: "chat:c_general:4", org: "o_acme", conv: "c_general", seq: 4 },
@@ -76,6 +78,10 @@ describe("startSync", () => {
     ["connecting to known account", { on: true, org: "o_acme" }, other],
   ] as const)("keeps local updates from a read spanning %s", async (change, start, next) => {
     const { daemon, client, store, sync } = setup();
+    if (change === "connecting to known account") {
+      store.dispatch({ type: "account", account });
+      daemon.data.inbox = [waiting, remote];
+    }
     if (start) store.dispatch({ type: "chat_state", state: start });
     await flush();
     await sync.idle();
@@ -88,11 +94,12 @@ describe("startSync", () => {
     const fresh = { ...mention, excerpt: "current account" };
     daemon.data.inbox = [fresh];
     const read = sync.refresh();
+    if (change === "connecting to known account") expect(store.getState().inbox).toEqual([waiting, remote]);
     if (change === "rejoin") store.dispatch({ type: "chat_state", state: { ...original, conversations: [] } });
     store.dispatch({ type: "chat_state", state: next });
+    if (change === "connecting to known account") expect.soft(store.getState().inbox).toEqual([waiting]);
     let first: ReturnType<typeof store.getState> | undefined;
     onTestFinished(store.subscribe(() => { first ??= store.getState(); }));
-    const remote = { kind: "shared_doc_comment", doc: "ad_7", reason: "Comment", excerpt: "private excerpt" };
     finish([waiting, mention, remote]);
     await read;
     expect.soft(bodies.join(" ")).not.toContain("private excerpt");
@@ -102,6 +109,21 @@ describe("startSync", () => {
     await sync.idle();
     expect(store.getState().inbox).toEqual([fresh]);
     if (change === "rejoin") expect(bodies.join(" ")).toContain(fresh.excerpt);
+  });
+
+  it("reloads Library activity without chat rows when chat turns off for a signed-in account", async () => {
+    const { daemon, store, sync } = setup();
+    store.dispatch({ type: "account", account });
+    store.dispatch({ type: "chat_state", state: original });
+    daemon.data.inbox = [waiting, remote, mention];
+    await flush();
+    await sync.idle();
+    expect(store.getState().inbox).toEqual([waiting, remote, mention]);
+    const notice = { kind: "org_notice", notice_id: "n1", reason: "Notice" };
+    daemon.data.inbox.push(notice);
+    store.dispatch({ type: "chat_state", state: { on: false, org: original.org, why_off: "chat_off" } });
+    await sync.idle();
+    expect(store.getState().inbox).toEqual([waiting, remote, notice]);
   });
 
   it("discards account rows when workspaces finish after an account switch", async () => {
