@@ -1192,6 +1192,28 @@ def test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame():
     assert "agent" not in first                         # never as one of this session's agents
 
 
+def test_deleted_mention_is_not_delivered_from_deferred_events(tmp_path, monkeypatch):
+    db = _offered_session(tmp_path, monkeypatch)
+    me = {"kind": "person", "sub": "usr_me", "session": "root_1"}
+    jon = {"kind": "person", "sub": "usr_jon", "handle": "jon"}
+    events = [{"t": "message", "seq": seq, "id": f"{CONV}:{seq}", "by": jon,
+               "mentions": [me], "text": f"Original {seq}"} for seq in range(1, 5)]
+    chat_cache.apply_events(db, "org_1", CONV, events, head=4)
+    # The cache advances while the mail worker still holds the original events.
+    chat_cache.apply_events(db, "org_1", CONV, [
+        {"t": "delete", "seq": 5, "target": 1},
+        {"t": "edit", "seq": 6, "target": 2},
+    ], head=6)
+    chat_cache.replace_message(db, "org_1", CONV, {**events[2], "mentions": [], "edited_at": 7})
+    chat_cache.replace_message(db, "org_1", CONV, {**events[3], "text": "Updated", "edited_at": 8})
+
+    missing = {**events[0], "seq": 7, "id": f"{CONV}:7"}
+    assert session_log.deliver_mail(db, "org_1", CONV, events, "usr_me", live=lambda: False) == 0
+    session_log.deliver_mail(db, "org_1", CONV, [missing, *events], "usr_me")
+    bodies = [r[0] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id='root_1'")]
+    assert len(bodies) == 1 and "Updated" in bodies[0], bodies
+
+
 @pytest.mark.variant("A pointer hides a direct mention in an unrelated thread or one that also answers the session")
 def test_s2_reply_mention_reaches_session_once_with_or_without_a_question(tmp_path, monkeypatch):
     from test_chat_link import FakeApi, FakeTransport
