@@ -179,14 +179,22 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
 
 
-@pytest.mark.parametrize("failures, rejoin", [
-    pytest.param(1, False, marks=pytest.mark.variant(
-        "Only this case proves a single transport failure recovers without a membership change"
+@pytest.mark.parametrize("failures, wake", [
+    pytest.param(1, "silent", id="silent", marks=pytest.mark.variant(
+        "A single wake must catch up even when the live socket sends nothing after the failed GET"
     )),
-    (2, False),
-    pytest.param(1, True, id="rejoin"),
+    pytest.param(1, "joined", id="joined", marks=pytest.mark.variant(
+        "A failed confirmation read can miss a post before the client learns its head"
+    )),
+    pytest.param(1, "coalesced", marks=pytest.mark.variant(
+        "Coalesced kicks recover a failed fetch without reconnecting"
+    )),
+    pytest.param(2, "coalesced", id="persistent", marks=pytest.mark.variant(
+        "Repeated notifications during an outage must lead to backoff after one coalesced read"
+    )),
+    pytest.param(1, "rejoin", id="rejoin"),
 ])
-def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoin):
+def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, wake):
     conv = "c_general"
     log = [message(conv, n, str(n)) for n in range(1, 5)]
     api = FakeApi(convs={conv: log})
@@ -203,30 +211,41 @@ def test_transient_catchup_coalesces_kicks_during_a_failed_fetch(failures, rejoi
             if fn == api.events:
                 self.reads += 1
                 if self.reads <= failures:
-                    if rejoin:
+                    if wake == "rejoin":
                         await self.drop(conv)
                         self.members.add(conv)
                         chat_cache.apply_events(db, ORG, conv, log[:2], head=2)
-                    await notify(3)
-                    await notify(4)
+                    if wake in ("coalesced", "rejoin"):
+                        await notify(3)
+                        await notify(4)
                     if failures == 2:
                         raise ChatError(503, "unavailable")
                     raise OSError("offline")
             return await super()._server(fn, *args)
 
-    link = InterruptedLink(api, FakeTransport(), clock=FakeClock())
+    link = InterruptedLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
     link.members.add(conv)
 
     async def scenario():
-        await notify(2)
-        catching = link._catching[conv]
-        await catching
-        assert link._catching[conv] is catching
+        original = link._conn = FakeConnection([])
+        if wake == "joined":
+            await link._since_joined(conv)
+        else:
+            await notify(2)
+            catching = link._catching[conv]
+            await catching
+            assert link._catching[conv] is catching
+        if wake in ("silent", "joined") or failures == 2:
+            assert original.closed and link._dropped
+            assert link.reads == failures and cached(db, conv) == [1]
+            await link.resume()
+        else:
+            assert not original.closed and not link._dropped
         await link.stop()
 
     asyncio.run(scenario())
-    assert cached(db, conv) == ([1, 2, 3, 4] if failures == 1 else [1])
-    assert link.reads == 2
+    assert cached(db, conv) == [1, 2, 3, 4]
+    assert link.reads == failures + 1
 
 
 class JoiningApi(FakeApi):
@@ -1541,25 +1560,47 @@ class EndedConnection(FakeConnection):
 
 
 @pytest.mark.variant("A server-ended subscription must disable the link even when settings were already off")
-def test_settings_off_2_the_server_ending_the_persons_subscription_while_off_switches_the_link_off():
+def test_settings_off_2_ended_subscription_switches_off_then_catchup_recovers_after_reactivation():
     api = SettingsApi(convs={"c_general": [message("c_general", 1, "hi")]})
     db = DB()
     conn = EndedConnection(api)
     waits: list[float] = []
 
+    class Replacement(FakeConnection):
+        closed_by_fetch = False
+
+        async def recv(self):
+            await link._catching["c_general"]
+            # Observe the socket before resume's unconditional close, even on a broken link.
+            self.closed_by_fetch = self.closed
+            return None
+
+    class Link(ChatLink):
+        async def _server(self, fn, *args):
+            if self._conn is replacement and fn == api.events:
+                raise OSError("offline")
+            return await super()._server(fn, *args)
+
     async def wait(seconds: float) -> None:
         waits.append(seconds)
-        link._stopping = True
+        if len(waits) == 1:
+            assert link.off == "chat_off" and chat_cache.conv_row(db, ORG, "c_general") is None
+            api.settings["team_chat"] = True
+        elif len(waits) == 2:
+            assert replacement.closed_by_fetch
+        else:
+            link._stopping = True
 
-    link = ChatLink(api, FakeTransport(conn), clock=FakeClock(), wait=wait)
+    replacement = Replacement([])
+    link = Link(api, FakeTransport(conn, replacement, FakeConnection([])), clock=FakeClock(), wait=wait)
 
     async def scenario() -> None:
         await link.run()
         await link.stop()
 
     asyncio.run(scenario())
-    assert link.off == "chat_off" and chat_cache.conv_row(db, ORG, "c_general") is None
-    assert waits == [RECHECK]       # nothing would hear it come on: checked again as when off at connect
+    assert waits == [RECHECK, *live_docs.BACKOFF[:2]]
+    assert cached(db, "c_general") == [1]
 
 
 class RefusingConnection(FakeConnection):
@@ -2305,6 +2346,43 @@ def test_hold659_a_sign_out_stops_the_link_and_deletes_the_chat_cache():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await acct.stop()
+
+    asyncio.run(scenario())
+
+
+def test_login_after_signed_out_startup_wakes_chat_before_the_periodic_check(monkeypatch):
+    from brindle.daemon import lifecycle, routes_actions
+
+    identity = None
+    rechecks = Rechecks()
+
+    def login(*args, **kwargs):
+        nonlocal identity
+        identity = (ORG, "usr_me")
+
+    monkeypatch.setattr(routes_actions, "_pro_account", lambda out: SimpleNamespace(cmd_login=login))
+    monkeypatch.setattr(routes_actions, "_spawn", lambda run: run())
+    monkeypatch.setattr(lifecycle, "_poll_review_queue", lambda: None)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        idle, make = offline_links(ORG)
+        acct = AccountLink(account=lambda: identity, make=make, wait=rechecks.wait)
+        parked = rechecks._parked = loop.create_future()
+        acct.start()
+        try:
+            await parked
+            assert acct.link is None
+            routes_actions.account_login(DB(), {}, {})
+            # Drain callbacks queued by the job without advancing the periodic timer.
+            barrier = loop.create_future()
+            loop.call_soon(barrier.set_result, None)
+            await barrier
+            assert acct._kicked.is_set()
+            await idle[ORG]
+            assert chat_link.active() is acct.link and acct.link.expected_sub == "usr_me"
+        finally:
+            await acct.stop()
 
     asyncio.run(scenario())
 
