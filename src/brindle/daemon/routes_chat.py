@@ -748,37 +748,32 @@ def chat_work(db: DB, params: Params, body: Body) -> dict:
     people = [{**p, "sessions": [r for r in map(row, p.get("sessions") or []) if r]}
               for p in got.get("people") or [] if isinstance(p, dict) and isinstance(p.get("sub"), str)]
     finished = [r for r in map(row, got.get("finished") or []) if r]
-    titles = {doc: _plan_title(db, doc, (org, sub)) for doc in {r["plan"] for r in (*(s for p in people for s in p["sessions"]),
-                                                                    *finished) if isinstance(r.get("plan"), str)}}
-    for r in (*(s for p in people for s in p["sessions"]), *finished):
-        r["plan_title"] = titles.get(r.get("plan")) if isinstance(r.get("plan"), str) else None
-    return ChatWorkDTO.model_validate({"people": people, "finished": finished}).to_json()
+    rows = (*(s for p in people for s in p["sessions"]), *finished)
+    with _cache_read(db, sub, link):
+        docs = {r["plan"] for r in rows if isinstance(r.get("plan"), str)}
+        titles = {doc: _plan_title(db, doc, sub, link) for doc in docs}
+        for r in rows:
+            r["plan_title"] = titles.get(r.get("plan")) if isinstance(r.get("plan"), str) else None
+        return ChatWorkDTO.model_validate({"people": people, "finished": finished}).to_json()
 
 
 PLAN_TITLE_TTL = 300.0      # seconds a teammate's plan title read from the Library is reused
-_plan_titles: dict[tuple[Any, Any, str], tuple[str | None, float]] = {}
+_plan_titles: dict[tuple[str, str, str], tuple[str | None, float]] = {}
 _plan_titles_lock = threading.Lock()
 
 
-def _plan_title(db: DB, doc: str, who: tuple[Any, Any]) -> str | None:
-    """The title of the plan an Active work row builds (its ``plan``, a Library document id; UC-17): this
-    machine's own plan's, else the Library's as the person may read it, reused for ``PLAN_TITLE_TTL``. None
-    when the person may not read it or the Library can't be asked now: the row then names no title. ``who``:
-    the account's (org, sub), so a title read for one account is never shown to another signed in after it."""
-    from brindle import plans
+def _plan_title(db: DB, doc: str, sub: str, link: Any) -> str | None:
+    """Reuse a Library title for this reader only (UC-17). A local plan share can belong to
+    another account and says nothing about the reader's access to the document."""
     from brindle.pro import analysis_docs
 
-    local = db.conn.execute("SELECT p.markdown FROM plans p JOIN plan_shares sh ON sh.plan_id=p.id WHERE sh.doc_id=?"
-                            " ORDER BY p.created_at DESC LIMIT 1", (doc,)).fetchone()
-    if local and (title := plans._title(local[0] or "")):
-        return title
-    now, key = time.monotonic(), (*who, doc)
+    now, key = time.monotonic(), (link.org, sub, doc)
     with _plan_titles_lock:
         kept = _plan_titles.get(key)
     if kept and now - kept[1] < PLAN_TITLE_TTL:
         return kept[0]
     try:
-        got = analysis_docs.api("GET", analysis_docs._doc_path(doc))
+        got = analysis_docs.api("GET", analysis_docs._doc_path(doc), **link.api.library_pin())
     except analysis_docs.Refused as e:
         if e.status not in (403, 404):
             return None
@@ -787,7 +782,7 @@ def _plan_title(db: DB, doc: str, who: tuple[Any, Any]) -> str | None:
         logging.getLogger(__name__).debug("brindle: couldn't read the title of plan %s", doc, exc_info=True)
         return None
     title = str(got.get("title") or "").strip() or None
-    with _plan_titles_lock:
+    with _cache_write(db, sub, link), _plan_titles_lock:
         _plan_titles[key] = (title, now)
     return title
 
